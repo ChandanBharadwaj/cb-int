@@ -1,0 +1,1672 @@
+<!DOCTYPE html>
+<html lang="en" data-track="lld">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>09 · Modern code patterns and anti-patterns — LLD Runbook</title>
+<link rel="stylesheet" href="../../dsa-interview/assets/style.css">
+<script src="../../dsa-interview/assets/app.js"></script>
+<script src="../../dsa-interview/assets/viz.js"></script>
+<script src="../assets/viz/09-modern-patterns.js"></script>
+</head>
+<body>
+<header class="site">
+  <div class="wrap">
+    <a class="brand" href="../index.html">⟵ LLD Runbook</a>
+    <nav>
+      <a href="../index.html#curriculum">All topics</a>
+      <a href="../index.html#problems">Problems</a>
+    </nav>
+  </div>
+</header>
+<div class="wrap">
+
+<h1>Modern code patterns and anti-patterns</h1>
+<p class="subtitle">The book patterns of pages 06 to 08 are about single objects. Everyday service code has its own set. It answers how a class gets its helpers, how it loads and saves data and how business rules are written down. It also answers how "nothing" is represented, how one change tells the rest of the system, and how the code is split into layers. This page teaches those six patterns. Then it covers the code smells and anti-patterns that reviewers name, each with the refactoring that fixes it.</p>
+<p>
+  <span class="badge phase">Part 1 · Knowledge</span>
+  <span class="badge prod">Spring DI · Spring Data repositories · JPA Specification · Collections.emptyList · transactional outbox · ArchUnit</span>
+</p>
+
+<div class="tldr">
+  <div class="k">In one line</div>
+  <p>A class should <b>receive</b> its helpers instead of building them (<b>dependency injection</b>). It loads and saves data through a <b>repository</b> that looks like a collection, and writes each business rule once as a <b>specification</b>. It uses a do-nothing <b>null object</b> instead of <code>null</code>, announces changes as <b>domain events</b> after they are saved, and lives in a <b>layer</b> whose imports point inwards, towards the business rules. A <b>code smell</b> is a sign that one of these went wrong; each smell has a named refactoring that fixes it.</p>
+  <div class="facts">
+    <div class="fact"><b>Constructor injection</b><span>the style the Spring team recommends: required parts, final fields, a test with plain <code>new</code>.</span></div>
+    <div class="fact"><b>One repository</b><span>per aggregate root, shaped like a collection, with an in-memory fake for tests.</span></div>
+    <div class="fact"><b>Publish after commit</b><span>or write the event to an outbox in the same transaction, so it is never lost or sent for a rolled-back change.</span></div>
+    <div class="fact"><b>8 smells, 6 anti-patterns</b><span>each with its fix: Extract Class, Move Method, a value object, polymorphism, composition, injection.</span></div>
+  </div>
+</div>
+
+<!-- ============================================================ -->
+<h2 id="before">What you need first</h2>
+<p>
+  This page builds on several earlier ones and links back instead of repeating them.
+  <a href="05-design-principles.html#dip-di-ioc">Page 05</a> separates three ideas that sound alike: <b>dependency
+  inversion</b> (business code owns the interfaces it needs), <b>dependency injection</b> (a class receives its
+  helpers from outside) and <b>inversion of control</b> (a framework calls your code). Here you go one level deeper
+  into the second one. <a href="06-creational-patterns.html#singleton-di">Page 06</a> showed why a singleton reached
+  through <code>getInstance()</code> hurts tests and how a container replaces it.
+  <a href="04-modelling-a-domain.html#aggregates">Page 04</a> introduced <a href="04-modelling-a-domain.html#aggregate-root">aggregates</a>,
+  <a href="04-modelling-a-domain.html#repositories">repositories</a>, <a href="04-modelling-a-domain.html#domain-events">domain events</a>
+  and the <a href="04-modelling-a-domain.html#anaemic">anaemic model</a> in their smallest form.
+  <a href="07-structural-patterns.html#spring-aop">Page 07</a> explained the proxies Spring wraps around your beans, and
+  <a href="08-behavioural-patterns.html#observer">page 08</a> the observer pattern under every event bus.
+</p>
+<p>Words used all through this page:</p>
+<ul>
+  <li>A <dfn>dependency</dfn> (or <dfn>collaborator</dfn>) is another object a class needs to do its job: a store for orders, a sender for SMS, a clock.</li>
+  <li>A <dfn>fake</dfn> is a small working stand-in used in tests, such as a repository that keeps orders in a <code>HashMap</code> instead of a database.</li>
+  <li>A <dfn>transaction</dfn> is a group of database changes that are saved together or not at all. <dfn>Commit</dfn> saves them; <dfn>rollback</dfn> throws them away.</li>
+  <li>A <dfn>refactoring</dfn> is a change to the structure of code that does not change what it does, such as moving a method to another class.</li>
+  <li><dfn>Paise</dfn> are hundredths of a rupee. Amounts here are whole numbers of paise, as on pages 04 to 08, so no rounding creeps in.</li>
+</ul>
+
+<!-- ============================================================ -->
+<h2 id="map">Six patterns, six questions</h2>
+<p>Each pattern on this page answers one question you meet in almost every backend service. Read the question first.</p>
+<div class="tablewrap">
+<table>
+  <tr><th>The question</th><th>Pattern</th><th>In one phrase</th></tr>
+  <tr><td>Who creates the objects my class uses?</td><td><a href="#di">Dependency injection</a></td><td>someone else does, and hands them in</td></tr>
+  <tr><td>How does business code load and save data without knowing the database?</td><td><a href="#repository">Repository</a></td><td>an interface that looks like a collection</td></tr>
+  <tr><td>How do I write a rule such as "big and unpaid" once and use it everywhere?</td><td><a href="#specification">Specification</a></td><td>the rule as an object you can combine</td></tr>
+  <tr><td>How do I stop writing <code>if (x != null)</code>?</td><td><a href="#null-object">Null object</a></td><td>an object that does nothing, safely</td></tr>
+  <tr><td>How does one change tell the rest of the system?</td><td><a href="#events">Domain events</a></td><td>record "this happened", publish it after saving</td></tr>
+  <tr><td>Where does each kind of code go, and who may import whom?</td><td><a href="#layers">Layers</a></td><td>controller, service, domain, repository; imports point inwards</td></tr>
+</table>
+</div>
+
+<!-- ============================================================ -->
+<h2 id="di">Dependency injection: receive your helpers, do not build them</h2>
+
+<h3 id="di-problem">What goes wrong without it</h3>
+<p>
+  An order service saves the order, texts the customer and stamps the time. The first version creates everything it
+  uses:
+</p>
+<pre class="code"><code>static final class OrderServiceBefore {
+    private final OrderRepository repo = new SqlOrderRepository("db.prod:5432");   // hidden choice
+    private final Notifier sms = (c, t) -&gt; { throw new IllegalStateException("real SMS sent to " + c); };
+    private int next = 1;
+    Order place(String customer, long totalPaise) {
+        Order o = new Order("O-" + next++, customer, totalPaise, Instant.now());     // hidden clock
+        repo.save(o);
+        sms.send(customer, "Order " + o.id() + " placed");
+        return o;
+    }
+}</code></pre>
+<p>
+  What hurts, exactly. A unit test cannot even create this class: its field initialiser opens a connection to the
+  production database, and in the code file the constructor throws <code>cannot reach db.prod:5432</code>. If it did
+  connect, every test run would text a real customer. <code>Instant.now()</code> means a test cannot check "orders
+  placed after 9 pm ship tomorrow" without waiting until 9 pm. And to switch from SMS to email you must edit the
+  service, the class that takes orders, although nothing about taking orders changed.
+</p>
+
+<h3 id="di-idea">The idea</h3>
+<p>
+  <b>A class lists what it needs in its constructor, typed by interfaces, and someone outside creates those objects
+  and passes them in.</b> The class never says <code>new</code> for a collaborator. A restaurant kitchen is the
+  picture: it does not grow its own vegetables, they are delivered. The kitchen states what it needs ("2 kg onions
+  daily"); the supplier can change, or a test kitchen can get plastic onions, and the cooking does not change.
+</p>
+<div class="analogy">
+  <div class="ico">🍳</div>
+  <div>
+    <div class="t">The kitchen and the supplier</div>
+    <p>The kitchen (<code>OrderService</code>) says what it needs. The supplier list (the composition root) is the
+    only place that names actual farms. Changing a farm edits the supplier list, never a recipe.</p>
+  </div>
+</div>
+<p>The same service, with its dependencies handed in:</p>
+<pre class="code"><code>static final class OrderService {
+    private final OrderRepository repo;
+    private final Notifier notifier;
+    private final Clock clock;
+    private int next = 1;
+
+    OrderService(OrderRepository repo, Notifier notifier, Clock clock) {
+        this.repo = java.util.Objects.requireNonNull(repo);
+        this.notifier = java.util.Objects.requireNonNull(notifier);
+        this.clock = java.util.Objects.requireNonNull(clock);
+    }
+
+    Order place(String customer, long totalPaise) {
+        if (totalPaise &lt;= 0) throw new IllegalArgumentException("empty order");
+        Order o = new Order("O-" + next++, customer, totalPaise, clock.instant());
+        repo.save(o);
+        notifier.send(customer, "Order " + o.id() + " placed");
+        return o;
+    }
+}</code></pre>
+<p>
+  <code>Clock</code> is <code>java.time.Clock</code>. Production passes <code>Clock.systemUTC()</code>; a test passes
+  <code>Clock.fixed(...)</code> and gets the same instant every time. The time is now a dependency like any other.
+</p>
+
+<h3 id="di-structure">Its shape: the composition root is the only class that changes</h3>
+<p>
+  The <dfn>composition root</dfn> is the one place, usually <code>main</code> or the framework's start-up, that
+  creates the concrete objects and connects them (page 05 introduced it under
+  <a href="05-design-principles.html#dip">dependency inversion</a>). Everything else depends on interfaces. Swap
+  implementations below and watch which boxes change.
+</p>
+<figure class="viz" data-viz="p09-wiring" data-title="Swap an implementation at the composition root"
+        data-hint="Pick a store, a notifier and a clock. Amber is the one class you edit; green is the class you swapped in."></figure>
+<p>
+  Whatever you pick, <code>OrderService</code> and the three interfaces stay grey: no line in them changes. That is the
+  whole point of injection. The test wiring (in-memory store, any notifier, fixed clock) is the same composition root
+  with different <code>new</code> calls, and it needs no database and no network.
+</p>
+
+<h3 id="di-kinds">Constructor, setter or field injection</h3>
+<p>There are three ways to hand an object its dependencies. They look similar and behave very differently in a test.</p>
+<ul>
+  <li><dfn>Constructor injection</dfn>: the dependencies are constructor parameters, stored in <code>final</code> fields (the code above).</li>
+  <li><dfn>Setter injection</dfn>: the class has an empty constructor and a <code>setX(...)</code> method per dependency; someone must call each setter.</li>
+  <li><dfn>Field injection</dfn>: a private field is marked with an annotation such as Spring's <code>@Autowired</code>, and a container writes into it by reflection after <code>new</code>.</li>
+</ul>
+<figure class="viz" data-viz="p09-inject" data-title="What a test must write, and what happens when it forgets one dependency"
+        data-hint="Pick an injection style, then make the test forget the notifier."></figure>
+<pre class="code"><code>static final class SetterInjectedService {
+    private OrderRepository repo;
+    private Notifier notifier;
+    void setRepo(OrderRepository r) { repo = r; }
+    void setNotifier(Notifier n) { notifier = n; }
+    void place(String customer) {
+        repo.save(new Order("S-1", customer, 100, Instant.EPOCH));
+        notifier.send(customer, "placed");                     // NullPointerException if never set
+    }
+}
+
+static final class FieldInjectedService {
+    @Inject private OrderRepository repo;                       // @Inject stands in for @Autowired
+    @Inject private Notifier notifier;
+    ...
+}
+
+/* what a test of a field-injected class has to do without a container: reflection */
+static void injectFields(Object target, Map&lt;Class&lt;?&gt;, Object&gt; beans) throws IllegalAccessException {
+    for (Field f : target.getClass().getDeclaredFields()) {
+        if (!f.isAnnotationPresent(Inject.class)) continue;
+        f.setAccessible(true);                                  // breaks private on purpose
+        f.set(target, beans.get(f.getType()));
+    }
+}</code></pre>
+<div class="tablewrap">
+<table>
+  <tr><th></th><th>Constructor</th><th>Setter</th><th>Field</th></tr>
+  <tr><td>A test creates it with</td><td><code>new OrderService(repo, sms, clock)</code></td><td><code>new</code>, then one setter per dependency</td><td>a container, or reflection</td></tr>
+  <tr><td>Forgetting a dependency</td><td>does not compile; <code>null</code> fails at construction</td><td>compiles; <code>NullPointerException</code> later, maybe halfway through a method</td><td>compiles; <code>NullPointerException</code> later</td></tr>
+  <tr><td>Fields can be <code>final</code></td><td>yes, so the object never changes its helpers</td><td>no</td><td>no</td></tr>
+  <tr><td>What the class needs is visible</td><td>in its one constructor</td><td>spread over setters</td><td>only by reading every field</td></tr>
+  <tr><td>Too many dependencies</td><td>a long constructor you cannot ignore</td><td>hidden</td><td>hidden: adding a tenth field costs one line</td></tr>
+  <tr><td>Use it for</td><td>every required dependency</td><td>an optional dependency with a sensible default</td><td>test classes, or code you cannot change</td></tr>
+</table>
+</div>
+<p>
+  The code file shows the "halfway" problem concretely: the setter-injected service saves the order, then throws on
+  the notifier it never got, so the test sees an exception <em>and</em> a saved order. Spring's reference
+  documentation takes the same side: "The Spring team generally advocates constructor injection, as it lets you
+  implement application components as immutable objects and ensures that required dependencies are not null." The same page
+  adds that "a large number of constructor arguments is a bad code smell", which is the last row of the table. A
+  constructor with eight parameters tells you the class does too much (see <a href="#smell-god-class">god class</a>).
+</p>
+
+<h3 id="di-by-hand">DI by hand: a composition root in plain Java and Python</h3>
+<p>You do not need a framework to use dependency injection. Passing objects to a constructor is the whole technique.</p>
+<pre class="code"><code>// test wiring: the composition root picks fakes
+Clock fixed = Clock.fixed(Instant.parse("2026-03-01T10:00:00Z"), ZoneOffset.UTC);
+InMemoryOrderRepository memory = new InMemoryOrderRepository();
+SmsNotifier sms = new SmsNotifier();
+OrderService svc = new OrderService(memory, sms, fixed);
+Order o = svc.place("asha", 49_900);
+assert memory.findById("O-1").orElseThrow().equals(o);
+assert o.placedAt().toString().equals("2026-03-01T10:00:00Z");      // the test controls time
+assert sms.sent.equals(List.of("SMS to asha: Order O-1 placed"));
+
+// swapping SMS for email changes the composition root only; OrderService is the same class
+EmailNotifier email = new EmailNotifier();
+new OrderService(memory, email, fixed).place("ravi", 10_000);</code></pre>
+<details>
+<summary>The same service and composition root in Python</summary>
+<pre class="code"><code>class OrderService:
+    def __init__(self, repo: OrderRepository, notifier: Notifier, clock: Clock) -&gt; None:
+        if repo is None or notifier is None or clock is None:
+            raise TypeError("every dependency is required")
+        self._repo, self._notifier, self._clock = repo, notifier, clock
+        self._next = 1
+
+    def place(self, customer: str, total_paise: int) -&gt; Order:
+        if total_paise &lt;= 0:
+            raise ValueError("empty order")
+        o = Order(f"O-{self._next}", customer, total_paise, self._clock())
+        self._next += 1
+        self._repo.save(o)
+        self._notifier.send(customer, f"Order {o.id} placed")
+        return o
+
+
+fixed = datetime(2026, 3, 1, 10, 0, tzinfo=timezone.utc)
+memory, sms = InMemoryOrderRepository(), SmsNotifier()
+svc = OrderService(memory, sms, lambda: fixed)   # the clock is any callable</code></pre>
+<p>
+  <code>OrderRepository</code> and <code>Notifier</code> are <code>typing.Protocol</code> classes, so any object with the
+  right methods fits without inheriting. Python has no annotation-driven field injection in the standard library;
+  a test sets attributes with plain assignment, which is setter injection with the same "forgot one" risk.
+</p>
+</details>
+<p>
+  In a real program the production root sits in <code>main</code> and the test roots sit in the tests. Each is
+  ten to thirty lines of <code>new</code>. Wiring by hand is the right choice for libraries, command-line tools and
+  small services: there is nothing to learn and the compiler checks every connection.
+</p>
+
+<h3 id="di-spring">What a container such as Spring adds</h3>
+<p>
+  A <dfn>DI container</dfn> is a library that writes the composition root for you. You register classes; it reads each
+  constructor, builds the parameters first, and keeps the result. Spring calls the objects it manages
+  <dfn>beans</dfn>. The code file contains a 40-line container that does the core of this, so you can see there is
+  nothing hidden:
+</p>
+<pre class="code"><code>&lt;T&gt; T get(Class&lt;T&gt; type) {
+    Object done = instances.get(type);
+    if (done != null) return type.cast(done);               // one per type: "singleton scope"
+    Class&lt;?&gt; impl = bindings.getOrDefault(type, type);
+    if (creating.contains(impl)) throw new IllegalStateException("circular dependency: " + ...);
+    creating.push(impl);
+    try {
+        Constructor&lt;?&gt; c = impl.getDeclaredConstructors()[0];   // it insists on exactly one
+        Object[] args = new Object[c.getParameterCount()];
+        Class&lt;?&gt;[] ps = c.getParameterTypes();
+        for (int i = 0; i &lt; ps.length; i++) args[i] = get(ps[i]);   // build parameters first
+        Object obj = c.newInstance(args);
+        instances.put(type, obj);
+        return type.cast(obj);
+    } finally {
+        creating.pop();
+    }
+}</code></pre>
+<p>Spring adds much more than that core. The parts that matter for design:</p>
+<ul>
+  <li><b>Finding the classes.</b> Classes marked <code>@Component</code>, <code>@Service</code>, <code>@Repository</code> or <code>@Controller</code> are found by scanning the classpath; <code>@Bean</code> methods in a <code>@Configuration</code> class register objects you build yourself, such as a <code>Clock</code>.</li>
+  <li><b><code>@Autowired</code> is optional on a single constructor</b> (Spring 4.3 and later). The documentation says it "is not necessary if the target bean defines only one constructor"; with several constructors you must mark the one to use.</li>
+  <li><b>Scopes</b>: how many instances exist. <dfn>Singleton</dfn> is the default (one per container, which is not the GoF singleton; see <a href="06-creational-patterns.html#singleton-di">page 06</a>), <dfn>prototype</dfn> gives a new one per injection, and web applications add request, session, application and websocket scopes.</li>
+  <li><b>Choosing between two implementations.</b> With an <code>SmsNotifier</code> and an <code>EmailNotifier</code> both registered, injecting <code>Notifier</code> is ambiguous and start-up fails. <code>@Primary</code> marks the default; <code>@Qualifier("email")</code> on a parameter picks a specific one.</li>
+  <li><b>Proxies</b> for <code>@Transactional</code>, <code>@Async</code> and caching, wrapped around your beans when they are created (<a href="07-structural-patterns.html#spring-aop">page 07</a>).</li>
+  <li><b>Lifecycle</b>: <code>@PostConstruct</code> after injection, <code>@PreDestroy</code> at shutdown, and start-up failure if anything cannot be wired.</li>
+</ul>
+<p>A sketch of the same service in Spring (Spring is not on this repository's classpath, so this block is not in the runnable files):</p>
+<pre class="code"><code>@Service
+class OrderService {
+    private final OrderRepository repo;
+    private final Notifier notifier;
+    private final Clock clock;
+
+    // one constructor: no @Autowired needed
+    OrderService(OrderRepository repo, @Qualifier("sms") Notifier notifier, Clock clock) {
+        this.repo = repo; this.notifier = notifier; this.clock = clock;
+    }
+}
+
+@Component("sms")   class SmsNotifier implements Notifier { ... }
+@Component("email") @Primary class EmailNotifier implements Notifier { ... }   // the default elsewhere
+
+@Configuration
+class TimeConfig {
+    @Bean Clock clock() { return Clock.systemUTC(); }   // a class you cannot annotate
+}</code></pre>
+<p>
+  A unit test of this class still uses <code>new OrderService(fakeRepo, fakeNotifier, fixedClock)</code>, with no
+  container at all. That is the practical reward of constructor injection: the class does not know Spring exists. The
+  Interview Atlas pages on <a href="../../docs/spring/ioc-di.html">IoC and DI</a> and
+  <a href="../../docs/spring/bean-lifecycle-scopes.html">bean lifecycle and scopes</a> cover the container itself.
+</p>
+
+<h3 id="di-cycles">Circular dependencies are a design smell</h3>
+<p>
+  <code>BillingService</code> needs <code>StockService</code> to check stock before charging, and
+  <code>StockService</code> needs <code>BillingService</code> to refund when stock runs out. With constructor injection
+  neither can be built first. Spring's documentation describes exactly this case: the container "detects this circular
+  reference at runtime, and throws a <code>BeanCurrentlyInCreationException</code>". Spring Boot goes further and
+  refuses circular references by default (the property <code>spring.main.allow-circular-references</code> is
+  <code>false</code>). The code file's small container refuses it too, with the path:
+</p>
+<pre class="code"><code>try { new MiniContainer().get(BillingService.class); assert false; }
+catch (IllegalStateException e) {
+    assert e.getMessage().equals("circular dependency: BillingService -&gt; StockService -&gt; BillingService");
+}</code></pre>
+<p>
+  You can make the error go away by switching one side to setter or field injection, or with <code>@Lazy</code>, which
+  injects a proxy that finds the real bean on first use. That hides the problem. Two classes that each need the other
+  are really one responsibility split badly, or two responsibilities tangled. The real fixes:
+</p>
+<ol class="steps">
+  <li><b>Extract the shared part.</b> Both need "what does this order cost and is it in stock?". Move that into a third class, <code>OrderPricing</code>, that both depend on. The arrows now form a V, not a circle.</li>
+  <li><b>Turn one direction into an event.</b> <code>StockService</code> publishes <code>StockRanOut</code>; billing listens and refunds. Stock no longer knows billing exists (see <a href="#events">domain events</a>).</li>
+  <li><b>Merge them</b> if they always change together. Two classes are not better than one when neither can exist alone.</li>
+</ol>
+
+<h3 id="di-real">Where you see it</h3>
+<ul>
+  <li><b>Spring and Spring Boot</b>: every <code>@Service</code> with a constructor is constructor injection by a container. Spring's own classes take their collaborators the same way, for example <code>JdbcTemplate(DataSource)</code>.</li>
+  <li><b><code>java.time.Clock</code></b> exists so that time can be injected; the JDK documents that its purpose is to let an alternative clock be plugged in "as and when required".</li>
+  <li><b>Python</b>: FastAPI's <code>Depends(...)</code> declares what an endpoint needs and builds it per request, and <code>app.dependency_overrides</code> swaps in fakes for tests. In plain Python, passing collaborators to <code>__init__</code> is DI.</li>
+  <li><b>Other containers</b>: Google Guice and Dagger (Dagger generates the wiring code at compile time instead of using reflection at run time).</li>
+</ul>
+
+<h3 id="di-not">When not to use it</h3>
+<p>
+  Do not inject values and helpers that never vary and have no side effects: a <code>Money</code> class, a
+  <code>String</code> formatter, <code>Math.max</code>. Inject things that talk to the outside world (database,
+  network, files, clock, random numbers) or that you want to vary. A 50-line script does not need interfaces for its
+  three helpers, and a command-line tool with five classes does not need a container: a composition root by hand is
+  shorter than the configuration. And do not use a container as a global lookup from inside business code; that is
+  the <a href="#service-locator">service locator</a> anti-pattern.
+</p>
+
+<!-- ============================================================ -->
+<h2 id="repository">Repository: data access that looks like a collection</h2>
+
+<h3 id="repository-problem">What goes wrong without it</h3>
+<p>
+  The "pay for an order" use case has SQL in the middle of the business code:
+</p>
+<pre class="code"><code>void pay(String orderId) {
+    ResultSet rs = jdbc.query("SELECT status FROM orders WHERE id = ?", orderId);
+    if (!rs.getString("status").equals("PLACED")) throw new IllegalStateException("cannot pay");
+    jdbc.update("UPDATE orders SET status = 'PAID' WHERE id = ?", orderId);
+}</code></pre>
+<p>
+  What hurts: the rule "only a placed order can be paid" is mixed with column names, so it can only be tested with a
+  database. The same <code>SELECT</code> and <code>UPDATE</code> are copied into the cancel, refund and admin screens,
+  and one copy forgets the status check. A column rename touches every service. And the code works with rows, not
+  with <code>Order</code> objects, so the order's own rules (page 04's <a href="04-modelling-a-domain.html#rich">rich
+  model</a>) are bypassed.
+</p>
+
+<h3 id="repository-idea">The idea</h3>
+<p>
+  <b>A repository is an interface that makes the stored orders look like a collection in memory: find one by id, find
+  some by a rule, save one back.</b> Business code works with <code>Order</code> objects; how they are stored is the
+  repository's business. A library desk is the picture: you ask for a book by its number and hand it back when done.
+  You never walk into the stacks, and the library can move the stacks to another building without telling you.
+</p>
+<p>The rule from <a href="04-modelling-a-domain.html#repositories">page 04</a> still holds: <b>one repository per aggregate root</b>. There is an <code>OrderRepository</code> but no <code>OrderLineRepository</code>; lines are loaded and saved with their order, so nobody changes a line without the order's checks.</p>
+
+<h3 id="repository-structure">Its shape</h3>
+<figure class="viz" data-viz="p09-uml-repo" data-title="Repository: the service sees an interface; production and tests plug in different stores"
+        data-hint="Tap a class for its role."></figure>
+
+<h3 id="repository-code">The code</h3>
+<p class="code-title">The interface, the service and the in-memory fake (Java)</p>
+<pre class="code"><code>interface OrderRepository {
+    Optional&lt;Order&gt; findById(String id);
+    List&lt;Order&gt; findByCustomer(String customer);
+    void save(Order order);                 // insert or update: the caller does not care which
+    String nextId();
+}
+
+static final class OrderService {
+    private final OrderRepository orders;
+    OrderService(OrderRepository orders) { this.orders = orders; }
+
+    void pay(String id) {
+        Order o = orders.findById(id).orElseThrow(() -&gt; new IllegalArgumentException("no order " + id));
+        o.pay();                            // the rule lives in Order
+        orders.save(o);
+    }
+}
+
+static final class InMemoryOrderRepository implements OrderRepository {
+    private final Map&lt;String, Order&gt; rows = new HashMap&lt;&gt;();
+    private int seq = 0;
+    public Optional&lt;Order&gt; findById(String id) {
+        return Optional.ofNullable(rows.get(id)).map(Order::copy);   // a fresh object, like a database
+    }
+    public void save(Order o) { rows.put(o.id(), o.copy()); }
+    ...
+}</code></pre>
+<p>
+  The use case now reads as three plain steps: load, ask the order, save. A unit test passes an
+  <code>InMemoryOrderRepository</code> and runs in microseconds with no database.
+</p>
+<div class="warn">
+  <p><b>Make the fake store copies.</b> A fake that hands out the very object it stored lets a buggy test pass. In the
+  code file, <code>payButForgetToSave</code> loads an order, pays it and never calls <code>save</code>. With a
+  sharing fake the stored order is already PAID, because it is the same object, so the test passes; a real database
+  would still say PLACED. The copying fake behaves like the database and the test fails, as it should.</p>
+</div>
+<p>
+  One more habit makes fakes trustworthy: a <dfn>contract test</dfn>, one test method that every implementation must
+  pass. Run it against the fake in unit tests and against the real database-backed repository in an integration
+  test, and the two cannot drift apart.
+</p>
+<pre class="code"><code>static void contract(OrderRepository repo) {
+    String id = repo.nextId();
+    repo.save(new Order(id, "asha", List.of(new Line("TEA", 2, 25_000))));
+    Order back = repo.findById(id).orElseThrow();
+    back.pay();
+    assert repo.findById(id).orElseThrow().status() == Status.PLACED : "a change is stored only by save";
+    repo.save(back);
+    assert repo.findById(id).orElseThrow().status() == Status.PAID;
+    assert repo.findById("nope").isEmpty();
+}</code></pre>
+<details>
+<summary>The same repository in Python</summary>
+<pre class="code"><code>class OrderRepository(Protocol):
+    def find_by_id(self, oid: str) -&gt; Order | None: ...
+    def find_by_customer(self, customer: str) -&gt; list[Order]: ...
+    def save(self, order: Order) -&gt; None: ...
+    def next_id(self) -&gt; str: ...
+
+
+class InMemoryOrderRepository:
+    def __init__(self) -&gt; None:
+        self._rows: dict[str, Order] = {}
+        self._seq = 0
+
+    def find_by_id(self, oid: str) -&gt; Order | None:
+        o = self._rows.get(oid)
+        return copy.deepcopy(o) if o else None      # a fresh object, like a database
+
+    def save(self, order: Order) -&gt; None:
+        self._rows[order.id] = copy.deepcopy(order)</code></pre>
+</details>
+
+<h3 id="repository-spring">Spring Data JPA: the repository written for you</h3>
+<p>
+  With Spring Data you declare the interface and Spring generates the class at start-up. Methods named by a fixed
+  grammar (<code>findBy</code> + property names) become queries. A sketch, not in the runnable files:
+</p>
+<pre class="code"><code>@Entity
+class Order { @Id String id; String customer; @Enumerated(EnumType.STRING) Status status; ... }
+
+interface OrderRepository extends JpaRepository&lt;Order, String&gt; {
+    List&lt;Order&gt; findByCustomer(String customer);              // query derived from the name
+    List&lt;Order&gt; findByStatusAndTotalPaiseGreaterThan(Status s, long paise);
+}</code></pre>
+<p>
+  <code>JpaRepository</code> brings <code>findById</code>, <code>save</code>, <code>findAll</code>,
+  <code>deleteById</code>, paging and more. Two things to know. First, this interface now extends a Spring type, so
+  the domain depends on Spring Data. A team that wants the domain free of frameworks keeps its own
+  <code>OrderRepository</code> interface and writes a small adapter that delegates to the Spring Data one (this is the
+  <a href="#hexagonal">ports and adapters</a> idea below). Second, a derived method name with four conditions is
+  unreadable; that is the moment for a <a href="#specification">specification</a>. The Atlas page on
+  <a href="../../docs/spring/spring-data-jpa-basics.html">Spring Data JPA basics</a> has the details.
+</p>
+
+<h3 id="repo-vs-dao">Repository or DAO</h3>
+<p>
+  A <dfn>DAO</dfn> (data access object) is the older, table-shaped pattern: one class per table, one method per SQL
+  statement, rows in and rows out. Both hide SQL from the caller; they hide it at different levels.
+</p>
+<pre class="code"><code>// DAO: the service assembles rows and can skip every rule
+dao.insertOrder(new OrderRow("O-9", "meera", "PLACED"));
+dao.insertLine(new LineRow("O-9", "TEA", 1, 25_000));
+dao.updateStatus("O-9", "CANCELLED");
+dao.updateStatus("O-9", "PAID");              // nothing stops pay-after-cancel
+
+// repository: the service gets an Order and must go through its methods
+Order o = orders.findById("O-9").orElseThrow();
+o.pay();                                      // throws: cannot pay a CANCELLED order
+orders.save(o);</code></pre>
+<div class="tablewrap">
+<table>
+  <tr><th></th><th>Repository</th><th>DAO</th></tr>
+  <tr><td>Shaped like</td><td>a collection of domain objects</td><td>the database tables</td></tr>
+  <tr><td>One per</td><td>aggregate root (<code>Order</code>, with its lines)</td><td>table (<code>orders</code>, <code>order_lines</code>)</td></tr>
+  <tr><td>Methods</td><td><code>findById</code>, <code>save</code>, finders in business words</td><td><code>insert</code>, <code>update</code>, <code>select</code>, one per statement</td></tr>
+  <tr><td>Returns</td><td>whole aggregates with their rules</td><td>rows or flat records</td></tr>
+  <tr><td>Who owns the interface</td><td>the domain (it says what it needs)</td><td>the data layer</td></tr>
+  <tr><td>Fits</td><td>business code with rules worth protecting</td><td>reporting, bulk jobs, CRUD screens with no rules</td></tr>
+</table>
+</div>
+<p>
+  In practice they combine: a repository implementation often uses a DAO or <code>JdbcTemplate</code> inside it. The
+  difference is what the business code sees.
+</p>
+
+<h3 id="repository-real">Where you see it</h3>
+<ul>
+  <li><b>Spring Data</b>: <code>CrudRepository</code>, <code>JpaRepository</code>, and the same idea for MongoDB, Redis, JDBC and others.</li>
+  <li><b>Spring's <code>@Repository</code></b> marks a data-access class and turns on translation of database exceptions into Spring's <code>DataAccessException</code> family, so callers do not catch vendor exceptions.</li>
+  <li>The pattern is named in Martin Fowler's <i>Patterns of Enterprise Application Architecture</i> and is central to domain-driven design, which page 04 links.</li>
+</ul>
+
+<h3 id="repository-not">When not to use it</h3>
+<p>
+  A reporting query that joins six tables and returns totals is not "a collection of aggregates"; write the SQL in a
+  read-side query class and return a flat record. A repository per table, with <code>LineRepository</code> next to
+  <code>OrderRepository</code>, is a DAO with a new name and lets callers change lines behind the order's back. A
+  repository with forty <code>findBy</code> methods has become the query language; use specifications. And a script
+  with one map does not need an interface in front of it.
+</p>
+
+<!-- ============================================================ -->
+<h2 id="specification">Specification: a business rule as an object you can combine</h2>
+
+<h3 id="spec-problem">What goes wrong without it</h3>
+<p>
+  The support team wants "big orders that are not paid yet" (₹1,000 or more) so they can call the customer. The rule
+  ends up in three places:
+</p>
+<pre class="code"><code>// 1. a service deciding whether to raise a task
+if (o.totalPaise() &gt;= 100_000 &amp;&amp; o.status() != Status.PAID) createCallTask(o);
+// 2. a nightly report
+orders.stream().filter(o -&gt; o.totalPaise() &gt;= 100_000 &amp;&amp; o.status() != Status.PAID) ...
+// 3. a repository query
+"SELECT * FROM orders WHERE total_paise &gt;= 100000 AND status &lt;&gt; 'PAID'"</code></pre>
+<p>
+  What hurts: when "big" changes to ₹2,000, someone updates two of the three, and the report and the task list
+  disagree. Each new combination ("big and cash on delivery", "unpaid or in Pune") is another hand-written filter and
+  another repository method. And a filter written as SQL cannot check one order that is already in memory.
+</p>
+
+<h3 id="spec-idea">The idea</h3>
+<p>
+  <b>A specification is a business rule packed into an object with one question, "does this item satisfy me?", plus
+  <code>and</code>, <code>or</code> and <code>not</code> to build bigger rules from smaller ones.</b> The filters on a
+  shopping site are the picture: "under ₹500", "4 stars and up", "in stock" are separate ticks, and you combine them
+  without anyone writing a new filter for your combination. The idea comes from Eric Evans and Martin Fowler; a
+  <dfn>predicate</dfn> (a function that answers yes or no about one item) is its smallest form.
+</p>
+
+<h3 id="spec-structure">Its shape</h3>
+<figure class="viz" data-viz="p09-uml-spec" data-title="Specification: leaves hold one rule; and, or, not hold other specifications"
+        data-hint="Tap a class for its role."></figure>
+<p>
+  The combinators are a small <a href="07-structural-patterns.html#composite">composite</a>: an <code>And</code> holds
+  two specifications and is one itself, so rules nest as deep as you like.
+</p>
+
+<h3 id="spec-code">The code</h3>
+<p class="code-title">One rule object, two uses: check an order, or build the WHERE clause (Java)</p>
+<pre class="code"><code>interface Spec&lt;T&gt; {
+    boolean isSatisfiedBy(T t);
+    Where where();                                   // SQL fragment + parameters
+
+    default Spec&lt;T&gt; and(Spec&lt;T&gt; other) {
+        Spec&lt;T&gt; self = this;
+        return new Spec&lt;&gt;() {
+            public boolean isSatisfiedBy(T t) { return self.isSatisfiedBy(t) &amp;&amp; other.isSatisfiedBy(t); }
+            public Where where() { return Where.join(self.where(), "AND", other.where()); }
+        };
+    }
+    default Spec&lt;T&gt; or(Spec&lt;T&gt; other) { ... }       // same shape with ||
+    default Spec&lt;T&gt; not() { ... }                    // !isSatisfiedBy, "NOT ..."
+}
+
+/* the business vocabulary: each rule written once */
+static final class OrderSpecs {
+    static Spec&lt;ShopOrder&gt; paid() {
+        return Spec.leaf(o -&gt; o.status() == Status.PAID, "status = ?", "PAID");
+    }
+    static Spec&lt;ShopOrder&gt; totalAtLeast(long paise) {
+        return Spec.leaf(o -&gt; o.totalPaise() &gt;= paise, "total_paise &gt;= ?", paise);
+    }
+    static Spec&lt;ShopOrder&gt; cashOnDelivery() { ... }
+    static Spec&lt;ShopOrder&gt; inCity(String city) { ... }
+}
+
+Spec&lt;ShopOrder&gt; chase = OrderSpecs.totalAtLeast(100_000).and(OrderSpecs.paid().not());
+orders.findAll(chase);                 // [O-4, O-6]: one repository method for every combination
+chase.isSatisfiedBy(order);            // the same rule, on one order in memory
+select(chase);                         // SELECT id FROM orders WHERE (total_paise &gt;= ? AND NOT status = ?)</code></pre>
+<p>
+  Values travel as <code>?</code> parameters, never pasted into the SQL text, so a city named
+  <code>Pune' OR '1'='1</code> is only a string that matches nothing. The Python file goes one step further: it
+  creates an in-memory SQLite table with the same eight orders and asserts, for several rules, that the database and
+  the in-memory check return the same ids.
+</p>
+<p>Build rules yourself and watch which of the eight orders match, and the SQL each rule becomes:</p>
+<figure class="viz" data-viz="p09-spec" data-title="Specification builder: combine two rules and see which orders match"
+        data-hint="Pick rule A, and or or, rule B, and whether B is negated."></figure>
+<details>
+<summary>The same specifications in Python, with operators</summary>
+<pre class="code"><code>@dataclass(frozen=True)
+class Spec(Generic[T]):
+    test: Callable[[T], bool]
+    sql: str
+    params: tuple[object, ...] = ()
+
+    def is_satisfied_by(self, t: T) -&gt; bool:
+        return self.test(t)
+
+    def __and__(self, other: Spec[T]) -&gt; Spec[T]:
+        return Spec(lambda t: self.test(t) and other.test(t), f"({self.sql} AND {other.sql})", self.params + other.params)
+
+    def __or__(self, other: Spec[T]) -&gt; Spec[T]: ...      # same shape with or
+    def __invert__(self) -&gt; Spec[T]: ...                  # ~spec: NOT
+
+
+chase = total_at_least(100_000) &amp; ~paid()
+assert query(db, chase) == find_all(chase) == ["O-4", "O-6"]     # sqlite3 and memory agree</code></pre>
+</details>
+
+<h3 id="spec-spring">Spring Data JPA's <code>Specification</code></h3>
+<p>
+  Spring Data JPA ships this pattern for queries. A <code>Specification&lt;T&gt;</code> turns into a JPA Criteria
+  <code>Predicate</code>; the repository extends <code>JpaSpecificationExecutor&lt;T&gt;</code> to get
+  <code>findAll(spec)</code>, <code>count(spec)</code> and paged versions. <code>and</code> and <code>or</code> are
+  default methods, and <code>not</code> is a static method. A sketch, not in the runnable files:
+</p>
+<pre class="code"><code>interface OrderRepository extends JpaRepository&lt;Order, String&gt;, JpaSpecificationExecutor&lt;Order&gt; {}
+
+class OrderSpecs {
+    static Specification&lt;Order&gt; paid() {
+        return (root, query, cb) -&gt; cb.equal(root.get("status"), Status.PAID);
+    }
+    static Specification&lt;Order&gt; totalAtLeast(long paise) {
+        return (root, query, cb) -&gt; cb.greaterThanOrEqualTo(root.get("totalPaise"), paise);
+    }
+}
+
+List&lt;Order&gt; chase = orders.findAll(totalAtLeast(100_000).and(Specification.not(paid())));</code></pre>
+<p>
+  Spring Data JPA 4.0 also added <code>PredicateSpecification</code>, a variant that does not depend on the query type.
+  Note what the Spring version does not give you: a JPA specification only builds a query, it cannot answer
+  "does this one order in memory match?". If you need both (a rule checked on save and used in a search), keep your
+  own specification for the in-memory check and map it to the JPA one, or test the two against each other as the
+  Python file does.
+</p>
+
+<h3 id="spec-real">Where you see it</h3>
+<ul>
+  <li><b>Spring Data JPA</b>: <code>Specification</code> and <code>JpaSpecificationExecutor</code>, as above.</li>
+  <li><b><code>java.util.function.Predicate</code></b>: <code>and</code>, <code>or</code>, <code>negate</code> and <code>Predicate.not</code> (Java 11) are the in-memory half of the pattern, used with <code>stream().filter</code> and <code>removeIf</code>.</li>
+  <li><b>Search screens and admin filters</b>, where users tick conditions and the server must combine them without a method per combination.</li>
+  <li><b>Validation</b>: "can this customer get free shipping?" written as a specification is checked at checkout and reused to find all eligible customers for a campaign.</li>
+</ul>
+
+<h3 id="spec-not">When not to use it</h3>
+<p>
+  A filter used in one place is clearer as a plain condition or one repository method. Specifications that only ever
+  run as SQL may be better as named query methods. And a specification that grows into a general query language
+  (arbitrary fields, sorting, joins) is now a framework you maintain; use your ORM's criteria API or a query library
+  instead.
+</p>
+
+<!-- ============================================================ -->
+<h2 id="null-object">Null object: an object that does nothing, in place of <code>null</code></h2>
+
+<h3 id="null-problem">What goes wrong without it</h3>
+<p>
+  Most orders have no coupon, and in tests there is no notifier, so both fields may be <code>null</code>:
+</p>
+<pre class="code"><code>long total(long subtotal) {
+    long t = subtotal;
+    if (discount != null) t -= discount.off(subtotal);
+    if (notifier != null) notifier.send("total " + t);
+    return t;
+}
+String receiptLine() { return "Discount: " + discount.label(); }   // the forgotten check</code></pre>
+<p>
+  What hurts: every use of the field needs the same check, and the one place that forgets it throws a
+  <code>NullPointerException</code> (in the code file, the receipt line). The checks also hide the business logic:
+  half of <code>total</code> is about absence, not about totals.
+</p>
+
+<h3 id="null-idea">The idea</h3>
+<p>
+  <b>A null object is a real implementation of the interface whose methods do nothing, or return a neutral answer,
+  so "none" is an object like any other and callers never check.</b> A bill shows "Discount: ₹0" when there is no
+  coupon; the till does not need a special path for customers without one.
+</p>
+
+<h3 id="null-structure">Its shape</h3>
+<figure class="viz" data-viz="p09-uml-null" data-title="Null object: NoDiscount is a Discount, so Checkout never sees null"
+        data-hint="Tap a class for its role."></figure>
+
+<h3 id="null-code">The code</h3>
+<pre class="code"><code>enum NoDiscount implements Discount {           // one shared instance is enough: it has no state
+    INSTANCE;
+    public long off(long s) { return 0; }
+    public String label() { return "no discount"; }
+}
+static final Notifier SILENT = text -&gt; { };     // a null object as a lambda
+
+long total(long subtotal) {                     // after: one path, no checks
+    long t = subtotal - discount.off(subtotal);
+    notifier.send("total " + t);
+    return t;
+}
+
+new Checkout(NoDiscount.INSTANCE, SILENT).receiptLine();   // "Discount: no discount"</code></pre>
+<details>
+<summary>The same null object in Python</summary>
+<pre class="code"><code>class NoDiscount:
+    """The null object: a real Discount that takes nothing off."""
+
+    def off(self, subtotal_paise: int) -&gt; int:
+        return 0
+
+    def label(self) -&gt; str:
+        return "no discount"
+
+
+NO_DISCOUNT = NoDiscount()
+
+def silent(text: str) -&gt; None:   # a null object as a function
+    pass
+
+
+d = find_coupon("NOPE") or NO_DISCOUNT          # decide at the edge, once</code></pre>
+</details>
+
+<h3 id="null-optional"><code>Optional</code> as the alternative, and its limits</h3>
+<p>
+  A null object says "missing means do nothing". Sometimes the caller must decide what missing means: a coupon code
+  the customer typed that does not exist should show an error, not silently give no discount. That is what
+  <code>Optional&lt;T&gt;</code> is for: a return type that says "there may be no answer", which the compiler makes the
+  caller unwrap.
+</p>
+<pre class="code"><code>static Optional&lt;Discount&gt; findCoupon(String code) { return Optional.ofNullable(COUPONS.get(code)); }
+
+Discount d = findCoupon(code).orElse(NoDiscount.INSTANCE);   // the edge decides, once
+findCoupon("TEN").map(Discount::label).orElse("-");          // "10% off"</code></pre>
+<p>The two work well together: <code>Optional</code> at the boundary where absence is a real answer, a null object inside once the decision is made. <code>Optional</code> has limits you should know:</p>
+<ul>
+  <li>The JDK documentation says it is "primarily intended for use as a method return type". It is not meant for fields or parameters, and it is not <code>Serializable</code> (the code file checks this).</li>
+  <li><code>get()</code> on an empty <code>Optional</code> throws <code>NoSuchElementException</code>, which is a <code>NullPointerException</code> with a new name. Use <code>orElse</code>, <code>orElseThrow</code> with a message, <code>map</code> or <code>ifPresent</code>.</li>
+  <li>A variable of type <code>Optional</code> must never itself be <code>null</code>; return <code>Optional.empty()</code>.</li>
+  <li>For collections, return an empty collection, not <code>Optional&lt;List&gt;</code>: an empty list is already a null object.</li>
+</ul>
+<div class="tablewrap">
+<table>
+  <tr><th></th><th><code>null</code></th><th>Null object</th><th><code>Optional</code></th></tr>
+  <tr><td>Caller must check</td><td>yes, and the compiler does not remind them</td><td>no</td><td>yes, and the type reminds them</td></tr>
+  <tr><td>What "missing" does</td><td>crashes where someone forgot</td><td>a fixed neutral behaviour</td><td>whatever each caller decides</td></tr>
+  <tr><td>Best for</td><td>nothing new; legacy APIs</td><td>collaborators with a sensible do-nothing (logging, notifying, discount)</td><td>lookups that can miss (<code>findById</code>, <code>findCoupon</code>)</td></tr>
+</table>
+</div>
+
+<h3 id="null-real">Where you see it</h3>
+<ul>
+  <li><b>JDK</b>: <code>Collections.emptyList()</code>, <code>emptyMap()</code> and <code>List.of()</code> are empty, immutable collections you can loop over safely. Java 11 added <code>OutputStream.nullOutputStream()</code>, <code>InputStream.nullInputStream()</code>, <code>Reader.nullReader()</code> and <code>Writer.nullWriter()</code>.</li>
+  <li><b>Python</b>: <code>logging.NullHandler</code>, which the logging documentation recommends that libraries attach so they produce no output unless the application configures logging; <code>contextlib.nullcontext()</code>, a context manager that does nothing; <code>os.devnull</code>.</li>
+  <li><b>Logging libraries</b> in general ship a no-operation logger used when nothing is configured.</li>
+</ul>
+
+<h3 id="null-not">When not to use it</h3>
+<p>
+  Never for something that must not silently do nothing. A do-nothing payment gateway that returns "success"
+  ships orders nobody paid for; the code file shows the order looking paid. If missing is an error, throw. If
+  callers must react differently to missing, return <code>Optional</code>. And a null object that needs
+  <code>if (x instanceof NoDiscount)</code> somewhere has failed: callers are checking again, under another name.
+</p>
+
+<!-- ============================================================ -->
+<h2 id="events">Domain events and an in-process event bus</h2>
+
+<h3 id="events-problem">What goes wrong without it</h3>
+<p>
+  Placing an order must also reserve stock, email the customer and add loyalty points. The first version does all of
+  it in <code>place</code>, one call after another. <a href="08-behavioural-patterns.html#observer-problem">Page 08</a>
+  showed what hurts: the order code is edited for every new reaction and depends on all of them. This section is
+  about the part page 08 left open: <em>when</em> to announce the change, relative to saving it.
+</p>
+
+<h3 id="events-idea">The idea</h3>
+<p>
+  <b>The aggregate records a <dfn>domain event</dfn> (an immutable record of something that happened, in the past
+  tense) while it changes, and the application publishes it to handlers only after the change is safely saved.</b> A
+  shop's receipt printer is the picture: it prints after the card payment goes through, never before, because a
+  receipt for a declined payment is worse than no receipt.
+</p>
+<ul>
+  <li>An <dfn>event bus</dfn> is an object that keeps a list of handlers per event type and calls them when an event is published. <dfn>In-process</dfn> means it lives in the same program, in memory, unlike a message broker such as Kafka.</li>
+  <li>A <dfn>handler</dfn> is the code that runs for one event type: send the email, reserve the stock.</li>
+</ul>
+
+<h3 id="events-structure">Its shape</h3>
+<figure class="viz" data-viz="p09-uml-events" data-title="Domain events: the order records, the service publishes, handlers subscribe"
+        data-hint="Tap a class for its role."></figure>
+<figure class="viz" data-viz="p09-seq-events" data-title="Placing an order: record, save, commit, then publish"
+        data-hint="Play, or step one message at a time."></figure>
+
+<h3 id="events-code">The code</h3>
+<p class="code-title">The order records events; a typed bus delivers them (Java)</p>
+<pre class="code"><code>sealed interface DomainEvent permits OrderPlaced, OrderCancelled { String eventId(); }
+record OrderPlaced(String eventId, String orderId, String customer, long totalPaise) implements DomainEvent {}
+
+static final class Order {
+    ...
+    private final List&lt;DomainEvent&gt; events = new ArrayList&lt;&gt;();
+    void place() {
+        if (!status.equals("NEW")) throw new IllegalStateException("already " + status);
+        status = "PLACED";
+        events.add(new OrderPlaced("E-" + id + "-placed", id, customer, totalPaise));
+    }
+    List&lt;DomainEvent&gt; pullEvents() { List&lt;DomainEvent&gt; out = List.copyOf(events); events.clear(); return out; }
+}
+
+static class EventBus {
+    private final Map&lt;Class&lt;?&gt;, List&lt;Consumer&lt;Object&gt;&gt;&gt; handlers = new HashMap&lt;&gt;();
+
+    &lt;E extends DomainEvent&gt; Runnable subscribe(Class&lt;E&gt; type, Consumer&lt;E&gt; h) {
+        Consumer&lt;Object&gt; c = e -&gt; h.accept((E) e);
+        handlers.computeIfAbsent(type, t -&gt; new CopyOnWriteArrayList&lt;&gt;()).add(c);
+        return () -&gt; handlers.get(type).remove(c);       // the unsubscribe handle
+    }
+    void publish(DomainEvent e) {
+        for (Consumer&lt;Object&gt; h : handlers.getOrDefault(e.getClass(), List.of())) deliver(h, e);
+    }
+    protected void deliver(Consumer&lt;Object&gt; h, DomainEvent e) { h.accept(e); }   // same thread
+}
+
+bus.subscribe(OrderPlaced.class, e -&gt; emails.add("email " + e.customer() + " about " + e.orderId()));
+Runnable stopStock = bus.subscribe(OrderPlaced.class, e -&gt; stock.add("reserve " + e.orderId()));
+stopStock.run();                                       // unsubscribe</code></pre>
+<p>
+  The order does not know the bus exists; it only keeps a list. That keeps the domain free of infrastructure and
+  lets a unit test of <code>Order</code> check <code>pullEvents()</code> directly.
+</p>
+<details>
+<summary>The same bus in Python</summary>
+<pre class="code"><code>class EventBus:
+    def __init__(self) -&gt; None:
+        self._handlers: dict[type, list[Callable]] = {}
+
+    def subscribe(self, typ: type, handler: Callable) -&gt; Callable[[], None]:
+        self._handlers.setdefault(typ, []).append(handler)
+        return lambda: self._handlers[typ].remove(handler)
+
+    def publish(self, e: DomainEvent) -&gt; None:
+        for h in list(self._handlers.get(type(e), [])):
+            self._deliver(h, e)
+
+    def _deliver(self, h: Callable, e: DomainEvent) -&gt; None:
+        h(e)                                            # same thread, in order</code></pre>
+</details>
+
+<h3 id="events-sync-async">Synchronous or asynchronous handlers</h3>
+<p>
+  The bus above is <dfn>synchronous</dfn>: handlers run on the caller's thread, one after another, before
+  <code>publish</code> returns. An <dfn>asynchronous</dfn> bus hands each handler to a thread pool and returns at once.
+  Page 08 has a widget that times both (<a href="08-behavioural-patterns.html#observer-sync-async">sync or async</a>);
+  in short, a synchronous handler that is slow slows the request, and one that throws fails it. An asynchronous
+  handler's exception never reaches the publisher (the code file asserts this), so you must log and retry it
+  yourself, and the handler no longer runs inside the publisher's transaction. A good default: handlers that must
+  succeed with the change run synchronously inside it; side effects such as emails run after the commit, often
+  asynchronously.
+</p>
+
+<h3 id="events-tx">Publish after the state change: transaction boundaries and the outbox</h3>
+<p>
+  Saving the order and sending the email are two different systems, and either can fail between the two steps. Where
+  you put <code>publish</code> decides what goes wrong:
+</p>
+<ul>
+  <li><b>Publish before the commit.</b> The email goes out, then the commit fails (a constraint, a deadlock, the database restarts). The customer has an email for an order that does not exist.</li>
+  <li><b>Publish after the commit.</b> The order is saved. If the process dies before <code>publish</code> runs (a deploy, an out-of-memory kill), the event was only in memory and is gone: the order exists, the email never goes.</li>
+  <li><b>The outbox.</b> Write the event as a row in an <dfn>outbox</dfn> table <em>in the same transaction</em> as the order. Both are saved or neither is. A separate <dfn>relay</dfn> reads unsent rows, publishes them and marks them sent. A crash anywhere only delays the event.</li>
+</ul>
+<pre class="code"><code>void placeWithOutbox(Order o) {
+    Db.Tx tx = db.begin();
+    o.place();
+    tx.o.put(o.id, o.status);
+    o.pullEvents().forEach(e -&gt; tx.ob.put(e.eventId(), e));   // same transaction as the order
+    tx.commit();
+}
+
+static int relay(Db db, EventBus bus, boolean crashBeforeMark) {
+    int n = 0;
+    for (DomainEvent e : List.copyOf(db.outbox.values())) {
+        bus.publish(e);
+        n++;
+        if (crashBeforeMark) return n;              // published, not marked: it will go again
+        db.outbox.remove(e.eventId());
+    }
+    return n;
+}</code></pre>
+<p>
+  The relay can crash after publishing and before marking, so the same event may be published twice. That is
+  <dfn>at-least-once delivery</dfn>: never lost, sometimes repeated. Handlers must therefore be
+  <dfn>idempotent</dfn> (running twice has the same effect as running once), usually by remembering the event ids
+  they have handled. Try each choice and each failure:
+</p>
+<figure class="viz" data-viz="p09-events" data-title="An in-process event bus: when to publish, and what a failure does"
+        data-hint="Pick when the service publishes and what goes wrong, and switch handlers on or off. The run replays at once."></figure>
+<p>
+  In Spring, <code>@TransactionalEventListener</code> runs a listener after the surrounding transaction commits (its
+  default phase), which is the "after commit" row; Spring Data's <code>AbstractAggregateRoot</code> publishes
+  registered events when the repository saves (see <a href="04-modelling-a-domain.html#domain-events">page 04</a>). The
+  outbox is covered in depth on the Design Atlas page on <a href="../../cb-sys-design/docs/architecture/topics/event-driven-sagas.html">event-driven
+  sagas</a>, together with change data capture, which reads the outbox table from the database log instead of polling it.
+</p>
+
+<h3 id="events-real">Where you see it</h3>
+<ul>
+  <li><b>Spring</b>: <code>ApplicationEventPublisher</code> with <code>@EventListener</code> and <code>@TransactionalEventListener</code>; the Atlas page on <a href="../../docs/spring/spring-events.html">Spring events</a> has the details.</li>
+  <li><b>Spring Data</b>: <code>AbstractAggregateRoot.registerEvent</code> and <code>@DomainEvents</code>, published on <code>save</code>.</li>
+  <li><b>Debezium</b> offers an outbox event router that turns rows of an outbox table into Kafka messages.</li>
+  <li><b>Python</b>: Django's signals are an in-process bus; <code>transaction.on_commit</code> in Django runs a callback after the commit, the same idea as Spring's transactional listener.</li>
+</ul>
+
+<h3 id="events-not">When not to use it</h3>
+<p>
+  If the reaction is part of the same job and must succeed with it (the stock reservation that decides whether the
+  order may be placed at all), call it directly inside the transaction. Events make the flow harder to follow: a
+  reader of <code>place</code> no longer sees what happens next. An event with exactly one handler that will never get
+  a second is an indirect method call. And an in-process bus does not survive a crash; anything that must not be lost
+  needs the outbox or a broker.
+</p>
+
+<!-- ============================================================ -->
+<h2 id="layers">Layered architecture: where each kind of code goes</h2>
+
+<h3 id="layers-problem">What goes wrong without it</h3>
+<p>
+  A controller method reads the JSON, checks that cash on delivery is under ₹5,000, writes SQL and builds the
+  response. The batch job that imports orders from a marketplace copies the same check, and the mobile API copies it
+  again. Then the domain class <code>Order</code> gets a <code>toResponse()</code> method that returns an HTTP response
+  type, so the batch job now pulls in web classes it never uses. Nobody can say where a rule lives, and a change to
+  the JSON format edits the business rules' file.
+</p>
+
+<h3 id="layers-idea">The idea</h3>
+<p>
+  <b>Split the code by the kind of decision it makes, into layers, and let each layer call only the layers below
+  it.</b> A restaurant works this way: the waiter takes the order and brings the plate (controller); the head chef
+  decides what is cooked and in what order (service); the recipes say how a dish is made (domain); the pantry stores
+  and fetches ingredients (repository). The waiter never walks into the pantry, and a recipe never mentions which
+  table ordered it.
+</p>
+<div class="tablewrap">
+<table>
+  <tr><th>Layer</th><th>Its job</th><th>Contains</th><th>Must not contain</th></tr>
+  <tr><td><b>Controller</b> (web, API)</td><td>Translate between HTTP and the use case.</td><td>parsing JSON, checking the request's shape, mapping outcomes and exceptions to status codes</td><td>business rules, SQL, transactions</td></tr>
+  <tr><td><b>Service</b> (application)</td><td>Run one use case.</td><td>one method per use case: load, ask the domain, save; the transaction boundary; publishing events</td><td>HTTP types, SQL, the rules themselves</td></tr>
+  <tr><td><b>Domain</b></td><td>Hold the business rules.</td><td>entities, value objects, domain events, specifications; the repository <em>interfaces</em> in the ports-and-adapters variant</td><td>anything about HTTP, JSON, SQL or frameworks</td></tr>
+  <tr><td><b>Repository</b> (data, infrastructure)</td><td>Store and fetch.</td><td>repository implementations, SQL, ORM mappings, clients for other services</td><td>business decisions</td></tr>
+</table>
+</div>
+<p>
+  The <dfn>dependency direction</dfn> is which way the imports point. In the classic layered style they point down:
+  controller → service → domain, and service → repository. The rule that matters most: <b>the domain imports nothing
+  from the layers around it.</b>
+</p>
+
+<h3 id="layers-structure">Its shape: a call goes down, imports must not come back up</h3>
+<figure class="viz" data-viz="p09-layers" data-title="One request through the layers, and the imports that break them"
+        data-hint="Play the request. Then switch to ports and adapters, or add a bad import and see it flagged."></figure>
+
+<h3 id="hexagonal">Ports and adapters (hexagonal architecture)</h3>
+<p>
+  In the classic picture the domain sits <em>above</em> the repository layer, so in a strict reading the domain
+  depends on the data layer. <dfn>Ports and adapters</dfn>, described by Alistair Cockburn and also called
+  <dfn>hexagonal architecture</dfn>, flips that one arrow with <a href="05-design-principles.html#dip">dependency
+  inversion</a>. The domain (with the use cases around it) is the centre. It declares <dfn>ports</dfn>: interfaces for
+  what it needs from outside, such as <code>OrderRepository</code> or <code>Notifier</code>. <dfn>Adapters</dfn> on the
+  outside implement those ports (a JPA repository, an SMS client) or call into the centre (a REST controller, a
+  message listener, a test). Every arrow points inwards.
+</p>
+<figure class="fig">
+<svg viewBox="0 0 440 270" role="img" aria-label="Ports and adapters: the domain in the centre, adapters around it, arrows pointing inwards">
+  <defs><marker id="p09hx" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="f-fill"/></marker></defs>
+  <polygon class="f-box a" points="220,58 300,100 300,170 220,212 140,170 140,100"/>
+  <text class="f-t" x="220" y="122" text-anchor="middle">Domain and</text>
+  <text class="f-t" x="220" y="140" text-anchor="middle">use cases</text>
+  <text class="f-s" x="220" y="160" text-anchor="middle">owns the ports</text>
+  <rect class="f-box s" x="10" y="20" width="118" height="40" rx="8"/><text class="f-t" x="69" y="45" text-anchor="middle">REST controller</text>
+  <rect class="f-box s" x="10" y="210" width="118" height="40" rx="8"/><text class="f-t" x="69" y="235" text-anchor="middle">Test driver</text>
+  <rect class="f-box g" x="312" y="20" width="118" height="40" rx="8"/><text class="f-t" x="371" y="45" text-anchor="middle">JPA adapter</text>
+  <rect class="f-box g" x="312" y="210" width="118" height="40" rx="8"/><text class="f-t" x="371" y="235" text-anchor="middle">SMS adapter</text>
+  <path class="f-line" d="M110,60 L160,95" marker-end="url(#p09hx)"/>
+  <path class="f-line" d="M110,210 L160,175" marker-end="url(#p09hx)"/>
+  <path class="f-line f-dash" d="M330,60 L282,95" marker-end="url(#p09hx)"/>
+  <path class="f-line f-dash" d="M330,210 L282,175" marker-end="url(#p09hx)"/>
+  <text class="f-s" x="69" y="132" text-anchor="middle">calls in</text>
+  <text class="f-s" x="371" y="132" text-anchor="middle">implements</text>
+  <text class="f-s" x="371" y="148" text-anchor="middle">a port</text>
+</svg>
+<figcaption>Left: adapters that drive the application call in. Right: adapters that the application needs implement its ports (dashed: "implements"). No arrow leaves the centre.</figcaption>
+</figure>
+<p>
+  The payoff is the one from the <a href="#di">dependency injection</a> section, at the scale of the whole program:
+  every adapter can be replaced by a fake, so the whole centre runs in a test with no web server and no database.
+  Clean architecture (Robert C. Martin) and onion architecture are close relatives with more rings. For most services,
+  the practical version is the classic four layers plus one rule: <b>repository interfaces live with the domain</b>.
+</p>
+
+<h3 id="layers-code">The code: a layered mini-app</h3>
+<pre class="code"><code>/* domain: rules, and the port it needs */
+static final class Order {
+    static final long COD_LIMIT_PAISE = 500_000;                 // ₹5,000
+    Order(String id, String customer, long totalPaise, Payment payment) {
+        if (totalPaise &lt;= 0) throw new IllegalArgumentException("total must be positive");
+        if (payment == Payment.COD &amp;&amp; totalPaise &gt; COD_LIMIT_PAISE)
+            throw new IllegalArgumentException("cash on delivery only up to ₹5,000");
+        ...
+    }
+}
+interface OrderRepository { void save(Order o); Optional&lt;Order&gt; findById(String id); String nextId(); }
+
+/* service: one method per use case */
+String place(PlaceOrder cmd) {                              // @Transactional would go here
+    Order o = new Order(orders.nextId(), cmd.customer(), cmd.totalPaise(), cmd.payment());
+    orders.save(o);
+    return o.id;
+}
+
+/* controller: HTTP in, HTTP out */
+Response post(Map&lt;String, String&gt; body) {                  // POST /orders
+    String customer = body.get("customer"), total = body.get("totalPaise"), pay = body.get("payment");
+    if (customer == null || total == null || pay == null) return new Response(400, "missing field");
+    ...
+    try { return new Response(201, service.place(new PlaceOrder(customer, paise, p))); }
+    catch (IllegalArgumentException e) { return new Response(422, e.getMessage()); }
+}
+
+/* composition root: the outer ring is built last and knows everything */
+OrderController api = new OrderController(new OrderApplicationService(new InMemoryOrderStore()));</code></pre>
+<p>
+  The file also contains a small <dfn>architecture test</dfn>: it lists, by reflection, every type each class mentions
+  in its fields and method signatures, and asserts that no domain class mentions a controller or adapter type. A
+  deliberately bad <code>BadOrderView.toResponse()</code> is caught as
+  <code>BadOrderView (domain) -&gt; Response (controller)</code>. In real projects the library ArchUnit writes such
+  rules for Java ("classes in <code>..domain..</code> must not depend on classes in <code>..web..</code>") and runs them
+  as unit tests, so a bad import fails the build. The Python file does the same with type hints. See also the Atlas
+  page on <a href="../../docs/spring/spring-layers.html">Spring layers</a>.
+</p>
+
+<h3 id="layers-real">Where you see it</h3>
+<ul>
+  <li><b>Spring's stereotypes</b> are named after the layers: <code>@RestController</code>/<code>@Controller</code>, <code>@Service</code>, <code>@Repository</code>, all special kinds of <code>@Component</code>.</li>
+  <li><b>Most Spring Boot and Django services</b> are organised this way, by package or app module.</li>
+  <li><b>Ports and adapters</b> is common in services with several entry points (REST, messages, scheduled jobs) that must share one set of rules.</li>
+</ul>
+
+<h3 id="layers-not">When not to use it</h3>
+<p>
+  A CRUD screen with no rules does not need a service that only forwards calls and a domain class that only holds
+  fields; that is ceremony, and it tends to produce the anaemic model. Layers by technical kind also scatter one
+  feature across four packages; large codebases often split by feature first (orders, payments, catalogue) and use
+  layers inside each feature. And full hexagonal architecture with a port for every library is too much for a small
+  service: invert the dependencies that you actually swap or fake.
+</p>
+
+<!-- ============================================================ -->
+<h2 id="compare">The six patterns side by side</h2>
+<div class="tablewrap">
+<table>
+  <tr><th>Problem</th><th>Pattern</th><th>Signal in the code</th></tr>
+  <tr><td>Tests need a database, a network or a particular time of day.</td><td><a href="#di"><b>Dependency injection</b></a></td><td><code>new</code> of a database client, SMS client or <code>Instant.now()</code> inside business code.</td></tr>
+  <tr><td>Storage code is mixed into business rules.</td><td><a href="#repository"><b>Repository</b></a></td><td>SQL strings or ORM calls inside a service; the same query copied into several services.</td></tr>
+  <tr><td>One rule is rewritten as an <code>if</code>, a filter and a query.</td><td><a href="#specification"><b>Specification</b></a></td><td>The same condition in three places; a repository method per combination.</td></tr>
+  <tr><td>"None" is handled with checks everywhere.</td><td><a href="#null-object"><b>Null object</b></a> (or <code>Optional</code>)</td><td><code>if (x != null)</code> before every call; a forgotten one in production logs.</td></tr>
+  <tr><td>One change must trigger several independent reactions.</td><td><a href="#events"><b>Domain events</b></a></td><td>A method that ends with calls to email, stock and points, and grows with every feature.</td></tr>
+  <tr><td>Nobody knows where a rule belongs.</td><td><a href="#layers"><b>Layers</b></a> (or ports and adapters)</td><td>Rules in controllers; HTTP or SQL types imported by domain classes.</td></tr>
+</table>
+</div>
+
+<!-- ============================================================ -->
+<h2 id="smells">Code smells: what they look like and the refactoring that fixes each</h2>
+<p>
+  A <dfn>code smell</dfn> is something you can see in the code that usually points to a deeper design problem. It is
+  a hint, not a rule: a smell tells you where to look. The names come mostly from the "bad smells" chapter that Kent
+  Beck and Martin Fowler wrote for <i>Refactoring</i>, which also names the fix for each. Every refactoring below is
+  in <code>CodeSmells.java</code> with its before and after run on the same input, because a refactoring must not
+  change behaviour.
+</p>
+
+<h3 id="smell-god-class">God class</h3>
+<p>
+  <b>What it looks like.</b> One class that knows and does too much: a <code>ShopManager</code> or
+  <code>OrderManager</code> of thousands of lines with fields for prices, stock, emails and storage. Fowler calls it
+  <i>Large Class</i>.
+</p>
+<pre class="code"><code>long checkout(String customer, List&lt;Line&gt; lines, String coupon) {
+    long sub = 0;
+    for (Line l : lines) sub += l.qty() * l.pricePaise();           // pricing
+    long off = "TEN".equals(coupon) ? sub / 10 : 0;
+    for (Line l : lines) {                                           // stock
+        int left = stock.get(l.sku()) - l.qty();
+        if (left &lt; 0) throw new IllegalStateException("out of " + l.sku());
+        stock.put(l.sku(), left);
+    }
+    long total = sub - off;
+    saved.add(customer + ":" + total);                               // storage
+    outbox.add("Dear " + customer + ", you paid ₹" + total / 100);   // email text
+    return total;
+}</code></pre>
+<p>
+  <b>Why it hurts.</b> Every change touches it, so it is where merge conflicts and bugs gather. You cannot test
+  pricing without stock and storage. And bugs hide in the mixing: in the file, an order of one tea and two mugs
+  (only one mug in stock) has already taken the tea from stock when the mug check fails.
+</p>
+<p>
+  <b>The fix: Extract Class</b>, one class per responsibility, with a thin coordinator that receives them
+  (constructor injection again):
+</p>
+<pre class="code"><code>long checkout(String customer, List&lt;Line&gt; lines, String coupon) {
+    long total = pricing.total(lines, coupon);
+    inventory.reserve(lines);                    // checks every line first, then takes
+    saved.add(customer + ":" + total);
+    outbox.add(receipts.text(customer, total));
+    return total;
+}</code></pre>
+
+<h3 id="smell-feature-envy">Feature envy</h3>
+<p><b>What it looks like.</b> A method that uses another object's data more than its own.</p>
+<pre class="code"><code>// before: InvoicePrinter does arithmetic on the line's fields
+long lineTotal(Line l) { return l.qty() * l.pricePaise(); }
+
+// after (Move Method): the line computes its own total
+record Line(String sku, int qty, long pricePaise) {
+    long total() { return qty * pricePaise; }
+}</code></pre>
+<p>
+  <b>Why it hurts.</b> The knowledge of how a line is totalled sits in the printer, and soon also in the cart and the
+  refund code. <b>The fix: Move Method</b> to the class that owns the data. This is GRASP's
+  <a href="05-design-principles.html#grasp">information expert</a> rule.
+</p>
+
+<h3 id="smell-primitive">Primitive obsession</h3>
+<p><b>What it looks like.</b> Domain ideas held in bare <code>double</code>, <code>String</code> and <code>int</code>: money as <code>double</code>, an order id and a customer id both as <code>String</code>, a PIN code as a <code>String</code> nobody checks.</p>
+<pre class="code"><code>assert 0.1 + 0.2 != 0.3;                      // double cannot hold 0.10 exactly
+
+record Money(long paise) {                     // after: Replace Primitive with Object
+    Money { if (paise &lt; 0) throw new IllegalArgumentException("negative money"); }
+    Money plus(Money o) { return new Money(paise + o.paise); }
+}</code></pre>
+<p>
+  <b>Why it hurts.</b> Rounding errors in money, ids passed in the wrong order with no compiler error, and the same
+  check ("is this a valid PIN?") written wherever the value is used. <b>The fix: Replace Primitive with Object</b>,
+  a small value object that checks itself once (<a href="04-modelling-a-domain.html#value-rules">page 04's value
+  objects</a>).
+</p>
+
+<h3 id="smell-shotgun">Shotgun surgery</h3>
+<p><b>What it looks like.</b> One small change forces edits in many classes. Adding a GOLD membership tier means editing a <code>switch</code> in pricing, another in shipping and another in the label code.</p>
+<pre class="code"><code>// before: the tier's facts are spread over three switches
+static int discountPercentBefore(String tier) { return switch (tier) { case "SILVER" -&gt; 5; default -&gt; 0; }; }
+static boolean freeShippingBefore(String tier) { ... }
+static String labelBefore(String tier) { ... }
+
+// after: one place; GOLD is one line
+enum Tier {
+    BASIC(0, false, "Member"), SILVER(5, true, "Silver member"), GOLD(10, true, "Gold member");
+    final int discountPercent; final boolean freeShipping; final String label;
+    ...
+}</code></pre>
+<p>
+  <b>Why it hurts.</b> You will miss one. In the file, two of the old switches silently give GOLD members no
+  discount and no free shipping. <b>The fix: Move Method and Move Field</b> until the knowledge sits in one class
+  (here an enum with fields), or <b>Combine Functions into Class</b>.
+</p>
+
+<h3 id="smell-long-params">Long parameter list</h3>
+<p><b>What it looks like.</b> A method with many parameters, often several of the same type.</p>
+<pre class="code"><code>// before: eight arguments; swapping the two dates compiles and runs
+bookBefore("Asha", "a@x.in", "98", d2, d1, 2, 1, true);   // "Asha 2026-05-04..2026-05-01 3 +bf"
+
+// after (Introduce Parameter Object): the dates are one checked value
+record DateRange(LocalDate from, LocalDate to) {
+    DateRange { if (!to.isAfter(from)) throw new IllegalArgumentException("to must be after from"); }
+}
+book(new Guest("Asha", "a@x.in", "98"), new DateRange(d1, d2), new Party(2, 1), true);</code></pre>
+<p>
+  <b>Why it hurts.</b> Callers pass arguments in the wrong order, every caller repeats the same group, and adding a
+  ninth parameter edits every call. <b>The fix: Introduce Parameter Object</b> (or <b>Preserve Whole Object</b>:
+  pass the order, not six of its fields). A long <em>constructor</em> is different: there it usually means the
+  class does too much.
+</p>
+
+<h3 id="smell-switch">Switch on type</h3>
+<p><b>What it looks like.</b> A <code>switch</code> or <code>if</code> chain on a "kind" field, repeated in every operation.</p>
+<pre class="code"><code>// before: the same switch in fee(), eta(), label() ...
+static long feeBefore(String kind, long weightGrams) {
+    return switch (kind) {
+        case "standard" -&gt; 4_000;
+        case "express" -&gt; 9_000;
+        case "heavy" -&gt; 4_000 + weightGrams / 1000 * 2_000;
+        default -&gt; throw new IllegalArgumentException(kind);
+    };
+}
+
+// after (Replace Conditional with Polymorphism): one class per kind
+interface Shipping { long fee(long weightGrams); String eta(); }
+record Express() implements Shipping { public long fee(long w) { return 9_000; } public String eta() { return "1 day"; } }</code></pre>
+<p>
+  <b>Why it hurts.</b> A new kind edits every switch, and a forgotten one falls into <code>default</code>. <b>The fix:
+  Replace Conditional with Polymorphism</b>, which gives you a <a href="08-behavioural-patterns.html#strategy">strategy</a>
+  or <a href="08-behavioural-patterns.html#state">state</a>. One switch in one factory is fine. In Java 21, a switch over a
+  sealed interface without <code>default</code> is also fine, because the compiler finds every switch when a type is
+  added (<a href="08-behavioural-patterns.html#visitor-sealed">page 08</a>). The smell is a repeated switch on a string or
+  an open set of types.
+</p>
+
+<h3 id="smell-data-clumps">Data clumps</h3>
+<p>
+  <b>What it looks like.</b> The same few values always travel together: <code>street, city, pin</code> in every
+  address method; <code>from, to</code> in every date method. <b>Why it hurts.</b> Each method re-checks them (or
+  does not), and a fourth value (a landmark) is added to dozens of signatures. <b>The fix: Extract Class</b> for
+  the clump, then pass the object: <code>record Address(String street, String city, String pin)</code> with the PIN
+  check in its constructor. A good test: delete one value of the group; if the others make no sense alone, they are a
+  clump.
+</p>
+
+<h3 id="smell-divergent">Divergent change</h3>
+<p>
+  <b>What it looks like.</b> One class is edited for unrelated reasons: <code>SalesReport</code> changes when the GST
+  rate changes and again when finance wants a different CSV layout. It is the mirror image of shotgun surgery (one
+  class, many reasons, instead of one reason, many classes), and a direct breach of the
+  <a href="05-design-principles.html#srp">single responsibility principle</a>.
+</p>
+<pre class="code"><code>// before: tax and format in one line
+String row(String sku, long netPaise) { return sku + "," + netPaise + "," + netPaise * 18 / 100; }
+
+// after (Extract Class / Split Phase): each reason to change has its own class
+String row(String sku, long net) { return csv.of(sku, net, tax.gst(net)); }</code></pre>
+
+<h3 id="smell-table">Smell, refactoring, pattern</h3>
+<p>Most refactorings end in one of the patterns from pages 04 to 09. This table is the bridge.</p>
+<div class="tablewrap">
+<table>
+  <tr><th>Smell</th><th>Refactoring</th><th>Where it often lands</th></tr>
+  <tr><td><a href="#smell-god-class">God class</a></td><td>Extract Class, Move Method</td><td>small classes joined by <a href="#di">dependency injection</a>; a <a href="07-structural-patterns.html#facade">facade</a> if callers need one entry point</td></tr>
+  <tr><td><a href="#smell-feature-envy">Feature envy</a></td><td>Move Method</td><td>a <a href="04-modelling-a-domain.html#rich">rich domain model</a></td></tr>
+  <tr><td><a href="#smell-primitive">Primitive obsession</a></td><td>Replace Primitive with Object</td><td>a <a href="04-modelling-a-domain.html#value-rules">value object</a> (<code>Money</code>, <code>OrderId</code>)</td></tr>
+  <tr><td><a href="#smell-shotgun">Shotgun surgery</a></td><td>Move Method, Move Field, Combine Functions into Class</td><td>an enum with fields; one class per concept</td></tr>
+  <tr><td><a href="#smell-long-params">Long parameter list</a></td><td>Introduce Parameter Object, Preserve Whole Object</td><td>a value object; a <a href="06-creational-patterns.html#builder">builder</a> if many parts are optional</td></tr>
+  <tr><td><a href="#smell-switch">Switch on type</a></td><td>Replace Conditional with Polymorphism</td><td><a href="08-behavioural-patterns.html#strategy">strategy</a>, <a href="08-behavioural-patterns.html#state">state</a>, or a sealed interface</td></tr>
+  <tr><td><a href="#smell-data-clumps">Data clumps</a></td><td>Extract Class, Introduce Parameter Object</td><td>a value object (<code>Address</code>, <code>DateRange</code>)</td></tr>
+  <tr><td><a href="#smell-divergent">Divergent change</a></td><td>Extract Class, Split Phase</td><td>single-responsibility classes</td></tr>
+  <tr><td><code>if (x != null)</code> everywhere</td><td>Introduce Special Case</td><td><a href="#null-object">null object</a></td></tr>
+  <tr><td>SQL inside business code</td><td>Extract Class, then an interface</td><td><a href="#repository">repository</a></td></tr>
+  <tr><td>The same condition in three places</td><td>Extract Function, then an object</td><td><a href="#specification">specification</a></td></tr>
+</table>
+</div>
+<p>Practise on short snippets. Each one shows one smell; after you answer, the fix appears.</p>
+<figure class="viz" data-viz="p09-smells" data-title="Spot the smell: ten short snippets" data-tag="quiz"
+        data-hint="Read the code, pick the smell, then read the fix. Next snippet moves on; the score counts your first answer to each."></figure>
+
+<!-- ============================================================ -->
+<h2 id="anti-patterns">Anti-patterns, and the refactor that fixes each</h2>
+<p>
+  An <dfn>anti-pattern</dfn> is a common answer to a real problem that causes more harm than it solves. Unlike a
+  smell, it is usually a deliberate choice that looked sensible at the time. Each one below is in
+  <code>AntiPatterns.java</code>.
+</p>
+
+<h3 id="singleton-abuse">Singleton abuse: global state with a nicer name</h3>
+<p>
+  A cart, a configuration or a cache held in a static singleton that any code can read and change. Page 06 showed the
+  <a href="06-creational-patterns.html#singleton-di">test damage</a>; here it is in two lines:
+</p>
+<pre class="code"><code>assert itemsAfterAddingTea() == 1;
+assert itemsAfterAddingTea() == 2;                    // the same test, leftovers from the first run</code></pre>
+<p>
+  <b>Why it hurts.</b> Tests pass alone and fail in a suite; any class can change the state, so a bug's cause can be
+  anywhere; and you cannot see from a class's constructor that it depends on it. <b>The fix.</b> Keep "one instance"
+  but drop the global access: create it once in the composition root and inject it. A container's singleton scope
+  does exactly this.
+</p>
+
+<h3 id="anaemic-anti">Anaemic domain model</h3>
+<p>
+  Domain classes that are only fields with getters and setters, with every rule in services. Page 04 shows it in full,
+  with a kiosk that lends to a member who owes fines because one service forgot a check:
+  <a href="04-modelling-a-domain.html#anaemic">the anaemic model</a>. <b>The fix: Move Method</b> from the services into the
+  entities (fixing the <a href="#smell-feature-envy">feature envy</a>), make setters private, and give the entity
+  methods named after business actions (<code>pay()</code>, <code>cancel()</code>) that check their own rules. The
+  service keeps the coordination: load, call, save.
+</p>
+
+<h3 id="pattern-stuffing">Pattern stuffing and speculative generality</h3>
+<p>
+  <dfn>Speculative generality</dfn> is code written for needs that do not exist yet: an interface with one
+  implementation, a factory for one class, a parameter nobody passes. <dfn>Pattern stuffing</dfn> is the same habit
+  with pattern names, often after reading a patterns book:
+</p>
+<pre class="code"><code>interface PaymentProcessor { String pay(long paise); }
+interface PaymentProcessorFactory { PaymentProcessor create(); }
+static final class PaymentProcessorFactoryProvider {
+    PaymentProcessorFactory factory() { return UpiProcessor::new; }
+}
+new PaymentProcessorFactoryProvider().factory().create().pay(100);   // three types to say...
+
+new UpiPayments().pay(100);                                           // ...what one class says</code></pre>
+<p>
+  <b>Why it hurts.</b> Every reader must climb through layers that do nothing, and a guessed abstraction is usually
+  the wrong shape when the real second case arrives. <b>The fix: Inline Class</b>, <b>Collapse Hierarchy</b> and
+  <b>Remove Dead Code</b>; then add the interface on the day the second implementation (or a test fake) needs it.
+  Page 05's <a href="05-design-principles.html#yagni">YAGNI</a> is the principle; in an interview, name the pattern
+  only after you can say what it protects you from.
+</p>
+
+<h3 id="inheritance-reuse">Inheritance for reuse</h3>
+<p>
+  Extending a class to borrow its code, when the new class is not truly a kind of the old one.
+  <a href="03-oop-essentials.html#reuse-trap">Page 03</a> shows the JDK's own example, <code>Stack extends Vector</code>.
+  The same mistake in a shop:
+</p>
+<pre class="code"><code>static final class CartByInheritance extends ArrayList&lt;String&gt; {
+    static final int MAX = 3;
+    void addItem(String sku) {
+        if (size() &gt;= MAX) throw new IllegalStateException("cart is full");
+        add(sku);
+    }
+}
+inh.add("LID");                                        // every ArrayList method is public: the limit is skipped</code></pre>
+<p>
+  <b>Why it hurts.</b> The subclass inherits every public method of the parent, so callers can <code>add</code>,
+  <code>clear</code> or <code>set</code> around its rules, and the parent's future changes leak in (the
+  <a href="03-oop-essentials.html#fragile-base">fragile base class</a>). <b>The fix: Replace Superclass with
+  Delegate</b>: hold a private list and expose only the methods the cart means
+  (<a href="03-oop-essentials.html#composition">composition over inheritance</a>).
+</p>
+
+<h3 id="leaky-abstraction">Leaky abstractions</h3>
+<p>
+  Joel Spolsky's "law of leaky abstractions" says that every abstraction that does real work leaks some of what it hides. A
+  <dfn>leaky abstraction</dfn> as an anti-pattern is an interface that makes its callers know the details it was
+  supposed to hide. The classic case is a repository that returns a lazily loaded collection:
+</p>
+<pre class="code"><code>Iterable&lt;String&gt; leaky = new LeakyRepository().linesOf("O-1");
+leaky.iterator();   // IllegalStateException: could not initialize lazy collection: session closed</code></pre>
+<p>
+  The caller sees an <code>Iterable</code>, but it only works while a database session is open, so every caller must
+  now know about sessions and transactions. This is Hibernate's <code>LazyInitializationException</code>. Spring
+  Boot's "open session in view" setting keeps the session open for the whole web request to hide it, which moves the
+  database queries into the view layer instead (Spring Boot logs a warning about this at start-up when it is on).
+  Other leaks: a repository method that takes a SQL string, a service that throws <code>SQLException</code>, a domain
+  object with JPA annotations whose rules depend on lazy loading.
+</p>
+<p>
+  <b>The fix.</b> Decide what the abstraction promises and keep the promise. Return fully loaded, immutable data
+  (<code>List.copyOf</code>, a record built inside the transaction). Translate exceptions at the boundary, which is
+  what Spring's <code>@Repository</code> does. Make the method signature honest about cost: a
+  <code>Stream</code> that must be closed says so in its type.
+</p>
+
+<h3 id="service-locator">Service locator versus dependency injection</h3>
+<p>
+  A <dfn>service locator</dfn> is a global registry that classes ask for their dependencies: <code>ServiceLocator.get(Notifier.class)</code>
+  inside a method. It looks like dependency injection, because the class does not say <code>new</code>. It is the
+  opposite in the way that matters: the class reaches out for its helpers instead of being handed them.
+</p>
+<pre class="code"><code>static final class LocatorOrderService {                 // its constructor says it needs nothing
+    void place(String id) { ServiceLocator.get(Notifier.class).send("placed " + id); }
+}
+
+LocatorOrderService loc = new LocatorOrderService();     // builds fine
+loc.place("O-1");                                        // IllegalStateException: no service registered for Notifier
+ServiceLocator.register(Notifier.class, sent::add);      // the test edits global state...
+ServiceLocator.reset();                                  // ...and must remember to undo it
+
+static final class InjectedOrderService {                // its constructor says what it needs
+    InjectedOrderService(Notifier n) { notifier = java.util.Objects.requireNonNull(n); }
+}</code></pre>
+<div class="tablewrap">
+<table>
+  <tr><th></th><th>Service locator</th><th>Dependency injection</th></tr>
+  <tr><td>What a class needs is visible</td><td>no: read every method body</td><td>yes: the constructor</td></tr>
+  <tr><td>A missing dependency fails</td><td>when the method that looks it up runs, maybe in production</td><td>at construction, or at container start-up</td></tr>
+  <tr><td>A test supplies a fake by</td><td>registering in global state, then resetting it</td><td>passing it to the constructor</td></tr>
+  <tr><td>The class depends on</td><td>the locator (a framework type) and whatever it hides</td><td>only its collaborators' interfaces</td></tr>
+</table>
+</div>
+<p>
+  Martin Fowler's 2004 article that named dependency injection compares the two and treats the locator as a
+  workable alternative; many later writers, Mark Seemann among them, call it an anti-pattern for the reasons in the
+  table. In Spring the locator appears as <code>applicationContext.getBean(...)</code> inside business code. <b>The
+  fix</b> is to move each lookup to a constructor parameter. A lookup is fine in the composition root, and in
+  plug-in discovery at the edge (Java's <code>ServiceLoader</code> finds implementations on the classpath); when a
+  class truly needs to pick a bean at run time, inject a <code>Map&lt;String, Notifier&gt;</code> or an
+  <code>ObjectProvider&lt;Notifier&gt;</code> instead of the whole context.
+</p>
+
+<!-- ============================================================ -->
+<h2 id="run">Run the code</h2>
+<p>
+  Every claim on this page is checked by an assert in eight Java files in
+  <code>lld-interview/code/09-modern-patterns/</code> (<code>DependencyInjection.java</code>, <code>Repositories.java</code>,
+  <code>Specifications.java</code>, <code>NullObjects.java</code>, <code>DomainEvents.java</code>,
+  <code>LayeredApp.java</code>, <code>CodeSmells.java</code>, <code>AntiPatterns.java</code>) and their Python versions
+  in <code>lld-interview/code-py/09-modern-patterns/</code>. Run one with <code>java -ea DomainEvents.java</code> or
+  <code>python3 domain_events.py</code>. The Python <code>specifications.py</code> runs the generated SQL in SQLite.
+</p>
+<p class="code-title">What DomainEvents.java prints</p>
+<pre class="code"><code>bus: typed subscribe, unsubscribe handle
+before commit + failed commit: email sent for O-1, which was never saved
+after commit + crash: O-2 saved, its email lost
+outbox + crash: O-3's event kept, relayed twice, handler dedupes by event id
+async: a throwing handler did not reach the publisher
+DomainEvents: OK</code></pre>
+
+<!-- ============================================================ -->
+<h2 id="in-interview">In the interview</h2>
+<p>
+  These topics come up less as "define the repository pattern" and more inside other questions: "how would you test
+  this?", "what is wrong with this class?", "where does this rule go?". A strong answer names the concrete harm first
+  ("this service cannot be tested without a database"), then the fix, then its cost. Interviewers also listen for
+  judgement: knowing when a pattern is too much is part of the answer.
+</p>
+
+<details class="sol" id="q-constructor-injection"><summary>"Why do you prefer constructor injection over field injection?"</summary>
+<div class="sol-body">
+<p>"Three reasons, all practical. First, a constructor-injected class can be created in a test with plain
+<code>new</code> and fakes; a field-injected one needs a container or reflection to fill private fields. Second,
+the fields can be <code>final</code>, so the object is complete from the moment it exists and never changes its
+helpers; with field or setter injection a forgotten dependency is a <code>NullPointerException</code> later, possibly
+halfway through a method after it already saved something. Third, the constructor is honest: it lists everything the
+class needs, and when it grows to seven or eight parameters it tells me the class has too many responsibilities, which
+field injection hides because each new field costs one line. Spring's own documentation recommends constructor
+injection for these reasons, and since Spring 4.3 a single constructor needs no <code>@Autowired</code>, so it is also
+less code. I'd use setter injection only for a truly optional dependency with a default, and field injection only in
+test classes. If constructor injection makes Spring report a circular dependency, I'd treat that as a design problem
+and fix the cycle, not switch styles to hide it."</p>
+</div></details>
+
+<details class="sol" id="q-repo-vs-dao"><summary>"What is the difference between a repository and a DAO?"</summary>
+<div class="sol-body">
+<p>"Both hide SQL, at different levels. A DAO is shaped like the database: one per table, one method per statement,
+<code>insertOrder</code>, <code>insertLine</code>, <code>updateStatus</code>, returning rows. The service assembles the
+pieces, so it can also skip the rules: nothing stops <code>updateStatus(id, "PAID")</code> on a cancelled order. A
+repository is shaped like a collection of domain objects: one per aggregate root, <code>findById</code> returns a whole
+<code>Order</code> with its lines, and <code>save</code> stores it back. The service must go through
+<code>order.pay()</code>, which checks the status. The domain owns the repository interface, so a test passes an
+in-memory implementation. They are not exclusive: my JPA or JDBC repository implementation may use a DAO or
+<code>JdbcTemplate</code> inside. For reporting queries that return totals across tables, I'd skip both and write a
+read-side query class that returns flat records."</p>
+</div></details>
+
+<details class="sol" id="q-test-without-db"><summary>"How would you test this order service without a database?"</summary>
+<div class="sol-body">
+<p>"First make it testable: whatever the service creates itself (a database client, an SMS client,
+<code>Instant.now()</code>) becomes a constructor parameter typed by an interface: <code>OrderRepository</code>,
+<code>Notifier</code>, <code>java.time.Clock</code>. Then the test's composition root passes an in-memory repository, a
+notifier that records messages in a list, and <code>Clock.fixed(...)</code>. I'd write the in-memory repository to
+store copies, so a test that forgets to call <code>save</code> fails the way production would. Then the tests are
+plain: place an order, assert it is in the repository with the fixed timestamp and that one message was recorded.
+They run in milliseconds. To make sure the fake and the real repository behave the same, I'd write one contract test
+and run it against both: the fake in unit tests, the real one in an integration test against a real database (for
+example in a container). I'd use a mocking library only to check interactions that have no visible state, such as
+'no SMS is sent for a failed payment'."</p>
+</div></details>
+
+<details class="sol" id="q-god-class"><summary>"What is wrong with this class?" (a 40-line <code>checkout</code> that prices, reserves stock, saves and writes the email)</summary>
+<div class="sol-body">
+<pre class="code"><code>class ShopManager {
+    Map&lt;String, Integer&gt; stock; List&lt;String&gt; saved, outbox;
+    long checkout(String customer, List&lt;Line&gt; lines, String coupon) {
+        long sub = 0;
+        for (Line l : lines) sub += l.qty() * l.pricePaise();
+        long off = "TEN".equals(coupon) ? sub / 10 : 0;
+        for (Line l : lines) {
+            int left = stock.get(l.sku()) - l.qty();
+            if (left &lt; 0) throw new IllegalStateException("out of " + l.sku());
+            stock.put(l.sku(), left);
+        }
+        long total = sub - off;
+        saved.add(customer + ":" + total);
+        outbox.add("Dear " + customer + ", you paid ₹" + total / 100);
+        return total;
+    }
+}</code></pre>
+<p>"It is a god class: four responsibilities, pricing, stock, storage and customer messages, so it has four reasons to
+change and cannot be tested one part at a time. There is a real bug hiding in the mix: stock is taken line by line, so
+when the second line is short, the first line's stock is already gone. Smaller smells too. The coupon is a literal string
+compared inline, which will grow into a switch; a strategy or a registry of discount rules fixes that. The line total
+is computed here from the line's fields, which is feature envy, so <code>Line</code> should have <code>total()</code>.
+And the email text is built next to money code. I'd extract <code>Pricing</code>, <code>Inventory</code> (check every line first, then
+take), an <code>OrderRepository</code> and a <code>Receipts</code> or notifier, inject them into a thin
+<code>Checkout</code> that only coordinates, and publish an <code>OrderPlaced</code> event for the email so it goes out
+after the commit. I'd do it in small steps with a test around <code>checkout</code> first, so behaviour stays the same."</p>
+</div></details>
+
+<details class="sol" id="q-service-locator"><summary>"Service locator or dependency injection: what is the difference?"</summary>
+<div class="sol-body">
+<p>"Both stop a class from saying <code>new</code> for its collaborators. The difference is direction. With a service
+locator the class asks a global registry, <code>ServiceLocator.get(Notifier.class)</code>, inside its methods. Its
+constructor says it needs nothing, so I learn its real dependencies only by reading every method, a missing
+registration fails when that method runs, possibly in production, and a test must put fakes into global state and
+remember to reset it. With injection the class is handed its collaborators in the constructor: the dependencies are
+visible, a missing one fails at construction or at container start-up, and a test passes fakes directly. In Spring,
+calling <code>applicationContext.getBean</code> from business code is the locator. A lookup is fine in the composition
+root and for plug-in discovery such as <code>ServiceLoader</code>; if a class must choose an implementation at run time,
+I'd inject a <code>Map</code> of them or an <code>ObjectProvider</code>, not the whole context."</p>
+</div></details>
+
+<details class="sol" id="q-outbox"><summary>"An order is saved and then an email must go out. How do you make sure the email is neither lost nor sent for an order that was rolled back?"</summary>
+<div class="sol-body">
+<p>"Never publish before the commit: if the commit then fails, the customer has an email for an order that does not
+exist. Publishing after the commit, for example with Spring's <code>@TransactionalEventListener</code>, fixes that, but
+the event lives only in memory, so a crash between the commit and the send loses it. If losing it is not acceptable, I'd
+use a transactional outbox: in the same transaction as the order, insert the event into an <code>outbox</code> table.
+Both are saved or neither is. A relay, a scheduled job or change data capture with something like Debezium, reads unsent
+rows, publishes them to the email service or a broker, and marks them sent. The relay can crash after publishing and
+before marking, so delivery is at least once; the email handler must be idempotent, for example by storing the event ids
+it has handled and skipping repeats. I'd also monitor the outbox's oldest unsent row, because a stuck relay shows up
+there first."</p>
+</div></details>
+
+<details class="sol" id="q-where-rule"><summary>"Where does the rule 'cash on delivery only up to ₹5,000' go: controller, service or domain?"</summary>
+<div class="sol-body">
+<p>"In the domain, on <code>Order</code> (or a payment policy object it uses), because it is a business rule that must hold
+however the order arrives: web, mobile, a marketplace import job or a test. The controller only checks the request's
+shape (fields present, numbers parse) and maps the domain's refusal to a 422. The service runs the use case: load what
+it needs, create the order (which checks the rule), save it, inside one transaction. If the limit varies by city or
+changes often, I'd make it a policy object or a <a href="#specification">specification</a> injected into the service,
+still with no HTTP or SQL in it. An architecture test, ArchUnit in Java, can then enforce that domain classes never
+import web or persistence types."</p>
+</div></details>
+
+<!-- ============================================================ -->
+<h2 id="mistakes">Common mistakes</h2>
+<ul>
+  <li><strong>Calling <code>new</code> on a database, HTTP or SMS client inside business code</strong>, then mocking static methods to test it. Inject it.</li>
+  <li><strong>Calling <code>Instant.now()</code> or <code>LocalDate.now()</code> in business code.</strong> Inject a <code>Clock</code>.</li>
+  <li><strong>Field injection with <code>@Autowired</code> on private fields</strong> in production classes. Use one constructor and <code>final</code> fields.</li>
+  <li><strong>Fixing a circular dependency with <code>@Lazy</code> or setter injection</strong> instead of breaking the cycle.</li>
+  <li><strong><code>applicationContext.getBean()</code> inside a service</strong>: a service locator with a Spring name.</li>
+  <li><strong>A repository per table</strong> (<code>OrderLineRepository</code>), letting callers change parts of an aggregate behind its root.</li>
+  <li><strong>An in-memory fake that hands out the stored object itself</strong>, so a forgotten <code>save</code> passes the test.</li>
+  <li><strong>A repository with dozens of <code>findByXAndYAndZ</code> methods</strong> instead of specifications.</li>
+  <li><strong>Pasting values into SQL text</strong> when turning a specification into a query. Use parameters.</li>
+  <li><strong>A null object for something that must not silently do nothing</strong>, such as payment or authorisation.</li>
+  <li><strong><code>Optional</code> as a field or parameter</strong>, or <code>optional.get()</code> without a check.</li>
+  <li><strong>Publishing an event before the commit</strong>, or after it with no outbox when the event must not be lost.</li>
+  <li><strong>Non-idempotent handlers</strong> behind at-least-once delivery: duplicate emails, double points.</li>
+  <li><strong>Business rules in controllers</strong>, or HTTP and JPA types imported by domain classes.</li>
+  <li><strong>Interfaces, factories and layers for one implementation</strong> "in case": speculative generality.</li>
+  <li><strong>Extending <code>ArrayList</code> or <code>HashMap</code></strong> to reuse their code.</li>
+</ul>
+
+<!-- ============================================================ -->
+<h2 id="check">Check yourself</h2>
+
+<details class="check"><summary>A test of <code>ReportService</code> must wait until the first of the month to check the monthly summary. What is wrong, and what is the fix?</summary>
+<p>The service reads the time itself (<code>LocalDate.now()</code>), a hidden dependency. Inject a <code>java.time.Clock</code>
+through the constructor; production passes <code>Clock.systemDefaultZone()</code>, the test passes
+<code>Clock.fixed(...)</code> set to the first of any month.</p></details>
+
+<details class="check"><summary>A setter-injected service saves an order, then throws <code>NullPointerException</code> on the notifier. What state is the system in, and which injection style would have prevented it?</summary>
+<p>The order is saved but the customer was never told: half the work is done. With constructor injection and
+<code>requireNonNull</code>, a missing notifier fails when the service is created, before any order is touched, and a
+forgotten argument does not compile at all.</p></details>
+
+<details class="check"><summary>Spring fails at start-up with <code>BeanCurrentlyInCreationException</code> between <code>BillingService</code> and <code>StockService</code>. Name two real fixes and one that only hides the problem.</summary>
+<p>Real: extract what both need into a third class they both depend on; or turn one direction into an event (stock
+publishes <code>StockRanOut</code>, billing listens). Merging them is a third if they always change together. Hiding it:
+<code>@Lazy</code>, or switching one side to setter or field injection.</p></details>
+
+<details class="check"><summary>Which of the eight orders on this page match <code>paid().and(cashOnDelivery())<wbr>.or(inCity("Pune"))</code>?</summary>
+<p>O-1, O-2, O-5, O-6 and O-7. Paid and COD gives O-5 and O-7; Pune adds O-1, O-2 and O-6. The SQL is
+<code>((status = ? AND payment = ?) OR city = ?)</code>.</p></details>
+
+<details class="check"><summary>A test with an in-memory repository passes, but the same flow in production leaves the order unpaid. What is the likely cause?</summary>
+<p>The code changes the loaded order and forgets <code>save</code>. The fake returns the stored object itself, so the
+change is visible without saving; the database returns a copy. Make the fake store and return copies, and run one
+contract test against both implementations.</p></details>
+
+<details class="check"><summary>Should a missing coupon code typed by a customer give a <code>NoDiscount</code> null object or an <code>Optional</code>?</summary>
+<p>An <code>Optional</code> from the lookup: the customer typed a code that does not exist, and the checkout page should
+say so. After that decision, the checkout can hold <code>NoDiscount</code> for "no coupon" and never check for null.</p></details>
+
+<details class="check"><summary>The outbox relay publishes <code>OrderPlaced</code>, then crashes before marking the row sent. What happens on restart, and what must handlers do?</summary>
+<p>The row is still unsent, so the relay publishes it again: at-least-once delivery. Handlers must be idempotent,
+for example by storing handled event ids and skipping repeats, so the customer gets one email and one set of points.</p></details>
+
+<details class="check"><summary><code>Order</code> has a method <code>toJson()</code> that returns a Jackson <code>ObjectNode</code>. Which rule does it break, and where should the code go?</summary>
+<p>The domain now imports a web and serialisation library, so the dependency points outwards and every user of
+<code>Order</code> (a batch job, a test) pulls in Jackson. Move the mapping to the controller layer, into a response
+record or a mapper.</p></details>
+
+<!-- ============================================================ -->
+<h2 id="glossary">Words used on this page</h2>
+<dl class="gloss">
+  <dt>Dependency / collaborator</dt><dd>Another object a class needs to do its job.</dd>
+  <dt>Dependency injection (DI)</dt><dd>A class receives its dependencies from outside instead of creating them.</dd>
+  <dt>Composition root</dt><dd>The one place (usually <code>main</code> or start-up) that creates the concrete objects and connects them.</dd>
+  <dt>Constructor / setter / field injection</dt><dd>Dependencies passed as constructor parameters / through setter methods / written into annotated fields by a container.</dd>
+  <dt>Fake</dt><dd>A small working stand-in for tests, such as an in-memory repository.</dd>
+  <dt>DI container / bean</dt><dd>A library that builds and wires objects from registrations / an object a Spring container manages.</dd>
+  <dt>Scope (singleton, prototype)</dt><dd>How many instances a container makes: one per container / a new one per injection.</dd>
+  <dt><code>@Primary</code> / <code>@Qualifier</code></dt><dd>Spring annotations that pick the default bean / a named bean when several implement one interface.</dd>
+  <dt>Circular dependency</dt><dd>Two or more classes that each need the other to be built first.</dd>
+  <dt>Transaction / commit / rollback</dt><dd>A group of changes saved together or not at all / saving them / discarding them.</dd>
+  <dt>Repository</dt><dd>A collection-like interface for loading and saving whole aggregates.</dd>
+  <dt>DAO</dt><dd>Data access object: a table-shaped class with one method per SQL statement.</dd>
+  <dt>Contract test</dt><dd>One test that every implementation of an interface must pass.</dd>
+  <dt>Specification / predicate</dt><dd>A business rule as an object that answers "does this item match?" and combines with and, or, not / a function that answers yes or no about one item.</dd>
+  <dt>Null object</dt><dd>An implementation that does nothing, used instead of <code>null</code>.</dd>
+  <dt><code>Optional</code></dt><dd>A return type that may hold a value or be empty, so the caller must decide what "missing" means.</dd>
+  <dt>Domain event</dt><dd>An immutable record, named in the past tense, of something that happened in the business.</dd>
+  <dt>Event bus / handler</dt><dd>An object that delivers published events to the handlers subscribed to their type / the code that runs for one event type.</dd>
+  <dt>In-process</dt><dd>Inside the same running program and its memory, not across a network.</dd>
+  <dt>Synchronous / asynchronous handler</dt><dd>Runs on the publisher's thread before publish returns / runs on another thread while the publisher continues.</dd>
+  <dt>Outbox / relay</dt><dd>A table that stores events in the same transaction as the change / the job that publishes its rows and marks them sent.</dd>
+  <dt>At-least-once delivery</dt><dd>Every event is delivered, some more than once.</dd>
+  <dt>Idempotent</dt><dd>Running it twice has the same effect as running it once.</dd>
+  <dt>Layer / dependency direction</dt><dd>A group of code that makes one kind of decision / which way the imports point between groups.</dd>
+  <dt>Port / adapter</dt><dd>An interface the application owns for something outside / a class that implements a port or calls into the application.</dd>
+  <dt>Ports and adapters (hexagonal architecture)</dt><dd>Layering in which the domain owns the interfaces and every dependency points inwards.</dd>
+  <dt>Architecture test</dt><dd>A test that fails when a class imports a layer it must not (ArchUnit in Java).</dd>
+  <dt>Refactoring</dt><dd>Changing code's structure without changing what it does.</dd>
+  <dt>Code smell</dt><dd>A visible sign in the code that usually points to a deeper design problem.</dd>
+  <dt>God class</dt><dd>One class that knows and does too much (Fowler: Large Class).</dd>
+  <dt>Feature envy</dt><dd>A method that uses another object's data more than its own.</dd>
+  <dt>Primitive obsession</dt><dd>Domain ideas held in bare numbers and strings instead of small types.</dd>
+  <dt>Shotgun surgery / divergent change</dt><dd>One change edits many classes / one class is edited for many unrelated reasons.</dd>
+  <dt>Long parameter list / data clump</dt><dd>A method with many parameters / values that always travel together.</dd>
+  <dt>Switch on type</dt><dd>The same <code>switch</code> on a kind field repeated in many operations.</dd>
+  <dt>Anti-pattern</dt><dd>A common answer to a real problem that does more harm than good.</dd>
+  <dt>Speculative generality / pattern stuffing</dt><dd>Code built for needs that do not exist / patterns added for their own sake.</dd>
+  <dt>Leaky abstraction</dt><dd>An interface that forces callers to know the details it was meant to hide.</dd>
+  <dt>Service locator</dt><dd>A global registry that classes ask for their dependencies at run time.</dd>
+</dl>
+
+<div class="pager">
+  <a class="prev" href="08-behavioural-patterns.html"><div class="dir">← Previous</div><div class="name">08 · Behavioural patterns</div></a>
+  <a class="next" href="10-state-lifecycles.html"><div class="dir">Next →</div><div class="name">10 · State and lifecycles</div></a>
+</div>
+
+</div>
+</body>
+</html>
