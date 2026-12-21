@@ -38,3 +38,4 @@ ROOT=lld-interview ./dsa-interview/tools/verify_python.sh
 | 26 Design an LRU/LFU cache with expiry | `local_cache.py` |
 | 27 Design a rate limiter library | `rate_limiter.py` |
 | 28 Design a logging framework | `logging_framework.py` |
+| 29 Design a pub-sub message broker | `pub_sub_broker.py` |

@@ -1,0 +1,954 @@
+<!DOCTYPE html>
+<html lang="en" data-track="lld">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>29 · Design a pub-sub message broker — LLD Runbook</title>
+<link rel="stylesheet" href="../../dsa-interview/assets/style.css">
+<script src="../../dsa-interview/assets/app.js"></script>
+<script src="../../dsa-interview/assets/viz.js"></script>
+<script src="../assets/viz/29-pub-sub.js"></script>
+</head>
+<body>
+<header class="site">
+  <div class="wrap">
+    <a class="brand" href="../index.html">⟵ LLD Runbook</a>
+    <nav>
+      <a href="../index.html#curriculum">All topics</a>
+      <a href="../index.html#problems">Problems</a>
+    </nav>
+  </div>
+</header>
+<div class="wrap">
+
+<h1>Design a pub-sub message broker</h1>
+<p class="subtitle">One service says "order 42 was paid" and several others react: billing, email, analytics. None of
+them should know about the others. This problem asks for the broker in the middle, in memory and in one process:
+topics split into partitions, groups of consumers that share the work, and each group's own bookmark in every
+partition, so nothing is lost when a consumer crashes.</p>
+<p>
+  <span class="badge phase">Part 2 · Problem</span>
+  <span class="badge hard">hard</span>
+  <span class="badge prod">Apache Kafka · RabbitMQ · cloud pub-sub services · Redis Streams</span>
+</p>
+
+<!-- ============================================================ -->
+<h2 id="the-task">The task</h2>
+<section id="task" data-mock-page="Design an in-memory pub-sub message broker">
+<p><strong>The problem.</strong> A shop's order service calls the billing, email and analytics services directly
+after each payment. When the email service is slow, checkout is slow. When analytics is down, orders fail. Each new
+team that wants to react to a payment asks the order team for one more call. Design a message broker that sits in
+between: the order service publishes "payment captured" once, and any number of other services receive it at their
+own pace. Build it as a library that runs inside one process, with many threads publishing and consuming at once.</p>
+<p><strong>Requirements.</strong> What the broker must do:</p>
+<ul>
+  <li>An admin creates named topics, such as <code>payments</code>. Producers publish messages to a topic. A message
+  has an optional key (for example the customer id) and a value.</li>
+  <li>Many producers and many consumers use the broker at the same time, from different threads.</li>
+  <li>Several independent applications (billing, email) can each read every message of a topic.</li>
+  <li>One application can run several copies of its consumer to share the load, and each message is then handled by
+  one of the copies, not by all of them.</li>
+  <li>Messages with the same key are read in the order they were published.</li>
+  <li>A consumer that crashes and restarts, or whose work moves to another copy, continues where its application
+  left off: no message is skipped.</li>
+  <li>Consumers can join and leave while the broker runs; the work is shared out again.</li>
+  <li>A message that fails again and again must not block the messages behind it forever.</li>
+</ul>
+<p><strong>Requirements, non-functional.</strong> How well it must do it:</p>
+<ul>
+  <li>Publishing never waits for a slow consumer, and one slow consumer never slows down another.</li>
+  <li>Producers writing to different topics do not wait for each other.</li>
+  <li>Reading does not block publishing.</li>
+  <li>No message is lost or duplicated inside the broker, even with many threads publishing at once.</li>
+  <li>New ways of spreading messages and sharing work can be added without editing the core.</li>
+</ul>
+<p><strong>Out of scope.</strong> Several machines, replication, writing to disk and a network protocol: these are
+the distributed version, a system design question. Message schemas and serialisation. Security. You have about 45
+minutes: questions, classes, the main flows, the threads, then code.</p>
+</section>
+
+<div class="tldr">
+  <div class="k">The design in one breath</div>
+  <p>A <b>Broker</b> holds <b>Topic</b>s; each topic is a fixed list of <b>Partition</b>s, and each partition is an
+  <b>append-only log</b> where a message's position is its <b>offset</b> (0, 1, 2, …). A <b>Producer</b> asks its
+  <b>Partitioner</b> (a strategy: hash of the key, or round robin when there is no key) which partition to use, so
+  the same key always lands in the same partition and keeps its order. Appends take the <b>partition's own lock</b>,
+  which hands out offsets one by one; reads take no lock. Consumers <b>pull</b>: each belongs to a
+  <b>ConsumerGroup</b>, a <b>PartitionAssignor</b> (another strategy) gives each partition to exactly one member,
+  and a join or a leave starts a <b>rebalance</b> with a new <b>generation</b> number. A consumer polls from its
+  position, processes, then <b>commits</b> the next offset to the <b>OffsetStore</b>; a crash before the commit
+  means the next owner reads those messages again (<b>at-least-once</b>), so handlers are made idempotent. A
+  <b>DeadLetterHandler</b> parks a message that keeps failing on a separate topic.</p>
+  <div class="facts">
+    <div class="fact"><b>1 lock</b><span>per partition, held only to hand out the next offset and store the message.</span></div>
+    <div class="fact"><b>1 reader</b><span>per partition inside a group; every group reads everything.</span></div>
+    <div class="fact"><b>1 number</b><span>per (group, partition) is all the broker remembers about a consumer's progress.</span></div>
+    <div class="fact"><b>0 order</b><span>is promised across partitions: order holds per partition, and so per key.</span></div>
+  </div>
+</div>
+<p class="small">
+  <b>What you need first.</b> The short card for this problem: <a href="01-topic-guide.html#t-29">pub-sub message
+  broker</a> (page 01). Patterns, each with a one-line reminder where it is used:
+  <a href="08-behavioural-patterns.html#observer">observer</a> and its
+  <a href="08-behavioural-patterns.html#observer-push-pull">push and pull models</a>,
+  <a href="08-behavioural-patterns.html#strategy">strategy</a>,
+  <a href="08-behavioural-patterns.html#mediator">mediator</a> and
+  <a href="08-behavioural-patterns.html#iterator">iterator</a> (page 08);
+  <a href="07-structural-patterns.html#decorator">decorator</a> (page 07); the in-process
+  <a href="09-modern-patterns.html#events">event bus</a> this broker grows out of (page 09). Delivery:
+  <a href="10-state-lifecycles.html#idem-delivery">idempotency and at-least-once delivery</a> (page 10). Threads:
+  <a href="11-concurrency.html#tool-lock">locks</a>, <a href="11-concurrency.html#tool-queue">a bounded
+  <code>BlockingQueue</code> between producers and consumers</a> and
+  <a href="11-concurrency.html#granularity">lock granularity</a> (page 11). Testing:
+  <a href="12-contracts-testing.html#testing">tests that use real threads</a> (page 12). For the distributed
+  version, the Interview Atlas has <a href="../../docs/kafka/index.html">Kafka and event streaming</a>, and the
+  Design Atlas has a <a href="../../cb-sys-design/docs/system-design/systems/message-queue.html">distributed message
+  queue</a>.
+</p>
+
+<!-- ============================================================ -->
+<h2 id="questions">Questions to ask the interviewer</h2>
+<p>
+  "Design pub-sub" can mean a 20-line observer or Kafka. The questions decide which
+  (<a href="02-lld-round.html#step-clarify">page 02</a> explains why the round starts this way). Write the answers
+  down, and say what you assume when the interviewer says "your call".
+</p>
+<div class="tablewrap">
+<table>
+  <tr><th>Question</th><th>Why it matters</th><th>What this page assumes</th></tr>
+  <tr><td>Topics? Created by whom?</td><td>Topics are the unit of naming and configuration.</td><td>Named topics, created by an admin with a fixed number of partitions.</td></tr>
+  <tr><td>How many publishers and subscribers?</td><td>Many writers to one place is a concurrency problem.</td><td>Many of each, on many threads, at the same time.</td></tr>
+  <tr><td>Push or pull?</td><td>Push needs a buffer per subscriber; pull needs a stored position per subscriber.</td><td>Pull for the main design; push as an option, with a bounded queue per subscriber.</td></tr>
+  <tr><td>Ordering: global, per topic, per partition, per key?</td><td>Global order means one writer at a time for the whole topic.</td><td>Per partition, and so per key. No order across partitions.</td></tr>
+  <tr><td>Delivery: at-most-once, at-least-once, exactly-once?</td><td>Decides when a consumer saves its progress.</td><td>At-least-once; consumers make their work idempotent.</td></tr>
+  <tr><td>Do several apps each get every message? Do copies of one app share?</td><td>That is the difference between groups and members.</td><td>Yes and yes: consumer groups.</td></tr>
+  <tr><td>Retention: how long are messages kept?</td><td>Kept messages let a new or slow reader catch up; they cost memory.</td><td>Kept while the process runs; retention by time or size as an extension.</td></tr>
+  <tr><td>What about a slow consumer?</td><td>It must not slow the publisher or the others.</td><td>Pull: it falls behind (its lag grows). Push: its own bounded queue drops and counts.</td></tr>
+  <tr><td>Message size limits?</td><td>Huge messages block a partition and the memory.</td><td>Small messages (kilobytes). Large files go to storage, and the message carries a link.</td></tr>
+  <tr><td>What if processing keeps failing?</td><td>One bad message must not stop a partition forever.</td><td>A few retries, then a dead-letter topic.</td></tr>
+</table>
+</div>
+<p>
+  The ordering answer is the one that shapes the design most. If you say "messages are read in the order they were
+  sent", the interviewer will ask "across all producers?", and the honest reply is that only one lock for the whole
+  topic could promise that. Per-key order is what applications need ("all events of order 42 in order") and it can be
+  had cheaply.
+</p>
+
+<!-- ============================================================ -->
+<h2 id="actors">Use cases and actors</h2>
+<p>
+  An <dfn>actor</dfn> is anyone or anything outside the software that uses it. A <dfn>use case</dfn> is one thing an
+  actor wants done, start to finish.
+</p>
+<div class="grid2">
+  <div class="card"><h4>Publisher (producer)</h4>
+    <ul><li>Publish a message with a key to a topic.</li><li>Learn where it went: partition and offset.</li><li>Never wait for readers.</li></ul></div>
+  <div class="card"><h4>Subscriber (consumer)</h4>
+    <ul><li>Join a group for a topic.</li><li>Poll for new messages, process them, commit.</li><li>Leave, or crash, without losing the group's place.</li></ul></div>
+  <div class="card"><h4>Consumer group</h4>
+    <ul><li>Not a person but a name ("billing") shared by copies of one application.</li><li>Gets every message once between its members.</li><li>Has its own position in every partition.</li></ul></div>
+  <div class="card"><h4>Admin</h4>
+    <ul><li>Create a topic with a number of partitions.</li><li>See each group's lag (how far behind it is).</li><li>Inspect and replay the dead-letter topic.</li></ul></div>
+</div>
+
+<!-- ============================================================ -->
+<h2 id="classes">Entities and the class diagram</h2>
+<p>
+  Underline the nouns in the task: topic, message, key, publisher, subscriber, group, position, partition (once you
+  decide order is per key), failure (<a href="04-modelling-a-domain.html#nouns-verbs">page 04</a> shows the method).
+  Then name the decisions that can change: "which partition" and "which member reads which partition". Each becomes an
+  interface.
+</p>
+<div class="tablewrap">
+<table>
+  <tr><th>Class</th><th>What it holds</th><th>What it is responsible for</th></tr>
+  <tr><td><code>Broker</code></td><td>topics by name, groups by name, the offset store</td><td>creating topics, finding them, handing out producers and consumers</td></tr>
+  <tr><td><code>Topic</code></td><td>a name, a fixed list of partitions, push subscribers</td><td>routing an append to one partition</td></tr>
+  <tr><td><code>Partition</code></td><td>an append-only array of messages, its published length, a lock</td><td>giving each message the next offset; reading from an offset</td></tr>
+  <tr><td><code>Message</code> (record)</td><td>key, value, headers</td><td>what a producer sends</td></tr>
+  <tr><td><code>ConsumerRecord</code> (record)</td><td>topic, partition, offset, message</td><td>what a consumer gets: the message plus where it sits</td></tr>
+  <tr><td><code>Producer</code></td><td>the broker, a partitioner</td><td><code>send(topic, key, value)</code> → partition and offset</td></tr>
+  <tr><td><code>Partitioner</code> (interface), <code>HashPartitioner</code></td><td>a round-robin counter</td><td>key → partition number</td></tr>
+  <tr><td><code>ConsumerGroup</code></td><td>members, the assignment, the generation number</td><td>rebalancing on join and leave; refusing stale commits</td></tr>
+  <tr><td><code>PartitionAssignor</code> (interface), <code>RangeAssignor</code>, <code>RoundRobinAssignor</code></td><td>nothing</td><td>members + partition count → who reads what</td></tr>
+  <tr><td><code>Consumer</code></td><td>its group, its partitions, its position in each</td><td><code>poll(max)</code>, <code>commit()</code>, <code>close()</code></td></tr>
+  <tr><td><code>OffsetStore</code></td><td>(group, topic, partition) → next offset to read</td><td>remembering each group's committed place</td></tr>
+  <tr><td><code>DeadLetterHandler</code></td><td>the real handler, a retry limit, a producer</td><td>retry, then park the message on a dead-letter topic</td></tr>
+  <tr><td><code>PushSubscription</code></td><td>a bounded queue, a worker thread, counters</td><td>push delivery to one subscriber</td></tr>
+</table>
+</div>
+<figure class="viz" data-viz="p29-classes" data-title="The classes of the in-memory broker"
+        data-hint="Tap a class to see its job and its closest partners."></figure>
+<p>
+  Read it from the top. A <code>Producer</code> uses a <code>Partitioner</code> and appends through the
+  <code>Broker</code>. The broker owns its <code>Topic</code>s (filled diamond), each topic owns its
+  <code>Partition</code>s, and each partition owns its <code>Message</code>s. On the right, the broker owns the
+  <code>ConsumerGroup</code>s; a group holds its <code>Consumer</code>s (hollow diamond: a consumer object comes and
+  goes) and asks its <code>PartitionAssignor</code> who reads what. A consumer reads partitions and commits to the
+  <code>OffsetStore</code> (dashed arrows: it uses them). The broker owns the one offset store too; that line is
+  left out to keep the picture readable. <code>PushSubscription</code> and <code>DeadLetterHandler</code> appear in
+  their own sections.
+</p>
+
+<h3 id="log">The partitioned log, offsets and groups</h3>
+<p>
+  Three ideas carry the whole design. Learn them on a small example before the code.
+</p>
+<ul>
+  <li>A <dfn>partition</dfn> is an <dfn>append-only log</dfn>: a list you only add to at the end and never change.
+  Each message gets the next <dfn>offset</dfn>, its position in that list: 0, 1, 2 and so on. A topic is split into
+  several partitions so that several threads can write, and several consumers can read, at the same time.</li>
+  <li>The <dfn>partitioner</dfn> picks the partition: the hash of the key, modulo the number of partitions. The same
+  key always gives the same partition, so all of alice's messages sit in one log, in the order they arrived.
+  Messages without a key are spread round robin.</li>
+  <li>A <dfn>consumer group</dfn> is a name shared by the copies of one application. Inside a group, each partition
+  is read by exactly one member. Each group keeps its own <dfn>committed offset</dfn> per partition: "the next
+  offset this group will read here". Two groups read the same log without disturbing each other, like two readers
+  with their own bookmarks in the same book.</li>
+</ul>
+<figure class="viz" data-viz="p29-log" data-title="A topic with 3 partitions and two consumer groups"
+        data-hint="Publish keyed messages, let each group poll, then add or remove email consumers to trigger a rebalance."></figure>
+<p>
+  Watch three things. Alice and bob share partition 2 because their hashes happen to land there; their messages
+  interleave, but each one's own order is kept. Billing and email have separate markers: billing can be done while
+  email is far behind. And with four email consumers on three partitions, one consumer has nothing to do, because a
+  partition is never split inside a group. More partitions than consumers is fine; more consumers than partitions
+  wastes the extras.
+</p>
+<p>
+  The <dfn>lag</dfn> of a group is how many messages are published but not yet committed: the sum over partitions of
+  "end of the log minus committed offset". It is the first number to watch in production, because a growing lag
+  means a consumer that cannot keep up.
+</p>
+
+<h3 id="api">The interface callers see</h3>
+<p class="code-title">Producer, Consumer and the records they exchange (Java, from PubSubBroker.java)</p>
+<pre class="code"><code>record Message(String key, String value, Map&lt;String, String&gt; headers) { … }
+record ConsumerRecord(String topic, int partition, long offset, Message message) { … }
+record RecordMetadata(String topic, int partition, long offset) {}
+
+Producer prod = broker.producer();
+RecordMetadata where = prod.send("payments", "alice", "pay-1");   // partition 2, offset 0
+
+Consumer c = broker.consumer("billing", "payments", "b1");         // joins the group "billing"
+List&lt;ConsumerRecord&gt; batch = c.poll(100);                        // up to 100, from its own positions
+for (ConsumerRecord r : batch) bill(r);                           // process first ...
+c.commit();                                                       // ... then save the place
+c.close();                                                        // leave the group</code></pre>
+<p>
+  The consumer API is a <dfn>pull</dfn> API: the consumer asks for messages when it is ready. Kafka's
+  <code>KafkaConsumer</code> has the same shape (<code>poll</code>, <code>commitSync</code>, <code>close</code>), and,
+  as there, one consumer object belongs to one thread.
+</p>
+
+<!-- ============================================================ -->
+<h2 id="flows">Key flows</h2>
+<p>
+  A <dfn>sequence diagram</dfn> shows who calls whom, in time order, top to bottom. Four flows cover the requirements.
+</p>
+<figure class="viz" data-viz="p29-flows" data-title="Four flows through the broker"
+        data-hint="Pick a flow, then play it or step with the arrows."></figure>
+<ol class="steps">
+  <li><b>Publish.</b> The producer asks the topic how many partitions it has, asks its partitioner for one, and
+  appends. The partition takes its lock, uses its current length as the offset, stores the message, publishes the
+  new length, and unlocks. The producer gets back the partition and the offset.</li>
+  <li><b>Poll, process, commit.</b> The consumer asks its group for its assignment. If the generation is new, it
+  sets its positions to the group's committed offsets. It reads from each partition at its position, hands the
+  records to the application, and only after they are processed commits the new positions.</li>
+  <li><b>Rebalance.</b> A new consumer joins. The group adds it, raises the generation, and asks the assignor for a
+  new assignment. Every member sees the new generation on its next poll and restarts from the committed offsets of
+  its (possibly new) partitions.</li>
+  <li><b>Redelivery after a crash.</b> A consumer polls three messages, processes them, and dies before committing.
+  The group removes it and rebalances. The partition's new owner starts at the committed offset, which still points
+  before those three, so they are delivered again.</li>
+</ol>
+
+<h3 id="guarantees">Delivery guarantees: when to commit</h3>
+<p>
+  The broker remembers one number per group and partition. When the consumer saves that number decides what a crash
+  costs:
+</p>
+<ul>
+  <li><dfn>At-most-once</dfn>: commit first, then process. A crash in between skips the message forever. Fine for
+  metrics where a lost sample does not matter.</li>
+  <li><dfn>At-least-once</dfn>: process first, then commit. A crash in between delivers the message again. Nothing
+  is lost, some work is repeated. This is the usual choice.</li>
+  <li><dfn>Exactly-once</dfn> processing would need "process" and "commit" to happen as one step. Between a broker
+  and an email server that is not possible, so you get its effect with at-least-once plus an <dfn>idempotent</dfn>
+  handler: one that can run twice on the same message with the same result as once
+  (<a href="10-state-lifecycles.html#idem-delivery">page 10</a> shows the pattern).</li>
+</ul>
+<figure class="viz" data-viz="p29-delivery" data-title="Commit before or after processing, and a crash"
+        data-hint="Pick the commit order and where the consumer crashes, then play. Watch the receipts."></figure>
+<p>
+  The widget's consumer sends a receipt email for each payment. Commit-after with a crash between the steps sends
+  two receipts for the same payment; commit-before with the same crash sends none. Turn on the idempotent handler
+  and the duplicate is recognised by its partition and offset (or, better, by a payment id inside the message) and
+  skipped.
+</p>
+
+<!-- ============================================================ -->
+<h2 id="patterns">Patterns used and why</h2>
+
+<h3 id="pattern-observer">Observer, and why the main path pulls instead</h3>
+<p>
+  What goes wrong without a broker: the order service calls billing, email and analytics itself, so it knows them
+  all and waits for each. The <a href="08-behavioural-patterns.html#observer">observer</a> pattern (page 08) fixes
+  the knowing: the subject keeps a list of listeners and notifies each one, without knowing what they do. Page 09's
+  <a href="09-modern-patterns.html#events">in-process event bus</a> is that idea with topics. A broker is the observer
+  idea at the scale of a service, like a newspaper: the publisher prints once, and subscribers read it.
+</p>
+<p>
+  The plain observer has two weaknesses this problem cannot accept. It calls listeners on the publisher's thread, so
+  a slow listener slows the publisher. And a listener that is down at that moment misses the event forever. So the
+  main design keeps the messages in a log and lets consumers <b>pull</b> them at their own pace; a consumer that was
+  down reads what it missed. This is the push-or-pull choice from
+  <a href="08-behavioural-patterns.html#observer-push-pull">page 08</a>, moved from objects to messages.
+  <code>PushSubscription</code> keeps the push model as an option, with a bounded queue and a worker thread per
+  subscriber, so the publisher only drops a message into a queue (see <a href="#slow">slow consumers</a>).
+</p>
+
+<h3 id="pattern-strategy">Strategy for the partitioner and the assignor</h3>
+<p>
+  Two decisions have several reasonable answers and must be swappable without touching the broker. A
+  <a href="08-behavioural-patterns.html#strategy">strategy</a> (page 08) puts each behind an interface.
+</p>
+<ul>
+  <li><b><code>Partitioner</code></b>: key → partition. <code>HashPartitioner</code> hashes the key; a custom one
+  could send VIP customers to their own partition. The hash must be <b>stable</b>: the same key must give the same
+  number in every process and after every restart. The code uses FNV-1a (a short, well-known 32-bit hash), so the
+  Java file, the Python file and this page's widgets agree. Kafka's producer uses murmur2 for keyed messages.</li>
+  <li><b><code>PartitionAssignor</code></b>: members + partition count → who reads what. <code>RangeAssignor</code>
+  gives consecutive blocks (3 partitions, 2 members: [0, 1] and [2]); <code>RoundRobinAssignor</code> deals them
+  like cards ([0, 2] and [1]). Kafka ships both, plus "sticky" assignors that move as few partitions as possible in
+  a rebalance.</li>
+</ul>
+<p class="code-title">HashPartitioner and RangeAssignor (Java)</p>
+<pre class="code"><code>public int partition(String key, int partitions) {
+    if (key == null) return Math.floorMod(next.getAndIncrement(), partitions);   // round robin
+    return (int) (Integer.toUnsignedLong(fnv1a(key)) % partitions);
+}
+
+public Map&lt;String, List&lt;Integer&gt;&gt; assign(List&lt;String&gt; members, int partitions) {
+    Map&lt;String, List&lt;Integer&gt;&gt; out = new LinkedHashMap&lt;&gt;();
+    int n = members.size(), per = partitions / n, extra = partitions % n, p = 0;
+    for (int i = 0; i &lt; n; i++) {
+        List&lt;Integer&gt; mine = new ArrayList&lt;&gt;();
+        for (int j = 0; j &lt; per + (i &lt; extra ? 1 : 0); j++) mine.add(p++);
+        out.put(members.get(i), mine);
+    }
+    return out;
+}</code></pre>
+<p>
+  When not to add a strategy: if the interviewer fixes one rule ("hash the key, always"), a single method is enough.
+  Here both interfaces earn their place, because the follow-ups ask for a different rule.
+</p>
+
+<h3 id="pattern-mediator">The broker as a mediator</h3>
+<p>
+  A <a href="08-behavioural-patterns.html#mediator">mediator</a> (page 08) is an object that many others talk
+  through, so they do not talk to each other. Producers and consumers never hold references to each other; both hold
+  the broker. That is what lets a new consumer group appear without a change to any producer, and a producer be
+  replaced without any consumer noticing. The difference from a classic mediator: this one does not coordinate their
+  behaviour, it only stores and hands out messages. Say "mediator-like" and explain that difference.
+</p>
+
+<h3 id="pattern-iterator">An iterator over a partition</h3>
+<p>
+  A consumer's position is a cursor over a partition: "give me what comes after offset 7". That is an
+  <a href="08-behavioural-patterns.html#iterator">iterator</a> (page 08) whose state lives outside the collection,
+  in the consumer and in the offset store. Two differences from a list iterator matter. The collection keeps growing
+  while you iterate, which is safe here because the log is append-only. And the cursor can be saved and restored,
+  which is exactly what a commit and a restart do.
+</p>
+
+<h3 id="pattern-decorator">Decorator for retries and dead letters</h3>
+<p>
+  The application's handler should not contain retry loops. <code>DeadLetterHandler</code> is a
+  <a href="07-structural-patterns.html#decorator">decorator</a> (page 07): it implements <code>Handler</code>, wraps
+  the real one, tries it up to N times, and if every try fails, publishes the message to a
+  <dfn>dead-letter topic</dfn> (a separate topic for messages that could not be processed) with the reason in its
+  headers. The consumer then commits past it and moves on, and a person can inspect and replay the dead-letter topic
+  later.
+</p>
+<p class="code-title">DeadLetterHandler.handle (Java)</p>
+<pre class="code"><code>public void handle(ConsumerRecord r) {
+    Exception last = null;
+    for (int attempt = 1; attempt &lt;= maxAttempts; attempt++) {
+        try { inner.handle(r); return; } catch (Exception e) { last = e; }
+    }
+    producer.send(deadLetterTopic, r.key(), r.value(), Map.of(       // park it, with the reason, and move on
+            "error", String.valueOf(last.getMessage()),
+            "source", r.topic() + "/" + r.partition() + "@" + r.offset(),
+            "attempts", String.valueOf(maxAttempts)));
+}</code></pre>
+<p>
+  Without it, a message that can never be processed (a "poison message") is redelivered forever, and every message
+  behind it in that partition waits. Kafka Connect has a dead-letter queue setting for sink connectors, and Spring
+  for Apache Kafka has a <code>DeadLetterPublishingRecoverer</code>; cloud pub-sub services offer dead-letter topics
+  after a set number of delivery attempts.
+</p>
+
+<h3 id="other-choices">Other choices, and alternatives rejected</h3>
+<div class="tablewrap">
+<table>
+  <tr><th>Choice</th><th>Why</th><th>Rejected alternative, and why</th></tr>
+  <tr><td>Keep messages in a log; consumers keep positions</td><td>A consumer that was down catches up; many groups share one copy.</td><td>Delete a message once delivered (a classic queue): a second application cannot read it, and replay is impossible.</td></tr>
+  <tr><td>Pull for the main path</td><td>Natural back-pressure: a slow consumer only falls behind.</td><td>Push everything on the publisher's thread: a slow subscriber slows publishing (plain observer).</td></tr>
+  <tr><td>Order per partition, key → partition</td><td>Gives per-key order with parallel partitions.</td><td>One global order: one lock for the whole topic, and one consumer at a time.</td></tr>
+  <tr><td>A lock per partition</td><td>Producers to different partitions or topics never wait for each other.</td><td>One broker-wide lock: every publish in the process takes turns.</td></tr>
+  <tr><td>Commit after processing</td><td>Nothing is lost; duplicates are handled by idempotent handlers.</td><td>Commit first: a crash loses messages silently.</td></tr>
+  <tr><td>Generation number on every commit</td><td>A consumer that missed a rebalance cannot overwrite the new owner's progress.</td><td>Accept any commit: a slow ex-owner moves the offset back or forward under the new owner's feet.</td></tr>
+  <tr><td>Fixed partition count per topic</td><td>The key → partition mapping stays the same.</td><td>Change it freely: keys move to other partitions and per-key order breaks at the switch.</td></tr>
+</table>
+</div>
+
+<!-- ============================================================ -->
+<h2 id="states">States: a consumer in a group, and a message</h2>
+<p>
+  A <dfn>state machine</dfn> is a fixed set of states and the events that move between them
+  (<a href="10-state-lifecycles.html#sm-words">page 10</a>). A consumer inside a group has a real one: what it may do
+  depends on where it is. The one rule worth seeing is that a commit is only legal while the consumer holds a current
+  assignment.
+</p>
+<figure class="viz" data-viz="p29-states" data-title="The life of a consumer in a group"
+        data-hint="Press assigned, then poll and commit; then trigger a rebalance and try to commit."></figure>
+<ul>
+  <li><b>Joining</b>: the consumer has asked to join; the group is computing an assignment.</li>
+  <li><b>Consuming</b>: it holds partitions for the current generation. It polls, processes and commits.</li>
+  <li><b>Rebalancing</b>: another member joined or left. Its old assignment is no longer valid, and a commit with
+  the old generation is refused (<code>CommitFailedException</code>, the name Kafka uses too). After the next poll
+  it has its new partitions and starts from their committed offsets.</li>
+  <li><b>Left</b>: closed or crashed. The group rebalances without it.</li>
+</ul>
+<p>
+  In this in-memory code, "Joining" and "Rebalancing" last for one method call, because one lock computes the new
+  assignment at once. In Kafka they take time: members must send heartbeats, and the group waits for all of them to
+  rejoin. A member that does not call <code>poll</code> within <code>max.poll.interval.ms</code> (5 minutes by
+  default) is removed from the group, which is why a consumer that processes a huge batch slowly can trigger
+  rebalance after rebalance.
+</p>
+<p>
+  A <b>message</b> also has a small life, from one group's point of view. It is <b>published</b> (in the log, offset
+  known), <b>delivered</b> (returned by a poll), and <b>acknowledged</b> (the committed offset moved past it). A crash
+  or a rebalance between delivered and acknowledged sends it back: <b>redelivered</b>. Nothing in the code stores
+  this state per message: it follows from comparing the offset with the consumer's position and the committed
+  offset, which is why the broker stays cheap with millions of messages.
+</p>
+
+<!-- ============================================================ -->
+<h2 id="concurrency">Concurrency: many producers, many consumers</h2>
+<p>
+  Eight producer threads publish to the same topic while three consumer threads read it. What do they share?
+</p>
+<ul>
+  <li><b>Each partition's log</b>: its array and its length, written by producers and read by consumers.</li>
+  <li><b>Each group's membership and assignment</b>, changed by joins and leaves, read by every poll.</li>
+  <li><b>The committed offsets</b>, written by commits and read after rebalances.</li>
+  <li><b>Push subscribers' queues</b>, filled by publishers and emptied by each subscriber's worker.</li>
+</ul>
+
+<h3 id="race">The race: two producers, one offset</h3>
+<p>
+  An append is three steps: read the length (that is the new offset), store the message in that slot, add one to the
+  length. Two producers that do the first step at the same moment both get offset 4. One message overwrites the
+  other, and the length grows by one or two depending on timing. This is a check-then-act
+  <a href="11-concurrency.html#race-kinds">race</a> (page 11).
+</p>
+<figure class="viz" data-viz="p29-race" data-title="Two producers append to one partition"
+        data-hint="Pick no lock or a lock per partition, then step through. Watch the offsets."></figure>
+<p>
+  The fix is to make the three steps one step that no other thread can enter halfway: a lock. The question is which
+  lock (<a href="11-concurrency.html#granularity">page 11</a> calls it granularity). One lock for the whole broker
+  is correct and makes every publish in the process take turns. One lock per partition is just as correct, because
+  offsets are per partition, and lets producers to different partitions or topics run in parallel. That is also why
+  more partitions mean more write throughput.
+</p>
+<p class="code-title">Partition: appends under the partition's lock, reads without one (Java)</p>
+<pre class="code"><code>ConsumerRecord append(Message m, List&lt;PushSubscription&gt; subscribers) {
+    appendLock.lock();
+    try {
+        Message[] a = log;
+        int n = size;                                // the next offset, read under the lock
+        if (n == a.length) { a = Arrays.copyOf(a, n * 2); log = a; }   // publish the bigger array first
+        a[n] = m;
+        size = n + 1;                                // volatile write: readers may now see offset n
+        ConsumerRecord r = new ConsumerRecord(topic, id, n, m);
+        for (PushSubscription s : subscribers) s.offer(r);   // never blocks; keeps offset order per partition
+        return r;
+    } finally {
+        appendLock.unlock();
+    }
+}
+
+List&lt;ConsumerRecord&gt; read(long from, int max) {     // no lock: appends never wait for readers
+    int n = size;                                    // read the length first ...
+    Message[] a = log;                               // ... then the array, which holds at least n messages
+    List&lt;ConsumerRecord&gt; out = new ArrayList&lt;&gt;();
+    for (long o = from; o &lt; n &amp;&amp; out.size() &lt; max; o++) out.add(new ConsumerRecord(topic, id, o, a[(int) o]));
+    return out;
+}</code></pre>
+
+<h3 id="reads">Reads that do not block appends</h3>
+<p>
+  Consumers read far more often than producers write, and a reader must never make a producer wait. The log makes
+  this possible because a slot, once filled, never changes. The partition keeps a <dfn>published length</dfn>:
+  a <code>volatile</code> field (one whose writes every thread sees at once, in order) that the writer increases only
+  after the slot is filled. A reader reads the length first, then the array, and looks only at slots below that
+  length. Everything it looks at was written before the length it read, so it sees whole messages. When the array is
+  full, the writer copies it into a bigger one and publishes the new array before the new length, so a reader that
+  sees the new length also sees an array that holds it.
+</p>
+<p>
+  The same idea in other words: the length is the <dfn>high-water mark</dfn> of what is safe to read. Kafka uses
+  that name for a related idea: consumers only see messages up to the high-water mark, the point that every in-sync
+  copy of the partition has (the <a href="../../docs/kafka/replication-isr.html">replication page</a> explains it).
+</p>
+
+<h3 id="commits">Group changes and commits</h3>
+<p>
+  A <code>ConsumerGroup</code> guards its members, assignment and generation with its own lock (Java
+  <code>synchronized</code>). A rebalance and a commit take that lock, so a commit either happens fully before a
+  rebalance or is checked against the new generation and refused. Groups never wait for each other, because each has
+  its own lock; and the committed offsets live in a <code>ConcurrentHashMap</code> keyed by (group, topic,
+  partition).
+</p>
+<p class="code-title">ConsumerGroup: rebalance and fenced commit (Java)</p>
+<pre class="code"><code>private void rebalance() {                                        // called with the group's lock held
+    generation++;
+    List&lt;String&gt; sorted = new ArrayList&lt;&gt;(members);
+    Collections.sort(sorted);
+    Map&lt;String, List&lt;Integer&gt;&gt; next = new HashMap&lt;&gt;();
+    if (!sorted.isEmpty()) assignor.assign(sorted, topic.partitionCount()).forEach((m, ps) -&gt; next.put(m, List.copyOf(ps)));
+    assignment = Map.copyOf(next);
+}
+
+synchronized void commit(String member, int memberGeneration, Map&lt;Integer, Long&gt; positions) {
+    if (memberGeneration != generation || !members.contains(member))
+        throw new CommitFailedException(member + " has generation " + memberGeneration + ", the group is at " + generation);
+    positions.forEach((p, next) -&gt; offsets.commit(id, topic.name, p, next));
+}</code></pre>
+<p>
+  The generation check is called <dfn>fencing</dfn>: shutting out a member that still acts on an old view of the
+  world. Without it, this happens: c1 reads offsets 0 to 9 of partition 1 and stalls; c2 joins and takes partition 1;
+  c2 processes 0 to 30 and commits 31; c1 wakes and commits 10. The group now restarts partition 1 at 10, and
+  messages 10 to 30 are processed again. Kafka uses generations and member ids for the same reason.
+</p>
+<p>
+  A <code>Consumer</code> itself is not thread-safe: its positions are a plain <code>HashMap</code>, used by the one
+  thread that polls it. To use more threads, start more consumers in the same group.
+</p>
+
+<h3 id="slow">A slow consumer must not block the others</h3>
+<p>
+  One subscriber does heavy work per message and keeps up with only a fraction of the traffic. What happens depends
+  on push or pull:
+</p>
+<ul>
+  <li><b>Push with the publisher waiting</b> (a blocking hand-off): the publisher waits for the slow one, and so every
+  other subscriber gets messages at the slow one's speed. This is the failure the requirements forbid.</li>
+  <li><b>Push with an unbounded queue per subscriber</b>: the publisher never waits, but the slow subscriber's queue
+  grows without limit until the process runs out of memory.</li>
+  <li><b>Push with a bounded queue per subscriber</b>: the publisher never waits and memory is capped; when the slow
+  subscriber's queue is full, new messages for it are dropped and counted. Others are unaffected.</li>
+  <li><b>Pull from the log</b>: nobody holds a copy per subscriber. The slow consumer's position falls behind and its
+  lag grows; it loses nothing while the log still holds the messages. This is <dfn>back-pressure</dfn> (a slow
+  receiver slowing the flow to itself) without any extra code: the consumer only asks for what it can handle.</li>
+</ul>
+<figure class="viz" data-viz="p29-pushpull" data-title="A fast and a slow subscriber"
+        data-hint="Drag the slow subscriber's speed down and switch between the delivery modes."></figure>
+<p class="code-title">PushSubscription.offer: never wait, count what is dropped (Java)</p>
+<pre class="code"><code>private final ArrayBlockingQueue&lt;ConsumerRecord&gt; queue;           // bounded: a slow subscriber cannot eat the heap
+
+void offer(ConsumerRecord r) { if (!queue.offer(r)) dropped.incrementAndGet(); }   // never blocks the publisher</code></pre>
+<p>
+  This is the producer-consumer shape from <a href="11-concurrency.html#tool-queue">page 11</a>, once per subscriber:
+  the publisher produces into each queue, and each subscriber's own worker thread consumes. Because the offer happens
+  inside the partition's lock, each subscriber sees one partition's messages in offset order. That is safe only
+  because <code>offer</code> never waits; a blocking <code>put</code> there would hold the partition's lock while
+  waiting for the slowest subscriber.
+</p>
+
+<h3 id="thread-tests">The real-thread tests</h3>
+<p>
+  The tests start real threads and assert invariants, not timings
+  (<a href="12-contracts-testing.html#testing">page 12</a>). <b>Appends:</b> 8 producer threads wait on a latch, then
+  each publishes 5,000 messages with 5 keys of its own, to a topic with 4 partitions. Afterwards the log must hold
+  exactly 40,000 messages; in every partition the offsets must be 0, 1, 2, … with no gap and no empty slot; no value
+  may appear twice; and for every key the producer's sequence numbers must rise. <b>A group:</b> 4 producers publish
+  3,000 messages each while 3 consumers in one group (2 partitions each) poll, process and commit at the same time.
+  Every message must be processed exactly once, each key in order, and the lag must end at 0. All members join before
+  the threads start, so no rebalance happens, which is why "exactly once" can be asserted here. The Python file runs
+  the same checks with 1,000 messages per producer.
+</p>
+
+<!-- ============================================================ -->
+<h2 id="extensions">Extensions the interviewer asks for</h2>
+<p>
+  The last part of the round is "now add …". Name the classes that change and the ones that do not, before writing
+  code (<a href="02-lld-round.html#step-extend">page 02</a>).
+</p>
+<figure class="viz" data-viz="p29-ext" data-title="What changes for each extension?"
+        data-hint="Pick an extension. Purple changes, green is new, faded is untouched."></figure>
+<ul>
+  <li><b>Retention by time or size.</b> Memory is not infinite. A <code>RetentionPolicy</code> (by age, by total
+  size, or both) decides when the oldest messages go. <code>Partition</code> changes: it keeps a <dfn>log start
+  offset</dfn> (the oldest offset still kept) and drops messages below it, in whole blocks. <code>Consumer</code>
+  changes: a position below the log start (a consumer that fell too far behind) must jump to the log start, and that
+  skip should be logged as lost messages. Kafka's default retention is 7 days (<code>retention.ms</code>), with no
+  size limit unless you set <code>retention.bytes</code>.</li>
+  <li><b>Dead-letter topic after N failures.</b> Already in the code as <code>DeadLetterHandler</code>. It is a new
+  class around the handler, and the broker does not change: a dead-letter topic is an ordinary topic. A good
+  follow-up is retry with delay: instead of retrying at once, publish to a <code>payments.retry-1m</code> topic whose
+  consumer waits before handling, so a short outage downstream does not burn all attempts in a second.</li>
+  <li><b>Message filtering.</b> A subscriber wants only payments above ₹10,000. A <code>MessageFilter</code>
+  interface (a predicate on the message) is new, and <code>Consumer</code> changes: it skips records that do not
+  match but still moves its position past them, or the lag never falls. Filtering in the consumer saves the
+  application work, not the broker's reads.</li>
+  <li><b>Persistence to disk segments.</b> Each partition becomes a list of <dfn>segments</dfn>: files of, say, 1 GB
+  that are only appended to, plus a small index from offset to file position. New: <code>LogSegment</code>.
+  Changed: <code>Partition</code> (it appends to the newest segment and rolls to a new one when it is full) and
+  <code>OffsetStore</code> (offsets must survive a restart too). Retention becomes "delete the oldest segment file",
+  which is cheap. This is how Kafka stores partitions (the Atlas page on
+  <a href="../../docs/kafka/storage-retention.html">storage and retention</a> goes further).</li>
+  <li><b>Replication.</b> Copies of each partition on other machines, a leader that takes writes, followers that copy
+  it, and producers that wait for "written on enough copies". New: <code>Replica</code>; changed:
+  <code>Partition</code> and <code>Producer</code>. At this point the problem is a distributed system, and the honest
+  move in an LLD round is to name it and hand over: the Design Atlas page on
+  <a href="../../cb-sys-design/docs/system-design/systems/kafka-internals.html">Kafka internals</a> and the Interview
+  Atlas page on <a href="../../docs/kafka/replication-isr.html">replication and in-sync replicas</a> cover it.</li>
+</ul>
+
+<!-- ============================================================ -->
+<h2 id="code">The code</h2>
+<p>
+  The full design is one Java file, <code>lld-interview/code/29-pub-sub/PubSubBroker.java</code>, and one Python
+  file, <code>lld-interview/code-py/29-pub-sub/pub_sub_broker.py</code>. Run them with <code>java -ea
+  PubSubBroker.java</code> and <code>python3 pub_sub_broker.py</code>. The partition, the group's rebalance and
+  commit, the strategies and the dead-letter decorator are shown above. Here is the consumer.
+</p>
+<p class="code-title">Consumer.poll and commit (Java)</p>
+<pre class="code"><code>List&lt;ConsumerRecord&gt; poll(int max) {
+    Assignment a = group.assignmentOf(id);
+    if (a.generation() != generation) {          // a rebalance happened: start again from the committed offsets
+        generation = a.generation();
+        owned = a.partitions();
+        position.clear();
+        for (int p : owned) position.put(p, group.committed(p));
+    }
+    List&lt;ConsumerRecord&gt; out = new ArrayList&lt;&gt;();
+    for (int i = 0; i &lt; owned.size() &amp;&amp; out.size() &lt; max; i++) {
+        int p = owned.get((start + i) % owned.size());
+        List&lt;ConsumerRecord&gt; got = group.topic.partition(p).read(position.get(p), max - out.size());
+        if (!got.isEmpty()) { out.addAll(got); position.put(p, got.get(got.size() - 1).offset() + 1); }
+    }
+    if (!owned.isEmpty()) start = (start + 1) % owned.size();    // fairness: no partition always goes first
+    return out;
+}
+
+void commit() { group.commit(id, generation, Map.copyOf(position)); }   // after processing: at-least-once</code></pre>
+<p>
+  Note what <code>poll</code> does after a rebalance: it throws away its own positions and starts from the committed
+  offsets, even for a partition it keeps. Anything it had read but not committed is read again. That is the price of
+  at-least-once, and the reason to commit often.
+</p>
+<details>
+<summary>The partition, the group and the consumer in Python</summary>
+<pre class="code"><code>class Partition:
+    def append(self, m: Message, subscribers) -&gt; ConsumerRecord:
+        with self._lock:
+            n = self._size                              # the next offset, read under the lock
+            self._log.append(m)
+            self._size = n + 1                          # readers may now see offset n
+            r = ConsumerRecord(self.topic, self.id, n, m)
+            for s in subscribers:                       # never blocks; keeps offset order per partition
+                s.offer(r)
+            return r
+
+    def read(self, start: int, max_records: int) -&gt; list[ConsumerRecord]:
+        n = self._size                                  # no lock: appends never wait for readers
+        end = min(n, start + max_records)
+        return [ConsumerRecord(self.topic, self.id, o, m)
+                for o, m in zip(range(start, end), self._log[start:end])]
+
+
+class ConsumerGroup:
+    def commit(self, member: str, member_generation: int, positions: dict[int, int]) -&gt; None:
+        with self._lock:
+            if member_generation != self._generation or member not in self._members:
+                raise CommitFailedError(f"{member} has generation {member_generation}, the group is at {self._generation}")
+            for p, nxt in positions.items():
+                self._offsets.commit(self.id, self.topic.name, p, nxt)
+
+
+class Consumer:
+    def poll(self, max_records: int) -&gt; list[ConsumerRecord]:
+        a = self.group.assignment_of(self.id)
+        if a.generation != self._generation:          # a rebalance happened: start again from the committed offsets
+            self._generation = a.generation
+            self._owned = a.partitions
+            self._position = {p: self.group.committed(p) for p in self._owned}
+        out: list[ConsumerRecord] = []
+        for i in range(len(self._owned)):
+            if len(out) &gt;= max_records:
+                break
+            p = self._owned[(self._start + i) % len(self._owned)]
+            got = self.group.topic.partition(p).read(self._position[p], max_records - len(out))
+            if got:
+                out.extend(got)
+                self._position[p] = got[-1].offset + 1
+        if self._owned:
+            self._start = (self._start + 1) % len(self._owned)
+        return out</code></pre>
+<p>Two Python details. Never partition with <code>hash(key)</code>: Python salts string hashes per process, so the
+same key would land in another partition after a restart; the file uses the same FNV-1a as the Java code. And the
+GIL makes <code>list.append</code> atomic, but "read the length, store, count" is still three steps a thread switch
+can split, so each partition keeps a <code>threading.Lock</code>. The push queue is a bounded
+<code>queue.Queue</code> with <code>put_nowait</code>.</p>
+</details>
+<p>
+  The demo <code>main</code> asserts each behaviour on this page, then runs the real-thread tests:
+</p>
+<p class="code-title">What PubSubBroker.java prints</p>
+<pre class="code"><code>keys -&gt; partitions: P0 [ivan-1, ivan-2, ivan-3, ivan-4] P1 [dave-1, dave-2, dave-3, dave-4] P2 [alice-1, bob-1, alice-2, bob-2, alice-3, bob-3, alice-4]; no key: round robin [0, 1, 2]: OK
+groups: billing (1 consumer) read 12; email e1 [0, 1] read 9, e2 [2] read 3; separate offsets, lag 1 each after one more message: OK
+rebalance: range {e1=[0, 1], e2=[2]} -&gt; e3 joins {e1=[0], e2=[1], e3=[2]} -&gt; e4 idle -&gt; e2 leaves {e1=[0, 1], e3=[2]}; round robin {a1=[0, 2], a2=[1]}: OK
+at-least-once: crash after processing, before commit -&gt; redelivered, receipts {pay-1=2, pay-2=2, pay-3=2}; with an idempotent handler {pay-1=1, pay-2=1, pay-3=1}: OK
+at-most-once: commit, then crash before processing -&gt; 3 messages lost, receipts []: OK
+stale commit: c1 read 6, c2 joined (generation 2), c1's commit refused, both partitions re-read from offset 0: OK
+dead letters: flaky passed on attempt 2, bad-json failed 3 times -&gt; payments.dlt {attempts=3, error=cannot parse, source=payments/0@2}; ok-2 processed, lag 0: OK
+push vs pull: slow push subscriber stuck -&gt; queue 4 full, 15 dropped; fast got 20; publisher never waited (0 ms, varies); pull consumer lag 20, then read all 20: OK
+threads, appends: 8 producers x 5000 messages -&gt; 40000 in the log, offsets contiguous per partition, none lost or doubled, per-key order kept: OK
+threads, group: 4 producers x 3000 while 3 consumers (2 partitions each) poll, process, commit -&gt; each of 12000 processed once, per-key order kept, lag 0: OK
+PubSubBroker: OK</code></pre>
+<p>
+  The push test is exact on every run because the slow subscriber's handler is held on a latch: its worker holds
+  message 1, its queue takes 4 more, and the other 15 are dropped. The fast subscriber has room for all 20.
+</p>
+
+<!-- ============================================================ -->
+<h2 id="storage">Tables and endpoints, if it had to persist</h2>
+<p>
+  The broker on this page keeps everything in memory. If the interviewer asks "what would you store?", three
+  structures are enough, and they show that the broker's state is small apart from the messages themselves
+  (<a href="13-classes-to-tables.html#mapping">page 13</a> shows the mapping from classes to tables).
+</p>
+<pre class="code"><code>topic            (name PK, partitions INT, retention_ms BIGINT)
+message          (topic, partition, offset BIGINT, msg_key, value BLOB, headers JSON, created_at,
+                  PRIMARY KEY (topic, partition, offset))
+committed_offset (group_id, topic, partition, next_offset BIGINT, generation INT,
+                  PRIMARY KEY (group_id, topic, partition))</code></pre>
+<p>
+  A relational table is the wrong home for the messages at scale, which is why real brokers use append-only segment
+  files (see the extensions). The <code>committed_offset</code> table is the interesting one: one small row per
+  group and partition, updated on every commit. Kafka keeps the same information in an internal topic called
+  <code>__consumer_offsets</code>.
+</p>
+<p>
+  As an HTTP service, the API is short (<a href="13-classes-to-tables.html#rest">page 13</a> covers REST design):
+</p>
+<pre class="code"><code>POST /topics                                   {"name": "payments", "partitions": 3}
+POST /topics/payments/messages                 {"key": "alice", "value": "pay-1"}
+     → 201 {"partition": 2, "offset": 0}
+GET  /groups/billing/topics/payments/records?member=b1&amp;max=100
+     → 200 {"generation": 4, "records": [{"partition": 2, "offset": 0, "key": "alice", "value": "pay-1"}]}
+POST /groups/billing/offsets                   {"member": "b1", "generation": 4, "offsets": {"2": 1}}
+     → 204, or 409 Conflict when the generation is stale</code></pre>
+<p>
+  The poll carries the generation, and the commit sends it back: the fencing from the concurrency section, over HTTP.
+  A real HTTP poll would also wait a little when nothing is new (long polling) instead of returning an empty list at
+  once.
+</p>
+
+<!-- ============================================================ -->
+<h2 id="mistakes">Common mistakes</h2>
+<ul>
+  <li><strong>One global lock across all topics</strong>, so every publish in the process takes turns. Lock per
+  partition.</li>
+  <li><strong>Committing before processing</strong>, so a crash loses messages without a trace. Process, then
+  commit, and make handlers idempotent.</li>
+  <li><strong>Assuming global ordering</strong>: two messages with different keys can be read in either order, even
+  by one consumer. Put everything that must stay in order under one key.</li>
+  <li><strong>Unbounded per-subscriber queues</strong> in push mode, so one slow subscriber fills the heap.</li>
+  <li><strong>A blocking hand-off to subscribers</strong>, so the slowest subscriber sets everybody's speed.</li>
+  <li><strong>Partitioning with an unstable hash</strong>, such as Python's <code>hash()</code>, or changing the
+  number of partitions, so keys move and their order breaks.</li>
+  <li><strong>Deleting a message once one consumer read it</strong>, so a second group never sees it and replay is
+  impossible.</li>
+  <li><strong>No fencing on commits</strong>, so a consumer that missed a rebalance overwrites the new owner's
+  progress.</li>
+  <li><strong>Retrying a poison message forever</strong>, so the whole partition stops behind it. Retry a few times,
+  then dead-letter.</li>
+  <li><strong>More consumers than partitions</strong>, expecting more speed: the extra ones sit idle.</li>
+  <li><strong>Sharing one consumer object between threads</strong>: its positions are not thread-safe. Use one
+  consumer per thread.</li>
+</ul>
+
+<!-- ============================================================ -->
+<h2 id="follow-ups">Follow-up questions</h2>
+<p>
+  These come after the main design. Each answer is the length you would say out loud.
+</p>
+
+<details class="sol" id="q-exactly-once"><summary><span class="badge hard">hard</span> Can you give exactly-once delivery? · follow-up</summary>
+<div class="sol-body">
+<p>"Not as a delivery promise between a broker and an outside system. Processing and committing are two steps, and a
+crash can fall between them; whichever I do first, a crash loses a message or repeats one. So I deliver at least once
+and make the effect happen once: the handler is idempotent. It records the ids it has handled, in the same database
+transaction as its own change if it can, and skips a repeat. Or the change is naturally idempotent: 'set the order to
+paid' instead of 'add 100 to the balance'. Page 10 shows the pattern."</p>
+<p>"Kafka does offer exactly-once inside Kafka: an idempotent producer (a producer id and sequence numbers, so a
+retried send is not written twice) and transactions that write output messages and the consumer's offsets together.
+That covers read-from-Kafka, write-to-Kafka pipelines. It does not stop an email from being sent twice."</p>
+</div></details>
+
+<details class="sol" id="q-kafka-rabbit"><summary><span class="badge medium">medium</span> Kafka or RabbitMQ: how do they differ, and when would you pick each? · follow-up</summary>
+<div class="sol-body">
+<p>"Roughly, Kafka is a log and RabbitMQ is a queue. Kafka keeps messages for a retention period whether or not
+anyone read them; consumers pull and keep their own offsets, so many groups can read the same data and replay it, and
+order holds per partition. That suits event streams: many readers, high volume, replay. RabbitMQ routes messages
+through exchanges into queues and pushes them to consumers, with a prefetch limit on unacknowledged messages; a
+message is removed once it is acknowledged. That suits task queues and routing rules: work items, per-message
+acknowledgement, flexible routing."</p>
+<p>"The lines have blurred: newer RabbitMQ versions add log-like streams, and Kafka is adding queue-like features.
+I would check what the current versions offer, but the design question is the same as on this page: do I need replay
+and many independent readers, or do I need each task done once by some worker? The Atlas page
+<a href="../../docs/kafka/kafka-vs-others.html">Kafka vs RabbitMQ, SQS, Pulsar</a> has the longer comparison."</p>
+</div></details>
+
+<details class="sol" id="q-order-retry"><summary><span class="badge medium">medium</span> A message fails and you retry it later. What happens to ordering? · follow-up</summary>
+<div class="sol-body">
+<p>"If I move a failed message to a retry topic and continue, the next message with the same key is processed first:
+per-key order is broken for that key. If order matters for that key, I must stop that key until the failed message is
+done. One way: keep a set of 'blocked keys' in the consumer; messages for a blocked key also go to the retry topic, in
+order, until the first one succeeds. If order does not matter (independent notifications), retry topics are fine.
+Saying which messages need order is part of the answer."</p>
+</div></details>
+
+<details class="sol" id="q-scale"><summary><span class="badge medium">medium</span> Consumers cannot keep up. How do you scale reading? · follow-up</summary>
+<div class="sol-body">
+<p>"First look at the lag per partition. If all partitions lag, add consumers to the group, up to the number of
+partitions; beyond that the extras idle. If that is not enough, the topic needs more partitions, which moves keys
+between partitions, so I would do it at a quiet moment or create a new topic and migrate. If one partition lags, one
+key is hot; more consumers will not help, and I would look at splitting that key or making its processing cheaper."</p>
+<p>"Inside one consumer I can also process a batch in parallel on a thread pool, as long as I keep per-key order (one
+queue per key) and commit only offsets below the oldest unfinished message."</p>
+</div></details>
+
+<details class="sol" id="q-rebalance-pause"><summary><span class="badge medium">medium</span> Rebalances stop the whole group. How do real systems reduce that? · follow-up</summary>
+<div class="sol-body">
+<p>"In my design every rebalance gives every member a new generation, and every member restarts from committed
+offsets: an 'eager' rebalance. Two improvements. A sticky assignor keeps partitions where they were when it can, so
+fewer move. And a cooperative (incremental) protocol only revokes the partitions that actually move, so the other
+members keep reading during the rebalance. Kafka has both (the cooperative sticky assignor); I would hedge on which
+assignor a given version uses by default. Also: commit before giving a partition up, so the new owner repeats less."</p>
+</div></details>
+
+<details class="sol" id="q-redis"><summary><span class="badge easy">easy</span> Why not use Redis pub/sub? · follow-up</summary>
+<div class="sol-body">
+<p>"Redis pub/sub is fire and forget: a message goes to the subscribers connected at that moment and is not stored.
+A subscriber that is down or reconnecting misses it, and there are no groups or offsets. That is the plain observer
+pattern over a network, fine for live notifications such as 'refresh this dashboard'. For work that must not be lost,
+Redis Streams are the closer match: an append-only log with ids, consumer groups, and acknowledgements with a list of
+pending messages."</p>
+</div></details>
+
+<details class="sol" id="q-long-poll"><summary><span class="badge medium">medium</span> Your poll returns an empty list at once. How would you make it wait for new messages? · follow-up</summary>
+<div class="sol-body">
+<p>"With a timeout: <code>poll(max, timeout)</code> returns as soon as something arrives, or empty after the timeout.
+Inside, the consumer sleeps on a condition instead of spinning. Each partition could have a <code>Condition</code>
+from its lock, signalled on append (page 11), but a consumer reads several partitions, so a simpler shape is one
+'new data' signal per topic: a counter plus a condition, signalled after each append and waited on by pollers that
+found nothing. I would be careful about lost wake-ups: read the counter, look for data, and wait only if the counter
+has not moved. Kafka's consumer has the timeout on <code>poll</code>, and its broker can hold a fetch until a minimum
+number of bytes has arrived."</p>
+</div></details>
+
+<details class="sol" id="q-test"><summary><span class="badge medium">medium</span> How do you test a broker like this? · follow-up</summary>
+<div class="sol-body">
+<p>"Behaviour first, single-threaded and deterministic: key to partition, per-key order, two groups each reading
+everything, the assignment after each join and leave, redelivery after a crash before commit, loss after a commit
+before processing, a stale commit refused, a poison message going to the dead-letter topic. Each is a few lines
+because the broker is in memory."</p>
+<p>"Then real threads, asserting invariants rather than timings: many producers, then check that offsets are
+contiguous, nothing is lost or doubled, and each key's sequence rises; producers and a group of consumers at the same
+time, then check that every message was processed once. For push, hold the slow subscriber on a latch so the drop
+count is exact on every run."</p>
+</div></details>
+
+<!-- ============================================================ -->
+<h2 id="check">Check yourself</h2>
+
+<details class="check"><summary>A topic has 3 partitions and a group has 4 consumers. What does the fourth do, and why?</summary>
+<p>Nothing. Inside a group each partition is read by exactly one member, so only three can have work. The fourth is
+a standby: it takes over a partition when another member leaves.</p></details>
+
+<details class="check"><summary>Billing has committed offset 7 in partition 0 and email has 3. A new message arrives there. What is each group's lag for partition 0, if the log now ends at 10?</summary>
+<p>Billing: 10 − 7 = 3. Email: 10 − 3 = 7. Each group has its own committed offset, and the broker keeps one copy
+of the messages for both.</p></details>
+
+<details class="check"><summary>Why does a consumer commit after processing and not before?</summary>
+<p>A crash between the two steps then repeats a message instead of losing it. Repeats can be made harmless with an
+idempotent handler; a lost message cannot be found again.</p></details>
+
+<details class="check"><summary>Why can a reader read a partition without its lock?</summary>
+<p>Slots below the published length are never changed again, and the writer increases the length (a
+<code>volatile</code> field) only after the slot is filled. A reader that reads the length first, then only slots
+below it, sees whole messages.</p></details>
+
+<details class="check"><summary>Messages for order 42 must be processed in order. What must the producer do?</summary>
+<p>Use the order id as the key. The same key always goes to the same partition, a partition keeps append order, and
+one partition is read by one consumer per group.</p></details>
+
+<details class="check"><summary>c1 read 10 messages, then c2 joined the group. c1 now calls <code>commit()</code>. What happens, and why is that right?</summary>
+<p>It is refused: c1's generation is older than the group's. The partitions may now belong to c2, and an old member's
+commit could move their offsets under the new owner. c1 polls again, learns its new assignment, and restarts from the
+committed offsets.</p></details>
+
+<details class="check"><summary>One push subscriber is ten times slower than the publisher. What happens with a bounded queue, and with pull?</summary>
+<p>Bounded queue: its queue fills, the publisher keeps going, and new messages for that subscriber are dropped and
+counted; others are unaffected. Pull: nothing is dropped; its lag grows while the log still holds the messages.</p></details>
+
+<!-- ============================================================ -->
+<h2 id="glossary">Words used on this page</h2>
+<dl class="gloss">
+  <dt>Broker</dt><dd>The component in the middle that stores messages and hands them to consumers.</dd>
+  <dt>Topic</dt><dd>A named stream of messages, such as <code>payments</code>.</dd>
+  <dt>Partition</dt><dd>One of a topic's append-only logs. Order is kept inside a partition.</dd>
+  <dt>Append-only log</dt><dd>A list you only add to at the end; existing entries never change.</dd>
+  <dt>Offset</dt><dd>A message's position in its partition: 0, 1, 2, …</dd>
+  <dt>Key</dt><dd>An optional value on a message that decides its partition, so messages with the same key stay in order.</dd>
+  <dt>Partitioner</dt><dd>The rule that picks a partition: hash of the key, or round robin without a key.</dd>
+  <dt>Producer, consumer</dt><dd>Code that publishes messages; code that reads them.</dd>
+  <dt>Consumer group</dt><dd>A name shared by the copies of one application. Each partition goes to one member; each group reads everything.</dd>
+  <dt>Assignor</dt><dd>The rule that decides which member of a group reads which partitions: range, round robin, sticky.</dd>
+  <dt>Rebalance</dt><dd>Sharing the partitions out again after a member joins or leaves.</dd>
+  <dt>Generation</dt><dd>A number that goes up with every rebalance; commits must carry the current one.</dd>
+  <dt>Fencing</dt><dd>Refusing actions from a member that acts on an old view, here an old generation.</dd>
+  <dt>Committed offset</dt><dd>The next offset a group will read in a partition, saved by a commit.</dd>
+  <dt>Lag</dt><dd>Messages published but not yet committed by a group: end of log minus committed offset.</dd>
+  <dt>At-most-once, at-least-once, exactly-once</dt><dd>A message is processed zero or one times; one or more times; one time. The last is achieved as at-least-once plus an idempotent handler.</dd>
+  <dt>Idempotent</dt><dd>Doing it twice has the same effect as doing it once.</dd>
+  <dt>Dead-letter topic</dt><dd>A topic for messages that failed every retry, kept for a person to inspect and replay.</dd>
+  <dt>Poison message</dt><dd>A message that can never be processed, for example because it cannot be parsed.</dd>
+  <dt>Push, pull</dt><dd>The broker sends messages to subscribers; consumers ask the broker for messages.</dd>
+  <dt>Back-pressure</dt><dd>A slow receiver slowing the flow towards itself, instead of being flooded.</dd>
+  <dt>Published length, high-water mark</dt><dd>The length up to which a log is safe to read.</dd>
+  <dt>Volatile</dt><dd>A Java field whose writes every thread sees at once and in order.</dd>
+  <dt>Retention</dt><dd>How long, or how much, a broker keeps messages before deleting the oldest.</dd>
+  <dt>Segment</dt><dd>One file of a partition's log on disk; old segments are deleted whole.</dd>
+  <dt>Observer, mediator, strategy, iterator, decorator</dt><dd>The patterns on page 08 and page 07 used here: listeners notified of changes; one object others talk through; a swappable rule; a cursor over a collection; a wrapper that adds behaviour.</dd>
+  <dt>Actor, use case</dt><dd>Someone or something outside the software that uses it; one thing an actor wants done.</dd>
+  <dt>Sequence diagram</dt><dd>A picture of who calls whom, in time order, top to bottom.</dd>
+  <dt>State machine</dt><dd>A fixed set of states and the events that move between them.</dd>
+</dl>
+
+<div class="pager">
+  <a class="prev" href="28-logging-framework.html"><div class="dir">← Previous</div><div class="name">28 · Design a logging framework</div></a>
+  <a class="next" href="30-kv-store.html"><div class="dir">Next →</div><div class="name">30 · In-memory key-value store</div></a>
+</div>
+
+</div>
+</body>
+</html>
