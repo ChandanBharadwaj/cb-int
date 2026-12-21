@@ -23,3 +23,4 @@ ROOT=lld-interview ./dsa-interview/tools/verify_python.sh
 | 05 Design principles | `solid_checkout.py`, `more_principles.py` |
 | 06 Creational patterns | `factories.py`, `abstract_factory.py`, `builders.py`, `singletons.py`, `prototypes.py`, `object_pool.py` |
 | 07 Structural patterns | `adapters.py`, `decorators.py`, `proxies.py`, `self_invocation.py`, `composite.py`, `facade.py`, `flyweight.py`, `bridge.py` |
+| 08 Behavioural patterns | `strategies.py`, `observers.py`, `state_pattern.py`, `commands.py`, `chain.py`, `template_method.py`, `iterators.py`, `mediator.py`, `memento.py`, `visitors.py` |
