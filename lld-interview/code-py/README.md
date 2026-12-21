@@ -44,3 +44,4 @@ ROOT=lld-interview ./dsa-interview/tools/verify_python.sh
 | 32 Design a notification service | `notification_service.py` |
 | 33 Design Splitwise (expense sharing) | `splitwise.py` |
 | 34 Design a shopping cart and pricing engine | `cart_pricing.py` |
+| 35 Design a digital wallet and payments | `digital_wallet.py` |

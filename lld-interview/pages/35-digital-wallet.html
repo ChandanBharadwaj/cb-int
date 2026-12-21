@@ -1,0 +1,1132 @@
+<!DOCTYPE html>
+<html lang="en" data-track="lld">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>35 · Design a digital wallet and payments — LLD Runbook</title>
+<link rel="stylesheet" href="../../dsa-interview/assets/style.css">
+<script src="../../dsa-interview/assets/app.js"></script>
+<script src="../../dsa-interview/assets/viz.js"></script>
+<script src="../assets/viz/35-digital-wallet.js"></script>
+</head>
+<body>
+<header class="site">
+  <div class="wrap">
+    <a class="brand" href="../index.html">⟵ LLD Runbook</a>
+    <nav>
+      <a href="../index.html#curriculum">All topics</a>
+      <a href="../index.html#problems">Problems</a>
+    </nav>
+  </div>
+</header>
+<div class="wrap">
+
+<h1>Design a digital wallet and payments</h1>
+<p class="subtitle">Asha adds ₹500 to a wallet app from her card, sends ₹200 to a friend, pays a café, gets a refund,
+and moves money back to her bank. Each step must move money exactly once, never below zero, and leave a record that
+explains it years later. This problem tests whether you can keep money correct when requests are retried, outside
+systems answer late, and two payments hit one balance at the same moment.</p>
+<p>
+  <span class="badge phase">Part 2 · Problem</span>
+  <span class="badge hard">hard</span>
+  <span class="badge prod">Wallet and payment apps · prepaid cards · in-app balances · marketplaces that pay sellers · any system that keeps accounts</span>
+</p>
+
+<!-- ============================================================ -->
+<h2 id="the-task">The task</h2>
+<section id="task" data-mock-page="Design a digital wallet and payments">
+<p><strong>The problem.</strong> Design the back end of a digital wallet. Users keep money in the app. They add money
+from a card or a bank account, send money to other users, pay shops, receive refunds, and withdraw money to their
+bank. A payment provider (an outside company) handles the cards and the banks.</p>
+<p><strong>Requirements.</strong> What the system must do:</p>
+<ul>
+  <li>Each user has a wallet with a balance; each shop (a merchant) has an account. Every amount has a currency.</li>
+  <li>Top up the wallet from a card or a bank account through the payment provider. The provider reports the result
+  later, by calling the system back.</li>
+  <li>Send money to another user. Pay a merchant; the merchant pays a fee on each payment.</li>
+  <li>Refund all or part of a merchant payment. Withdraw money to the user's bank account.</li>
+  <li>Show the balance and the full history of every money movement.</li>
+  <li>Limit how much a user may send per day, depending on how far their identity has been checked.</li>
+</ul>
+<p><strong>Requirements, non-functional.</strong> How well it must do it:</p>
+<ul>
+  <li>Money is never created, lost, or moved twice. A user's balance never goes below zero.</li>
+  <li>If the app sends the same request twice (the network dropped the reply, the user tapped twice), the money moves
+  once.</li>
+  <li>The provider's answers may arrive late, more than once, or out of order.</li>
+  <li>Several payments from one wallet may arrive at the same moment, and two users may send to each other at the same
+  moment.</li>
+  <li>Every past movement can be explained later: to the user, to support staff, to an auditor.</li>
+</ul>
+<p><strong>Out of scope.</strong> How card networks and banks work inside, fraud detection, the real rules of any
+country's regulator, and running on many servers beyond a sketch of tables and endpoints. You have about 45 minutes:
+questions, classes, the main flows, the threads, then code.</p>
+</section>
+
+<div class="tldr">
+  <div class="k">The design in one breath</div>
+  <p>Money moves only by posting a <b>JournalEntry</b> to a <b>Ledger</b>: two or more <b>postings</b>, each
+  "this account goes up or down by this amount", that add to zero. Entries are never edited; a refund or a failed
+  payout is a new entry that reverses the old one. <b>Accounts</b> are user wallets, merchants and <b>system
+  accounts</b> (top-up clearing, fees, payouts), so every rupee comes from somewhere and goes somewhere, and all
+  accounts together always add to zero. A balance is the sum of its postings, cached and updated in the same step as
+  the entry. Every request runs through an <b>IdempotencyStore</b>, so a retry returns the first result. Work that
+  waits for the provider is a <b>Payment</b> with a state machine, moved by webhooks that are applied once each and
+  checked against the provider's statement. <code>Ledger.post</code> locks every account it touches <b>in id
+  order</b> and checks the balance under those locks, so payments never overdraw and opposite transfers never
+  deadlock.</p>
+  <div class="facts">
+    <div class="fact"><b>0</b><span>what every entry adds up to, and what all accounts add up to.</span></div>
+    <div class="fact"><b>0 edits</b><span>a mistake is fixed by a new reversing entry.</span></div>
+    <div class="fact"><b>1 key</b><span>one user action: a retry with the same key moves no money.</span></div>
+    <div class="fact"><b>id order</b><span>for taking locks, so A→B and B→A cannot wait on each other.</span></div>
+  </div>
+</div>
+<p class="small">
+  <b>What you need first.</b> The short card for this problem: <a href="01-topic-guide.html#t-35">digital wallet</a>
+  (page 01). Lifecycles: <a href="10-state-lifecycles.html#sm-payment">the payment lifecycle</a>,
+  <a href="10-state-lifecycles.html#idem-keys">idempotency keys</a> and
+  <a href="10-state-lifecycles.html#idem-delivery">at-least-once delivery</a> (page 10). Threads:
+  <a href="11-concurrency.html#race-kinds">kinds of race</a>, <a href="11-concurrency.html#gran-order">lock
+  ordering</a> and <a href="11-concurrency.html#optimistic">optimistic locking</a> (page 11). Tables:
+  <a href="13-classes-to-tables.html#lock-for-update">row locks</a>, <a href="13-classes-to-tables.html#lock-constraints">unique
+  constraints</a> and <a href="13-classes-to-tables.html#rest-idem">idempotency keys on POST</a> (page 13). Money in whole
+  paise and an append-only ledger come from <a href="33-splitwise.html#money">page 33</a>; a checkout that hands over
+  to payment is on <a href="34-cart-pricing.html#double-tap">page 34</a>.
+</p>
+
+<!-- ============================================================ -->
+<h2 id="questions">Questions to ask the interviewer</h2>
+<p>
+  "Design a wallet" can mean a toy balance or a small bank. Each answer below changes a class or a rule
+  (<a href="02-lld-round.html#step-clarify">page 02</a> explains why the round starts with questions). Ask, write the
+  answer down, and say what you assume when the interviewer says "your call".
+</p>
+<div class="tablewrap">
+<table>
+  <tr><th>Question</th><th>Why it matters</th><th>What this page assumes</th></tr>
+  <tr><td>Which operations?</td><td>Each one is a kind of entry and maybe a kind of payment.</td><td>Top-up, transfer to a user, pay a merchant, refund, withdraw.</td></tr>
+  <tr><td>One currency or several?</td><td>Several currencies need conversion and one balance per currency.</td><td>One (rupees) in the core; every amount still carries its currency. Several is an extension.</td></tr>
+  <tr><td>Can a balance go below zero?</td><td>An overdraft is a loan, with its own rules.</td><td>No, for users and merchants. System accounts may.</td></tr>
+  <tr><td>Who pays fees, and how much?</td><td>A fee is one more line in every entry it touches.</td><td>Merchants pay 2% per payment; transfers between users are free. Example numbers.</td></tr>
+  <tr><td>Is a refund all or part, and does the fee come back?</td><td>Partial refunds need to track what is left.</td><td>Both; the fee is returned in proportion. A policy choice, said out loud.</td></tr>
+  <tr><td>Does a top-up finish at once?</td><td>If not, the system must wait for the provider's answer.</td><td>No: the provider answers later by webhook, sometimes twice or out of order.</td></tr>
+  <tr><td>What limits apply?</td><td>A limit is shared state that two payments race for.</td><td>A daily sending limit per verification tier. Real numbers come from the regulator; ours are examples.</td></tr>
+  <tr><td>How much history, and for whom?</td><td>Decides whether you may ever change a record.</td><td>Everything, for ever, for users, support and auditors. Nothing is edited.</td></tr>
+</table>
+</div>
+<p>
+  The questions that show experience are the fee, the refund policy and "does a top-up finish at once?". Most
+  candidates assume a card charge is a function call that returns "done".
+</p>
+
+<!-- ============================================================ -->
+<h2 id="actors">Use cases and actors</h2>
+<p>
+  An <dfn>actor</dfn> is anyone or anything outside the software that uses it. A <dfn>use case</dfn> is one thing an
+  actor wants done, start to finish.
+</p>
+<div class="grid3">
+  <div class="card"><h4>User</h4>
+    <ul><li>Top up from a card or bank.</li><li>Send money to another user.</li><li>Pay a merchant.</li><li>Withdraw to a bank.</li><li>See the balance and the history.</li></ul></div>
+  <div class="card"><h4>Merchant</h4>
+    <ul><li>Receive payments, less the fee.</li><li>Refund all or part of a payment.</li><li>See the day's payments and fees.</li></ul></div>
+  <div class="card"><h4>Payment provider</h4>
+    <ul><li>Charge cards and move bank money for top-ups.</li><li>Send payouts to banks.</li><li>Call back with results (webhooks).</li><li>Send a daily statement of what it did.</li></ul></div>
+</div>
+<p>
+  Two more actors are easy to forget. The <b>finance and operations team</b> compares the books with the provider's
+  statements and looks at anything flagged for review. A <b>scheduler</b> expires old idempotency keys, asks the
+  provider about payments that have been pending too long, and runs the daily comparison. A
+  <dfn>payment provider</dfn> here means any outside company that connects you to cards and banks; the design treats
+  it as one interface so it can be swapped or faked in tests.
+</p>
+
+<!-- ============================================================ -->
+<h2 id="classes">Entities and the class diagram</h2>
+<p>
+  Underline the nouns in the task: user, wallet, balance, merchant, money, currency, top-up, transfer, payment, fee,
+  refund, withdrawal, provider, history, limit (<a href="04-modelling-a-domain.html#nouns-verbs">page 04</a> shows the
+  method). Then ask which ones are really the same thing. A top-up, a transfer, a payment, a refund and a withdrawal
+  all move money from somewhere to somewhere. So they share one record of "money moved", and only the parts around
+  it differ.
+</p>
+<div class="tablewrap">
+<table>
+  <tr><th>Class</th><th>What it holds</th><th>What it is responsible for</th></tr>
+  <tr><td><code>Money</code> (record)</td><td>minor units, currency</td><td>exact amounts; refusing to add rupees to dollars</td></tr>
+  <tr><td><code>Account</code></td><td>id, owner, kind (user, merchant, system), currency, cached balance, a lock</td><td>one balance in one currency</td></tr>
+  <tr><td><code>Posting</code> (record)</td><td>account, amount (+ or −)</td><td>one line of an entry</td></tr>
+  <tr><td><code>JournalEntry</code> (record)</td><td>sequence number, transaction id, type, postings, the entry it reverses</td><td>one money movement; refusing to exist unless it adds to zero</td></tr>
+  <tr><td><code>Ledger</code></td><td>the accounts and the append-only journal</td><td>posting an entry all or nothing, under the right locks; the audit</td></tr>
+  <tr><td><code>Payment</code>, <code>PayState</code></td><td>kind, from, to, amount, fee, state, provider reference</td><td>tracking a request through its lifecycle; refusing illegal moves</td></tr>
+  <tr><td><code>IdempotencyStore</code></td><td>key → fingerprint and result</td><td>running each request once, whatever the retries</td></tr>
+  <tr><td><code>LimitPolicy</code></td><td>tier per user, amount sent today</td><td>checking and recording a limit in one step</td></tr>
+  <tr><td><code>PaymentProvider</code> (interface)</td><td>nothing; a fake in tests</td><td>starting card charges and bank payouts</td></tr>
+  <tr><td><code>WebhookHandler</code> (in <code>WalletService.onWebhook</code>)</td><td>event ids already handled</td><td>applying each provider result once</td></tr>
+  <tr><td><code>WalletService</code></td><td>the parts above</td><td>the operations the app calls; reconciliation</td></tr>
+</table>
+</div>
+<figure class="viz" data-viz="p35-classes" data-title="The classes of the wallet"
+        data-hint="Tap a class to see its job and its closest partners."></figure>
+<p>
+  Read it in three bands. At the top, <b>requests</b>: <code>WalletService</code> runs each one inside the
+  <code>IdempotencyStore</code> and checks the <code>LimitPolicy</code>. In the middle, <b>the outside world</b>: a
+  <code>Payment</code> tracks work the <code>PaymentProvider</code> finishes later, and the
+  <code>WebhookHandler</code> receives its answers. At the bottom, <b>the books</b>: the <code>Ledger</code> owns the
+  accounts and the journal (filled diamonds), and each entry owns its postings. Only the ledger changes a balance.
+</p>
+
+<h3 id="money">Money in minor units, with its currency</h3>
+<p>
+  A <code>double</code> stores most decimal fractions approximately (<code>0.1 + 0.2</code> is
+  <code>0.30000000000000004</code>), so a wallet keeps amounts as whole numbers of the currency's smallest unit, its
+  <dfn>minor unit</dfn>: paise for rupees, cents for dollars. ₹12.34 is <code>1234</code> in a <code>long</code>.
+  <a href="33-splitwise.html#money">Page 33</a> shows the problem in detail. Two more rules matter here:
+</p>
+<ul>
+  <li><b>The currency travels with the amount.</b> A <code>Money</code> record holds both, and adding two of different
+  currencies throws. A bare <code>long</code> called <code>amount</code> invites someone to add rupees to dollars one
+  day.</li>
+  <li><b>Not every currency has two decimal places.</b> The Japanese yen has none, for example, so "how many minor
+  units in one major unit" belongs to the currency, not to the code. This page uses rupees only, and the type is ready
+  for more.</li>
+</ul>
+<p>
+  The only division on this page is the 2% merchant fee: ₹333.33 × 2% is 666.66 paise, rounded half up to 667. The
+  rule is written once, in <code>pct</code>, and the refund gives back the fee in proportion with the last refund taking
+  whatever is left, so the paise always add up.
+</p>
+
+<h3 id="ledger">The double-entry ledger</h3>
+<p>
+  The first design most people draw is a <code>balance</code> column and code that changes it:
+  <code>asha.balance -= 200; ravi.balance += 200;</code>. Three things go wrong. If the program stops between the two
+  lines, ₹200 has vanished. When a balance looks wrong, nothing says how it got there. And nobody can answer "where
+  did the ₹500 Asha topped up come from?", because it appeared from nowhere.
+</p>
+<p>
+  A <dfn>ledger</dfn> is the book of every money movement. In a <dfn>double-entry</dfn> ledger, each movement is one
+  <dfn>journal entry</dfn> made of two or more <dfn>postings</dfn>, and each posting says "this account goes up or down
+  by this amount". The rule is that <b>the postings of one entry add to zero</b>. Money is never created or destroyed;
+  it only moves between accounts. It is like a box of tokens on a table: you can move a token from one pile to another,
+  but the number of tokens never changes.
+</p>
+<div class="analogy">Accountants have kept books this way for centuries, and they call the two sides of each entry
+<dfn>debit</dfn> and <dfn>credit</dfn>. Which side makes a balance go up depends on the kind of account, which
+confuses most newcomers. This page writes every posting as a signed amount instead: + means the account goes up, −
+means it goes down, and an entry is valid when its amounts add to zero. It is the same rule written differently; in
+an interview, say which form you use.</div>
+<p>
+  Because every entry adds to zero, <b>all accounts together always add to zero</b>. That is a check you can run at
+  any moment, and the tests run it after every flow. For it to work, money that comes from outside or goes outside
+  needs an account too. Those are <dfn>system accounts</dfn>, owned by the company, not by a user:
+</p>
+<ul>
+  <li><b>Top-up clearing.</b> When the provider confirms ₹500 from Asha's card, the entry is clearing −₹500, Asha
+  +₹500. A <dfn>clearing account</dfn> holds money that is on its way between systems. Its −₹500 records that the
+  provider owes the company ₹500 until it pays it into the company's bank account.</li>
+  <li><b>Fees.</b> The café's ₹2 fee on a ₹100 payment lands here: Asha −₹100, café +₹98, fees +₹2. A fee is one more
+  posting, not special code.</li>
+  <li><b>Payouts.</b> A withdrawal moves money from Ravi's wallet into payouts at once; the account is emptied when the
+  bank transfer is confirmed against the bank statement.</li>
+</ul>
+<p>
+  Real ledgers usually keep the company's own money in separate asset and liability accounts, and an accountant would
+  name these accounts differently. The idea an interviewer looks for is the one above: every movement has two sides,
+  and nothing appears from nowhere. Try it:
+</p>
+<figure class="viz" data-viz="p35-journal" data-title="A live journal: every entry adds to zero"
+        data-hint="Top up, send, pay the café, refund, withdraw. Then switch the refund to 'edit old entry' and refund again."></figure>
+<p>
+  The journal is <dfn>append-only</dfn>: entries are added at the end and never edited or deleted. A mistake, a
+  refund or a failed payout is fixed by a <dfn>reversing entry</dfn>, a new entry with the opposite postings that
+  names the one it reverses. Editing would also keep the sums at zero, which is why the widget's "edit old entry"
+  option passes every check. The damage is to the story: the receipt, the fee report and the provider's records no
+  longer match anything in the books. <a href="10-state-lifecycles.html#audit-log">Page 10</a> explains why history
+  is kept as records you add, not fields you overwrite.
+</p>
+<p class="code-title">A posting and a journal entry that refuses to be unbalanced (Java, from DigitalWallet.java)</p>
+<pre class="code"><code>/** One line of an entry: this account goes up (+) or down (-) by this amount. */
+record Posting(String account, Money amount) {}
+
+/** One balanced, immutable journal entry: the postings add to zero, in one currency. */
+record JournalEntry(long seq, String txnId, String type, String memo, List&lt;Posting&gt; postings, String reverses) {
+    JournalEntry {
+        postings = List.copyOf(postings);
+        if (postings.size() &lt; 2) throw new IllegalArgumentException("an entry needs at least two postings");
+        Currency c = postings.get(0).amount().currency();
+        long sum = 0;
+        for (Posting p : postings) {
+            if (p.amount().currency() != c) throw new IllegalArgumentException("one entry, one currency");
+            if (p.amount().minor() == 0) throw new IllegalArgumentException("a posting of zero");
+            sum = Math.addExact(sum, p.amount().minor());
+        }
+        if (sum != 0) throw new IllegalArgumentException("unbalanced entry: the postings add to " + sum + ", not 0");
+    }
+    Currency currency() { return postings.get(0).amount().currency(); }
+}</code></pre>
+
+<h3 id="balance">A balance: derived, and cached</h3>
+<p>
+  If entries are the truth, a balance is the sum of an account's postings. Adding up a user's whole history on every
+  request gets slower every month, so the <code>Account</code> also keeps a <dfn>cached balance</dfn>, a copy kept for
+  speed. The cache is safe only if it changes <b>in the same step</b> as the entry: the same lock in memory, the same
+  database transaction in production. Then the books can always be checked by replaying the journal and comparing.
+  The code's <code>audit()</code> does exactly that, plus "no user below zero" and "everything adds to zero".
+</p>
+<p>
+  A very long history also makes the replay slow. Ledgers handle that with periodic <dfn>snapshots</dfn> (the balance
+  as of a date, checked once) and summing only the entries after it. Mention it if the interviewer asks about scale.
+</p>
+
+<!-- ============================================================ -->
+<h2 id="flows">Key flows</h2>
+<p>
+  A <dfn>sequence diagram</dfn> shows who calls whom, in time order, top to bottom. Four flows cover what is hard about
+  this problem.
+</p>
+<figure class="viz" data-viz="p35-flows" data-title="Four flows through the wallet"
+        data-hint="Pick a flow, then play it or step with the arrows."></figure>
+<ol class="steps">
+  <li><b>Transfer.</b> Claim the idempotency key, post one entry (the ledger locks both wallets, checks the balance and
+  the limit), save the result next to the key, reply. Money inside the wallet moves at once.</li>
+  <li><b>Top-up.</b> Create a Payment, ask the provider to charge the card, reply "pending". Post the entry
+  <b>only</b> when the provider's webhook says the charge succeeded. Answering 200 to the webhook comes last.</li>
+  <li><b>Failed withdrawal.</b> Take the money out of the wallet first, into payouts, so it cannot be spent twice; then
+  ask the provider. When the payout fails, post a reversing entry.</li>
+  <li><b>Messy webhooks.</b> A repeated event is ignored by its id. A late event for an earlier state is stale and
+  ignored. A conflicting one moves no money and goes to a person.</li>
+</ol>
+<p>
+  The asymmetry between top-up and withdrawal is on purpose. Money coming in is credited when it has really arrived;
+  money going out is taken away before it leaves. Both choices mean the wallet never shows money it might not have.
+</p>
+<p>
+  A <dfn>webhook</dfn> is an HTTP request the provider sends to a URL you gave it, to tell you something happened. The
+  provider keeps resending it until you answer with a 2xx status, so you may receive it more than once. Providers
+  usually sign webhooks so you can check they are genuine; check the signature before trusting the body.
+</p>
+
+<!-- ============================================================ -->
+<h2 id="patterns">Patterns used and why</h2>
+<p>
+  Most of this design is records and rules, not class hierarchies. The patterns below each remove one way money goes
+  wrong.
+</p>
+
+<h3 id="idempotency">Idempotency keys for every request that moves money</h3>
+<p>
+  Asha taps "send ₹200". The server moves the money and replies, but the reply is lost in a tunnel. Her app does not
+  know whether it worked, so it sends the request again. Without care, Ravi gets ₹400. An operation is
+  <dfn>idempotent</dfn> when doing it twice has the same effect as doing it once. A transfer is not, so the request
+  carries an <dfn>idempotency key</dfn>: a random value the app makes once per tap and repeats on every retry of that
+  tap. <a href="10-state-lifecycles.html#idem-keys">Page 10</a> teaches the idea; this is what a wallet needs from it:
+</p>
+<ol class="steps">
+  <li><b>New key:</b> claim it, do the work, store the result next to the key.</li>
+  <li><b>Known key, same request:</b> return the stored result. No money moves.</li>
+  <li><b>Known key, different request:</b> a client bug, such as a key reused for ₹300. Refuse with 422.</li>
+  <li><b>Known key, still running:</b> answer 409 ("in progress"); the app retries a little later.</li>
+  <li><b>Expired key:</b> after the window (24 hours on this page), the key is forgotten and the request is new.</li>
+</ol>
+<figure class="viz" data-viz="p35-idem" data-title="A lost reply, a retry, a reused key, an expired key"
+        data-hint="Send, then Retry. Switch to 'Without keys' and do the same. Then try the other two buttons."></figure>
+<p>
+  To tell "the same request" from "a different one", the store keeps a <dfn>fingerprint</dfn> of the request with the
+  key: here, the operation, the payee and the amount. Keys are stored per caller (<code>asha:k7</code>), so two users
+  who happen to send the same key never see each other's results. A refusal such as "not enough money" is stored too,
+  so the retry gets the same answer; a new attempt needs a new tap and a new key. An unexpected error that left
+  nothing done removes the key, so a retry can run.
+</p>
+<p class="code-title">The idempotency store (Java)</p>
+<pre class="code"><code>static final class IdempotencyStore {
+    private record Entry(String fingerprint, long createdAt, CompletableFuture&lt;Object&gt; result) {}
+    private final ConcurrentHashMap&lt;String, Entry&gt; keys = new ConcurrentHashMap&lt;&gt;();
+    private final long ttl;
+
+    IdempotencyStore(long ttlSeconds) { this.ttl = ttlSeconds; }
+
+    /** Runs work once per (scope, key). A retry with the same request gets the stored result, or the
+        stored refusal. The same key with a different request is refused, and so is a key whose first
+        request is still running. A key older than the ttl counts as new. */
+    @SuppressWarnings("unchecked")
+    &lt;R&gt; R run(String scope, String key, String fingerprint, long now, Supplier&lt;R&gt; work) {
+        String k = scope + ":" + key;                                  // keys are per caller
+        Entry mine = new Entry(fingerprint, now, new CompletableFuture&lt;&gt;());
+        while (true) {
+            Entry old = keys.putIfAbsent(k, mine);
+            if (old == null) break;                                    // claimed: we do the work
+            if (now - old.createdAt() &gt;= ttl) {                        // expired: a new request
+                if (keys.replace(k, old, mine)) break;
+                continue;
+            }
+            if (!old.fingerprint().equals(fingerprint))
+                throw new KeyReused("key " + key + " was used for a different request");
+            if (!old.result().isDone()) throw new InProgress("key " + key + " is still being processed");
+            try {
+                return (R) old.result().join();                        // the stored answer
+            } catch (CompletionException e) {
+                throw (RuntimeException) e.getCause();                 // the stored refusal
+            }
+        }
+        try {
+            R r = work.get();
+            mine.result().complete(r);
+            return r;
+        } catch (Refused e) {                                          // a business answer: keep it
+            mine.result().completeExceptionally(e);
+            throw e;
+        } catch (RuntimeException e) {                                 // nothing was done: let a retry run
+            keys.remove(k, mine);
+            mine.result().completeExceptionally(e);
+            throw e;
+        }
+    }
+    ...
+}</code></pre>
+<p>
+  The expiry window must be longer than any client keeps retrying, which the widget's last button shows. Payment
+  providers document how long they keep keys; this page uses 24 hours as an example. Stripe's client libraries, for
+  instance, accept an idempotency key per request and add one when they retry by themselves. The same idea protects
+  the other direction: when the wallet calls the provider, it sends its own payment id as the provider's idempotency
+  key, so a retried charge does not charge the card twice.
+</p>
+
+<h3 id="pattern-ledger">An append-only ledger, and a reversal instead of an edit</h3>
+<p>
+  The ledger is the oldest pattern on the page. It is close to <a href="10-state-lifecycles.html#event-sourcing">event
+  sourcing</a> (page 10): the entries are the facts, and balances are worked out from them. It differs in one way that
+  helps an interview answer: you do not need to rebuild everything from events, because the cached balance is kept in
+  step. <a href="33-splitwise.html#ledger">Page 33</a> uses the same idea for shared expenses. Use it when money or
+  anything else that must add up is involved. Do not use it for data where only the current value matters, such as a
+  user's display name.
+</p>
+
+<h3 id="pattern-adapter">An interface in front of the provider</h3>
+<p>
+  The provider's API is an outside dependency with its own names and error codes. <code>PaymentProvider</code> is a
+  small interface with the two calls the wallet needs, <code>charge</code> and <code>payout</code>, and each real
+  provider gets an <a href="07-structural-patterns.html#adapter">adapter</a> (page 07) that translates. Two things
+  follow. Tests use a fake that records calls and lets the test decide when and how the webhook arrives. And a second
+  provider, for a backup or a cheaper route, is one more adapter.
+</p>
+
+<h3 id="pattern-fees">Fees and refunds as more postings</h3>
+<p>
+  A merchant payment with a fee is an entry with three postings. There is no "fee service" that changes balances on
+  its own; the fee is part of the same entry, so it moves in the same step or not at all.
+</p>
+<p class="code-title">Paying a merchant: three postings in one entry (Java)</p>
+<pre class="code"><code>/** Pay a merchant. The merchant pays the fee: three postings, still adding to zero. */
+Receipt pay(String user, String merchant, String key, Money amount, long now) {
+    return keys.run(user, key, "pay|" + merchant + "|" + amount, now, () -&gt; {
+        positive(amount);
+        Money fee = Money.paise(pct(amount.minor(), MERCHANT_FEE_BP));
+        String id = "pay" + ids.incrementAndGet();
+        JournalEntry e = ledger.post(id, "MERCHANT_PAY", user + " pays " + merchant,
+                List.of(new Posting("w:" + user, amount.negate()),
+                        new Posting("m:" + merchant, amount.minus(fee)),
+                        new Posting(FEES, fee)), null,
+                () -&gt; limits.checkAndRecord(user, amount, now));
+        Payment p = new Payment(id, PayKind.MERCHANT_PAY, "w:" + user, "m:" + merchant, amount, fee);
+        payments.put(id, p);
+        p.move(PayState.SUCCEEDED, "posted as entry " + e.seq());
+        return receipt(p, e.seq());
+    });
+}</code></pre>
+<p>
+  A refund posts the same lines the other way round, for all or part of the amount. The original payment is never
+  touched; the <code>Payment</code> remembers how much has been refunded, and moves to Refunded when it reaches the
+  full amount. Whether the merchant's fee comes back on a refund is a business decision that varies between
+  providers, so this page states its policy (the fee comes back in proportion) instead of claiming one is right.
+</p>
+
+<h3 id="other-choices">Other choices, and alternatives rejected</h3>
+<div class="tablewrap">
+<table>
+  <tr><th>Choice</th><th>Why</th><th>Rejected alternative, and why</th></tr>
+  <tr><td>Double-entry journal</td><td>Money cannot appear or vanish; every balance can be explained.</td><td>A balance column changed in place: a crash between two updates loses money, and nothing explains a wrong balance.</td></tr>
+  <tr><td>Reversing entries</td><td>History is never lost; reports already sent stay true.</td><td>Editing or deleting an entry: the sums still add up, and the story is gone.</td></tr>
+  <tr><td>System accounts for the outside world</td><td>All accounts add to zero, so one check covers everything.</td><td>Top-ups that only add to a wallet: no way to tell where money came from.</td></tr>
+  <tr><td>Cached balance updated with the entry</td><td>Fast reads, and the replay can verify it.</td><td>Summing on every read: correct but slower each month. A cache updated later: wrong in between.</td></tr>
+  <tr><td>Credit a top-up on the webhook</td><td>The wallet never shows money that has not arrived.</td><td>Credit when the charge call returns: the card may still fail.</td></tr>
+  <tr><td>Debit a withdrawal before the payout</td><td>The money cannot be spent twice while the bank works.</td><td>Debit when the bank confirms: the user can spend it in between.</td></tr>
+  <tr><td>Lock accounts in id order</td><td>No deadlock, whatever the direction of money.</td><td>Lock "from" then "to": opposite transfers deadlock.</td></tr>
+</table>
+</div>
+
+<!-- ============================================================ -->
+<h2 id="states">The state machine</h2>
+<p>
+  A <dfn>state machine</dfn> is a fixed list of states and the events that move between them; each arrow is a
+  <dfn>transition</dfn> (<a href="10-state-lifecycles.html#sm-words">page 10</a> has the full vocabulary). A payment
+  needs one because some of its work happens outside, later, and the answers can arrive in the wrong order. Writing
+  the legal moves down is what lets the code refuse the wrong ones.
+</p>
+<figure class="viz" data-viz="p35-states" data-title="The life of a payment"
+        data-hint="Send, then succeed. Then try a second 'succeeded', a 'failed' after success, or a refund while pending."></figure>
+<ul>
+  <li><b>Created.</b> The request is recorded. Nothing has moved yet.</li>
+  <li><b>Pending.</b> Handed to the provider (a top-up or a withdrawal). The answer comes by webhook.</li>
+  <li><b>Succeeded.</b> The money moved. A transfer or a merchant payment inside the wallet goes here straight from
+  Created, in the same step as its entry.</li>
+  <li><b>Failed.</b> Final. A failed top-up posted nothing; a failed withdrawal posted a reversal.</li>
+  <li><b>Refunded.</b> Final. All of a merchant payment has been returned, by one or more reversing entries.</li>
+</ul>
+<p>
+  Card payments often add an authorised state between Created and Succeeded, where money is held but not yet taken;
+  <a href="10-state-lifecycles.html#sm-payment">page 10</a> draws that version. A wallet uses the same idea for holds,
+  covered under extensions.
+</p>
+<p class="code-title">The states and their legal moves (Java)</p>
+<pre class="code"><code>enum PayState {
+    CREATED, PENDING, SUCCEEDED, FAILED, REFUNDED;
+
+    boolean canMoveTo(PayState next) {
+        return switch (this) {
+            case CREATED -&gt; next == PENDING || next == SUCCEEDED;
+            case PENDING -&gt; next == SUCCEEDED || next == FAILED;
+            case SUCCEEDED -&gt; next == REFUNDED;
+            case FAILED, REFUNDED -&gt; false;
+        };
+    }
+    /** How far along a payment is. A webhook for an earlier step than the current one is stale. */
+    int rank() {
+        return switch (this) { case CREATED -&gt; 0; case PENDING -&gt; 1; case SUCCEEDED, FAILED -&gt; 2; case REFUNDED -&gt; 3; };
+    }
+}</code></pre>
+
+<h3 id="webhooks">Webhooks that come late, twice or out of order</h3>
+<p>
+  The provider promises to deliver each result <b>at least once</b>, not exactly once, and not in order
+  (<a href="10-state-lifecycles.html#idem-delivery">page 10</a> explains at-least-once delivery). So the handler
+  treats every event as possibly a repeat:
+</p>
+<ol class="steps">
+  <li><b>Seen this event id?</b> Ignore it and answer 200.</li>
+  <li><b>Already in that state?</b> Nothing to do. This catches the same result sent under a new event id.</li>
+  <li><b>Earlier state than now</b> (a "pending" after "succeeded")? Stale; ignore it.</li>
+  <li><b>Not a legal move</b> ("failed" after "succeeded")? Move no money. Flag it for a person.</li>
+  <li><b>Amount differs from what we asked?</b> Flag it.</li>
+  <li><b>Otherwise:</b> post the entry the state needs and move the state, together, under the payment's lock. The
+  ledger also refuses a second entry with the same transaction id (<code>topup-pay1</code>), a second line of defence.
+  Then answer 200.</li>
+</ol>
+<p class="code-title">Applying a provider event once (Java)</p>
+<pre class="code"><code>/** A provider callback. It may come twice, late, or out of order; each outcome is applied once. */
+String onWebhook(ProviderEvent ev) {
+    if (seenEvents.contains(ev.eventId())) return "duplicate event, ignored";
+    Payment p = byProviderRef.get(ev.providerRef());
+    if (p == null) { review.add("unknown reference " + ev.providerRef()); return "unknown payment, sent to review"; }
+    synchronized (p) {
+        if (!seenEvents.add(ev.eventId())) return "duplicate event, ignored";
+        PayState now = p.state(), next = ev.status();
+        if (now == next) return "already " + now + ", nothing to do";
+        if (next.rank() &lt; now.rank()) return "stale: " + now + " is further along than " + next + ", ignored";
+        if (!now.canMoveTo(next)) {
+            review.add(p.id + ": " + next + " arrived after " + now);
+            return "conflict: " + now + " cannot become " + next + ", sent to review";
+        }
+        if (!ev.amount().equals(p.amount)) {
+            review.add(p.id + ": provider says " + ev.amount() + ", we asked for " + p.amount);
+            return "amount differs, sent to review";
+        }
+        if (p.kind == PayKind.TOP_UP &amp;&amp; next == PayState.SUCCEEDED)
+            ledger.post("topup-" + p.id, "TOP_UP", "card top-up " + p.providerRef,
+                    List.of(new Posting(CLEARING, p.amount.negate()), new Posting(p.to, p.amount)), null, null);
+        if (p.kind == PayKind.WITHDRAWAL &amp;&amp; next == PayState.FAILED)
+            ledger.post("reversal-" + p.id, "REVERSAL", "payout failed " + p.providerRef,
+                    List.of(new Posting(PAYOUTS, p.amount.negate()), new Posting(p.from, p.amount)), p.id, null);
+        p.move(next, "webhook " + ev.eventId());
+        return "applied: " + now + " -&gt; " + next;
+    }
+}</code></pre>
+<p>
+  The opposite problem is a webhook that never comes. A payment stuck in Pending for longer than expected is not marked
+  failed by guessing; a scheduled job asks the provider for its status, and the daily reconciliation catches whatever
+  is left.
+</p>
+
+<h3 id="reconcile">Reconciliation with the provider's statement</h3>
+<p>
+  <dfn>Reconciliation</dfn> means comparing your books with someone else's record of the same money, line by line,
+  and explaining every difference. Providers send statements or reports of what they charged and paid out; the format
+  and timing depend on the provider. <code>reconcile()</code> in the code does a small version:
+</p>
+<ul>
+  <li>A line we have as Pending and the statement has as Succeeded is a <b>missed webhook</b>: apply it, through the
+  same handler, so it is posted once.</li>
+  <li>A line the provider has and we do not, or an amount that differs, goes to <b>review</b>.</li>
+  <li>A payment we have as finished with no line in the statement also goes to review.</li>
+</ul>
+<p>
+  The clearing and payouts accounts are where this shows: when everything matches, they go back towards zero as the
+  provider settles. Real reconciliation also matches the company's bank account, handles timing differences around
+  midnight, and is a whole job for a finance team; in an interview, two or three sentences like these are enough.
+</p>
+
+<!-- ============================================================ -->
+<h2 id="concurrency">Concurrency: one balance, many payments</h2>
+<p>
+  The shared state is each account's balance, the limit counter of each user, each idempotency key, and each
+  payment's state. Requests for different users touch different accounts and can run in parallel. The trouble is
+  requests that touch the same account at the same moment.
+</p>
+
+<h3 id="overdraw">Two payments overdraw one wallet</h3>
+<p>
+  Asha has ₹500. Her phone and her watch each send a ₹400 payment at the same moment. If the code reads the balance,
+  sees ₹500 ≥ ₹400, and then takes ₹400, both payments can read ₹500 before either takes anything. Both pass, and the
+  balance ends at −₹300. This is a <dfn>check-then-act race</dfn>: acting on the answer to a check after it has gone
+  out of date (<a href="11-concurrency.html#race-kinds">page 11</a>). The code's comparison run reproduces it every
+  time by making both threads wait after their check.
+</p>
+<figure class="viz" data-viz="p35-race" data-title="Overdraw and deadlock, and their fixes"
+        data-hint="Play 'Check, then pay', then the two fixes. Then the two lock orders."></figure>
+<p>There are three common fixes. Each makes "check the balance and change it" one step that nothing can split:</p>
+<ol class="steps">
+  <li><b>A lock per account (pessimistic).</b> In memory, a <code>ReentrantLock</code> on each account, held while
+  checking and posting. In a database, <code>SELECT … FOR UPDATE</code> on the account rows
+  (<a href="13-classes-to-tables.html#lock-for-update">page 13</a>). Other payments from the same wallet wait their
+  turn. This page's code does this.</li>
+  <li><b>One conditional update.</b> <code>UPDATE accounts SET balance = balance - :x WHERE id = :id AND balance &gt;=
+  :x</code>. The database runs it as one step. If it changes 0 rows, the money was not there. It is short and needs no
+  explicit lock, which is why it is a favourite answer; the entry and the other account's update go in the same
+  transaction.</li>
+  <li><b>An optimistic version.</b> Read the balance and a <code>version</code> number, then write "if the version is
+  still 7". A refused write rereads and tries again (<a href="11-concurrency.html#optimistic">page 11</a>). It suits
+  accounts where conflicts are rare; a busy merchant account would retry often.</li>
+</ol>
+<p>
+  A <code>CHECK (balance &gt;= 0)</code> constraint on user accounts is a useful last line: if a bug slips through,
+  the database refuses the write instead of storing a negative balance.
+</p>
+
+<h3 id="deadlock">Opposite transfers, and lock ordering</h3>
+<p>
+  A transfer changes two accounts, so it locks both. Asha sends Ravi ₹50 while Ravi sends Asha ₹30. If each transfer
+  locks its "from" account first, the first holds Asha's lock and waits for Ravi's, and the second holds Ravi's and
+  waits for Asha's. Neither can go on. This is a <dfn>deadlock</dfn>: threads waiting on each other in a circle, for
+  ever. The fix is <dfn>lock ordering</dfn>: every thread takes locks in one global order, here the account id, whatever
+  way the money goes (<a href="11-concurrency.html#gran-order">page 11</a>). Then both transfers reach for the same lock
+  first, one waits holding nothing, and no circle can form.
+</p>
+<p class="code-title">Ledger.post: check the sum, lock in id order, check balances, append, update (Java)</p>
+<pre class="code"><code>/** Posts one balanced entry, all or nothing. A txnId is posted at most once: a repeat returns the
+    entry already posted. Locks are taken in account-id order, so A-&gt;B and B-&gt;A cannot deadlock. */
+JournalEntry post(String txnId, String type, String memo, List&lt;Posting&gt; postings, String reverses, Guard guard) {
+    JournalEntry draft = new JournalEntry(0, txnId, type, memo, postings, reverses);   // checks the sum is 0
+    List&lt;Account&gt; touched = draft.postings().stream().map(p -&gt; account(p.account()))
+            .distinct().sorted(Comparator.comparing(a -&gt; a.id)).toList();
+    for (Account a : touched) a.lock.lock();                       // always in id order
+    try {
+        JournalEntry done = byTxn.get(txnId);
+        if (done != null) return done;                             // posted already: never twice
+        Map&lt;Account, Long&gt; delta = new LinkedHashMap&lt;&gt;();
+        for (Posting p : draft.postings()) {
+            Account a = account(p.account());
+            if (a.currency != p.amount().currency())
+                throw new Refused(a.id + " holds " + a.currency + ", not " + p.amount().currency());
+            delta.merge(a, p.amount().minor(), Math::addExact);
+        }
+        for (var d : delta.entrySet()) {
+            Account a = d.getKey();
+            if (!a.mayGoNegative() &amp;&amp; a.balance + d.getValue() &lt; 0)
+                throw new InsufficientFunds(a.id + " has " + new Money(a.balance, a.currency) + ", needs " + new Money(-d.getValue(), a.currency));
+        }
+        if (guard != null) guard.check();                          // limits, under the same locks
+        JournalEntry e;
+        synchronized (journal) {
+            e = new JournalEntry(++seq, txnId, type, memo, draft.postings(), reverses);
+            journal.add(e);
+        }
+        byTxn.put(txnId, e);
+        delta.forEach((a, d) -&gt; a.balance += d);                   // the cache, in the same step
+        return e;
+    } finally {
+        for (int i = touched.size() - 1; i &gt;= 0; i--) touched.get(i).lock.unlock();
+    }
+}</code></pre>
+<p>
+  Note what happens under the locks: the "posted already?" check, every balance check, the limit check, the append and
+  the cache update. Nothing slow happens there, and no outside call. The provider is called before or after posting,
+  never while holding an account lock, or one slow bank would block every payment of those users. The same rule holds
+  in a database: update account rows in id order inside the transaction.
+</p>
+
+<h3 id="limits">Daily limits, checked under the same lock</h3>
+<p>
+  A daily limit is another check-then-act race: two ₹6,000 payments against a ₹10,000 limit can both see "₹0 sent
+  today". So <code>LimitPolicy.checkAndRecord</code> runs inside <code>post</code>, under the sender's account lock,
+  after the balance checks and before the entry is written. A refused payment records nothing.
+</p>
+<p class="code-title">The limit check (Java)</p>
+<pre class="code"><code>/** Called under the sender's account lock, so check and record are one step for that user. */
+void checkAndRecord(String user, Money amount, long now) {
+    Tier t = tiers.getOrDefault(user, Tier.MINIMUM);
+    long day = now / DAY;
+    Day d = spent.get(user);
+    long already = d != null &amp;&amp; d.day() == day ? d.spent() : 0;
+    if (already + amount.minor() &gt; t.dailyOut.minor())
+        throw new LimitExceeded(user + " may send " + t.dailyOut + " a day at tier " + t + "; already sent " + Money.paise(already));
+    spent.put(user, new Day(day, already + amount.minor()));
+}</code></pre>
+<p>
+  The tiers depend on <dfn>KYC</dfn> ("know your customer"), the identity checks a regulated financial company must
+  run on its users. In many countries a wallet with fewer checks may hold and send less. The amounts in the code
+  (₹10,000 and ₹1,00,000 a day) are examples for the page, not any regulator's numbers.
+</p>
+
+<h3 id="hot-account">The hot account</h3>
+<p>
+  Every merchant payment also posts to the fees account, so with one lock per account, every payment in the system
+  queues for that one lock. A <dfn>hot account</dfn> is an account so many entries touch that it becomes the
+  bottleneck. Two common answers: system accounts that may go negative need no balance check, so they can be updated
+  with an atomic add instead of a lock; or the account is split into several sub-accounts (fees-0 to fees-15, chosen by
+  payment id) that are added together for reports. Say this when the interviewer asks about scale.
+</p>
+
+<h3 id="thread-tests">The real-thread tests</h3>
+<p>
+  The tests start real threads, released together, and assert invariants, not timings
+  (<a href="12-contracts-testing.html#testing">page 12</a>). <b>No overdraw:</b> 50 payments of ₹100 from a wallet
+  holding ₹1,000; exactly 10 succeed and the balance ends at ₹0, never below. <b>Money kept:</b> 8 threads make 5,000
+  random transfers each among 10 wallets, in both directions; the wallets still hold ₹10,000 in total, every cached
+  balance equals its replay, and all accounts add to zero. <b>No deadlock:</b> A→B and B→A, 20,000 times each at once,
+  must finish within a time limit. <b>Retries:</b> 100 requests, each sent 4 times at once with the same key; exactly
+  100 transfers. <b>Webhooks:</b> 50 top-ups, each success delivered 4 times at once; each credited once.
+</p>
+<p>
+  For comparison, the files also run the two bugs on purpose. Check-then-act without a lock leaves −₹300. Opposite
+  lock order leaves both threads stuck; the demo uses <code>tryLock</code> with a timeout so it can report the
+  deadlock and finish. The Python file runs the same tests with smaller numbers. Python's global interpreter lock
+  does not make "read, check, write" one step (<a href="11-concurrency.html#py-gil">page 11</a>), so the same locks
+  are needed there.
+</p>
+
+<!-- ============================================================ -->
+<h2 id="extensions">Extensions the interviewer asks for</h2>
+<p>
+  The last part of the round is "now add …". Name the classes that change and the ones that do not, before writing
+  code (<a href="02-lld-round.html#step-extend">page 02</a>).
+</p>
+<figure class="viz" data-viz="p35-ext" data-title="What changes for each extension?"
+        data-hint="Pick an extension. Purple changes, green is new, faded is untouched."></figure>
+<ul>
+  <li><b>Holds (a reserved balance).</b> A hotel reserves ₹2,000 at check-in and charges the real bill at check-out. A
+  <dfn>hold</dfn> reserves part of a balance without moving it. New: <code>Hold</code> (account, amount, expiry).
+  Changed: the ledger checks the available balance (balance minus open holds) under the same lock, and the service
+  gets <code>authorize</code>, <code>capture</code> and <code>release</code>. Holds that expire are released by a
+  scheduled job (<a href="10-state-lifecycles.html#expiry-holds">page 10</a>).</li>
+  <li><b>Several currencies.</b> One account per user per currency. A conversion is two entries, one in each currency,
+  through a system account per currency, at a rate from a quote that expires. Each entry still adds to zero in its own
+  currency; the ledger already refuses to mix them. Where the exchange-rate profit or loss is booked is a question for
+  finance.</li>
+  <li><b>Limits by verification tier.</b> New: <code>KycProfile</code>. Changed: <code>LimitPolicy</code> reads the
+  tier and a table of rules (daily, monthly, maximum balance). Keep the numbers in configuration and record which rule
+  refused a payment.</li>
+  <li><b>Disputes.</b> A <dfn>chargeback</dfn> is when a card holder's bank takes back a card payment the holder
+  disputes. New: <code>Dispute</code> with its own lifecycle. Changed: <code>Payment</code> gets a Disputed state. The
+  money taken back is a new entry; if the user has already spent it, the shortfall goes to a system account for
+  losses, because a user balance may not go below zero.</li>
+  <li><b>Splitting a bill</b> with friends is <a href="33-splitwise.html">page 33</a>'s problem; settling up there
+  ends in transfers like the ones here.</li>
+</ul>
+
+<!-- ============================================================ -->
+<h2 id="code">The code</h2>
+<p>
+  The full design is one Java file, <code>lld-interview/code/35-digital-wallet/DigitalWallet.java</code>, and one
+  Python file, <code>lld-interview/code-py/35-digital-wallet/digital_wallet.py</code>. Run them with
+  <code>java -ea DigitalWallet.java</code> and <code>python3 digital_wallet.py</code>. The entry, the ledger's
+  <code>post</code>, the idempotency store, the payment states, the merchant payment, the webhook handler and the limit
+  check are shown above. Here is the withdrawal: the money leaves the wallet first, then the provider is asked.
+</p>
+<p class="code-title">Withdraw (Java)</p>
+<pre class="code"><code>/** Withdraw: take the money out of the wallet at once (so it cannot be spent twice), into payouts,
+    then ask the provider to pay the bank. A failed payout is undone by a reversing entry. */
+Receipt withdraw(String user, String key, Money amount, String bank, long now) {
+    return keys.run(user, key, "withdraw|" + amount + "|" + bank, now, () -&gt; {
+        positive(amount);
+        String id = "pay" + ids.incrementAndGet();
+        JournalEntry e = ledger.post(id, "WITHDRAWAL", user + " to bank",
+                List.of(new Posting("w:" + user, amount.negate()), new Posting(PAYOUTS, amount)), null,
+                () -&gt; limits.checkAndRecord(user, amount, now));
+        Payment p = new Payment(id, PayKind.WITHDRAWAL, "w:" + user, PAYOUTS, amount, Money.paise(0));
+        payments.put(id, p);
+        p.providerRef = provider.payout(id, bank, amount);
+        byProviderRef.put(p.providerRef, p);
+        p.move(PayState.PENDING, "payout sent");
+        return receipt(p, e.seq());
+    });
+}</code></pre>
+<p>
+  Each refusal is its own exception type (<code>InsufficientFunds</code>, <code>LimitExceeded</code>,
+  <code>IllegalTransition</code>), all subclasses of <code>Refused</code>, so the API layer maps each to a status
+  code and a message (<a href="12-contracts-testing.html#errors-kinds">page 12</a> compares the ways to report
+  errors). <code>KeyReused</code> and <code>InProgress</code> are not refusals of the payment; they are answers about
+  the key, so they are never stored.
+</p>
+<details>
+<summary>The ledger's post and the idempotency store in Python</summary>
+<pre class="code"><code>def post(self, txn_id: str, type: str, memo: str, postings: list[Posting], reverses: str | None = None,
+         guard: Callable[[], None] | None = None) -&gt; JournalEntry:
+    """Posts one balanced entry, all or nothing, at most once per txn_id. Locks in account-id order."""
+    draft = JournalEntry(0, txn_id, type, memo, tuple(postings), reverses)     # checks the sum is 0
+    touched = sorted({p.account for p in draft.postings})
+    accts = [self.account(i) for i in touched]
+    for a in accts:                                                            # always in id order
+        a.lock.acquire()
+    try:
+        done = self._by_txn.get(txn_id)
+        if done is not None:
+            return done
+        delta: dict[str, int] = {}
+        for p in draft.postings:
+            a = self.account(p.account)
+            if a.currency is not p.amount.currency:
+                raise Refused(f"{a.id} holds {a.currency.value}, not {p.amount.currency.value}")
+            delta[a.id] = delta.get(a.id, 0) + p.amount.minor
+        for a in accts:
+            if not a.may_go_negative() and a.balance + delta[a.id] &lt; 0:
+                raise InsufficientFunds(f"{a.id} has {Money(a.balance, a.currency)}, needs {Money(-delta[a.id], a.currency)}")
+        if guard is not None:
+            guard()                                                            # limits, under the same locks
+        with self._jlock:
+            e = JournalEntry(len(self._journal) + 1, txn_id, type, memo, draft.postings, reverses)
+            self._journal.append(e)
+            self._by_txn[txn_id] = e
+        for a in accts:
+            a.balance += delta[a.id]                                           # the cache, in the same step
+        return e
+    finally:
+        for a in reversed(accts):
+            a.lock.release()
+
+
+def run(self, scope: str, key: str, fingerprint: str, now: int, work: Callable[[], R]) -&gt; R:
+    k = f"{scope}:{key}"                                       # keys are per caller
+    with self._lock:
+        old = self._keys.get(k)
+        if old is not None and now - old.created_at &lt; self._ttl:
+            if old.fingerprint != fingerprint:
+                raise KeyReused(f"key {key} was used for a different request")
+            if not old.result.done():
+                raise InProgress(f"key {key} is still being processed")
+            return old.result.result()                         # the stored answer, or the stored refusal
+        mine = _KeyEntry(fingerprint, now)                     # new or expired: we do the work
+        self._keys[k] = mine
+    try:
+        r = work()
+    except Refused as e:                                       # a business answer: keep it
+        mine.result.set_exception(e)
+        raise
+    except Exception as e:                                     # nothing was done: let a retry run
+        with self._lock:
+            if self._keys.get(k) is mine:
+                del self._keys[k]
+        mine.result.set_exception(e)
+        raise
+    mine.result.set_result(r)
+    return r</code></pre>
+<p>Each account has a <code>threading.Lock</code>, taken in sorted id order. The idempotency store keeps a
+<code>concurrent.futures.Future</code> per key, which holds either the result or the stored refusal; a key whose
+future is not done yet answers "in progress". The records are frozen dataclasses, and <code>Money</code> supports
+<code>+</code>, <code>-</code> and unary minus with the same currency check as Java.</p>
+</details>
+<p class="code-title">What DigitalWallet.java prints (the counts in brackets vary from run to run)</p>
+<pre class="code"><code>journal: TOP_UP sys:topup-clearing -Rs 500.00, w:asha +Rs 500.00
+journal: TRANSFER w:asha -Rs 200.00, w:ravi +Rs 200.00
+journal: MERCHANT_PAY w:asha -Rs 100.00, m:cafe +Rs 98.00, sys:fees +Rs 2.00
+journal: REFUND m:cafe -Rs 98.00, sys:fees -Rs 2.00, w:asha +Rs 100.00
+journal: WITHDRAWAL w:ravi -Rs 150.00, sys:payouts +Rs 150.00
+balances: asha Rs 300.00, ravi Rs 50.00, cafe Rs 0.00, clearing -Rs 500.00, fees Rs 0.00, payouts Rs 150.00; 6 accounts add to Rs 0.00: OK
+flows: top-up, transfer, merchant payment with fee, refund as a reversing entry, withdrawal, failed payout reversed: OK
+idempotency: retry returns the same receipt; other body refused; refusal stored; key expires after 24 h: OK
+webhooks: duplicate ignored, already-there is a no-op, stale ignored, conflict and unknown sent to review: OK
+reconcile: missed webhook applied from the statement, unknown line sent to review: OK
+edges: illegal states refused; partial refunds add up, fee returned; daily limit per tier; unbalanced or mixed-currency entry refused: OK
+threads: 50 payments of Rs 100 from Rs 1000 at once: 10 paid, 40 refused, balance Rs 0.00, never negative: OK
+threads: 8 threads x 5000 random transfers (19790 moved): users still hold Rs 10000.00, 14 accounts add to 0, every cached balance = its entries: OK
+threads: A-&gt;B and B-&gt;A x 20000 each at once: finished, locks taken in id order, A + B = Rs 2000.00: OK
+threads: 100 requests x 4 copies with the same key: 100 transfers, one receipt per key (10 copies told 'in progress'): OK
+threads: 50 top-ups, each success webhook sent 4 times at once: each credited once, Rs 501.00: OK
+for comparison: check, then pay, no lock: two Rs 400 payments from Rs 500 leave -Rs 300.00
+for comparison: A-&gt;B locks A then B, B-&gt;A locks B then A: 2 of 2 threads stuck waiting (deadlock)
+DigitalWallet: OK</code></pre>
+
+<!-- ============================================================ -->
+<h2 id="storage">Database tables and REST endpoints</h2>
+<p>
+  In production the ledger is a few tables (<a href="13-classes-to-tables.html#mapping">page 13</a> shows how classes
+  become tables). The journal and its postings are only ever inserted, never updated or deleted; a database role for
+  the application without <code>UPDATE</code> or <code>DELETE</code> rights on them makes that a rule, not a habit.
+</p>
+<pre class="code"><code>-- PostgreSQL sketch
+CREATE TABLE accounts (
+  id        bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  owner_id  bigint,                                    -- null for system accounts
+  kind      text   NOT NULL CHECK (kind IN ('USER','MERCHANT','SYSTEM')),
+  currency  char(3) NOT NULL,                          -- 'INR'
+  balance_minor bigint NOT NULL DEFAULT 0,             -- cached; = sum of postings
+  version   bigint NOT NULL DEFAULT 0,                 -- only if you choose optimistic locking
+  CHECK (kind = 'SYSTEM' OR balance_minor &gt;= 0),       -- the last line of defence
+  UNIQUE (owner_id, kind, currency)
+);
+CREATE TABLE journal_entries (
+  id         bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  txn_id     text NOT NULL UNIQUE,                     -- posted at most once
+  type       text NOT NULL,                            -- 'TRANSFER', 'TOP_UP', 'REFUND', ...
+  currency   char(3) NOT NULL,
+  reverses   bigint REFERENCES journal_entries,
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE TABLE postings (
+  entry_id     bigint NOT NULL REFERENCES journal_entries,
+  account_id   bigint NOT NULL REFERENCES accounts,
+  amount_minor bigint NOT NULL CHECK (amount_minor &lt;&gt; 0),
+  PRIMARY KEY (entry_id, account_id)
+);
+CREATE INDEX ON postings (account_id, entry_id);      -- history and replay per account
+CREATE TABLE payments (
+  id            bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  kind          text NOT NULL, state text NOT NULL,
+  from_account  bigint REFERENCES accounts, to_account bigint REFERENCES accounts,
+  amount_minor  bigint NOT NULL CHECK (amount_minor &gt; 0), fee_minor bigint NOT NULL DEFAULT 0,
+  refunded_minor bigint NOT NULL DEFAULT 0, currency char(3) NOT NULL,
+  provider_ref  text UNIQUE,                           -- find the payment from a webhook
+  updated_at    timestamptz NOT NULL DEFAULT now()
+);
+CREATE TABLE idempotency_keys (
+  scope text NOT NULL, key text NOT NULL,              -- scope = the caller
+  fingerprint text NOT NULL, response jsonb,           -- null while in progress
+  created_at timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (scope, key)
+);
+CREATE TABLE provider_events (event_id text PRIMARY KEY, received_at timestamptz NOT NULL DEFAULT now());</code></pre>
+<p>
+  "The postings of an entry add to zero" is checked by the application before the insert. A database can enforce it
+  too, for example with a constraint trigger that runs at commit; mention it as an option rather than a must.
+</p>
+<p class="code-title">A transfer in one transaction</p>
+<pre class="code"><code>BEGIN;
+INSERT INTO idempotency_keys (scope, key, fingerprint) VALUES (:user, :key, :fp);  -- duplicate: replay or 409
+SELECT id, balance_minor FROM accounts WHERE id IN (:from, :to) ORDER BY id FOR UPDATE;  -- id order
+UPDATE accounts SET balance_minor = balance_minor - :x
+ WHERE id = :from AND balance_minor &gt;= :x;                  -- 0 rows: not enough money, ROLLBACK
+UPDATE accounts SET balance_minor = balance_minor + :x WHERE id = :to;
+INSERT INTO journal_entries (txn_id, type, currency) VALUES (:txn, 'TRANSFER', 'INR') RETURNING id;
+INSERT INTO postings VALUES (:entry, :from, -:x), (:entry, :to, :x);
+INSERT INTO payments (...) VALUES (...);
+UPDATE idempotency_keys SET response = :receipt WHERE scope = :user AND key = :key;
+COMMIT;                                                        -- any failure: all of it is undone</code></pre>
+<p>
+  The <code>FOR UPDATE</code> line with <code>ORDER BY id</code> is the lock ordering from the Java code, in SQL. With
+  it, the conditional update's <code>balance_minor &gt;= :x</code> is a second guard rather than the only one; without
+  it, the conditional update alone stops the overdraft, and the two updates should still be issued in id order.
+</p>
+<div class="tablewrap">
+<table>
+  <tr><th>Endpoint</th><th>Who calls it</th><th>What it does</th></tr>
+  <tr><td><code>GET /wallet</code></td><td>user</td><td>Balance and available balance, from the cached balance.</td></tr>
+  <tr><td><code>GET /wallet/entries?before=…</code></td><td>user</td><td>History, newest first, one page at a time; read from postings.</td></tr>
+  <tr><td><code>POST /topups</code></td><td>user</td><td>Body: amount, currency, card or bank token. Header <code>Idempotency-Key</code>. 202 with a pending payment.</td></tr>
+  <tr><td><code>POST /transfers</code></td><td>user</td><td>Body: payee, amount, currency. Header <code>Idempotency-Key</code>. 201 with a receipt; 409 for not enough money, a limit, or a key still in progress; 422 for a key reused with a different body.</td></tr>
+  <tr><td><code>POST /payments</code></td><td>user</td><td>Pay a merchant. Same rules as a transfer.</td></tr>
+  <tr><td><code>POST /payments/{id}/refunds</code></td><td>merchant</td><td>Body: amount. Header <code>Idempotency-Key</code>. 201; 409 if more than is left or the payment is not Succeeded.</td></tr>
+  <tr><td><code>POST /withdrawals</code></td><td>user</td><td>Body: amount, bank account. 202 with a pending payment.</td></tr>
+  <tr><td><code>POST /webhooks/provider</code></td><td>provider</td><td>Checks the signature, applies the event once, answers 200 once it is saved.</td></tr>
+</table>
+</div>
+<p>
+  The status codes are this page's choice; teams differ, for example on 402 or 422 for "not enough money". Be
+  consistent and document it. For how a whole payment system splits into services, see the
+  <a href="../../cb-sys-design/docs/system-design/systems/payment-gateway.html">payment gateway design</a> in the
+  Design Atlas.
+</p>
+
+<!-- ============================================================ -->
+<h2 id="mistakes">Common mistakes</h2>
+<ul>
+  <li><strong>Money in a <code>double</code></strong>, or an amount with no currency.</li>
+  <li><strong>A balance column changed in place</strong> with no journal, so a wrong balance cannot be explained.</li>
+  <li><strong>Single-entry thinking:</strong> a top-up that adds to a wallet with no other side, so money appears from
+  nowhere and the books cannot add to zero.</li>
+  <li><strong>Editing or deleting an entry</strong> to fix a mistake or record a refund.</li>
+  <li><strong>A cached balance updated outside the transaction</strong> that writes the entry.</li>
+  <li><strong>Reading the balance, then writing it</strong> as two steps, so two payments overdraw.</li>
+  <li><strong>Locking "from" then "to"</strong>, so opposite transfers deadlock.</li>
+  <li><strong>Calling the provider while holding an account lock</strong>, so one slow bank blocks a user's every
+  payment.</li>
+  <li><strong>No idempotency key</strong>, or a key without a fingerprint, so a retry or a reused key pays twice.</li>
+  <li><strong>Crediting a top-up when the charge call returns</strong>, before the provider confirms.</li>
+  <li><strong>Trusting webhooks to arrive once and in order</strong>, or letting a late "failed" move money back on its
+  own.</li>
+  <li><strong>Marking a long-pending payment as failed by guessing</strong> instead of asking the provider.</li>
+  <li><strong>Claiming real regulatory limits or fee rates</strong> as facts in the interview; say they are examples.</li>
+</ul>
+
+<!-- ============================================================ -->
+<h2 id="follow-ups">Follow-up questions</h2>
+<p>
+  These come after the main design, often in the last ten minutes. Each answer is the length you would say out loud.
+</p>
+
+<details class="sol" id="q-why-double-entry"><summary><span class="badge easy">easy</span> Why double entry? A balance column is simpler. · follow-up</summary>
+<div class="sol-body">
+<p>"With a balance column, a transfer is two updates, and if anything goes wrong between them money appears or
+vanishes, with nothing to show how. With double entry, every movement is one entry whose lines add to zero, so money
+can only move, never appear. All accounts together add to zero, which I can check at any time, and every balance is
+the sum of entries I can show line by line to a user or an auditor."</p>
+<p>"I still keep a cached balance column for speed, but it changes in the same transaction as the entry, and a job
+can rebuild it from the entries to check it."</p>
+</div></details>
+
+<details class="sol" id="q-retry-twice"><summary><span class="badge easy">easy</span> The app times out and retries a transfer. How do you avoid paying twice? · follow-up</summary>
+<div class="sol-body">
+<p>"An idempotency key. The app makes a random key per tap and sends it with every retry of that tap. The server
+stores the key with a fingerprint of the request and, in the same transaction as the money movement, the response. A
+retry finds the key and gets the stored response; no money moves. Same key with a different body is a 422; a key still
+running gets a 409 and the app tries again shortly. Keys are scoped to the user and expire after a window longer than
+any client retries."</p>
+<p>"I'd add a second guard in the ledger: a unique transaction id per entry, so even a bug that runs the work twice
+cannot post it twice."</p>
+</div></details>
+
+<details class="sol" id="q-webhook-lost"><summary><span class="badge medium">medium</span> The provider charged the card, but its webhook never arrived. What happens? · follow-up</summary>
+<div class="sol-body">
+<p>"The payment stays Pending, and Asha has not been credited, which is the safe side: we never show money we have
+not confirmed. Three things catch it. The provider retries webhooks it could not deliver. A scheduled job looks for
+payments pending longer than expected and asks the provider for their status. And the daily reconciliation compares
+the provider's statement with our payments; a line they have as succeeded and we have as pending is applied through
+the same handler, so it is posted once even if the webhook turns up later."</p>
+</div></details>
+
+<details class="sol" id="q-receiver-lock"><summary><span class="badge medium">medium</span> Do you really need to lock the account that receives money? · follow-up</summary>
+<div class="sol-body">
+<p>"For the overdraft, no: receiving money only raises a balance, so no check can be broken. The sender's account is
+the one that needs the check and the lock. I lock both in this design for two reasons: the cached balance and the
+entry should change together, so a reader never sees one without the other, and the code follows one rule."</p>
+<p>"If the receiver is hot, say a big merchant getting thousands of payments a second, I'd update it with an atomic
+add (or the conditional-update style <code>balance = balance + x</code>, which needs no read first), and consider
+splitting it into sub-accounts. Then the lock-ordering problem also shrinks, because each transfer holds one lock."</p>
+</div></details>
+
+<details class="sol" id="q-hot-account"><summary><span class="badge hard">hard</span> Every payment posts to the fees account. It has become the bottleneck. What now? · follow-up</summary>
+<div class="sol-body">
+<p>"That's a hot account. First, the fees account is a system account that may go negative, so it needs no balance
+check and no lock: an atomic add, or an update without a condition, is enough. Second, if even the row update is the
+bottleneck in the database, I split it into N sub-accounts and pick one by payment id; reports add them up. Third, I
+could post fees in batches: each payment records the fee in its own entry against a per-merchant 'fees owed' account,
+and a job moves the total to the company's fees account every few minutes. Each change keeps every entry adding to
+zero."</p>
+</div></details>
+
+<details class="sol" id="q-two-currencies"><summary><span class="badge medium">medium</span> Asha wants to send dollars to a friend abroad from her rupee wallet. How does the ledger change? · follow-up</summary>
+<div class="sol-body">
+<p>"Not much. Accounts already have one currency, and an entry already refuses to mix currencies. A conversion is two
+entries: Asha's INR wallet to an FX-INR system account, and an FX-USD system account to the friend's USD account, at a
+rate from a quote Asha accepted before it expired. Each entry adds to zero in its own currency. The FX accounts show
+how much of each currency the company has bought and sold, and finance decides how the exchange profit or loss is
+booked. Amounts round to each currency's own minor unit."</p>
+</div></details>
+
+<details class="sol" id="q-exactly-once-provider"><summary><span class="badge hard">hard</span> You save the Payment, then call the provider, then the server crashes. Was the card charged? · follow-up</summary>
+<div class="sol-body">
+<p>"We cannot know from our side alone, so the design must not need to. The Payment was saved as Created before the
+call, with our payment id. The call to the provider sends that id as the provider's idempotency key. On restart, a job
+finds Created payments older than a minute and either asks the provider about them or repeats the charge call with
+the same key, which the provider treats as the same request. Either way the card is charged at most once, and the
+webhook or the statement tells us the outcome."</p>
+<p>"The general rule: write down what you are about to do before you call another system, make the call idempotent,
+and have a job that finishes or checks anything left half done."</p>
+</div></details>
+
+<details class="sol" id="q-test"><summary><span class="badge easy">easy</span> How do you test a wallet? · follow-up</summary>
+<div class="sol-body">
+<p>"Unit tests for each operation with numbers I can check by hand: the entry's postings, the balances, the state.
+Edge cases: a refund larger than what is left, a payment at exactly the balance, a limit crossed by one paisa, an
+unbalanced entry, mixed currencies. Webhooks: repeated, stale, conflicting, unknown, missing then reconciled. After
+every test, the audit: cached equals replay, no user below zero, all accounts add to zero."</p>
+<p>"Then real threads: many payments from one wallet, random transfers in both directions with a timeout to catch a
+deadlock, the same key sent many times at once, and the same webhook delivered many times at once. Each asserts an
+invariant at the end, never a timing."</p>
+</div></details>
+
+<!-- ============================================================ -->
+<h2 id="check">Check yourself</h2>
+
+<details class="check"><summary>A top-up of ₹500 is confirmed. Which entry is posted, and why does it need two accounts?</summary>
+<p>Top-up clearing −₹500, Asha +₹500. The money comes from somewhere: the clearing account records that the provider
+holds ₹500 for the company. With only Asha's side, money would appear from nowhere and the accounts would not add to
+zero.</p></details>
+
+<details class="check"><summary>Why is a refund a new entry and not an edit of the payment's entry?</summary>
+<p>An edit keeps the sums correct but erases the story. The receipt, the fee report and the provider's records would
+no longer match the books. A reversing entry keeps both facts: paid, then refunded.</p></details>
+
+<details class="check"><summary>Why is a top-up credited on the webhook, but a withdrawal debited before the payout?</summary>
+<p>So the wallet never shows money it might not have. A card charge can still fail, so wait for confirmation; money
+going out must leave the wallet first, or the user could spend it again while the bank works.</p></details>
+
+<details class="check"><summary>The same idempotency key arrives with ₹300 instead of ₹200. What does the server do?</summary>
+<p>It refuses with 422. The fingerprint does not match, so replaying the ₹200 answer would be wrong and doing the
+₹300 would break "one key, one action".</p></details>
+
+<details class="check"><summary>Asha has ₹500 and two ₹400 payments arrive at once. Name two ways to stop the overdraft.</summary>
+<p>Lock the account while checking and posting (a lock in memory, <code>SELECT … FOR UPDATE</code> in SQL), or one
+conditional update, <code>... WHERE balance &gt;= 400</code>, treating 0 rows as "not enough". An optimistic version
+check also works.</p></details>
+
+<details class="check"><summary>How do two opposite transfers deadlock, and what stops it?</summary>
+<p>Each locks its "from" account and waits for the other's. Lock both accounts in id order, whichever way the money
+goes; then both reach for the same lock first and no circle forms.</p></details>
+
+<details class="check"><summary>A "failed" webhook arrives for a payment that is already Succeeded. What do you do?</summary>
+<p>Move no money. It is not a legal transition, so answer 200 to stop the retries and flag it for review;
+reconciliation with the provider's statement decides what really happened.</p></details>
+
+<!-- ============================================================ -->
+<h2 id="glossary">Words used on this page</h2>
+<dl class="gloss">
+  <dt>Actor</dt><dd>Anyone or anything outside the software that uses it: a user, a merchant, the payment provider.</dd>
+  <dt>Use case</dt><dd>One thing an actor wants done, start to finish, such as "send money".</dd>
+  <dt>Payment provider</dt><dd>An outside company that connects the wallet to cards and banks.</dd>
+  <dt>Minor unit</dt><dd>The smallest unit of a currency, such as paise or cents. Amounts are whole numbers of them.</dd>
+  <dt>Ledger</dt><dd>The book of every money movement.</dd>
+  <dt>Double entry</dt><dd>Recording every movement as lines that add to zero, so money only moves between accounts.</dd>
+  <dt>Journal entry</dt><dd>One money movement: two or more postings that add to zero, in one currency.</dd>
+  <dt>Posting</dt><dd>One line of an entry: an account and the amount it goes up (+) or down (−).</dd>
+  <dt>Debit, credit</dt><dd>Accountants' names for the two sides of an entry. Which one raises a balance depends on the kind of account.</dd>
+  <dt>System account</dt><dd>An account owned by the company that records where money came from or went, such as fees.</dd>
+  <dt>Clearing account</dt><dd>A system account for money on its way between systems, such as card top-ups the provider has not paid out yet.</dd>
+  <dt>Append-only</dt><dd>Records are only added at the end, never edited or deleted.</dd>
+  <dt>Reversing entry</dt><dd>A new entry with the opposite postings of an earlier one, which it names.</dd>
+  <dt>Cached balance</dt><dd>A copy of an account's balance kept for speed, changed in the same step as each entry.</dd>
+  <dt>Snapshot</dt><dd>A balance as of a date, checked once, so a replay can start from there.</dd>
+  <dt>Sequence diagram</dt><dd>A picture of who calls whom, in time order, top to bottom.</dd>
+  <dt>Webhook</dt><dd>An HTTP request another system sends to your URL to say something happened. It may come more than once.</dd>
+  <dt>Idempotent</dt><dd>Doing it twice has the same effect as doing it once.</dd>
+  <dt>Idempotency key</dt><dd>A value the client sends with a request, the same on every retry, so the server runs it once.</dd>
+  <dt>Fingerprint</dt><dd>A summary of a request's important fields, stored with its key to spot a key reused for a different request.</dd>
+  <dt>State machine</dt><dd>A fixed set of states and the events that move between them.</dd>
+  <dt>Transition</dt><dd>One arrow of a state machine: from a state, on an event, to a state.</dd>
+  <dt>Reconciliation</dt><dd>Comparing your books with another party's record of the same money and explaining every difference.</dd>
+  <dt>Check-then-act race</dt><dd>Acting on the answer to a check after another thread has made the answer out of date.</dd>
+  <dt>Deadlock</dt><dd>Threads waiting for each other in a circle, so none can go on.</dd>
+  <dt>Lock ordering</dt><dd>Every thread takes locks in one fixed order, such as by account id, so no circle of waiting can form.</dd>
+  <dt>Hot account</dt><dd>An account so many entries touch that it becomes the bottleneck.</dd>
+  <dt>KYC</dt><dd>"Know your customer": the identity checks a regulated financial company runs on its users.</dd>
+  <dt>Hold</dt><dd>Part of a balance reserved for a later charge, without moving it.</dd>
+  <dt>Chargeback</dt><dd>A card holder's bank taking back a card payment the holder disputes.</dd>
+</dl>
+
+<div class="pager">
+  <a class="prev" href="34-cart-pricing.html"><div class="dir">← Previous</div><div class="name">34 · Design a shopping cart and pricing engine</div></a>
+  <a class="next" href="36-food-delivery.html"><div class="dir">Next →</div><div class="name">36 · Food delivery order lifecycle</div></a>
+</div>
+
+</div>
+</body>
+</html>
