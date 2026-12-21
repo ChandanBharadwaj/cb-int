@@ -1,0 +1,1174 @@
+<!DOCTYPE html>
+<html lang="en" data-track="lld">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>32 · Design a notification service — LLD Runbook</title>
+<link rel="stylesheet" href="../../dsa-interview/assets/style.css">
+<script src="../../dsa-interview/assets/app.js"></script>
+<script src="../../dsa-interview/assets/viz.js"></script>
+<script src="../assets/viz/32-notification-service.js"></script>
+</head>
+<body>
+<header class="site">
+  <div class="wrap">
+    <a class="brand" href="../index.html">⟵ LLD Runbook</a>
+    <nav>
+      <a href="../index.html#curriculum">All topics</a>
+      <a href="../index.html#problems">Problems</a>
+    </nav>
+  </div>
+</header>
+<div class="wrap">
+
+<h1>Design a notification service</h1>
+<p class="subtitle">A login code by SMS, "your order has shipped" by push and email, a weekly offer. One service takes
+these requests from every team, picks the channels the user allows, fills in the text, and keeps trying until the
+message is out. This problem tests whether you can keep channels swappable, respect what users asked for, and never
+send the same message twice.</p>
+<p>
+  <span class="badge phase">Part 2 · Problem</span>
+  <span class="badge medium">medium</span>
+  <span class="badge prod">Order updates and login codes in shopping, banking and delivery apps · push through FCM and APNs · email and SMS gateways</span>
+</p>
+
+<!-- ============================================================ -->
+<h2 id="the-task">The task</h2>
+<section id="task" data-mock-page="Design a notification service">
+<p><strong>The problem.</strong> An online shop sends its users many kinds of message: a 6-digit login code by SMS,
+"your order has shipped" by push, email and an inbox inside the app, and a weekly offer. Today each team calls an SMS
+or email company directly, with its own retry loop and its own copy of the user's settings. Users get the same message
+twice, get offers at midnight, and complain that "turn off SMS" does not work everywhere. Design one notification
+service that every team calls.</p>
+<p><strong>Requirements.</strong> What the service must do:</p>
+<ul>
+  <li>Accept a request from another service: what happened (the event type), to which user, and the data to fill in,
+  such as the order number. Events can also arrive on a message topic.</li>
+  <li>Send on four channels: email, SMS, push and an in-app inbox. Each event type has its own channels. More channels,
+  such as WhatsApp, will be added later.</li>
+  <li>Build the text from a template per event, channel and language, with variables such as <code>{{order_id}}</code>.</li>
+  <li>Respect each user's choices: a channel switched off, a kind of message switched off on one channel (no offers by
+  SMS), and quiet hours at night. Login codes and security alerts are always sent.</li>
+  <li>Send later when asked ("at 19:00").</li>
+  <li>Retry a failed send a few times. When an SMS or email company is down, use a second one. Give up after the last
+  try and keep a record for a person to look at.</li>
+  <li>Never send twice when a caller repeats the same request.</li>
+  <li>Limit how many offers a user gets per day, and how fast each channel sends.</li>
+  <li>Track each message: queued, sent, delivered or failed, so callers and the support team can see what happened.</li>
+</ul>
+<p><strong>Requirements, non-functional.</strong> How well it must do it:</p>
+<ul>
+  <li>A login code goes out within seconds, even while a large offer is being sent.</li>
+  <li>Many threads call the service at once. A slow SMS company must not delay email.</li>
+  <li>One company's outage must not lose messages.</li>
+  <li>Adding a channel or a language must not mean rewriting the core.</li>
+  <li>Testable without real SMS, email or push companies, and without waiting for real time.</li>
+</ul>
+<p><strong>Out of scope.</strong> How SMS, email and push travel to the device: those are bought from other
+companies. The marketing tool that chooses who gets an offer, and the app's own screens. Running on many servers is
+an extension at the end. You have about 45 minutes: questions, classes, the main flows, the threads, then code.</p>
+</section>
+
+<div class="tldr">
+  <div class="k">The design in one breath</div>
+  <p><b>NotificationService.submit</b> runs a short pipeline: <b>validate</b> the request (known event, every template
+  variable present), <b>dedup</b> on its idempotency key with one atomic <code>putIfAbsent</code>, read the user's
+  <b>preferences</b> (the event's <b>category</b> says which ones it must obey), <b>render</b> a template chosen by
+  event, channel and locale, and put one <b>Delivery</b> per allowed channel into that channel's <b>delay queue</b>,
+  due now, after quiet hours, or at the requested time. Each <b>Channel</b> is a strategy; email, SMS and push hold a
+  primary and a secondary <b>Provider</b> (adapters around the companies' APIs), each behind a <b>circuit breaker</b>.
+  A <b>worker pool per channel</b> claims due deliveries (only one thread can win a claim), sends them, and on a
+  temporary failure retries with <b>backoff and jitter</b> until the last try makes a <b>dead letter</b>. A
+  <b>transition table</b> refuses illegal moves, so a repeated webhook or a second claim changes nothing.</p>
+  <div class="facts">
+    <div class="fact"><b>1 key</b><span>per request: of two equal requests, exactly one is stored and sent.</span></div>
+    <div class="fact"><b>3 categories</b><span>security, transactional, marketing: each obeys a different set of user settings.</span></div>
+    <div class="fact"><b>1 pool per channel</b><span>so a slow SMS company cannot hold up email.</span></div>
+    <div class="fact"><b>8 states</b><span>Created, Queued, Sending, Sent, Delivered, Retrying, Failed, Dead.</span></div>
+  </div>
+</div>
+<p class="small">
+  <b>What you need first.</b> The short card for this problem: <a href="01-topic-guide.html#t-32">notification
+  service</a> (page 01). Patterns, each with a one-line reminder where it is used:
+  <a href="08-behavioural-patterns.html#strategy">strategy</a> and <a href="08-behavioural-patterns.html#observer">observer</a>
+  (page 08), <a href="07-structural-patterns.html#adapter">adapter</a> (page 07), and the
+  <a href="12-contracts-testing.html#q-new-channel">"new channel" answer</a> (page 12). Lifecycles:
+  <a href="10-state-lifecycles.html#sm-words">states, events and guards</a>,
+  <a href="10-state-lifecycles.html#illegal-refuse">refusing illegal events</a> and
+  <a href="10-state-lifecycles.html#idem-keys">idempotency keys</a> (page 10). Threads:
+  <a href="11-concurrency.html#race-kinds">check-then-act races</a>,
+  <a href="11-concurrency.html#tool-chm">ConcurrentHashMap</a> and
+  <a href="11-concurrency.html#tool-queue">producer-consumer queues</a> (page 11). Neighbouring problems:
+  <a href="27-rate-limiter.html">rate limiter</a> (page 27), <a href="29-pub-sub.html">pub-sub</a> (page 29) and
+  <a href="31-task-scheduler.html">task scheduler</a> (page 31). Retries:
+  <a href="../../dsa-interview/pages/32-rate-limiting-scheduling.html#backoff">backoff with jitter</a> (DSA page 32).
+  The Design Atlas has the system design view of a
+  <a href="../../cb-sys-design/docs/system-design/systems/notifications.html">notification system</a>.
+</p>
+
+<!-- ============================================================ -->
+<h2 id="questions">Questions to ask the interviewer</h2>
+<p>
+  "Design a notification service" can mean a ten-line <code>sendEmail</code> wrapper or a company-wide platform.
+  The answers below decide which (<a href="02-lld-round.html#step-clarify">page 02</a> explains why the round starts
+  with questions). Write them down, and say what you assume when the interviewer says "your call".
+</p>
+<div class="tablewrap">
+<table>
+  <tr><th>Question</th><th>Why it matters</th><th>What this page assumes</th></tr>
+  <tr><td>Which channels? Will more come?</td><td>Decides whether a channel is a class behind an interface or an <code>if</code>.</td><td>Email, SMS, push, in-app; WhatsApp and webhooks later.</td></tr>
+  <tr><td>Who calls us, and how?</td><td>A direct call needs an API; events need a consumer.</td><td>Other services call <code>submit</code>; events from a topic are turned into the same request.</td></tr>
+  <tr><td>What can users control?</td><td>Each setting is a check in the pipeline.</td><td>Channel off, kind of message off per channel, quiet hours, language.</td></tr>
+  <tr><td>Are some messages exempt from those settings?</td><td>A login code that waits for morning is useless.</td><td>Yes: three categories. Security ignores opt-outs and quiet hours; transactional ignores quiet hours; marketing obeys all.</td></tr>
+  <tr><td>Does the caller send text, or data for a template?</td><td>Text in every caller means no translation and no consistent wording.</td><td>Data; templates live in the service, per event, channel and locale.</td></tr>
+  <tr><td>What if a caller sends the same request twice?</td><td>Callers retry after timeouts, and events can be delivered twice.</td><td>Every request carries an idempotency key; a repeat returns the first result.</td></tr>
+  <tr><td>One provider per channel, or several?</td><td>A second provider turns an outage into a slowdown.</td><td>A primary and a secondary for SMS; one each for email and push in the code.</td></tr>
+  <tr><td>Do we need delivery confirmation?</td><td>"Sent" means the company took it; "delivered" means the device got it.</td><td>Yes, from the provider's webhook, where it offers one.</td></tr>
+  <tr><td>How many messages? How fast?</td><td>Decides queues, worker counts and rate limits.</td><td>Thousands per minute in one process; millions per campaign is a follow-up.</td></tr>
+</table>
+</div>
+<p>
+  The category question is the one that shapes the design. Without it you either let a user's "no SMS" block their
+  own login code, or you ignore their settings for everything. Ask it before you draw anything.
+</p>
+
+<!-- ============================================================ -->
+<h2 id="actors">Use cases and actors</h2>
+<p>
+  An <dfn>actor</dfn> is anyone or anything outside the software that uses it. A <dfn>use case</dfn> is one thing an
+  actor wants done, start to finish.
+</p>
+<div class="grid2">
+  <div class="card"><h4>Calling services</h4>
+    <ul><li>Send a notification for an event, with data and a key.</li><li>Ask for its status.</li><li>Publish events that the service turns into notifications.</li></ul></div>
+  <div class="card"><h4>The user</h4>
+    <ul><li>Receives messages on the channels they allow.</li><li>Changes settings: channels, kinds of message, quiet hours, language.</li><li>Reads the in-app inbox.</li></ul></div>
+  <div class="card"><h4>Support and operators</h4>
+    <ul><li>Answer "why did I not get my code?": what was sent, skipped and why.</li><li>Look at dead letters and send one again.</li><li>Edit templates.</li></ul></div>
+  <div class="card"><h4>Providers and the clock</h4>
+    <ul><li>SMS, email and push companies take messages and later report "delivered" or "bounced".</li><li>The clock makes delayed and retried messages due.</li></ul></div>
+</div>
+<p>
+  A <dfn>provider</dfn> here is an outside company whose API sends the message: an SMS gateway, an email service, or a
+  push service. On phones, push goes through the platform's own service: Firebase Cloud Messaging (FCM) for most
+  Android apps and the Apple Push Notification service (APNs) for iPhones. Seeing providers as actors explains two
+  parts of the design: they fail on their own schedule, and they call <em>back</em> with delivery reports.
+</p>
+
+<!-- ============================================================ -->
+<h2 id="classes">Entities and the class diagram</h2>
+<p>
+  Underline the nouns in the task: request, event, user, channel, template, language, setting, quiet hours, retry,
+  provider, status (<a href="04-modelling-a-domain.html#nouns-verbs">page 04</a> shows the method). Then name the
+  things that will change: "how do we reach a person?" and "which company sends it?". Each becomes an interface.
+</p>
+<div class="tablewrap">
+<table>
+  <tr><th>Class</th><th>What it holds</th><th>What it is responsible for</th></tr>
+  <tr><td><code>NotificationService</code></td><td>event types, channels, one queue per channel, the key map, workers</td><td>the pipeline from request to queued deliveries; applying each send result</td></tr>
+  <tr><td><code>NotificationRequest</code> (record)</td><td>idempotency key, event type, user id, data, optional send time</td><td>what a caller asks for</td></tr>
+  <tr><td><code>EventType</code> (record), <code>Category</code> (enum)</td><td>name, category, channels, time to live</td><td>which channels an event uses and which user settings it must obey</td></tr>
+  <tr><td><code>Preferences</code></td><td>channels off, (category, channel) pairs off, quiet hours</td><td>"may this message use this channel?" and "when may it make a sound?"</td></tr>
+  <tr><td><code>TemplateStore</code>, <code>Template</code></td><td>a template per (event, channel, locale)</td><td>finding the right one, with a language fallback; listing the variables an event needs</td></tr>
+  <tr><td><code>Channel</code> (interface): <code>ProviderChannel</code>, <code>InAppChannel</code></td><td>the providers in order, a breaker per provider; the inbox</td><td>the user's address on this channel; sending, with failover</td></tr>
+  <tr><td><code>Provider</code> (interface)</td><td>the company's client</td><td>turning one company's API into Accepted, TempFailure or PermFailure</td></tr>
+  <tr><td><code>CircuitBreaker</code></td><td>failures in a row, open-until time</td><td>skipping a provider that keeps failing, and probing it later</td></tr>
+  <tr><td><code>Delivery</code>, <code>DeliveryStatus</code> (enum)</td><td>rendered text, address, status, attempts, send-after time, expiry, provider ids</td><td>one message on one channel and where it is in its life</td></tr>
+  <tr><td><code>RetryPolicy</code>, <code>FixedWindowLimiter</code></td><td>backoff settings; counters per key</td><td>"when to try again?"; "may this go now?"</td></tr>
+</table>
+</div>
+<figure class="viz" data-viz="p32-classes" data-title="The classes of the notification service"
+        data-hint="Tap a class to see its job and its closest partners."></figure>
+<p>
+  Read it from the top. <code>NotificationService</code> takes a <code>NotificationRequest</code>, reads
+  <code>Preferences</code> and the <code>TemplateStore</code>, and knows its <code>Channel</code>s. It creates
+  <code>Delivery</code> objects, each with a <code>DeliveryStatus</code>. <code>ProviderChannel</code> implements
+  <code>Channel</code> and owns its <code>Provider</code>s and their <code>CircuitBreaker</code>s (filled diamonds:
+  they live and die with it). The service also uses a <code>RetryPolicy</code> and two limiters; those lines are left
+  out to keep the picture readable.
+</p>
+<p>
+  One request becomes one <dfn>notification</dfn> (the record of "tell Asha her order shipped") and up to one
+  <dfn>delivery</dfn> per channel (the push, the email, the inbox entry). The split matters: each delivery succeeds,
+  retries and fails on its own, while the notification is what the idempotency key protects.
+</p>
+
+<h3 id="categories">Categories: which settings a message must obey</h3>
+<p>
+  A user who switches SMS off still wants the login code they asked for a second ago. A user with quiet hours still
+  wants "your order is at the door". So each event type has a <dfn>category</dfn>, and the category decides which
+  settings apply:
+</p>
+<div class="tablewrap">
+<table>
+  <tr><th>Category</th><th>Examples</th><th>Channel opt-outs</th><th>Quiet hours</th><th>Frequency cap</th></tr>
+  <tr><td><b>SECURITY</b></td><td>login code (OTP), password changed, new device signed in</td><td>ignored</td><td>ignored</td><td>no</td></tr>
+  <tr><td><b>TRANSACTIONAL</b></td><td>order shipped, payment received, delivery at the door</td><td>obeyed</td><td>ignored: it is time-sensitive</td><td>no</td></tr>
+  <tr><td><b>MARKETING</b></td><td>weekly offer, "items in your cart"</td><td>obeyed</td><td>obeyed</td><td>yes</td></tr>
+</table>
+</div>
+<p>
+  An <dfn>OTP</dfn> (one-time password) is the short code sent to prove you hold a phone. <dfn>Quiet hours</dfn> are
+  a time window, in the user's own time zone, when messages that make a sound (SMS and push) wait until morning; email
+  and the in-app inbox make no sound, so they are not held. In many countries the law also requires an easy way to
+  opt out of marketing messages, which is one more reason the categories must be explicit and not left to each
+  calling team.
+</p>
+
+<h3 id="templates">Templates, languages and missing variables</h3>
+<p>
+  A <dfn>template</dfn> is the text of a message with holes in it: <code>Hi {{name}}, order {{order_id}} has
+  shipped.</code> <dfn>Rendering</dfn> fills the holes from the request's data. Templates are stored per (event type,
+  channel, locale), because an SMS must be short, an email has a subject, and each language has its own wording. A
+  <dfn>locale</dfn> is a language plus a region, such as <code>hi-IN</code> (Hindi, India) or <code>en-GB</code>.
+</p>
+<ul>
+  <li><b>Fallback.</b> The store tries the exact locale, then the language alone, then English: <code>hi-IN</code> →
+  <code>hi</code> → <code>en</code>. A missing translation degrades to English instead of to nothing.</li>
+  <li><b>Missing variables are caught before anything is sent.</b> The service knows every variable any template of
+  the event uses. If the request lacks one, the whole request is rejected with a 400 and the variable's name. Without
+  this, the push might go out fine while the email says "Arriving {{eta}}", or one channel fails and the others do
+  not.</li>
+  <li><b>Escape per channel.</b> A user's name goes into an HTML email; it must be HTML-escaped there, or a name
+  such as <code>&lt;b&gt;Asha</code> changes the email's layout. SMS and push are plain text.</li>
+  <li><b>Templates are data, not code.</b> They live in a table with a version, so wording changes need no release.
+  Some channels add rules of their own. In India, for example, business SMS senders register their message templates
+  with the telecom operators in advance (the DLT system), so an SMS template cannot be edited freely; check the
+  current rules for your country.</li>
+</ul>
+<p class="code-title">Rendering, and the fallback (Java, from NotificationService.java)</p>
+<pre class="code"><code>static String render(String text, Map&lt;String, String&gt; data) {
+    Matcher m = VAR.matcher(text);
+    StringBuilder out = new StringBuilder();
+    while (m.find()) {
+        String v = data.get(m.group(1));
+        if (v == null) throw new MissingVariable(m.group(1));       // never send "Hi {{name}}"
+        m.appendReplacement(out, Matcher.quoteReplacement(v));
+    }
+    m.appendTail(out);
+    return out.toString();
+}
+
+/** Exact locale, then its language, then English: hi-IN -&gt; hi -&gt; en. */
+Optional&lt;Template&gt; find(String type, String channel, String locale) {
+    String lang = locale.contains("-") ? locale.substring(0, locale.indexOf('-')) : locale;
+    for (String l : List.of(locale, lang, "en")) {
+        Template t = byKey.get(type + "|" + channel + "|" + l);
+        if (t != null) return Optional.of(t);
+    }
+    return Optional.empty();
+}</code></pre>
+
+<h3 id="preferences">Preferences and quiet hours</h3>
+<p>
+  <code>Preferences</code> answers two questions. <code>allows(category, channel)</code>: is the channel switched off,
+  or this kind of message on this channel? <code>quietUntil(at, zone)</code>: if <code>at</code> falls inside quiet
+  hours in the user's time zone, when do they end? Quiet hours usually cross midnight (22:00 to 08:00), so "inside"
+  means "after the start <em>or</em> before the end", and a time after 22:00 ends at 08:00 the <em>next</em> day.
+</p>
+<p class="code-title">Quiet hours in the user's own time zone (Java)</p>
+<pre class="code"><code>/** The first moment at or after `at` that is outside quiet hours, in the user's own time zone. */
+long quietUntil(long at, ZoneId zone) {
+    if (quietStart == null) return at;
+    ZonedDateTime t = Instant.ofEpochMilli(at).atZone(zone);
+    LocalTime lt = t.toLocalTime();
+    boolean crossesMidnight = quietStart.isAfter(quietEnd);                    // 22:00 to 08:00
+    boolean inside = crossesMidnight ? !lt.isBefore(quietStart) || lt.isBefore(quietEnd)
+                                     : !lt.isBefore(quietStart) &amp;&amp; lt.isBefore(quietEnd);
+    if (!inside) return at;
+    LocalDate day = crossesMidnight &amp;&amp; !lt.isBefore(quietStart) ? t.toLocalDate().plusDays(1) : t.toLocalDate();
+    return ZonedDateTime.of(day, quietEnd, zone).toInstant().toEpochMilli();
+}</code></pre>
+<p>
+  The time zone is the user's, not the server's. An offer sent at 14:00 in London is 19:30 in India and 09:00 in New
+  York. <code>ZonedDateTime.of</code> also handles the days when clocks change: a local time that does not exist is
+  moved forward (<a href="31-task-scheduler.html#triggers">page 31</a> shows the details).
+</p>
+
+<!-- ============================================================ -->
+<h2 id="flows">Key flows</h2>
+<p>
+  A <dfn>sequence diagram</dfn> shows who calls whom, in time order, top to bottom. Four flows cover the
+  requirements.
+</p>
+<figure class="viz" data-viz="p32-flows" data-title="Four flows through the notification service"
+        data-hint="Pick a flow, then play it or step with the arrows."></figure>
+<ol class="steps">
+  <li><b>An OTP.</b> The request is validated and its key stored. Asha switched SMS off, but a security message
+  ignores that. The Hindi template is rendered, a delivery is queued, and the caller gets a 202 at once. A worker
+  claims it, the gateway accepts it, and a webhook later reports it delivered.</li>
+  <li><b>An offer at night.</b> Marketing obeys every setting: SMS is skipped because she opted out, email goes now
+  because it makes no sound, and push waits in the queue until 08:00 in her time zone.</li>
+  <li><b>Failover, then a dead letter.</b> The primary SMS provider fails with a clear error, so the channel uses the
+  secondary in the same attempt. When both are down, the delivery waits, retries with backoff, and after the fourth
+  try becomes a <dfn>dead letter</dfn>: a record of a message that failed every try, kept for a person to look at and
+  send again.</li>
+  <li><b>A timeout.</b> The primary took the SMS, but its reply never came. That is "maybe sent", so the retry goes to
+  the same provider with the same key, and the provider recognises it.</li>
+</ol>
+
+<h3 id="pipeline">The pipeline, one request at a time</h3>
+<p>
+  <code>submit</code> is five steps in a fixed order, cheapest and most final first. Validation can reject the whole
+  request, so it runs before anything is stored. Dedup runs before any work is done for a channel. Preferences and
+  templates are decided per channel, and each channel ends as "queued" (now or later) or "skipped, because …".
+  Try it: the user below has quiet hours from 22:00 to 08:00 and opted out of marketing SMS.
+</p>
+<figure class="viz" data-viz="p32-pipeline" data-title="One request through validate, dedup, preferences, render and enqueue"
+        data-hint="Send an OTP with SMS switched off. Then send the weekly offer at 23:30, then at 14:00."></figure>
+<p class="code-title">submit and the per-channel plan (Java)</p>
+<pre class="code"><code>/** validate -&gt; dedup -&gt; preferences -&gt; render -&gt; enqueue one delivery per allowed channel. */
+public SubmitResult submit(NotificationRequest r) {
+    EventType type = types.get(r.eventType());
+    if (type == null) return SubmitResult.rejected("unknown event type " + r.eventType());
+    if (r.idempotencyKey() == null || r.idempotencyKey().isBlank()) return SubmitResult.rejected("an idempotency key is required");
+    Set&lt;String&gt; missing = new TreeSet&lt;&gt;(templates.variablesOf(type.name()));
+    missing.removeAll(r.data().keySet());
+    if (!missing.isEmpty()) return SubmitResult.rejected("missing variables " + missing);
+    Optional&lt;UserProfile&gt; user = users.user(r.userId());
+    if (user.isEmpty()) return SubmitResult.rejected("unknown user " + r.userId());
+
+    long id = ids.incrementAndGet();
+    Long first = byKey.putIfAbsent(r.idempotencyKey(), id);   // atomic: of two equal requests, one wins
+    if (first != null) return new SubmitResult(true, first, true, "duplicate of notification " + first, Map.of());
+
+    Notification n = new Notification(id, r);
+    long now = clock.millis();
+    List&lt;Entry&gt; toQueue = new ArrayList&lt;&gt;();
+    synchronized (n) {
+        for (String ch : type.channels()) n.channels.put(ch, plan(n, type, user.get(), ch, now, toQueue));
+        notifications.put(id, n);
+    }
+    for (Entry e : toQueue) lanes.get(e.d().channel).queue.put(e);
+    return new SubmitResult(true, id, false, "accepted", Map.copyOf(n.channels));
+}
+
+private String plan(Notification n, EventType type, UserProfile u, String ch, long now, List&lt;Entry&gt; out) {
+    Channel c = channels.get(ch);
+    Category cat = type.category();
+    Preferences p = users.prefs(u.id());
+    if (c == null) return "skipped: no channel " + ch;
+    if (!cat.ignoresOptOut &amp;&amp; !p.allows(cat, ch)) return "skipped: opted out of " + cat + " on " + ch;
+    Optional&lt;String&gt; to = c.addressOf(u);
+    if (to.isEmpty()) return "skipped: no address";
+    Optional&lt;Template&gt; t = templates.find(type.name(), ch, u.locale());
+    if (t.isEmpty()) return "skipped: no template";
+    long base = Math.max(now, n.request.sendAt());              // a scheduled send waits until sendAt
+    long at = c.interruptive() &amp;&amp; !cat.ignoresQuietHours ? p.quietUntil(base, u.zone()) : base;
+    if (cat == Category.MARKETING &amp;&amp; marketingCap.tryAcquire(u.id() + ":" + ch, at) &gt; 0) return "skipped: frequency cap";
+    String subject = t.get().subject() == null ? null : Renderer.render(t.get().subject(), n.request.data());
+    String body = Renderer.render(t.get().body(), n.request.data());
+    Delivery d = new Delivery(ids.incrementAndGet(), n.id, u.id(), ch, type.name(), to.get(), subject, body,
+                              t.get().locale(), at, base + type.ttlMs());
+    d.move(Ev.ENQUEUE, now, "queued for " + at);
+    n.deliveries.add(d);
+    out.add(new Entry(d, at, seq.incrementAndGet(), clock));
+    return at &gt; now ? "queued for " + at + " (" + (at - now) / 60_000 + " min)" : "queued";
+}</code></pre>
+<p>
+  Three details. A skip is recorded with its reason ("skipped: opted out of MARKETING on SMS"), so support can answer
+  "why did I not get it?" without reading logs. The deliveries are put into the queues only after the notification
+  is complete and stored, so a fast worker never sees half a notification. And the send time is stored on the
+  delivery as <code>notBefore</code>; the channel's queue will not hand it to a worker before then.
+</p>
+
+<h3 id="retry">Retries, backoff and expiry</h3>
+<p>
+  A send can fail in two ways, and they need different answers:
+</p>
+<ul>
+  <li><b>Temporary</b>: the provider returned a 503, timed out, or is skipped because its breaker is open. Trying again
+  later may work. The delivery goes to Retrying and back into the queue with a wait.</li>
+  <li><b>Permanent</b>: an invalid phone number, an unknown push token, an email address that does not exist.
+  Trying again cannot help. The delivery goes to Failed after one attempt.</li>
+</ul>
+<p>
+  The wait is <dfn>exponential backoff with full jitter</dfn>: a random time between 0 and a ceiling that doubles
+  after each failure (1, 2, 4 s, up to a cap). Doubling stops a dead provider from being hammered; the randomness
+  (<dfn>jitter</dfn>) stops a thousand messages that failed together from coming back together.
+  <a href="31-task-scheduler.html#retry">Page 31</a> shows a retry storm with and without jitter, and
+  <a href="../../dsa-interview/pages/32-rate-limiting-scheduling.html#backoff">DSA page 32</a> works through the maths.
+</p>
+<p class="code-title">BackoffWithJitter (Java)</p>
+<pre class="code"><code>/** Wait a random time between 0 and base * 2^(attempts-1), capped; give up after maxAttempts. */
+record BackoffWithJitter(long baseMs, long capMs, int maxAttempts) implements RetryPolicy {
+    public OptionalLong delayAfter(int attempts, Random random) {
+        if (attempts &gt;= maxAttempts) return OptionalLong.empty();
+        int shift = Math.min(30, attempts - 1);
+        long ceiling = Math.min(capMs, baseMs &lt;&lt; shift);
+        return OptionalLong.of(random.nextLong(ceiling + 1));
+    }
+}</code></pre>
+<p>
+  Every event type also has a <dfn>time to live</dfn> (TTL): how long the message is worth sending. A login code
+  expires in 5 minutes, so an OTP that waited 6 minutes behind a backlog is failed as "expired" instead of being sent
+  late, and a retry is never planned past the expiry. An offer may live 3 days.
+</p>
+
+<h3 id="failover">Two providers and a circuit breaker</h3>
+<p>
+  SMS companies have outages. With a second company under contract, an outage can become a slowdown instead of lost
+  messages. <dfn>Failover</dfn> means trying the next provider when the first one fails. Done per message, it has a
+  cost: every message first waits for the dead provider to fail. If that provider hangs instead of refusing, every
+  message waits for a full timeout.
+</p>
+<p>
+  A <dfn>circuit breaker</dfn> fixes that. It counts failures in a row per provider. After 3, it <em>opens</em>: for
+  the next 30 seconds calls skip that provider and go straight to the next one. Then it lets one probe call through
+  (<em>half-open</em>); if the probe succeeds the breaker <em>closes</em> and traffic returns. The name comes from
+  the electrical switch that cuts a circuit after a fault.
+</p>
+<figure class="viz" data-viz="p32-failover" data-title="One minute of SMS traffic while the primary provider is down"
+        data-hint="Compare the three policies with a 20 s outage that times out. Then switch to 'Refuses fast'."></figure>
+<p>
+  In the widget 20 SMS per second arrive for a minute, and the primary is down from 10 s. With retry only and a long
+  outage, messages run out of tries. Failover loses nothing, but with a hanging primary every message during the
+  outage waits 2 seconds and costs one wasted call. The breaker pays that price for the first few messages only, then
+  probes every 5 seconds until the primary answers.
+</p>
+<p class="code-title">ProviderChannel.send: failover, breakers, and no failover after a "maybe" (Java)</p>
+<pre class="code"><code>public SendResult send(OutboundMessage m) {
+    List&lt;Provider&gt; order = new ArrayList&lt;&gt;(providers);
+    if (m.preferProvider() != null)                         // after a timeout: same provider, same key
+        order.sort((a, b) -&gt; Boolean.compare(!a.name().equals(m.preferProvider()), !b.name().equals(m.preferProvider())));
+    SendResult last = new TempFailure("none", "no provider", false);
+    for (Provider p : order) {
+        CircuitBreaker b = breakers.get(p.name());
+        if (!b.allow()) { last = new TempFailure(p.name(), "circuit open", false); continue; }
+        SendResult r;
+        try { r = p.send(m); } catch (RuntimeException e) { r = new TempFailure(p.name(), String.valueOf(e.getMessage()), false); }
+        switch (r) {
+            case Accepted a -&gt; { b.success(); return a; }
+            case PermFailure f -&gt; { b.success(); return f; }         // the provider works; the address is bad
+            case TempFailure t -&gt; {
+                b.failure();
+                if (t.maybeSent()) return t;                         // do not risk a second copy via another provider
+                last = t;                                            // definitely not sent: try the next provider
+            }
+        }
+    }
+    return last;
+}</code></pre>
+<p>
+  The last rule in that method is the subtle one. A timeout does not say whether the provider took the message. If
+  the channel failed over after a timeout, the user could get the code twice, from two companies. So a timeout
+  returns at once as <code>TempFailure(maybeSent = true)</code>, and the retry goes to the same provider with the
+  same key (<a href="#race-timeout">the race is below</a>).
+</p>
+
+<h3 id="limits">Rate limits: per user and per channel</h3>
+<p>
+  Two different limits, with two different answers when they say no
+  (<a href="27-rate-limiter.html">page 27</a> designs the limiter itself and compares
+  <a href="27-rate-limiter.html#algorithms">the algorithms</a>):
+</p>
+<ul>
+  <li><b>Per user, to protect the user</b>: at most 2 marketing messages per user per channel per day. Over the cap,
+  the message is <em>skipped</em> and the skip recorded. Security and transactional messages are not capped.</li>
+  <li><b>Per channel, to protect the provider</b>: the SMS company accepts, say, 50 messages per second on your
+  contract. Over that, the message is <em>not</em> dropped: it goes back into the queue at the moment the limiter
+  allows, and no attempt is used.</li>
+</ul>
+<p>
+  A third kind protects the system from abuse: an attacker who presses "send code" in a loop costs you money per SMS.
+  That limit belongs at the caller's edge (the login API allows a few codes per phone number per hour), before a
+  request ever reaches this service.
+</p>
+
+<!-- ============================================================ -->
+<h2 id="patterns">Patterns used and why</h2>
+
+<h3 id="pattern-strategy">Strategy, for channels and for retries</h3>
+<p>
+  What goes wrong without it: <code>send</code> is a <code>switch</code> on the channel name with the SMS code, the
+  email code and the push code inside, and adding WhatsApp means editing the service and retesting every channel. The
+  <a href="08-behavioural-patterns.html#strategy">strategy</a> pattern (page 08) puts each way of reaching a person
+  behind one interface, <code>Channel</code>, like plugs that all fit the same socket. The service keeps a map from
+  channel name to <code>Channel</code>; adding WhatsApp is one class and one <code>register</code> line, plus template
+  and preference rows (<a href="12-contracts-testing.html#q-new-channel">page 12</a> gives this answer in full).
+  <code>RetryPolicy</code> is a second strategy: "retry at once on a 429 with Retry-After" would be a new class, not
+  an edit.
+</p>
+
+<h3 id="pattern-adapter">Adapter, for each provider</h3>
+<p>
+  Every SMS company has its own API, field names and error codes. An <a href="07-structural-patterns.html#adapter">adapter</a>
+  (page 07) wraps one company's client and translates it into the one interface the channel understands:
+  <code>Provider.send(message)</code> returning Accepted, TempFailure (maybe sent or not) or PermFailure. Like a travel
+  plug adapter, it changes the shape, not the electricity. Deciding which errors are temporary and which are permanent
+  is the adapter's main job, and the one most often got wrong: a 400 "invalid number" retried four times wastes money;
+  a 503 marked permanent loses a message.
+</p>
+
+<h3 id="pattern-pc">Producer-consumer, one queue and one pool per channel</h3>
+<p>
+  Callers produce deliveries; workers consume them. That is the
+  <a href="11-concurrency.html#tool-queue">producer-consumer</a> shape (page 11), with a queue per channel and a
+  twist: an item becomes available at a time. Java has this exact structure, <code>DelayQueue</code>: a blocking queue
+  whose <code>take()</code> waits until the head's delay has passed. Retries and quiet hours become "put it back with
+  a later time"; there is no separate timer. A pool per channel is a <dfn>bulkhead</dfn>: when the SMS provider is
+  slow, SMS workers wait and email workers carry on. The <a href="31-task-scheduler.html">task scheduler</a> (page 31)
+  is the general version of this queue, with recurring jobs and cancellation.
+</p>
+
+<h3 id="pattern-observer">Observer and events, at both ends</h3>
+<p>
+  At the front, many services want to say "an order shipped" without knowing who listens. Publishing the event on a
+  topic of a <a href="29-pub-sub.html">pub-sub broker</a> (page 29) and letting the notification service subscribe is
+  the <a href="08-behavioural-patterns.html#observer">observer</a> idea across processes. The consumer turns each event
+  into a request, using the event's id as the idempotency key. Brokers usually deliver <em>at least once</em>
+  (<a href="29-pub-sub.html#guarantees">page 29</a> explains why), so the same event can arrive twice, and the key
+  makes the second arrival harmless. At the back, providers report "delivered" or "bounced" by calling a webhook,
+  which moves the delivery from Sent to Delivered or Failed.
+</p>
+
+<h3 id="other-choices">Other choices, and alternatives rejected</h3>
+<div class="tablewrap">
+<table>
+  <tr><th>Choice</th><th>Why</th><th>Rejected alternative, and why</th></tr>
+  <tr><td>Send on worker threads; <code>submit</code> returns 202</td><td>The caller is never held up by a slow provider; retries can take minutes.</td><td>Sending inside the request: the caller waits for the SMS company, and a retry blocks a request thread.</td></tr>
+  <tr><td>A queue and a pool per channel</td><td>An SMS outage cannot take the workers email needs.</td><td>One shared queue: a backlog of slow SMS sends delays every email behind it.</td></tr>
+  <tr><td>Dedup with one atomic <code>putIfAbsent</code> (a unique index in a database)</td><td>Of two equal requests, exactly one wins, even at the same instant.</td><td>"Look up the key, then insert": two threads both see nothing and both send.</td></tr>
+  <tr><td>The category on the event type</td><td>Callers cannot forget it, and cannot mark an offer as "security".</td><td>A per-request "ignore preferences" flag: one team sets it to get past opt-outs, and users stop trusting the settings.</td></tr>
+  <tr><td>Preference checks as plain <code>if</code>s in <code>plan</code></td><td>Five rules read top to bottom; the order is visible.</td><td>A <a href="08-behavioural-patterns.html#chain">chain of responsibility</a> of rule objects: worth it when teams add rules often; with five fixed rules it hides the order.</td></tr>
+  <tr><td>Templates in a store, rendered in the service</td><td>One wording, translated once, changed without a release.</td><td>Callers send finished text: every team writes its own wording, and nobody can translate it.</td></tr>
+  <tr><td>Skips recorded with a reason</td><td>Support can answer "why did I not get it?".</td><td>Dropping skipped channels silently: the commonest support question has no answer.</td></tr>
+  <tr><td>Clock and random passed in</td><td>Quiet hours, expiry and backoff are tested in milliseconds (<a href="12-contracts-testing.html#deterministic">page 12</a>).</td><td>Reading the system clock inside: a test of "held until 08:00" would have to wait for 08:00.</td></tr>
+</table>
+</div>
+
+<!-- ============================================================ -->
+<h2 id="states">The life of a delivery</h2>
+<p>
+  A <dfn>state machine</dfn> is a fixed list of states and the events that move between them; a <dfn>guard</dfn> is a
+  condition in square brackets that must be true for an arrow to be taken
+  (<a href="10-state-lifecycles.html#sm-words">page 10</a> has the full vocabulary). A delivery has eight states. Try
+  the events below, and try the illegal ones too: claim twice, a receipt while still sending, anything after a final
+  state.
+</p>
+<figure class="viz" data-viz="p32-states" data-title="The life of a delivery"
+        data-hint="enqueue, claim, then tempFail four times (claim between). Then reset and try claim twice."></figure>
+<div class="tablewrap">
+<table>
+  <tr><th>State \ event</th><th>enqueue</th><th>claim</th><th>accept</th><th>temp fail</th><th>perm fail</th><th>receipt</th><th>bounce</th></tr>
+  <tr><td><b>Created</b></td><td>→ Queued</td><td>refused</td><td>refused</td><td>refused</td><td>refused</td><td>refused</td><td>refused</td></tr>
+  <tr><td><b>Queued</b></td><td>refused</td><td>→ Sending</td><td>refused</td><td>refused</td><td>refused</td><td>refused</td><td>refused</td></tr>
+  <tr><td><b>Sending</b></td><td>refused</td><td>refused</td><td>→ Sent</td><td>→ Retrying [tries left], → Dead [none left]</td><td>→ Failed</td><td>refused</td><td>refused</td></tr>
+  <tr><td><b>Retrying</b></td><td>refused</td><td>→ Sending</td><td>refused</td><td>refused</td><td>refused</td><td>refused</td><td>refused</td></tr>
+  <tr><td><b>Sent</b></td><td>refused</td><td>refused</td><td>refused</td><td>refused</td><td>refused</td><td>→ Delivered</td><td>→ Failed</td></tr>
+  <tr><td><b>Delivered, Failed, Dead</b></td><td colspan="7">final: every event refused</td></tr>
+</table>
+</div>
+<ul>
+  <li><b>The claim is the lock.</b> Queued → Sending happens under the delivery's own lock and only once. If two
+  workers hold the same delivery (a duplicate queue entry), the second claim is refused and that worker drops it.</li>
+  <li><b>Sent is not Delivered.</b> Sent means a provider accepted it. Delivered needs the provider's report, and not
+  every channel gives one; the in-app inbox stays at Sent until the user opens it.</li>
+  <li><b>Repeated webhooks are harmless.</b> Providers retry webhooks too. A second "delivered" for the same message
+  finds it already Delivered, the table refuses, and the endpoint still answers 200.</li>
+  <li><b>Enforced in one place.</b> Every change goes through <code>Delivery.move</code>, which looks the move up in
+  the table. The code checks all 8 × 8 (state, event) pairs: 9 legal moves, 55 refused. In the code "temp fail" is two
+  events, <code>RETRY</code> and <code>GIVE_UP</code>, chosen by the retry policy.</li>
+</ul>
+<p class="code-title">The transition table and the claim (Java)</p>
+<pre class="code"><code>enum DeliveryStatus {
+    CREATED, QUEUED, SENDING, SENT, DELIVERED, RETRYING, FAILED, DEAD;
+    private static final Map&lt;DeliveryStatus, Map&lt;Ev, DeliveryStatus&gt;&gt; T = new EnumMap&lt;&gt;(DeliveryStatus.class);
+    private static void allow(DeliveryStatus from, Ev e, DeliveryStatus to) { T.computeIfAbsent(from, k -&gt; new EnumMap&lt;&gt;(Ev.class)).put(e, to); }
+    static {
+        allow(CREATED, Ev.ENQUEUE, QUEUED);
+        allow(QUEUED, Ev.CLAIM, SENDING);
+        allow(RETRYING, Ev.CLAIM, SENDING);
+        allow(SENDING, Ev.ACCEPT, SENT);
+        allow(SENDING, Ev.RETRY, RETRYING);          // temporary failure, tries left
+        allow(SENDING, Ev.GIVE_UP, DEAD);            // temporary failure, no tries left: dead letter
+        allow(SENDING, Ev.PERM_FAIL, FAILED);        // bad address, rejected, expired
+        allow(SENT, Ev.RECEIPT, DELIVERED);
+        allow(SENT, Ev.BOUNCE, FAILED);
+    }
+    boolean allows(Ev e) { return T.getOrDefault(this, Map.of()).containsKey(e); }
+    DeliveryStatus on(Ev e) {
+        DeliveryStatus to = T.getOrDefault(this, Map.of()).get(e);
+        if (to == null) throw new IllegalStateException("no " + e + " from " + this);
+        return to;
+    }
+    boolean settled() { return this == SENT || this == DELIVERED || this == FAILED || this == DEAD; }
+}
+
+/** QUEUED or RETRYING -&gt; SENDING. Of two threads holding the same delivery, exactly one gets true. */
+synchronized boolean claim(long now) {
+    if (!move(Ev.CLAIM, now, "claimed by " + Thread.currentThread().getName())) return false;
+    attempts++;
+    return true;
+}</code></pre>
+
+<!-- ============================================================ -->
+<h2 id="concurrency">Concurrency: duplicate sends and how to stop them</h2>
+<p>
+  Many request threads call <code>submit</code>, four workers per channel send, and a webhook thread applies receipts.
+  What do they share?
+</p>
+<ul>
+  <li><b>The key map</b>: every <code>submit</code> reads and writes it.</li>
+  <li><b>Each channel's queue</b>: written by <code>submit</code>, by retries and by recovery sweeps; emptied by the
+  workers.</li>
+  <li><b>Each delivery's status and attempts</b>: changed by a worker (claim, result) and by the webhook thread
+  (receipt).</li>
+  <li><b>Each provider's circuit breaker and each limiter's counters</b>: touched by every worker of that channel.</li>
+</ul>
+<p>
+  There is no single big lock. Each shared thing protects itself: the key map is a <code>ConcurrentHashMap</code>,
+  the queues are <code>DelayQueue</code>s (thread-safe), each delivery and each breaker locks itself
+  (<code>synchronized</code>), and each limiter counts inside <code>ConcurrentHashMap.compute</code>, which is atomic
+  per key. The provider call itself runs with no lock held. The bug this problem is really about is sending a message
+  twice, and there are three ways to do it.
+</p>
+
+<h3 id="race-dedup">Race 1: the same request twice, at the same moment</h3>
+<p>
+  The app's request times out on a slow network, so the app sends it again. Both copies, with the same key, arrive on
+  two threads at once. "If the key is not in the map, insert it and send" is a
+  <a href="11-concurrency.html#race-kinds">check-then-act race</a> (page 11): both threads check, both see nothing,
+  both send. The fix is to make the check and the insert one step: <code>ConcurrentHashMap.putIfAbsent</code> returns
+  the existing value or stores the new one, atomically (<a href="11-concurrency.html#tool-chm">page 11</a>). In a
+  database the same job is done by a unique index on the key: the second insert fails, and the service returns the
+  first notification's id.
+</p>
+
+<h3 id="race-claim">Race 2: one delivery, two workers</h3>
+<p>
+  A delivery can end up in a queue twice: a recovery sweep re-queues deliveries that look stuck while a worker is
+  still on them, or a retry is queued while an operator presses "send again". Two workers then hold the same
+  delivery. The claim settles it: Queued (or Retrying) → Sending happens once, under the delivery's lock, and the
+  loser returns without sending. The real-thread test queues every delivery four extra times on purpose.
+</p>
+
+<h3 id="race-timeout">Race 3: a timeout that was really a success</h3>
+<p>
+  The provider took the SMS, delivered it, and its reply was lost. To the worker this looks like a failure. Retrying
+  on another provider sends a second copy, and even retrying on the same one sends a second copy unless the provider
+  recognises the repeat. The fix has three parts: treat a timeout as "maybe sent", so no failover; retry on the same
+  provider; and send the delivery id as the provider's idempotency key, so a provider that supports one ignores the
+  repeat. Some providers accept such a key and many do not; with one that does not, the honest answer is that a
+  timeout can still cause a duplicate, and for an OTP that is better than no code at all.
+</p>
+<figure class="viz" data-viz="p32-race" data-title="Two duplicate-send races and their fixes"
+        data-hint="Play 'Check, then insert', then 'putIfAbsent'. Then the two timeout races."></figure>
+<p>
+  "Exactly once" cannot be promised end to end: a provider can deliver a message and then lose the reply, and no
+  amount of code on your side can see that. What you can build is <dfn>at-least-once</dfn> sending (keep retrying
+  until someone confirms) plus <dfn>deduplication</dfn> at every step that has a key: the request key at the service,
+  the claim on the delivery, the delivery id at the provider.
+  <a href="10-state-lifecycles.html#idem-delivery">Page 10</a> explains the same pairing for payments.
+</p>
+
+<h3 id="thread-tests">The real-thread tests</h3>
+<p>
+  The tests start real threads and assert invariants, not timings
+  (<a href="12-contracts-testing.html#testing">page 12</a>). <b>Same request, many threads:</b> 8 threads wait on a
+  latch, then each submits the same 500 requests in a different order, with 4 workers per channel running. Exactly
+  500 notifications must exist, 3,500 calls must be answered as duplicates, and every code must reach the phone exactly
+  once. <b>Duplicate queue entries and flaky providers:</b> 500 order updates (1,500 deliveries) while the email and
+  push providers fail 30% of calls and 4 sweeper threads queue every delivery 4 more times. Every delivery must end
+  Sent or Dead, use at most 4 attempts, and reach the user at most once; every dead letter must never have reached
+  the user. Here the breaker's cool-down is 2 ms and retries are milliseconds apart, so some deliveries use up their
+  tries while a breaker is open; the test checks that none is sent twice, not how many survive.
+</p>
+<p>
+  For comparison, the Java file also runs the broken "check, then insert" dedup with 8 threads on 500 keys. On our
+  runs it created anywhere from 500 to over 2,000 notifications for the 500 keys; the number changes every run, and
+  some runs happen to show no duplicate at all. That is why such a race survives testing and appears in production.
+</p>
+
+<!-- ============================================================ -->
+<h2 id="extensions">Extensions the interviewer asks for</h2>
+<p>
+  The last part of the round is "now add …". Name the classes that change and the ones that do not, before writing
+  code (<a href="02-lld-round.html#step-extend">page 02</a>).
+</p>
+<figure class="viz" data-viz="p32-ext" data-title="What changes for each extension?"
+        data-hint="Pick an extension. Purple changes, green is new, faded is untouched."></figure>
+<ul>
+  <li><b>A WhatsApp channel.</b> New: <code>WhatsAppChannel</code> (or a <code>ProviderChannel</code> with a
+  WhatsApp provider) and one <code>register</code> line; template and preference rows for the new channel id. No
+  existing class changes. Business messaging platforms commonly require message templates to be approved in advance,
+  so check the platform's current rules before promising free-form text.</li>
+  <li><b>A webhook channel</b> for business customers: POST the event as JSON to their URL. New:
+  <code>WebhookChannel</code>, which signs each body with a shared secret (an <dfn>HMAC</dfn>, a keyed hash the
+  receiver can recompute) so the receiver can check the sender. Changed: preferences hold the URL and secret. Retries
+  and dead letters work unchanged, and the receiver dedupes on the delivery id.</li>
+  <li><b>Daily digests.</b> "Five people liked your post" once a day, not five pushes. New: <code>DigestBuffer</code>,
+  which collects low-priority notifications per user and flushes one summary at a set hour. Changed: the planning step
+  sends digest-eligible messages to the buffer instead of the queue.</li>
+  <li><b>Scheduled campaigns.</b> "This offer to 2 million users at 19:00 their time." New: <code>Campaign</code> and a
+  scheduler (<a href="31-task-scheduler.html">page 31</a>) that fires it. Changed: a batch submit that feeds the audience
+  in pages with a key per user (<code>campaign-88:user-42</code>), and a channel throughput limit so the blast fits the
+  providers' contracts.</li>
+  <li><b>Priority lanes.</b> The campaign fills the SMS queue and an OTP waits behind it. New: an urgent lane and a
+  bulk lane per channel, each with its own workers, so bulk can never take every worker. Changed: the service picks
+  the lane from the category.</li>
+</ul>
+
+<!-- ============================================================ -->
+<h2 id="code">The code</h2>
+<p>
+  The full design is one Java file, <code>lld-interview/code/32-notification-service/NotificationService.java</code>,
+  and one Python file, <code>lld-interview/code-py/32-notification-service/notification_service.py</code>. Run them
+  with <code>java -ea NotificationService.java</code> and <code>python3 notification_service.py</code>. Rendering,
+  quiet hours, <code>submit</code>, the channel's failover, backoff and the state table are shown above. Here is what a
+  worker does with each delivery, and the receipt webhook.
+</p>
+<p class="code-title">A worker's step: limit, claim, expire, send, then apply the result (Java)</p>
+<pre class="code"><code>/** A worker took this delivery from its channel's queue. */
+void process(Delivery d) {
+    long now = clock.millis();
+    Lane lane = lanes.get(d.channel);
+    long wait = lane.throughput == null ? 0 : lane.throughput.tryAcquire(d.channel, now);
+    if (wait &gt; 0) { lane.queue.put(new Entry(d, now + wait, seq.incrementAndGet(), clock)); return; }   // wait, no attempt used
+    if (!d.claim(now)) return;                                  // another thread has it, or it is finished
+    if (now &gt; d.expiresAt) { d.move(Ev.PERM_FAIL, now, "expired before it could be sent"); return; }
+    SendResult r = channels.get(d.channel).send(new OutboundMessage("d-" + d.id, d.to, d.subject, d.body, d.stickyProvider));
+    now = clock.millis();
+    switch (r) {
+        case Accepted a -&gt; {
+            d.provider = a.provider();
+            d.providerMessageId = a.providerMessageId();
+            byProviderMessage.put(a.provider() + ":" + a.providerMessageId(), d);
+            d.move(Ev.ACCEPT, now, "accepted by " + a.provider());
+        }
+        case PermFailure f -&gt; { d.lastError = f.reason(); d.move(Ev.PERM_FAIL, now, f.provider() + ": " + f.reason()); }
+        case TempFailure t -&gt; {
+            d.lastError = t.reason();
+            if (t.maybeSent()) d.stickyProvider = t.provider();      // next try: same provider, same key
+            OptionalLong w = retry.delayAfter(d.attempts, random);
+            if (w.isPresent() &amp;&amp; now + w.getAsLong() &lt; d.expiresAt) {
+                d.move(Ev.RETRY, now, t.reason() + "; retry in " + w.getAsLong() + " ms");
+                lane.queue.put(new Entry(d, now + w.getAsLong(), seq.incrementAndGet(), clock));
+            } else {
+                d.move(Ev.GIVE_UP, now, t.reason() + "; gave up after " + d.attempts + " attempts");
+                deadLetters.add(new DeadLetter(d.id, d.channel, d.attempts, t.reason(), now));
+            }
+        }
+    }
+}
+
+/** The provider's delivery report (a webhook). A repeated report is refused by the state table. */
+boolean onReceipt(String provider, String providerMessageId, boolean delivered) {
+    Delivery d = byProviderMessage.get(provider + ":" + providerMessageId);
+    return d != null &amp;&amp; d.move(delivered ? Ev.RECEIPT : Ev.BOUNCE, clock.millis(), delivered ? "handset reported delivered" : "bounced");
+}</code></pre>
+<p>
+  <code>process</code> is the only place a send result is applied, and the switch over the sealed
+  <code>SendResult</code> is checked by the compiler: a fourth kind of result would not compile until it is handled.
+  A throttled delivery goes back into the queue <em>before</em> the claim, so it uses no attempt. Workers loop on
+  <code>queue.take()</code>; tests call <code>runDue()</code>, which polls due deliveries on the test's own thread
+  with a <code>FakeClock</code>, so "held until 08:00" is tested by setting the clock to 08:00.
+</p>
+<details>
+<summary>The same pipeline and worker in Python</summary>
+<pre class="code"><code>class DelayQueue:
+    """Entries come out in time order, and only once their time has come (like java.util.concurrent.DelayQueue)."""
+
+    def __init__(self, clock: Clock) -&gt; None:
+        self._heap: list[tuple[int, int, Delivery]] = []
+        self._seq = itertools.count()
+        self._cond = threading.Condition()
+        self.clock = clock
+
+    def put(self, d: Delivery, at: int) -&gt; None:
+        with self._cond:
+            heapq.heappush(self._heap, (at, next(self._seq), d))
+            if self._heap[0][2] is d:
+                self._cond.notify()                  # a new earliest entry: wake a waiting taker
+
+    def poll(self) -&gt; Optional[Delivery]:
+        with self._cond:
+            if self._heap and self._heap[0][0] &lt;= self.clock.millis():
+                return heapq.heappop(self._heap)[2]
+            return None
+
+    def peek_time(self) -&gt; Optional[int]:
+        with self._cond:
+            return self._heap[0][0] if self._heap else None
+
+    def take(self, stop: threading.Event) -&gt; Optional[Delivery]:
+        with self._cond:
+            while not stop.is_set():
+                if self._heap:
+                    wait = self._heap[0][0] - self.clock.millis()
+                    if wait &lt;= 0:
+                        return heapq.heappop(self._heap)[2]
+                    self._cond.wait(min(wait / 1000, 0.05))
+                else:
+                    self._cond.wait(0.05)
+            return None
+
+
+def submit(self, r: NotificationRequest) -&gt; SubmitResult:
+    """validate -&gt; dedup -&gt; preferences -&gt; render -&gt; enqueue one delivery per allowed channel."""
+    type_ = self.types.get(r.event_type)
+    if type_ is None:
+        return rejected(f"unknown event type {r.event_type}")
+    if not r.idempotency_key:
+        return rejected("an idempotency key is required")
+    missing = sorted(self.templates.variables_of(type_.name) - r.data.keys())
+    if missing:
+        return rejected(f"missing variables {missing}")
+    user = self.users.user(r.user_id)
+    if user is None:
+        return rejected(f"unknown user {r.user_id}")
+
+    nid = self._next_id()
+    with self._key_lock:                                 # atomic: of two equal requests, one wins
+        first = self._by_key.setdefault(r.idempotency_key, nid)
+    if first != nid:
+        return SubmitResult(True, first, True, f"duplicate of notification {first}", {})
+
+    n = Notification(nid, r)
+    now = self.clock.millis()
+    to_queue: list[tuple[Delivery, int]] = []
+    with n.lock:
+        for ch in type_.channels:
+            n.channels[ch] = self._plan(n, type_, user, ch, now, to_queue)
+        self.notifications[nid] = n
+    for d, at in to_queue:
+        self.lanes[d.channel].queue.put(d, at)
+    return SubmitResult(True, nid, False, "accepted", dict(n.channels))
+
+def process(self, d: Delivery) -&gt; None:
+    """A worker took this delivery from its channel's queue."""
+    now = self.clock.millis()
+    lane = self.lanes[d.channel]
+    wait = lane.throughput.try_acquire(d.channel, now) if lane.throughput else 0
+    if wait &gt; 0:
+        lane.queue.put(d, now + wait)                    # wait, no attempt used
+        return
+    if not d.claim(now):
+        return                                           # another thread has it, or it is finished
+    if now &gt; d.expires_at:
+        d.move(Ev.PERM_FAIL, now, "expired before it could be sent")
+        return
+    r = self.channels[d.channel].send(OutboundMessage(f"d-{d.id}", d.to, d.subject, d.body, d.sticky_provider))
+    now = self.clock.millis()
+    match r:
+        case Accepted(provider=prov, provider_message_id=pid):
+            d.provider, d.provider_message_id = prov, pid
+            self._by_provider_message[f"{prov}:{pid}"] = d
+            d.move(Ev.ACCEPT, now, f"accepted by {prov}")
+        case PermFailure(provider=prov, reason=why):
+            d.last_error = why
+            d.move(Ev.PERM_FAIL, now, f"{prov}: {why}")
+        case TempFailure(provider=prov, reason=why, maybe_sent=maybe):
+            d.last_error = why
+            if maybe:
+                d.sticky_provider = prov                 # next try: same provider, same key
+            with self._rnd_lock:
+                w = self.retry.delay_after(d.attempts, self.rnd)
+            if w is not None and now + w &lt; d.expires_at:
+                d.move(Ev.RETRY, now, f"{why}; retry in {w} ms")
+                lane.queue.put(d, now + w)
+            else:
+                d.move(Ev.GIVE_UP, now, f"{why}; gave up after {d.attempts} attempts")
+                self.dead_letters.append(DeadLetter(d.id, d.channel, d.attempts, why, now))</code></pre>
+<p>Three Python details. The standard library has no <code>DelayQueue</code>, so the file has a small one: a
+<code>heapq</code> list and a <code>threading.Condition</code>, whose <code>take</code> waits with a timeout until
+the head is due. The key map is a <code>dict</code> guarded by a <code>threading.Lock</code>; in CPython a single
+<code>setdefault</code> with string keys happens to be atomic too, but the lock states the intent and does not depend
+on the GIL (<a href="11-concurrency.html#py-gil">page 11</a> explains what the GIL does and does not protect). And the
+sealed <code>SendResult</code> becomes three frozen dataclasses and a <code>match</code> statement.</p>
+</details>
+<p>
+  The demo <code>main</code> runs the flows on this page with a fake clock, then the real-thread tests:
+</p>
+<p class="code-title">What NotificationService.java prints</p>
+<pre class="code"><code>flows: OTP sent in Hindi via sms-primary; order shipped to Ben on push, email and in-app, in en (no en-GB template): OK
+preferences: offer at 23:30 IST -&gt; email now, SMS skipped (opted out), push held until 08:00 IST; an OTP ignores SMS off and quiet hours: OK
+validation and dedup: missing {{eta}} and {{link}} rejected before anything is queued; the same key twice -&gt; one notification, one SMS: OK
+frequency cap: 2 marketing emails a day; the third the same day is skipped: OK
+receipts: delivered -&gt; DELIVERED, the same receipt again refused, bounce -&gt; FAILED: OK
+failover: primary down -&gt; 10 SMS via the secondary; the primary was called 3 times, then its breaker opened; one probe after 30 s closed it: OK
+retries: both providers down -&gt; 4 attempts at [0, 689, 825, 3448] ms then a dead letter; an invalid number -&gt; FAILED after 1 call, no failover: OK
+timeout: the primary took the SMS but timed out -&gt; retried on the same provider with the same key; 1 SMS on the phone: OK
+expiry: an OTP that waited 6 minutes in the queue -&gt; FAILED (expired), never sent: OK
+rate limit: SMS channel at 2 per second; 5 OTPs sent at [0, 0, 1000, 1000, 2000] ms, none dropped, no attempt used: OK
+states: 9 legal moves, the other 55 refused; a second claim of the same delivery loses: OK
+threads: 8 threads sent the same 500 requests: 500 notifications, 3500 answered as duplicates, every SMS sent once: OK
+threads: 4 workers per channel, providers failing 30% of calls, every delivery queued 4 more times by sweepers: 1500 deliveries, 1269 sent, 231 dead letters (numbers vary), none sent twice: OK
+threads, for comparison: check-then-insert dedup created 1681 notifications for 500 keys (varies; putIfAbsent always gives 500)
+NotificationService: OK</code></pre>
+
+<!-- ============================================================ -->
+<h2 id="storage">Database tables and REST endpoints</h2>
+<p>
+  In production the maps become tables, and the in-memory queue becomes a query on the deliveries table: "due rows of
+  this channel, oldest first" (<a href="13-classes-to-tables.html#mapping">page 13</a> shows the mapping from classes
+  to tables).
+</p>
+<pre class="code"><code>-- PostgreSQL sketch
+CREATE TABLE notifications (
+  id              bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  idempotency_key text   NOT NULL UNIQUE,              -- the dedup: a second insert fails
+  event_type      text   NOT NULL,
+  user_id         bigint NOT NULL,
+  data            jsonb  NOT NULL,
+  send_at         timestamptz,
+  created_at      timestamptz NOT NULL DEFAULT now()
+);
+CREATE TABLE deliveries (
+  id                  bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  notification_id     bigint NOT NULL REFERENCES notifications,
+  channel             text   NOT NULL,                 -- 'SMS', 'EMAIL', 'PUSH', 'IN_APP'
+  status              text   NOT NULL CHECK (status IN ('CREATED','QUEUED','SENDING','SENT',
+                                                        'DELIVERED','RETRYING','FAILED','DEAD')),
+  address             text   NOT NULL,
+  locale              text   NOT NULL,
+  subject             text,
+  body                text   NOT NULL,
+  attempts            int    NOT NULL DEFAULT 0,
+  not_before          timestamptz NOT NULL,            -- quiet hours, send time, next retry
+  expires_at          timestamptz NOT NULL,
+  provider            text,
+  sticky_provider     text,                            -- set after a timeout
+  provider_message_id text,
+  last_error          text,
+  claimed_by          text,
+  claimed_until       timestamptz,
+  UNIQUE (provider, provider_message_id)               -- receipts find their row
+);
+CREATE INDEX deliveries_due ON deliveries (channel, not_before) WHERE status IN ('QUEUED', 'RETRYING');
+CREATE TABLE skips (                                   -- "why did I not get it?"
+  notification_id bigint NOT NULL REFERENCES notifications,
+  channel         text   NOT NULL,
+  reason          text   NOT NULL,
+  PRIMARY KEY (notification_id, channel)
+);
+CREATE TABLE templates (
+  event_type text NOT NULL, channel text NOT NULL, locale text NOT NULL, version int NOT NULL,
+  subject    text, body text NOT NULL, active boolean NOT NULL DEFAULT false,
+  PRIMARY KEY (event_type, channel, locale, version)
+);
+CREATE TABLE preferences (                             -- category '*' means the whole channel
+  user_id bigint NOT NULL, category text NOT NULL, channel text NOT NULL, enabled boolean NOT NULL,
+  PRIMARY KEY (user_id, category, channel)
+);
+CREATE TABLE push_tokens (                             -- one user, many devices
+  token text PRIMARY KEY, user_id bigint NOT NULL, platform text NOT NULL, updated_at timestamptz NOT NULL
+);</code></pre>
+<p class="code-title">Dedup on insert, and workers on several servers claiming due rows</p>
+<pre class="code"><code>-- submit: the unique key does the dedup; no row back means "duplicate"
+INSERT INTO notifications (idempotency_key, event_type, user_id, data)
+VALUES (:key, :type, :user, :data)
+ON CONFLICT (idempotency_key) DO NOTHING
+RETURNING id;
+
+-- each SMS worker, in a loop: claim up to 50 due rows; rows another worker locked are skipped
+UPDATE deliveries SET status = 'SENDING', attempts = attempts + 1,
+                      claimed_by = :worker, claimed_until = now() + interval '60 seconds'
+ WHERE id IN (SELECT id FROM deliveries
+               WHERE channel = 'SMS' AND status IN ('QUEUED', 'RETRYING') AND not_before &lt;= now()
+               ORDER BY not_before
+               LIMIT 50
+               FOR UPDATE SKIP LOCKED)
+RETURNING id, address, body, sticky_provider, attempts;
+
+-- a sweeper: a worker that died mid-send. The message may have gone, so keep the provider sticky
+UPDATE deliveries SET status = 'RETRYING', not_before = now(), sticky_provider = provider
+ WHERE status = 'SENDING' AND claimed_until &lt; now();</code></pre>
+<p>
+  <code>FOR UPDATE SKIP LOCKED</code> is the database form of the claim: several workers run the query at once, and
+  each gets different rows instead of waiting for one another's locks
+  (<a href="13-classes-to-tables.html#lock-for-update">page 13</a>, and the
+  <a href="31-task-scheduler.html#storage">task scheduler's tables</a> on page 31). The sweeper is why the claim and the
+  provider key both matter: it can re-queue a delivery whose worker was only slow.
+</p>
+<div class="tablewrap">
+<table>
+  <tr><th>Endpoint</th><th>Who calls it</th><th>What it does</th></tr>
+  <tr><td><code>POST /notifications</code></td><td>calling service</td><td>Body: event type, user, data, optional <code>sendAt</code>. Header <code>Idempotency-Key</code>. 202 with the notification id and the plan per channel; the same key again returns the same id (<a href="13-classes-to-tables.html#rest-idem">page 13</a>). 400 with the missing variable's name; 404 for an unknown user.</td></tr>
+  <tr><td><code>GET /notifications/{id}</code></td><td>calling service, support</td><td>Each delivery's status, attempts and history, and each skip with its reason.</td></tr>
+  <tr><td><code>GET /users/{id}/notifications</code></td><td>support</td><td>What this user was sent, skipped and failed, newest first, paged.</td></tr>
+  <tr><td><code>GET</code>, <code>PUT /users/{id}/preferences</code></td><td>the app's settings screen</td><td>Channels, categories per channel, quiet hours, locale.</td></tr>
+  <tr><td><code>POST /providers/{name}/receipts</code></td><td>the provider</td><td>Delivery reports. Checks the provider's signature; always answers 200, even for an unknown or repeated report, so the provider stops retrying.</td></tr>
+  <tr><td><code>GET /users/{id}/inbox</code>, <code>POST …/inbox/{id}/read</code></td><td>the app</td><td>The in-app inbox, and marking an entry read.</td></tr>
+  <tr><td><code>GET /dead-letters?channel=SMS</code>, <code>POST /deliveries/{id}/retry</code></td><td>operator</td><td>The dead letters, and sending one again with a fresh attempt count.</td></tr>
+</table>
+</div>
+
+<!-- ============================================================ -->
+<h2 id="mistakes">Common mistakes</h2>
+<ul>
+  <li><strong>A <code>switch</code> on the channel name</strong> inside the service, so every new channel edits and
+  retests the core.</li>
+  <li><strong>Sending inside the caller's request</strong>, so a slow SMS company slows down checkout, and retries
+  hold request threads.</li>
+  <li><strong>No idempotency key</strong>, or "look up, then insert" dedup, so a retried request sends twice.</li>
+  <li><strong>Preferences that block security messages</strong>, so a user who switched SMS off cannot log in; or
+  the opposite, a per-request flag that lets any team ignore preferences.</li>
+  <li><strong>Quiet hours in the server's time zone</strong>, or quiet hours that also hold email, which makes no
+  sound.</li>
+  <li><strong>Sending a template with a hole</strong> ("Hi {{name}}"), or failing one channel and not the others.</li>
+  <li><strong>Retrying permanent errors</strong> (an invalid number four times), or giving up on temporary ones.</li>
+  <li><strong>Retries without jitter</strong>, so every message that failed together returns together.</li>
+  <li><strong>Failing over after a timeout</strong>, so the user gets the same code from two companies.</li>
+  <li><strong>One queue and one pool for every channel</strong>, so an SMS outage or a marketing blast delays login
+  codes.</li>
+  <li><strong>Sending an expired message</strong>: a login code that arrives 20 minutes late is noise.</li>
+  <li><strong>Treating "sent" as "delivered"</strong>, and no record of skips, so support cannot answer the commonest
+  question.</li>
+</ul>
+
+<!-- ============================================================ -->
+<h2 id="follow-ups">Follow-up questions</h2>
+<p>
+  These come after the main design. Each answer is the length you would say out loud.
+</p>
+
+<details class="sol" id="q-exactly-once"><summary><span class="badge hard">hard</span> Can you guarantee the user gets exactly one SMS? · follow-up</summary>
+<div class="sol-body">
+<p>"Not end to end. The provider can deliver the SMS and lose its reply, and I cannot tell that apart from a failure.
+What I build is at-least-once sending with deduplication at every step that has a key. The request key stops a
+repeated request; the claim stops two workers sending one delivery; a timeout is treated as 'maybe sent', so I never
+fail over after one, and the retry goes to the same provider with the delivery id as its idempotency key."</p>
+<p>"If the provider supports such a key, the repeat is dropped there. If it does not, a timeout can still cause a
+duplicate, and I say so. For a login code, a rare duplicate is better than a missing code; for an expensive or
+annoying message I could choose at-most-once instead: on a timeout, mark it Failed and do not retry."</p>
+</div></details>
+
+<details class="sol" id="q-campaign-scale"><summary><span class="badge hard">hard</span> Marketing wants to send an offer to 10 million users at 19:00. What changes? · follow-up</summary>
+<div class="sol-body">
+<p>"Three things. The audience is not one request: a campaign job pages through the user list and submits in
+batches, with a key per user such as <code>campaign-88:user-42</code>, so a crash halfway can restart without
+re-sending. 19:00 'their time' spreads the work across time zones, which helps. And the providers set the real speed:
+if the SMS contract allows a few hundred per second, 10 million SMS take hours, so the channel limiter paces the
+sends and the campaign's TTL says when to stop trying."</p>
+<p>"Most important, the campaign runs in a bulk lane with its own workers, so OTPs never queue behind it. At this
+size the in-process design hands over to system design: queues in a broker, many worker machines, sharded tables.
+The Design Atlas page on <a href="../../cb-sys-design/docs/system-design/systems/notifications.html">notification
+systems</a> goes on from there."</p>
+</div></details>
+
+<details class="sol" id="q-unsubscribe-race"><summary><span class="badge medium">medium</span> A user opts out while an offer is waiting for quiet hours to end. Does it still go? · follow-up</summary>
+<div class="sol-body">
+<p>"In the code on this page, yes, because preferences are read once, in <code>submit</code>. For marketing that is
+wrong: the push was planned at 23:30 and the user opted out at 07:00. The fix is to check preferences again when a
+worker claims a marketing delivery, and fail it as 'skipped: opted out since' if they changed. Security and
+transactional messages do not need it, because opt-outs do not apply to the first and the second is sent at once."</p>
+<p>"The same re-check covers a user who deletes their account, and a push token that was removed in the meantime."</p>
+</div></details>
+
+<details class="sol" id="q-ordering"><summary><span class="badge medium">medium</span> "Delivered" arrived before "Out for delivery". How do you keep messages in order? · follow-up</summary>
+<div class="sol-body">
+<p>"Separate workers and retries mean no order is guaranteed: the first message failed once, waited its backoff, and
+the second overtook it. Three options. Carry a sequence number per order in the data, and drop a message older than
+the last one sent for that order: 'out for delivery' after 'delivered' is noise. For push, many push services let a
+newer message replace an older one on the device with a collapse key, so the user sees only the latest. And if the
+order truly matters, route one order's messages through one queue partition, as
+<a href="29-pub-sub.html">pub-sub</a> does with keys, at the price of one slow message holding up the next."</p>
+</div></details>
+
+<details class="sol" id="q-provider-routing"><summary><span class="badge medium">medium</span> You have two SMS providers. How do you choose between them per message? · follow-up</summary>
+<div class="sol-body">
+<p>"Today it is a fixed order: primary, then secondary. A routing strategy can do better, and it fits behind the same
+<code>ProviderChannel</code>: by country (one company is cheaper or delivers better in India, another abroad), by
+weight (90/10, to keep the secondary warm and its numbers measured), or by recent success rate. The circuit breaker
+stays underneath, so a failing provider is skipped whatever the routing says."</p>
+<p>"I would not race both providers for the same message to save time: that is a duplicate by design. And I would
+keep each provider's adapter honest about errors, because routing on success rate is only as good as its idea of
+'success'."</p>
+</div></details>
+
+<details class="sol" id="q-push-tokens"><summary><span class="badge easy">easy</span> A user has three phones and one is lost. How do push tokens work? · follow-up</summary>
+<div class="sol-body">
+<p>"A <dfn>push token</dfn> is the address of one app on one device, given to the app by FCM or APNs. A user can
+have several, so the push channel sends to each token and the delivery is per token. When a token is no longer valid
+(the app was uninstalled, or the device is gone), the push service says so in its reply; the adapter turns that into a
+permanent failure and the service deletes the token, so we stop paying for sends that cannot arrive."</p>
+</div></details>
+
+<details class="sol" id="q-test"><summary><span class="badge easy">easy</span> How do you test this without real providers? · follow-up</summary>
+<div class="sol-body">
+<p>"Fake providers behind the <code>Provider</code> interface: one that works, one that is down, one that takes a
+message and then times out, one that fails a fraction of calls, and one that rejects certain numbers. A fake clock
+for quiet hours, expiry and backoff, and a seeded random for the jitter. Then each flow is a few lines: submit, run
+what is due, assert the status, the rendered text and what reached the fake phone. Every (state, event) pair is
+checked against the table."</p>
+<p>"Then two real-thread tests that assert invariants: many threads sending the same requests produce one notification
+per key and one SMS per notification; deliveries queued several times over, with flaky providers, are each sent at
+most once."</p>
+</div></details>
+
+<!-- ============================================================ -->
+<h2 id="check">Check yourself</h2>
+
+<details class="check"><summary>A user switched SMS off. They request a login code. Is it sent? And a weekly offer?</summary>
+<p>The login code is sent: it is a SECURITY message, which ignores opt-outs. The offer's SMS is skipped and the skip
+recorded with its reason; the offer still goes on the user's other allowed channels.</p></details>
+
+<details class="check"><summary>An offer is submitted at 23:30 in the user's time zone; quiet hours are 22:00 to 08:00. What happens on email, SMS and push?</summary>
+<p>Email goes now, because it makes no sound. SMS and push are queued with <code>notBefore</code> = 08:00 the next
+day, in the user's zone, unless the user opted out of them, in which case they are skipped.</p></details>
+
+<details class="check"><summary>Two copies of the same request arrive on two threads at once. Why does "if the key is not in the map, insert it" send twice, and what fixes it?</summary>
+<p>Both threads check before either inserts, so both see nothing. <code>putIfAbsent</code> checks and inserts in one
+atomic step: one thread stores its id, the other gets that id back and answers "duplicate". In a database, a unique
+index on the key does the same.</p></details>
+
+<details class="check"><summary>The primary SMS provider times out. Why not try the secondary at once?</summary>
+<p>A timeout does not say whether the message was taken. If it was, the secondary sends a second copy that no key can
+stop, because the key means nothing to a different company. So a timeout is retried later on the same provider with
+the same key.</p></details>
+
+<details class="check"><summary>What does the circuit breaker buy over plain failover?</summary>
+<p>Plain failover tries the dead primary for every message first, which wastes a call and, if the primary hangs,
+makes every message wait for a timeout. The breaker stops calling it after 3 failures in a row and sends one probe
+every cool-down period, so only a few messages pay that price.</p></details>
+
+<details class="check"><summary>An OTP waited 6 minutes in a backlog. What should the worker do?</summary>
+<p>Fail it as expired without sending: the code expired after 5 minutes, so it is useless and confusing. Every event
+type has a time to live, and retries are never planned past it either.</p></details>
+
+<details class="check"><summary>The provider calls the receipt webhook twice for the same message. What happens the second time?</summary>
+<p>The delivery is already Delivered, a final state, so the table refuses the second receipt and nothing changes.
+The endpoint still answers 200, so the provider stops retrying.</p></details>
+
+<!-- ============================================================ -->
+<h2 id="glossary">Words used on this page</h2>
+<dl class="gloss">
+  <dt>Notification, delivery</dt><dd>One request to tell a user something; one message of it on one channel.</dd>
+  <dt>Channel</dt><dd>One way of reaching a person: email, SMS, push, in-app inbox.</dd>
+  <dt>Provider</dt><dd>An outside company whose API sends messages on a channel: an SMS gateway, an email service, a push service.</dd>
+  <dt>Push token</dt><dd>The address of one app on one device, issued by the push service.</dd>
+  <dt>FCM, APNs</dt><dd>Firebase Cloud Messaging and the Apple Push Notification service: the services push messages go through on Android and on iPhones.</dd>
+  <dt>OTP</dt><dd>One-time password: a short code sent to prove you hold a phone or an email address.</dd>
+  <dt>Category</dt><dd>Security, transactional or marketing: decides which user settings a message must obey.</dd>
+  <dt>Quiet hours</dt><dd>A nightly window, in the user's time zone, when messages that make a sound wait until it ends.</dd>
+  <dt>Frequency cap</dt><dd>A limit on how many marketing messages a user gets per period.</dd>
+  <dt>Template, rendering</dt><dd>Message text with <code>{{variables}}</code>; filling them from the request's data.</dd>
+  <dt>Locale</dt><dd>A language plus a region, such as <code>hi-IN</code>; templates fall back to the language, then English.</dd>
+  <dt>Idempotency key</dt><dd>A value that marks a request as "the same one again", so repeating it has no extra effect.</dd>
+  <dt>Deduplication</dt><dd>Recognising a repeat and not acting on it twice.</dd>
+  <dt>At-least-once</dt><dd>Keep trying until someone confirms; repeats are possible, so they must be harmless.</dd>
+  <dt>Time to live (TTL)</dt><dd>How long a message is worth sending; after that it is failed as expired.</dd>
+  <dt>Exponential backoff, jitter</dt><dd>Waiting longer after each failure, doubling up to a cap; a random spread so retries do not arrive together.</dd>
+  <dt>Dead letter</dt><dd>A record of a message that failed every try, kept for a person to look at and send again.</dd>
+  <dt>Failover</dt><dd>Using the next provider when the first one fails.</dd>
+  <dt>Circuit breaker</dt><dd>A counter of failures in a row that, once tripped, skips a provider for a while and then lets one probe through.</dd>
+  <dt>Bulkhead</dt><dd>A separate pool per kind of work, so one kind cannot take every thread.</dd>
+  <dt>Webhook</dt><dd>An HTTP endpoint you expose so another system can call you when something happens, such as a delivery report.</dd>
+  <dt>HMAC</dt><dd>A keyed hash of a message body; the receiver recomputes it with the shared secret to check the sender.</dd>
+  <dt>Strategy, adapter, observer</dt><dd>A swappable rule behind an interface; a wrapper that makes one API fit another; listeners told about events.</dd>
+  <dt>Producer-consumer</dt><dd>Threads that add work to a queue and threads that take it off, connected only by the queue.</dd>
+  <dt>Check-then-act race</dt><dd>Deciding on a value and acting on it in two steps, while another thread changes it in between.</dd>
+  <dt>Actor, use case</dt><dd>Someone or something outside the software that uses it; one thing an actor wants done.</dd>
+  <dt>Sequence diagram</dt><dd>A picture of who calls whom, in time order, top to bottom.</dd>
+  <dt>State machine, guard</dt><dd>A fixed set of states and the events between them; a condition that must hold for an arrow.</dd>
+</dl>
+
+<div class="pager">
+  <a class="prev" href="31-task-scheduler.html"><div class="dir">← Previous</div><div class="name">31 · Task scheduler</div></a>
+  <a class="next" href="33-splitwise.html"><div class="dir">Next →</div><div class="name">33 · Splitwise</div></a>
+</div>
+
+</div>
+</body>
+</html>
