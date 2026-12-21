@@ -1,0 +1,870 @@
+<!DOCTYPE html>
+<html lang="en" data-track="lld">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>21 · Design an ATM — LLD Runbook</title>
+<link rel="stylesheet" href="../../dsa-interview/assets/style.css">
+<script src="../../dsa-interview/assets/app.js"></script>
+<script src="../../dsa-interview/assets/viz.js"></script>
+<script src="../assets/viz/21-atm.js"></script>
+</head>
+<body>
+<header class="site">
+  <div class="wrap">
+    <a class="brand" href="../index.html">⟵ LLD Runbook</a>
+    <nav>
+      <a href="../index.html#curriculum">All topics</a>
+      <a href="../index.html#problems">Problems</a>
+    </nav>
+  </div>
+</header>
+<div class="wrap">
+
+<h1>Design an ATM</h1>
+<p class="subtitle">A cash machine that reads a card, checks a PIN, and pays out notes from an account held at a bank. It tests a session that must happen in order, a chain of note handlers, and money that must never be taken twice or lost when a step fails halfway.</p>
+<p>
+  <span class="badge phase">Part 2 · Problem</span>
+  <span class="badge medium">medium</span>
+  <span class="badge prod">ATMs · card terminals · any login with limited attempts · payment flows with a hold, then capture or release</span>
+</p>
+
+<!-- ============================================================ -->
+<h2 id="the-task">The task</h2>
+<section id="task" data-mock-page="Design an ATM">
+<p><strong>The problem.</strong> Design the software inside an ATM. A customer inserts a debit card, enters a PIN,
+and can check the balance or withdraw cash. The account lives at the customer's bank, not in the ATM. The ATM must
+never pay out money the account does not have, never take money for cash it did not give, and never act on a button
+pressed at the wrong moment.</p>
+<p><strong>Requirements.</strong> What the ATM must do:</p>
+<ul>
+  <li>Read a card and ask for its PIN. After three wrong PINs the card is blocked and kept by the machine.</li>
+  <li>After a correct PIN, offer a balance enquiry and a cash withdrawal.</li>
+  <li>Pay a withdrawal in notes of ₹500, ₹200 and ₹100, using only the notes the machine holds.</li>
+  <li>Refuse a withdrawal above the balance, above the card's daily limit, or that the notes cannot make, with a clear message.</li>
+  <li>The customer can cancel at any step and gets the card back.</li>
+  <li>An operator can take the machine out of service to load cash, and engineers can do maintenance.</li>
+</ul>
+<p><strong>Requirements, non-functional.</strong> How well it must do it:</p>
+<ul>
+  <li>Money is exact, and an account is never debited twice for one withdrawal, even when the network drops a message.</li>
+  <li>If the machine fails between "money taken" and "cash given", the customer's money comes back.</li>
+  <li>The same account can be used at two ATMs, or by an online transfer, at the same moment.</li>
+  <li>The PIN is never stored on the ATM.</li>
+  <li>New services (deposits, cardless withdrawal, receipts) can be added without rewriting the core.</li>
+</ul>
+<p><strong>Out of scope.</strong> The bank's own core system, encryption algorithms and the card network's message
+format: treat the bank as one interface you call. Reading the card chip and driving the motors: assume a hardware
+layer that reports "card inserted" and "notes presented". You have about 45 minutes: questions, classes, the main
+flows, then code.</p>
+</section>
+
+<div class="tldr">
+  <div class="k">The design in one breath</div>
+  <p><b>Atm</b> is the object the hardware talks to. It owns a <b>CashDispenser</b>, a <b>Journal</b> and its current
+  <b>state object</b>: Idle, CardInserted, PinVerified, WithdrawSelected, Dispensing or OutOfService. Each state
+  allows a few events and refuses the rest. The ATM never checks the PIN itself: it sends a scrambled <b>PIN
+  block</b> to the <b>Bank</b>, which keeps the wrong-try counter and blocks the card on the third miss. The dispenser
+  is a <b>chain of note handlers</b> (₹500, then ₹200, then ₹100) that plans the notes before anything moves. A
+  withdrawal is two steps at the bank: <b>hold</b> the money, dispense, then <b>confirm</b> the debit or
+  <b>reverse</b> the hold. Every call carries one <b>transaction id</b>, so a retry is harmless, and every step is
+  written to the journal first, so a restart can finish or undo it. The bank locks the <b>account</b>, because two
+  ATMs can hit it at once.</p>
+  <div class="facts">
+    <div class="fact"><b>6 states</b><span>Each refuses the events it does not allow; the code checks all 54 pairs.</span></div>
+    <div class="fact"><b>0 PINs</b><span>stored or compared on the ATM. The bank checks a scrambled PIN block.</span></div>
+    <div class="fact"><b>2 steps</b><span>hold, then confirm or reverse. One transaction id makes both safe to retry.</span></div>
+    <div class="fact"><b>1 lock per account</b><span>at the bank. The ATM itself serves one customer at a time.</span></div>
+  </div>
+</div>
+<p class="small">
+  <b>What you need first.</b> This page builds on <a href="20-vending-machine.html">the vending machine</a> (problem
+  20), which uses the same state pattern and "check before you commit" rule, and on these topic pages, each with a
+  one-line reminder where it is used: <a href="08-behavioural-patterns.html#state">state</a> and
+  <a href="08-behavioural-patterns.html#chain">chain of responsibility</a> (page 08);
+  <a href="10-state-lifecycles.html#illegal-refuse">refusing illegal events</a> and
+  <a href="10-state-lifecycles.html#idempotency">idempotency keys</a> (page 10);
+  <a href="11-concurrency.html#race-kinds">check-then-act races</a> (page 11);
+  <a href="12-contracts-testing.html#deterministic">testing with fakes and clocks</a> (page 12);
+  <a href="13-classes-to-tables.html#locking">row locks</a> (page 13).
+</p>
+
+<!-- ============================================================ -->
+<h2 id="questions">Questions to ask the interviewer</h2>
+<p>
+  "Design an ATM" sounds familiar, which is the trap: people start drawing screens. Ask first, because most answers
+  move a responsibility between the ATM and the bank (<a href="02-lld-round.html#step-clarify">page 02</a> explains
+  why the round starts this way).
+</p>
+<div class="tablewrap">
+<table>
+  <tr><th>Question</th><th>Why it matters</th><th>What this page assumes</th></tr>
+  <tr><td>Which services: withdrawal, balance, deposit, transfer, PIN change?</td><td>Each service is a state and a flow.</td><td>Withdrawal and balance. Deposit and mini statement come later, as extensions.</td></tr>
+  <tr><td>Who checks the PIN, the ATM or the bank?</td><td>Decides where the PIN and the wrong-try counter live.</td><td>The bank. The ATM never sees the digits in its own software.</td></tr>
+  <tr><td>What happens after wrong PINs?</td><td>A limit, a lock-out, and what to do with the card.</td><td>Three wrong PINs block the card; the ATM keeps it.</td></tr>
+  <tr><td>Which notes, and how many of each?</td><td>Decides the dispenser and whether an amount can be paid.</td><td>₹500, ₹200 and ₹100 cassettes, each with a limited count.</td></tr>
+  <tr><td>Any limits per withdrawal or per day?</td><td>Who enforces them, and where the counter lives.</td><td>₹10,000 per withdrawal (the ATM); a daily limit per card (the bank).</td></tr>
+  <tr><td>What if the network or the machine fails mid-withdrawal?</td><td>The hardest part of the design.</td><td>Hold, dispense, then confirm or reverse, with a journal on the ATM.</td></tr>
+  <tr><td>Can the same account be used elsewhere at the same time?</td><td>Decides where the lock goes.</td><td>Yes: other ATMs and online transfers. The bank serialises them.</td></tr>
+  <tr><td>One ATM in code, or the bank's side too?</td><td>The bank side brings tables and an API.</td><td>The ATM in code with the bank behind an interface; the bank side in brief, in <a href="#storage">tables and endpoints</a>.</td></tr>
+</table>
+</div>
+<p>
+  Two questions show you think about failure: "What if the cash comes out but the bank's reply is lost?" and "What if
+  the customer walks away?" Note them and answer them later; this page does so in <a href="#failures">failures
+  mid-withdrawal</a> and the <a href="#follow-ups">follow-ups</a>.
+</p>
+
+<!-- ============================================================ -->
+<h2 id="actors">Use cases and actors</h2>
+<p>
+  An <dfn>actor</dfn> is anyone or anything outside the software that uses it. A <dfn>use case</dfn> is one thing an
+  actor wants done, start to finish. An ATM has more actors than it first seems, and one of them is another computer.
+</p>
+<div class="grid2">
+  <div class="card"><h4>Customer</h4>
+    <ul><li>Insert a card and enter the PIN.</li><li>Check the balance.</li><li>Withdraw cash and get the card back.</li><li>Cancel at any step.</li><li>Be told why something was refused.</li></ul></div>
+  <div class="card"><h4>Bank (the host system)</h4>
+    <ul><li>Check the PIN and count wrong tries.</li><li>Report the available balance.</li><li>Hold, confirm or reverse an amount.</li><li>Enforce the daily limit.</li></ul></div>
+  <div class="card"><h4>Cash-replenishment operator</h4>
+    <ul><li>Take the ATM out of service.</li><li>Load full cassettes, remove the old ones.</li><li>Count the cash left, so it can be checked against the journal.</li><li>Put the ATM back in service.</li></ul></div>
+  <div class="card"><h4>Maintenance engineer</h4>
+    <ul><li>Clear a note jam.</li><li>Collect cards the ATM kept.</li><li>Read the journal and error log.</li><li>Run self-tests while out of service.</li></ul></div>
+</div>
+<p>
+  The bank is a <b>system actor</b>: the ATM asks it questions and must cope when it does not answer. The hardware is
+  another: the card reader ("card inserted"), the PIN pad, the dispenser ("notes presented", "notes jammed"). That is
+  why the ATM's methods are events such as <code>insertCard</code> and <code>cashTaken</code>, not one big
+  <code>withdraw()</code>: each step is reported as it happens.
+</p>
+
+<!-- ============================================================ -->
+<h2 id="classes">Entities and the class diagram</h2>
+<p>
+  Underline the nouns in the requirements (card, PIN, account, balance, limit, notes, cassette, withdrawal, receipt)
+  and keep the ones that hold data or rules (<a href="04-modelling-a-domain.html#nouns-verbs">page 04</a> shows the
+  method). The important split is <b>which side owns each noun</b>. The account, its balance, the daily limit and the
+  wrong-PIN counter belong to the bank. The cassettes, the journal and the session belong to the ATM.
+</p>
+<div class="tablewrap">
+<table>
+  <tr><th>Class</th><th>Side</th><th>What it is responsible for</th></tr>
+  <tr><td><code>Atm</code></td><td>ATM</td><td>the one entry point for the hardware; hands each event to the current state</td></tr>
+  <tr><td><code>AtmState</code> and its six classes</td><td>ATM</td><td>what each event does in that state; the session data (the card number)</td></tr>
+  <tr><td><code>CashDispenser</code>, <code>NoteHandler</code>, <code>Cassette</code></td><td>ATM</td><td>which notes pay an amount, then counting them out</td></tr>
+  <tr><td><code>Journal</code></td><td>ATM</td><td>an append-only record of every step of every withdrawal</td></tr>
+  <tr><td><code>Bank</code> (interface)</td><td>bank</td><td>PIN check, available balance, hold, confirm, reverse</td></tr>
+  <tr><td><code>Card</code>, <code>Account</code>, <code>Hold</code></td><td>bank</td><td>wrong tries and blocked flag; balance, held amount and daily use; one hold per transaction id</td></tr>
+</table>
+</div>
+<figure class="viz" data-viz="p21-classes" data-title="The classes of the ATM"
+        data-hint="Tap a class to see its job and its closest partners."></figure>
+<p>
+  Read the diagram from the top: <code>Atm</code> owns its journal and its cash dispenser (a filled diamond means the
+  part lives and dies with its owner), points to one current <code>AtmState</code>, and talks to the
+  <code>Bank</code> only through an interface. The dispenser holds a chain of <code>NoteHandler</code>s, one per
+  <code>Cassette</code>. On the bank side, a <code>Card</code> belongs to an <code>Account</code>. Money is whole
+  paise in a <code>long</code>, as on <a href="20-vending-machine.html#money">the vending machine</a>, never a
+  floating-point number.
+</p>
+
+<h3 id="pin">The PIN never sits on the ATM</h3>
+<p>
+  The tempting design stores the PIN, or its hash, on the card or in the ATM and compares it there. It is wrong for
+  two reasons. Anyone who can read the ATM's disk or memory would learn PINs. And a 4-digit PIN has only 10,000
+  values, so a stored hash is broken by trying all of them in a moment.
+</p>
+<p>
+  So the ATM does not check the PIN at all. The keypad is a <dfn>PIN pad</dfn>: in real ATMs it is a sealed hardware
+  unit that encrypts the PIN as it is typed, with keys the ATM's own software cannot read. What leaves it is a
+  <dfn>PIN block</dfn>, the PIN in scrambled form. The ATM forwards the block to the bank, and the bank checks it,
+  in real systems inside a <dfn>hardware security module</dfn> (HSM): a locked-down device that holds the keys and
+  answers only "match" or "no match". The exact formats and key schemes vary by bank and network and are outside this
+  round. In the design, all you need is this rule: <b>the PIN goes in as a <code>PinBlock</code>, and only
+  <code>Bank.verifyPin</code> decides</b>.
+</p>
+<p>
+  The code stands in for the hardware with a SHA-256 of card number and PIN, only so the demo runs; it says so in a
+  comment, and you should say so too. The bank compares with <code>MessageDigest.isEqual</code> (Python:
+  <code>hmac.compare_digest</code>), whose running time does not depend on where the bytes differ, so an attacker
+  cannot learn the answer byte by byte from timing (<a href="../../dsa-interview/pages/50-security-algorithms.html#timing">DSA
+  page 50</a> explains timing attacks).
+</p>
+<p>
+  The <b>wrong-try counter lives at the bank</b>, on the card's record. If each ATM counted, a thief could try three
+  PINs at every ATM in the street. When the bank answers "blocked", the ATM keeps the card in its capture bin
+  (<dfn>card retention</dfn>), writes it in the journal, and goes back to Idle. A correct PIN resets the counter.
+</p>
+
+<!-- ============================================================ -->
+<h2 id="flows">Key flows</h2>
+<p>
+  A <dfn>sequence diagram</dfn> shows who calls whom, in time order, top to bottom. Three flows cover the main
+  requirements. Watch the bank column: the ATM asks, the bank decides.
+</p>
+<figure class="viz" data-viz="p21-flows" data-title="Three sessions at the ATM"
+        data-hint="Pick a flow, then play it or step with the arrows."></figure>
+<ol class="steps">
+  <li><b>Withdraw ₹2,500.</b> Card, PIN checked by the bank, amount. The dispenser plans ₹500 × 5 <em>before</em> the bank is asked. The bank holds ₹2,500, the notes come out, and only then is the hold confirmed as a debit. Each step is written to the journal first.</li>
+  <li><b>Balance enquiry.</b> Card, PIN, then one question to the bank. The ATM does not keep balances: a balance it cached would be wrong the moment an online payment went through.</li>
+  <li><b>Wrong PIN three times.</b> The bank answers "2 tries left", "1 try left", then "blocked". The ATM keeps the card and ends the session.</li>
+</ol>
+<p>
+  The order inside a withdrawal is the same rule as on the vending machine: <b>cheapest and local checks first,
+  nothing changes until every check passes</b>. Amount within the ATM's per-withdrawal cap, then "can my notes make
+  it?", then the bank's hold. A refusal at any of these points leaves nothing to undo.
+</p>
+
+<h3 id="failures">When a withdrawal fails halfway</h3>
+<p>
+  Here is the problem every ATM interview gets to. A withdrawal touches two machines: the bank changes a number, the
+  ATM moves paper. There is no single switch that does both at once. So one of them happens first, and the failure in
+  between is the case to design for:
+</p>
+<ul>
+  <li><b>Bank debited, no cash.</b> The account is charged and the dispenser jams. The customer has lost money.</li>
+  <li><b>Cash out, the bank's reply lost.</b> The notes went out, but the ATM never heard "ok". If it retries
+  carelessly, the account is charged twice.</li>
+  <li><b>Not sure.</b> The ATM asked the bank and heard nothing. Did the bank do it or not?</li>
+</ul>
+<p>
+  The fix has three parts, each of which you have met on <a href="10-state-lifecycles.html#idempotency">page 10</a>:
+</p>
+<ol class="steps">
+  <li><b>Two steps at the bank.</b> First a <dfn>hold</dfn>: the bank reserves the amount (available balance drops, the
+  balance does not). After the cash is out, a <dfn>confirm</dfn> turns the hold into a debit. If no cash went out, a
+  <dfn>reversal</dfn> releases the hold. A card payment's authorise, then capture or release, is the same idea
+  (<a href="10-state-lifecycles.html#sm-payment">page 10</a>).</li>
+  <li><b>One transaction id for every message about this withdrawal.</b> The ATM makes the id (<code>ATM7-41</code>)
+  before it sends anything. The bank stores it with the hold, so a repeated hold, confirm or reverse with the same id
+  gets the same answer and changes nothing twice. That makes the calls <dfn>idempotent</dfn> (doing them twice has
+  the same effect as once), so the ATM can retry freely
+  (<a href="10-state-lifecycles.html#idem-keys">idempotency keys</a>).</li>
+  <li><b>A journal written before each step.</b> The ATM appends <code>STARTED</code>, <code>HELD</code>,
+  <code>DISPENSING</code>, <code>DISPENSED</code>, <code>CONFIRMED</code> or <code>REVERSED</code> to a local log
+  that survives a restart. After a timeout or a power cut, <code>recover()</code> reads it: dispensed but not
+  confirmed means "send confirm again"; held but not dispensed means "send reverse".</li>
+</ol>
+<figure class="viz" data-viz="p21-fail" data-title="Where can a withdrawal fail, and who puts it right?"
+        data-hint="Pick a failure point and play it. Watch the account and the journal under the diagram."></figure>
+<p>
+  Two cases need a closer look. If the hold request is lost, the ATM cannot know whether the bank saw it, so it sends a
+  reversal anyway. The bank may have no hold for that id; it records the id as reversed, so if the original request
+  turns up late, it is refused. And if the power fails while the notes are moving, the journal's last word is
+  <code>DISPENSING</code>, and nobody knows if the notes left. The code does not guess: it leaves the hold in place
+  and flags the transaction for <dfn>reconciliation</dfn>, the check where the bank's records, the ATM's journal and
+  the operator's count of the cash left in the cassettes are compared, and every difference is settled.
+</p>
+<div class="note"><p>
+  Real ATM networks have their own reversal and advice messages and rules for this, and they differ between card
+  networks and countries. In an interview, say that you know such messages exist, then design the principle: hold,
+  dispense, confirm or reverse, one id, a journal, and reconciliation for what is left. Do not invent message names.
+</p></div>
+
+<!-- ============================================================ -->
+<h2 id="patterns">Patterns used and why</h2>
+
+<h3 id="pattern-state">State, for the session</h3>
+<p>
+  What goes wrong without it: every method starts with <code>if (state == PIN_VERIFIED) … else if …</code>, and
+  "what does 'enter amount' do before a PIN?" has no single answer in the code. The
+  <a href="08-behavioural-patterns.html#state">state pattern</a> (page 08) makes each state an object that answers
+  every event; the ATM keeps one current state and hands it each call. A lift works this way: the "up" button does
+  nothing while the doors are open.
+</p>
+<p>
+  The states also carry the session's data. <code>CardInserted("4111")</code>, <code>PinVerified("4111")</code> and
+  <code>Dispensing("4111", "ATM7-41")</code> are records, so the card number cannot be left over from the last customer:
+  going back to <code>Idle</code> drops it. The interface's default for each event refuses it, so each state writes
+  only the events it allows. With six states and very different behaviour (WithdrawSelected holds the whole withdrawal;
+  Dispensing allows one event), objects suit better than an enum and a table, as on
+  <a href="20-vending-machine.html#enum-or-state">page 20</a>.
+</p>
+
+<h3 id="dispenser">Chain of responsibility, for the notes</h3>
+<p>
+  The dispenser must answer one question: which notes pay ₹1,800? A <dfn>chain of responsibility</dfn> passes a request
+  along a line of handlers; each one does its part or passes it on
+  (<a href="08-behavioural-patterns.html#chain">page 08</a>). Here there is one handler per cassette, largest note
+  first. The ₹500 handler takes as many ₹500 notes as fit and as it has, and passes the rest to the ₹200 handler, which
+  passes what is left to the ₹100 handler. It is a queue of cashiers, each paying what they can.
+</p>
+<p>
+  Why a chain and not one loop? Each handler knows only its own cassette. Adding a ₹2,000 cassette, or removing an
+  empty one, is one more or one fewer handler; the order is set where the chain is built. Machines differ in how many
+  cassettes they have and what is in them, so this flexibility is real.
+</p>
+<p>
+  Taking the largest note first is the <dfn>greedy</dfn> method. For ₹500, ₹200 and ₹100 with plenty of each, greedy
+  always uses the fewest notes, because like ₹5/₹2/₹1 coins this is a <dfn>canonical</dfn> set
+  (<a href="20-vending-machine.html#change">page 20</a> explains the term). But cassettes run low, and then greedy can
+  get stuck where an answer exists. One ₹500 and three ₹200 notes, no ₹100s, and ₹600 asked: greedy takes the ₹500,
+  and ₹100 is left with no note to pay it. Yet ₹200 × 3 works.
+</p>
+<p>
+  The fix keeps the chain: each handler tries the most notes it can, and if the rest of the chain cannot finish, it
+  tries <b>one note fewer</b>, down to zero. With three cassettes and a cap of ₹10,000 per withdrawal there are at most
+  21 choices for the ₹500 handler and 51 for the ₹200 handler, a thousand or so steps in the worst case, so the
+  search is instant. And the chain only <b>plans</b>; it changes no counts. The ATM dispenses only after the plan
+  succeeds and the bank holds the money.
+</p>
+<figure class="viz" data-viz="p21-chain" data-title="The note handlers, one cassette each"
+        data-hint="Play the example: ₹600 from one ₹500 and three ₹200. Then switch to the plain chain, or tap a cassette."></figure>
+<p class="code-title">A note handler that backs off (Java, from Atm.java)</p>
+<pre class="code"><code>static final class NoteHandler {
+    final Cassette cassette;
+    final NoteHandler next;
+    NoteHandler(Cassette cassette, NoteHandler next) { this.cassette = cassette; this.next = next; }
+
+    /** Notes for `amount`, or null. Take as many of my notes as fit and pass the rest on;
+        if the rest of the chain cannot finish, try one note fewer. Changes nothing. */
+    Map&lt;Long, Integer&gt; plan(long amount) {
+        int most = (int) Math.min(amount / cassette.note, cassette.count);
+        for (int k = most; k &gt;= 0; k--) {
+            long rest = amount - k * cassette.note;
+            Map&lt;Long, Integer&gt; tail = rest == 0 ? new LinkedHashMap&lt;&gt;() : next == null ? null : next.plan(rest);
+            if (tail != null) {
+                if (k &gt; 0) tail.put(cassette.note, k);
+                return tail;
+            }
+        }
+        return null;
+    }
+}</code></pre>
+<p>
+  This is a variation on the book version of the pattern: a handler does not stop after passing the request on, it
+  listens to the answer. The same "ask the rest, then decide" shape appears in servlet filters that run code after
+  <code>chain.next</code> returns (<a href="08-behavioural-patterns.html#chain-stop">page 08</a>). If the notes were
+  not canonical, or there were many cassettes, you would switch to the bounded coin-change table from
+  <a href="20-vending-machine.html#change">page 20</a>, behind the same <code>plan</code> method.
+</p>
+
+<h3 id="other-patterns">Other choices, and alternatives rejected</h3>
+<div class="tablewrap">
+<table>
+  <tr><th>Choice</th><th>Why</th><th>Rejected alternative, and why</th></tr>
+  <tr><td><code>Bank</code> as an interface the ATM is given</td><td>A test passes an in-memory bank, or a <code>Link</code> that loses messages on purpose (<a href="12-contracts-testing.html#seams">page 12</a>).</td><td>The ATM opening its own network connection: no way to test a lost reply without a real network.</td></tr>
+  <tr><td>Hold, then confirm or reverse</td><td>Money is reserved before cash moves, and released if it does not.</td><td>Debit after dispensing: the cash is gone before you know the account had it. Debit before dispensing with no hold: a jam needs a refund, which is a new payment, not an undo.</td></tr>
+  <tr><td>Refusals as a <code>Reply</code> value</td><td>"Insufficient funds" is a normal outcome (<a href="12-contracts-testing.html#errors-result">page 12</a>).</td><td>An exception per refusal. Exceptions are kept for the network (<code>BankTimeout</code>) and the hardware (<code>DispenseFailed</code>).</td></tr>
+  <tr><td>Transaction id made by the ATM</td><td>It exists before the first message, so even a lost first request can be reversed by id.</td><td>An id the bank returns from <code>hold</code>: if that reply is lost, the ATM has nothing to retry or reverse with.</td></tr>
+  <tr><td>A plain object, built with its parts</td><td>Tests build two ATMs on one bank to test concurrency.</td><td>A singleton "because there is one ATM": it blocks that test.</td></tr>
+</table>
+</div>
+
+<!-- ============================================================ -->
+<h2 id="states">The state machine</h2>
+<p>
+  A <dfn>state machine</dfn> is a fixed list of states and the events that move between them; each arrow is a
+  <dfn>transition</dfn>, and a <dfn>guard</dfn> in square brackets is a condition that must be true for the arrow to
+  be taken (<a href="10-state-lifecycles.html#sm-words">page 10</a> has the vocabulary). Try the ATM below. The account
+  has ₹14,000 with a daily limit of ₹10,000; the PIN is 1234; the machine holds ₹500 × 20 and ₹200 × 10 notes, and
+  its ₹100 cassette is empty today.
+</p>
+<figure class="viz" data-viz="p21-sim" data-title="A working ATM"
+        data-hint="Insert the card, enter the right PIN, withdraw ₹2,500, take the cash. Then try ₹9,000, ₹300 and three wrong PINs."></figure>
+<div class="tablewrap">
+<table>
+  <tr><th>State \ event</th><th>insert card</th><th>PIN</th><th>balance</th><th>withdraw</th><th>amount</th><th>cash taken</th><th>cancel</th><th>service</th><th>restore</th></tr>
+  <tr><td><b>Idle</b></td><td>→ CardInserted</td><td>refused</td><td>refused</td><td>refused</td><td>refused</td><td>refused</td><td>refused</td><td>→ OutOfService</td><td>refused</td></tr>
+  <tr><td><b>CardInserted</b></td><td>refused</td><td>→ PinVerified [right]; stay [wrong]; → Idle, card kept [blocked]</td><td>refused</td><td>refused</td><td>refused</td><td>refused</td><td>→ Idle, card back</td><td>refused</td><td>refused</td></tr>
+  <tr><td><b>PinVerified</b></td><td>refused</td><td>refused</td><td>stay, shows balance</td><td>→ WithdrawSelected</td><td>refused</td><td>refused</td><td>→ Idle, card back</td><td>refused</td><td>refused</td></tr>
+  <tr><td><b>WithdrawSelected</b></td><td>refused</td><td>refused</td><td>refused</td><td>refused</td><td>→ Dispensing [held and paid]; stay [refused]; → OutOfService [jam]</td><td>refused</td><td>→ PinVerified</td><td>refused</td><td>refused</td></tr>
+  <tr><td><b>Dispensing</b></td><td>refused</td><td>refused</td><td>refused</td><td>refused</td><td>refused</td><td>→ Idle, card back</td><td>refused</td><td>refused</td><td>refused</td></tr>
+  <tr><td><b>OutOfService</b></td><td>refused</td><td>refused</td><td>refused</td><td>refused</td><td>refused</td><td>refused</td><td>refused</td><td>refused</td><td>→ Idle [cash loaded]</td></tr>
+</table>
+</div>
+<p>Rules that keep this table safe:</p>
+<ul>
+  <li><b>Refuse, never ignore.</b> An illegal event gets a reply that says why
+  (<a href="10-state-lifecycles.html#illegal-refuse">page 10</a>). The defaults refuse; each state lists what it allows,
+  so a new event is refused everywhere until someone decides otherwise.</li>
+  <li><b>Cancel is not one thing.</b> In CardInserted and PinVerified it ends the session; in WithdrawSelected it goes
+  back to the menu; in Dispensing it is refused, because the money has already moved.</li>
+  <li><b>Test every cell.</b> Six states and nine events are 54 pairs; the code checks all of them against this table
+  (<a href="10-state-lifecycles.html#illegal-test">page 10</a> shows the technique).</li>
+</ul>
+<p>
+  A blocked card is not an ATM state: it is a flag on the card at the bank. "Insufficient funds" is not a state
+  either: it is a refused amount that leaves the ATM in WithdrawSelected, so the customer can try a smaller one. Only
+  a jam changes the machine itself, because a jammed dispenser must not serve the next customer.
+</p>
+
+<!-- ============================================================ -->
+<h2 id="concurrency">Concurrency</h2>
+<p>
+  The ATM serves one customer at a time, so inside the ATM there is little to share: its public methods are
+  <code>synchronized</code> only so an engineer's console or a recovery timer cannot run in the middle of a session.
+  The real shared data is at the bank.
+</p>
+<ul>
+  <li><b>Shared:</b> one account's balance, held amount and today's withdrawals. Two ATMs, a mobile banking app and
+  a standing order can all reach it in the same second (a joint account makes this ordinary).</li>
+  <li><b>The race:</b> a hold reads "available ₹3,000, enough for ₹2,000", then adds ₹2,000 to the held amount. If a
+  second hold reads the same ₹3,000 before the first one writes, both pass, and ₹4,000 is paid from ₹3,000. That is a
+  <a href="11-concurrency.html#race-kinds">check-then-act race</a> (page 11): a decision on a value that another
+  thread changes before the action finishes. The daily limit has the same race.</li>
+  <li><b>The fix:</b> one lock per account, held from the check to the write. In memory that is a
+  <code>ReentrantLock</code> on the <code>Account</code> (Python: a <code>threading.Lock</code>). In a database it is
+  a row lock or a conditional update, shown in <a href="#storage">tables and endpoints</a>.</li>
+</ul>
+<figure class="viz" data-viz="p21-race" data-title="Two withdrawals from one account at the same moment"
+        data-hint="Play No lock, then Account lock, and watch the balance."></figure>
+<p>
+  This is checked, not assumed. The thread test in <code>Atm.java</code> runs two ATM objects and an online-transfer
+  thread against one account of ₹50,000, 1,200 tries of ₹100 in all. With the account lock, exactly 500 succeed and the
+  balance ends at ₹0, every run. A second test races three threads for the last ₹100, a hundred times: with the lock,
+  one wins every round; with the lock switched off (and a 1 ms pause between check and write, to widen the gap), the
+  account went negative in every round we ran. In Python the GIL does not prevent this either
+  (<a href="11-concurrency.html#py-gil">page 11</a>).
+</p>
+<p>
+  Why a lock per account and not one lock for the bank? Withdrawals on different accounts have nothing to share, so
+  they should not wait for each other. A transfer between two accounts takes two locks, and then the order matters:
+  always lock the smaller id first, or two transfers in opposite directions can wait for each other forever
+  (<a href="11-concurrency.html#gran-order">page 11</a>).
+</p>
+
+<!-- ============================================================ -->
+<h2 id="extensions">Extensions the interviewer asks for</h2>
+<p>
+  The last part of most rounds is "now add …". A good answer names the classes that change and the ones that do not,
+  before writing code (<a href="02-lld-round.html#step-extend">page 02</a>).
+</p>
+<figure class="viz" data-viz="p21-ext" data-title="What changes for each extension?"
+        data-hint="Pick an extension. Purple changes, green is new, faded is untouched."></figure>
+<ul>
+  <li><b>Cash deposit.</b> A <code>CashAcceptor</code> counts the notes into an escrow (a holding area) and shows the
+  total; the customer confirms or takes them back. New states (DepositSelected, Counting) and a bank
+  <code>credit</code> call with its own transaction id. The journal gets new steps, because "notes taken in, bank not
+  told" is the mirror image of the withdrawal failure.</li>
+  <li><b>Cardless or UPI withdrawal.</b> The customer scans a code with a phone app, or types a one-time code, instead
+  of a card and PIN. Put identification behind an <code>Authenticator</code> interface with a card-and-PIN version and
+  a code version. After that the session is the same: hold, dispense, confirm. The Design Atlas covers
+  <a href="../../cb-sys-design/docs/systems/upi-payments.html">UPI payments</a> from the system side.</li>
+  <li><b>Several currencies.</b> An airport ATM pays euros and rupees. <code>Cassette</code> gets a currency, the
+  dispenser keeps one chain per currency, and an <code>FxRates</code> source converts the amount into the account's
+  currency for the hold. The rate used is stored with the transaction, so a confirm or a reversal uses the same one.</li>
+  <li><b>Receipts.</b> A <code>ReceiptPrinter</code> that listens for finished transactions: the
+  <a href="08-behavioural-patterns.html#observer">observer pattern</a>. A printer out of paper must not stop a
+  withdrawal, so the ATM asks "do you want a receipt?" only when the printer is ready.</li>
+  <li><b>Mini statement.</b> A new event in PinVerified and a <code>Bank.statement(card, n)</code> call that returns
+  the last <i>n</i> transactions as a <code>Statement</code>. It reuses the printer from receipts.</li>
+</ul>
+
+<!-- ============================================================ -->
+<h2 id="code">The code</h2>
+<p>
+  The full design is one Java file, <code>lld-interview/code/21-atm/Atm.java</code>, and one Python file,
+  <code>lld-interview/code-py/21-atm/atm.py</code>. Run them with <code>java -ea Atm.java</code> and
+  <code>python3 atm.py</code>. These are the parts worth showing in an interview.
+</p>
+<p class="code-title">The state interface: every event refused by default (Java)</p>
+<pre class="code"><code>sealed interface AtmState permits Idle, CardInserted, PinVerified, WithdrawSelected, Dispensing, OutOfService {
+    String name();
+    default Reply insertCard(Atm m, String card) { return Reply.no("card not taken: the ATM is " + name()); }
+    default Reply enterPin(Atm m, String pin) { return Reply.no("no PIN expected while " + name()); }
+    default Reply enterAmount(Atm m, long paise) { return Reply.no("no amount expected while " + name()); }
+    default Reply cancel(Atm m) { return Reply.no("nothing to cancel while " + name()); }
+    // balance, withdraw, cashTaken, service, restore: the same refusals
+}
+
+record CardInserted(String card) implements AtmState {
+    public String name() { return "CardInserted"; }
+    public Reply enterPin(Atm m, String digits) {
+        PinCheck r = m.bank.verifyPin(card, PinPad.encrypt(card, digits));   // the digits go no further
+        return switch (r.status()) {
+            case OK -&gt; { m.state = new PinVerified(card); yield Reply.ok("PIN accepted"); }
+            case WRONG -&gt; Reply.no("wrong PIN: " + r.triesLeft() + " " + (r.triesLeft() == 1 ? "try" : "tries") + " left");
+            case BLOCKED -&gt; {
+                m.retained.add(card);            // the card goes into the ATM's capture bin
+                m.journal.add("-", Step.CARD_RETAINED, card, 0);
+                m.state = new Idle();
+                yield Reply.no("card blocked and kept by the ATM: call your bank");
+            }
+        };
+    }
+    public Reply cancel(Atm m) { return m.endSession(card, "card returned"); }
+}</code></pre>
+<p class="code-title">The withdrawal: check, write, hold, dispense, confirm or reverse (Java)</p>
+<pre class="code"><code>Reply withdrawCash(String card, long amount) {
+    if (amount &lt;= 0 || amount &gt; MAX_PER_WITHDRAWAL)
+        return Reply.no("amount must be up to " + rs(MAX_PER_WITHDRAWAL));
+    Optional&lt;Map&lt;Long, Integer&gt;&gt; plan = dispenser.plan(amount);          // 1. can I pay it?
+    if (plan.isEmpty()) return Reply.no("this ATM cannot pay " + rs(amount) + " with its notes: try another amount");
+    String txn = id + "-" + (++seq);
+    journal.add(txn, Step.STARTED, card, amount);                         // 2. write first
+    Reply held;
+    try {
+        held = bank.hold(txn, card, amount);                              // 3. reserve
+    } catch (BankTimeout e) {
+        undo(txn, card, amount);                                          // unknown: reverse is safe
+        return Reply.no("no reply from the bank: nothing was taken");
+    }
+    if (!held.ok()) {
+        journal.add(txn, Step.REFUSED, card, amount);
+        return Reply.no(held.text());
+    }
+    journal.add(txn, Step.HELD, card, amount);
+    journal.add(txn, Step.DISPENSING, card, amount);
+    try {
+        dispenser.dispense(plan.get());                                   // 4. cash out
+    } catch (DispenseFailed e) {
+        journal.add(txn, Step.DISPENSE_FAILED, card, amount);
+        undo(txn, card, amount);
+        ejected.add(card);
+        state = new OutOfService("cash jam");
+        return Reply.no("could not dispense: nothing was taken, card returned");
+    }
+    journal.add(txn, Step.DISPENSED, card, amount);
+    finish(txn, card, amount);                                            // 5. debit
+    state = new Dispensing(card, txn);
+    return Reply.ok("take " + rs(amount) + ": " + notes(plan.get()));
+}</code></pre>
+<p class="code-title">The bank's hold: one lock per account, one answer per transaction id (Java)</p>
+<pre class="code"><code>public Reply hold(String txn, String number, long amount) {
+    Account a = cards.get(number).account;
+    return locked(a, () -&gt; {
+        Hold h = holds.get(txn);
+        if (h != null)                       // the same request again: the same answer
+            return h.status == HoldStatus.REVERSED ? Reply.no(txn + " was reversed") : Reply.ok("already held");
+        rollDay(a);
+        if (amount &gt; a.balance - a.held) return Reply.no("insufficient funds");
+        if (a.withdrawnToday + amount &gt; a.dailyLimit)
+            return Reply.no("daily limit " + rs(a.dailyLimit) + ": " + rs(a.dailyLimit - a.withdrawnToday) + " left today");
+        if (!lockAccounts) pause();          // widen the check-then-act gap so the demo shows it
+        a.held += amount;
+        a.withdrawnToday += amount;
+        holds.put(txn, new Hold(txn, amount, HoldStatus.HELD));
+        holdAccount.put(txn, a);
+        return Reply.ok("held " + rs(amount));
+    });
+}
+
+/** Run at start-up and on a timer: finish what the journal says is unfinished. */
+public synchronized List&lt;String&gt; recover() {
+    List&lt;String&gt; suspects = new ArrayList&lt;&gt;();
+    for (Entry e : journal.unfinished()) {
+        switch (e.step()) {
+            case DISPENSED -&gt; finish(e.txn(), e.card(), e.amount());
+            case DISPENSING -&gt; suspects.add(e.txn());     // settled by counting the cash
+            default -&gt; undo(e.txn(), e.card(), e.amount());
+        }
+    }
+    return suspects;
+}</code></pre>
+<details>
+<summary>The same states and withdrawal in Python</summary>
+<pre class="code"><code>class AtmState:
+    name = "?"
+
+    def enter_pin(self, m: Atm, pin: str) -&gt; Reply:
+        return Reply(False, f"no PIN expected while {self.name}")
+    # insert_card, balance, withdraw, enter_amount, cash_taken, cancel, service, restore: the same
+
+
+@dataclass(frozen=True)
+class CardInserted(AtmState):
+    card: str
+    name = "CardInserted"
+
+    def enter_pin(self, m: Atm, digits: str) -&gt; Reply:
+        r = m.bank.verify_pin(self.card, PinPad.encrypt(self.card, digits))   # the digits go no further
+        if r.status is PinStatus.OK:
+            m.state = PinVerified(self.card)
+            return Reply(True, "PIN accepted")
+        if r.status is PinStatus.WRONG:
+            word = "try" if r.tries_left == 1 else "tries"
+            return Reply(False, f"wrong PIN: {r.tries_left} {word} left")
+        m.retained.append(self.card)             # the card goes into the ATM's capture bin
+        m.journal.add("-", Step.CARD_RETAINED, self.card, 0)
+        m.state = Idle()
+        return Reply(False, "card blocked and kept by the ATM: call your bank")
+
+
+class Atm:
+    def withdraw_cash(self, card: str, amount: int) -&gt; Reply:
+        if amount &lt;= 0 or amount &gt; self.MAX_PER_WITHDRAWAL:
+            return Reply(False, f"amount must be up to {rs(self.MAX_PER_WITHDRAWAL)}")
+        plan = self.dispenser.plan(amount)                        # 1. can I pay it?
+        if plan is None:
+            return Reply(False, f"this ATM cannot pay {rs(amount)} with its notes: try another amount")
+        self._seq += 1
+        txn = f"{self.id}-{self._seq}"
+        self.journal.add(txn, Step.STARTED, card, amount)          # 2. write first
+        try:
+            held = self.bank.hold(txn, card, amount)               # 3. reserve
+        except BankTimeout:
+            self._undo(txn, card, amount)                          # unknown: reverse is safe
+            return Reply(False, "no reply from the bank: nothing was taken")
+        if not held.ok:
+            self.journal.add(txn, Step.REFUSED, card, amount)
+            return Reply(False, held.text)
+        self.journal.add(txn, Step.HELD, card, amount)
+        self.journal.add(txn, Step.DISPENSING, card, amount)
+        try:
+            self.dispenser.dispense(plan)                          # 4. cash out
+        except DispenseFailed:
+            self.journal.add(txn, Step.DISPENSE_FAILED, card, amount)
+            self._undo(txn, card, amount)
+            self.ejected.append(card)
+            self.state = OutOfService("cash jam")
+            return Reply(False, "could not dispense: nothing was taken, card returned")
+        self.journal.add(txn, Step.DISPENSED, card, amount)
+        self._finish(txn, card, amount)                            # 5. debit
+        self.state = Dispensing(card, txn)
+        return Reply(True, f"take {rs(amount)}: {notes(plan)}")</code></pre>
+<p>Python has no sealed types, so the file lists the six state classes in a union alias. The bank is a
+<code>typing.Protocol</code>, each account has its own <code>threading.Lock</code>, and the PIN compare is
+<code>hmac.compare_digest</code>.</p>
+</details>
+<p>
+  The demo <code>main</code> runs every flow on this page and checks each result with <code>assert</code>: a ₹2,500
+  withdrawal as ₹500 × 5, the balance, the daily limit and its reset the next day (with a fake clock), insufficient
+  funds, cancel, three wrong PINs and a second ATM refusing the blocked card, the dispenser's back-off case, and six
+  failure points: hold lost, hold reply lost, a jam whose reversal reply is also lost, confirm reply lost, confirm
+  lost, and a power cut while dispensing. It then checks all 54 (state, event) pairs and runs two thread tests.
+</p>
+<p class="code-title">What Atm.java prints</p>
+<pre class="code"><code>flows: withdraw ₹2,500 as ₹500×5, balance, daily limit then next day, no funds, cancel: OK
+PIN: 2 tries left, 1 try left, right PIN resets, third wrong keeps the card, other ATM refuses: OK
+dispenser: ₹600 from {500x1, 200x3} is 200x3; ₹300 from {500x4} refused before the bank: OK
+failures: hold lost, hold reply lost, jam + reversal reply lost, confirm reply lost, confirm lost, power cut mid-dispense flagged: OK
+every pair: 6 states x 9 events = 54 match the table: OK
+threads: 2 ATMs + 1 transfer, 1200 tries of ₹100 on ₹50,000: exactly 500 succeeded, balance ₹0: OK
+last ₹100, 3 threads x 100 rounds: with the account lock overdrawn 0 times; without it 100 times (varies by run): OK
+Atm: OK</code></pre>
+<p>
+  The first thread test asserts the invariants: exactly ₹50,000 ÷ ₹100 = 500 withdrawals succeed, the balance and the
+  held amount end at zero, every note that left an ATM was debited once, and no journal has an unfinished entry. The
+  Python file runs the same tests with smaller numbers.
+</p>
+
+<!-- ============================================================ -->
+<h2 id="storage">Database tables and REST endpoints</h2>
+<p>
+  The bank side is where the data lives. Real ATM networks exchange card-network messages (ISO 8583 is the common
+  standard), not REST calls; the REST shape below is how you would sketch the bank's service in an interview.
+  (<a href="13-classes-to-tables.html">Page 13</a> covers the mapping rules used here.)
+</p>
+<pre class="code"><code>-- PostgreSQL sketch, bank side
+CREATE TABLE accounts (
+  id                 bigint PRIMARY KEY,
+  balance_paise      bigint NOT NULL,
+  held_paise         bigint NOT NULL DEFAULT 0 CHECK (held_paise &gt;= 0),
+  CHECK (balance_paise - held_paise &gt;= 0)               -- never pay out more than is there
+);
+CREATE TABLE cards (
+  id                 bigint PRIMARY KEY,                 -- a token, not the printed card number
+  account_id         bigint NOT NULL REFERENCES accounts,
+  status             text   NOT NULL CHECK (status IN ('ACTIVE', 'BLOCKED')),
+  wrong_pin_tries    int    NOT NULL DEFAULT 0,
+  daily_limit_paise  bigint NOT NULL
+);
+CREATE TABLE withdrawals (                               -- one row per hold
+  txn_id       text   PRIMARY KEY,                       -- 'ATM7-41', made by the ATM: the idempotency key
+  card_id      bigint NOT NULL REFERENCES cards,
+  atm_id       text   NOT NULL,
+  amount_paise bigint NOT NULL CHECK (amount_paise &gt;= 0),
+  status       text   NOT NULL CHECK (status IN ('HELD', 'CONFIRMED', 'REVERSED')),
+  business_day date   NOT NULL,
+  updated_at   timestamptz NOT NULL
+);
+CREATE INDEX ON withdrawals (card_id, business_day);     -- today's total, for the daily limit
+CREATE TABLE atm_journal (                               -- uploaded by each ATM
+  atm_id  text   NOT NULL,
+  seq     bigint NOT NULL,                               -- the ATM's own counter
+  txn_id  text,
+  step    text   NOT NULL,                               -- STARTED, HELD, DISPENSING, ...
+  at      timestamptz NOT NULL,
+  PRIMARY KEY (atm_id, seq)                              -- an upload sent twice is stored once
+);</code></pre>
+<p>
+  The hold is one transaction: lock the account row with <code>SELECT … FOR UPDATE</code>
+  (<a href="13-classes-to-tables.html#lock-for-update">page 13</a>), sum today's non-reversed withdrawals for the
+  card, check both limits, then insert the <code>withdrawals</code> row and raise <code>held_paise</code>. The primary
+  key on <code>txn_id</code> makes a repeated hold fail its insert, and the service answers it with the stored row.
+  The <code>CHECK</code> on the account is the last line of defence
+  (<a href="13-classes-to-tables.html#lock-constraints">page 13</a>): if a bug ever skipped the lock, the database
+  would refuse the overdraft.
+</p>
+<div class="tablewrap">
+<table>
+  <tr><th>Endpoint</th><th>Who calls it</th><th>What it does</th></tr>
+  <tr><td><code>POST /cards/{id}/pin-checks</code></td><td>ATM</td><td>Body: the PIN block. 200 with <code>ok</code> or <code>triesLeft</code>; 423 Locked once the card is blocked.</td></tr>
+  <tr><td><code>GET /cards/{id}/available</code></td><td>ATM</td><td>The available balance (balance minus holds), after a PIN check.</td></tr>
+  <tr><td><code>PUT /withdrawals/{txnId}</code></td><td>ATM</td><td>Place a hold. PUT with the ATM's id, so a repeat is the same request: 201 the first time, 200 with the same body after. 422 with a reason for "insufficient funds" or "daily limit" (<a href="13-classes-to-tables.html#rest-status">page 13</a>).</td></tr>
+  <tr><td><code>POST /withdrawals/{txnId}/confirm</code></td><td>ATM, recovery</td><td>Hold to debit. Repeats answer 200 "already confirmed"; a reversed id answers 409.</td></tr>
+  <tr><td><code>POST /withdrawals/{txnId}/reverse</code></td><td>ATM, recovery</td><td>Release the hold. An unknown id is recorded as reversed, so a late hold is refused with 409.</td></tr>
+  <tr><td><code>POST /atms/{id}/journal</code></td><td>ATM</td><td>Upload journal entries with their <code>seq</code>; replays are ignored.</td></tr>
+  <tr><td><code>GET /atms/{id}/reconciliation?day=…</code></td><td>operations</td><td>Holds still open, journal steps with no matching bank record, and the cash count against the journal.</td></tr>
+</table>
+</div>
+
+<!-- ============================================================ -->
+<h2 id="mistakes">Common mistakes</h2>
+<ul>
+  <li><strong>Checking the PIN on the ATM</strong>, or storing it (or its hash) anywhere the ATM can read.</li>
+  <li><strong>Counting wrong PINs on the ATM</strong>, so each ATM gives a thief three fresh tries.</li>
+  <li><strong>Keeping the balance in the ATM</strong> or in an <code>Account</code> object the ATM owns. The ATM asks; the bank decides.</li>
+  <li><strong>Debiting after the cash is out</strong>, or debiting before with no way back but a refund.</li>
+  <li><strong>Retrying a debit without a transaction id</strong>, so a lost reply charges the customer twice.</li>
+  <li><strong>Treating a timeout as a "no"</strong>. It means "unknown"; send a reversal by id.</li>
+  <li><strong>Greedy notes without checking the counts</strong>, so ₹600 fails with three ₹200 notes in the machine; or dispensing note by note and finding out halfway that the rest cannot be paid.</li>
+  <li><strong>Asking the bank before asking the dispenser</strong>, so a hold has to be reversed for an amount the ATM could never pay.</li>
+  <li><strong>One <code>withdraw(card, pin, amount)</code> method</strong> that hides the session and cannot refuse "amount" before "PIN".</li>
+  <li><strong>"The ATM has one user, so no locks"</strong>, forgetting that the account is shared with every other ATM and the app.</li>
+  <li><strong>Money in a <code>double</code></strong>.</li>
+</ul>
+
+<!-- ============================================================ -->
+<h2 id="follow-ups">Follow-up questions</h2>
+<p>
+  These come after the main design, often in the last ten minutes. Each answer below is the length you would say out
+  loud.
+</p>
+
+<details class="sol" id="q-pin-where"><summary><span class="badge medium">medium</span> Where is the PIN checked, and why not on the ATM? · follow-up</summary>
+<div class="sol-body">
+<p>"At the bank. The ATM's PIN pad turns the digits into an encrypted PIN block before the ATM software sees them,
+and the bank checks the block, in real systems inside a hardware security module. The ATM only learns 'ok', 'wrong,
+n tries left' or 'blocked'."</p>
+<p>"Checking on the ATM would mean the PIN, or something that reveals it, sits where the ATM can read it, and a
+4-digit PIN's hash is broken by trying all 10,000 values. In my code, <code>PinBlock</code> is the only thing that
+crosses the interface, and the demo's SHA-256 is labelled as a stand-in for the real encryption."</p>
+</div></details>
+
+<details class="sol" id="q-tries-where"><summary><span class="badge easy">easy</span> Why keep the wrong-PIN counter at the bank? · follow-up</summary>
+<div class="sol-body">
+<p>"Because the limit is per card, not per machine. If each ATM counted, a stolen card would get three tries at every
+ATM. At the bank the counter is on the card's row, a correct PIN resets it, and the third miss sets the card to
+blocked. The ATM's only job is to keep the card when the bank says 'blocked'. The test in my code shows a second ATM
+refusing the blocked card at once."</p>
+</div></details>
+
+<details class="sol" id="q-cash-not-taken"><summary><span class="badge medium">medium</span> The customer does not take the cash. What happens? · follow-up</summary>
+<div class="sol-body">
+<p>"I would add a timer to Dispensing, like the vending machine's timeout. Many ATMs pull uncollected notes back
+in after some seconds; how and whether they do differs by machine and bank, so I'd ask. In the design, a
+<code>cashRetracted</code> event writes <code>RETRACTED</code> to the journal and sends a reversal, or a refund if
+the debit was already confirmed."</p>
+<p>"The careful part: someone may have pulled out some of the notes. So the retract does not settle the amount by
+itself. It is flagged for reconciliation, where the cassette and reject-bin counts show what really came back."</p>
+</div></details>
+
+<details class="sol" id="q-two-atms"><summary><span class="badge medium">medium</span> Two ATMs withdraw from the same account at the same second. What stops an overdraft? · follow-up</summary>
+<div class="sol-body">
+<p>"Nothing on the ATMs: each sees only its own customer. The bank serialises them. The hold checks 'available is
+at least the amount' and 'today's total plus the amount is within the limit', and writes the new held amount, all
+under one lock on that account: a <code>ReentrantLock</code> in memory, <code>SELECT … FOR UPDATE</code> or a
+conditional <code>UPDATE … WHERE balance - held &gt;= :amt</code> in the database. The second hold waits, then sees
+the smaller available balance and is refused."</p>
+<p>"I'd add a <code>CHECK (balance - held &gt;= 0)</code> constraint as a safety net. My thread test runs two ATMs and
+an online transfer on one account and asserts exactly balance ÷ amount withdrawals succeed."</p>
+</div></details>
+
+<details class="sol" id="q-reconcile"><summary><span class="badge hard">hard</span> How does reconciliation work at the end of the day? · follow-up</summary>
+<div class="sol-body">
+<p>"Three records should agree: the bank's withdrawals, the ATM's journal, and the cash the operator counts when
+replacing the cassettes. For each transaction id: journal says DISPENSED and the bank still has a hold, confirm it;
+journal says it failed before dispensing and the bank has a hold, reverse it; journal says DISPENSING, look at the
+cash count. If the cassettes are short by exactly that amount, the notes went out."</p>
+<p>"Anything still unexplained becomes a case for a person, and the customer's complaint links to it by transaction
+id. The journal's own sequence numbers make the upload idempotent, so a lost upload is simply sent again."</p>
+</div></details>
+
+<details class="sol" id="q-greedy-notes"><summary><span class="badge easy">easy</span> Is "largest note first" enough for the dispenser? · follow-up</summary>
+<div class="sol-body">
+<p>"For ₹500, ₹200 and ₹100 with full cassettes, yes: that set is canonical, so greedy uses the fewest notes. But
+cassettes run low. With one ₹500, three ₹200 and no ₹100, greedy fails ₹600 although ₹200 × 3 works. So each handler
+in my chain tries the most notes it can and, if the rest of the chain cannot finish, one fewer. With three cassettes
+and a ₹10,000 cap that is at most a thousand or so steps. And it only plans: nothing moves until the plan works and
+the bank has held the money."</p>
+</div></details>
+
+<details class="sol" id="q-test-failures"><summary><span class="badge easy">easy</span> How do you test the failure paths without a real bank? · follow-up</summary>
+<div class="sol-body">
+<p>"The ATM gets its bank through an interface, so a test gives it an in-memory bank wrapped in a <code>Link</code>
+that can lose the next request or the next reply of one call. The dispenser has a switch for a jam. Then each failure
+is three lines: arrange the loss, call <code>enterAmount</code>, assert the account, the hold status and the
+journal's last step. <code>recover()</code> is tested the same way, and a fake clock tests the daily limit reset."</p>
+</div></details>
+
+<details class="sol" id="q-walk-away"><summary><span class="badge easy">easy</span> The customer walks away after entering the PIN. What happens? · follow-up</summary>
+<div class="sol-body">
+<p>"A session timeout: every state except Idle and OutOfService gets a timer event that ends the session and pushes the
+card out. If the card is not taken either, many ATMs pull it back in and keep it, which my design already supports
+through the retained-card bin and a journal entry. The timer uses an injected clock, so the test does not wait."</p>
+</div></details>
+
+<!-- ============================================================ -->
+<h2 id="check">Check yourself</h2>
+
+<details class="check"><summary>Why does the ATM send a PIN block to the bank instead of checking the PIN itself?</summary>
+<p>So the PIN, or anything that reveals it, never sits where the ATM can read it. The PIN pad scrambles it; only the
+bank (in practice its hardware security module) can check it. A stored hash of a 4-digit PIN would fall to trying
+all 10,000 values.</p></details>
+
+<details class="check"><summary>One ₹500, three ₹200 and no ₹100 notes; ₹600 is asked. What do the plain chain and the backing-off chain do?</summary>
+<p>The plain chain takes the ₹500, passes ₹100 on, and nobody can pay it: "cannot dispense". The backing-off chain
+sees the rest fail, tries zero ₹500 notes instead, and the ₹200 handler pays ₹200 × 3.</p></details>
+
+<details class="check"><summary>Why does the ATM ask the dispenser before the bank?</summary>
+<p>The dispenser check is local and changes nothing. If it came second, an amount the notes cannot make would leave a
+hold at the bank that must then be reversed, one more message that can be lost.</p></details>
+
+<details class="check"><summary>The hold request times out. Why does the ATM send a reversal, when it may never have reached the bank?</summary>
+<p>A timeout means "unknown". The reversal is idempotent: if a hold exists it is released, and if not, the bank
+records the id as reversed, so the original request arriving late is refused.</p></details>
+
+<details class="check"><summary>The notes went out and the confirm reply was lost. Why does sending confirm again not charge twice?</summary>
+<p>Confirm carries the same transaction id. The bank finds the hold already CONFIRMED and answers "already confirmed"
+without changing the balance.</p></details>
+
+<details class="check"><summary>The ATM serves one customer at a time. Why does the bank still need a lock per account?</summary>
+<p>Other ATMs and online payments use the same account. Without a lock, two holds can both read the same available
+balance and both pass the check, paying out more than the account holds.</p></details>
+
+<details class="check"><summary>After a power cut, the journal's last step for a withdrawal is DISPENSING. Should recover() confirm or reverse it?</summary>
+<p>Neither. Nobody knows whether the notes left. The hold stays, and the transaction is settled in reconciliation by
+counting the cash left in the cassettes.</p></details>
+
+<!-- ============================================================ -->
+<h2 id="glossary">Words used on this page</h2>
+<dl class="gloss">
+  <dt>Actor</dt><dd>Anyone or anything outside the software that uses it: a customer, the bank, an operator.</dd>
+  <dt>Use case</dt><dd>One thing an actor wants done, start to finish, such as "withdraw cash".</dd>
+  <dt>Host system</dt><dd>The bank's computer that holds the accounts and answers the ATM.</dd>
+  <dt>PIN pad</dt><dd>The ATM's keypad, a sealed unit that encrypts the PIN as it is typed.</dd>
+  <dt>PIN block</dt><dd>The PIN in scrambled form, as it leaves the PIN pad.</dd>
+  <dt>Hardware security module (HSM)</dt><dd>A locked-down device at the bank that holds keys and checks PIN blocks without revealing the PIN.</dd>
+  <dt>Card retention</dt><dd>The ATM keeping a card in its capture bin, for example after three wrong PINs.</dd>
+  <dt>Paise</dt><dd>Hundredths of a rupee. Storing money as whole paise in an integer keeps every sum exact.</dd>
+  <dt>Cassette</dt><dd>A box of notes of one value inside the ATM.</dd>
+  <dt>Chain of responsibility</dt><dd>A line of handlers; each does its part of a request or passes it on.</dd>
+  <dt>Greedy</dt><dd>A method that always takes the best-looking choice now, here the largest note that fits.</dd>
+  <dt>Canonical</dt><dd>A set of note or coin values for which greedy always gives the fewest pieces, given enough of each.</dd>
+  <dt>Hold</dt><dd>Money reserved on an account for a transaction: the available balance drops, the balance does not yet.</dd>
+  <dt>Confirm</dt><dd>Turning a hold into a real debit, after the cash is out.</dd>
+  <dt>Reversal</dt><dd>Releasing a hold because no cash went out.</dd>
+  <dt>Available balance</dt><dd>Balance minus everything held.</dd>
+  <dt>Daily limit</dt><dd>The most a card may withdraw in one day, kept by the bank.</dd>
+  <dt>Transaction id</dt><dd>The id the ATM gives one withdrawal and sends with every message about it.</dd>
+  <dt>Idempotent</dt><dd>Doing it twice has the same effect as doing it once.</dd>
+  <dt>Journal</dt><dd>The ATM's append-only record of every step, kept across restarts.</dd>
+  <dt>Reconciliation</dt><dd>Comparing the bank's records, the ATM's journal and the counted cash, and settling every difference.</dd>
+  <dt>State machine</dt><dd>A fixed set of states and the events that move between them.</dd>
+  <dt>Transition</dt><dd>One arrow of a state machine: from a state, on an event, to a state.</dd>
+  <dt>Guard</dt><dd>A condition in square brackets that must be true for a transition to happen.</dd>
+  <dt>Sequence diagram</dt><dd>A picture of who calls whom, in time order, top to bottom.</dd>
+  <dt>Check-then-act race</dt><dd>Deciding on a value and acting on it in two steps, while another thread changes it in between.</dd>
+  <dt>Row lock</dt><dd>A database lock on one row, taken with <code>SELECT … FOR UPDATE</code>, held until the transaction ends.</dd>
+</dl>
+
+<div class="pager">
+  <a class="prev" href="20-vending-machine.html"><div class="dir">← Previous</div><div class="name">20 · Design a vending machine</div></a>
+  <a class="next" href="22-elevator.html"><div class="dir">Next →</div><div class="name">22 · Design an elevator system</div></a>
+</div>
+
+</div>
+</body>
+</html>
