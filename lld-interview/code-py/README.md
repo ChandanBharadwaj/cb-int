@@ -26,3 +26,4 @@ ROOT=lld-interview ./dsa-interview/tools/verify_python.sh
 | 08 Behavioural patterns | `strategies.py`, `observers.py`, `state_pattern.py`, `commands.py`, `chain.py`, `template_method.py`, `iterators.py`, `mediator.py`, `memento.py`, `visitors.py` |
 | 09 Modern code patterns and anti-patterns | `dependency_injection.py`, `repositories.py`, `specifications.py`, `null_objects.py`, `domain_events.py`, `layered_app.py`, `code_smells.py`, `anti_patterns.py` |
 | 10 State and lifecycles | `order_lifecycle.py`, `order_states.py`, `payment_idempotency.py`, `seat_holds.py` |
+| 11 Concurrency in LLD | `seat_booking.py`, `bank_transfer.py`, `counters.py`, `producer_consumer.py`, `parking_lot.py`, `optimistic_wallet.py` |
