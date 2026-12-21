@@ -1,0 +1,962 @@
+<!DOCTYPE html>
+<html lang="en" data-track="lld">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>36 · Design a food delivery order lifecycle — LLD Runbook</title>
+<link rel="stylesheet" href="../../dsa-interview/assets/style.css">
+<script src="../../dsa-interview/assets/app.js"></script>
+<script src="../../dsa-interview/assets/viz.js"></script>
+<script src="../assets/viz/36-food-delivery.js"></script>
+</head>
+<body>
+<header class="site">
+  <div class="wrap">
+    <a class="brand" href="../index.html">⟵ LLD Runbook</a>
+    <nav>
+      <a href="../index.html#curriculum">All topics</a>
+      <a href="../index.html#problems">Problems</a>
+    </nav>
+  </div>
+</header>
+<div class="wrap">
+
+<h1>Design a food delivery order lifecycle</h1>
+<p class="subtitle">Asha orders a biryani on her phone. A restaurant must say yes and cook it, a rider must be found,
+pick it up and bring it, and Asha, the restaurant and the rider must each see what is happening. Anyone may try to
+cancel at any moment. This problem tests whether you can keep one order correct while several people and several
+timers act on it, often at the same second.</p>
+<p>
+  <span class="badge phase">Part 2 · Problem</span>
+  <span class="badge medium">medium</span>
+  <span class="badge prod">Food and grocery delivery apps · parcel and courier tracking · any "track your order" screen · any object several parties act on in turn</span>
+</p>
+
+<!-- ============================================================ -->
+<h2 id="the-task">The task</h2>
+<section id="task" data-mock-page="Design a food delivery order lifecycle">
+<p><strong>The problem.</strong> Design the back end of a food delivery app, focusing on what happens to one order.
+A customer orders dishes from one restaurant's menu. The restaurant accepts or rejects the order and cooks it. A
+delivery rider is found, picks the food up and delivers it. Customers, restaurants, riders and support staff all
+act on the same order.</p>
+<p><strong>Requirements.</strong> What the system must do:</p>
+<ul>
+  <li>Restaurants have menus. Each menu item has a price and can be marked as not available. A customer places an
+  order for available items, to a delivery address.</li>
+  <li>The restaurant accepts or rejects a new order, then marks it as being prepared and as ready for pickup.</li>
+  <li>The system finds a rider for each accepted order. A rider can accept or decline an offer. The assigned rider
+  picks the order up and marks it delivered.</li>
+  <li>An order can be cancelled. Who may cancel, and how much money goes back, depends on how far the order has
+  got.</li>
+  <li>If the restaurant does not answer, or no rider can be found, the order must not wait for ever.</li>
+  <li>The customer, the restaurant and the rider are told about every change that matters to them.</li>
+</ul>
+<p><strong>Requirements, non-functional.</strong> How well it must do it:</p>
+<ul>
+  <li>An order never ends up in a state that makes no sense, such as cancelled and refunded but still being cooked.</li>
+  <li>Several actions on one order can arrive at the same moment: a cancel and an accept, a timer and an accept.</li>
+  <li>Many orders are looking for riders at once. A rider never carries two orders by accident, and an order never
+  gets two riders.</li>
+  <li>Messages between parts of the system may arrive late, twice or out of order.</li>
+  <li>Every change to an order can be explained later: who did what, and when.</li>
+</ul>
+<p><strong>Out of scope.</strong> Payments in detail (assume the order is paid when placed and refunds can be
+asked for), maps and route planning, predicting cooking times, pricing and delivery fees, and running on many
+servers beyond a sketch of tables and endpoints. You have about 45 minutes: questions, classes, the main flows, the
+threads, then code.</p>
+</section>
+
+<div class="tldr">
+  <div class="k">The design in one breath</div>
+  <p>The <b>Order</b> is a state machine: Placed, Accepted, Preparing, Ready for pickup, Picked up, Delivered, with
+  Rejected and Cancelled as other endings. A <b>transition table</b> says which event moves which status, and
+  <b>which actor</b> may send it; a <b>CancellationPolicy</b> (a strategy) decides who may cancel when, and the
+  refund. Every change goes through one method, <code>OrderService.fire</code>, under the <b>order's lock</b>, and can
+  carry the <b>version</b> the sender saw, so a cancel and an accept that arrive together cannot both win.
+  <b>Timers</b> cancel orders nobody accepted. A <b>Dispatcher</b> ranks free riders with an
+  <b>AssignmentStrategy</b>, claims one with a <b>compare-and-set</b>, offers the order with a timeout and moves on
+  after a decline. Every change is published as an <b>event with a sequence number</b>; listeners send each message
+  once and never let an old event overwrite a newer one.</p>
+  <div class="facts">
+    <div class="fact"><b>8</b><span>statuses; 3 of them are final.</span></div>
+    <div class="fact"><b>1 door</b><span><code>fire(order, event, actor)</code> is the only way to change an order.</span></div>
+    <div class="fact"><b>1 winner</b><span>of two changes that arrive together, under one lock per order.</span></div>
+    <div class="fact"><b>1 CAS</b><span>to take a rider: available → offered, so no rider is taken twice.</span></div>
+  </div>
+</div>
+<p class="small">
+  <b>What you need first.</b> The short card for this problem: <a href="01-topic-guide.html#t-36">food delivery</a>
+  (page 01). Patterns: <a href="08-behavioural-patterns.html#state">state</a>,
+  <a href="08-behavioural-patterns.html#strategy">strategy</a> and <a href="08-behavioural-patterns.html#observer">observer</a>
+  (page 08), and <a href="09-modern-patterns.html#events">domain events</a> (page 09). Lifecycles:
+  <a href="10-state-lifecycles.html#sm-words">states, events and guards</a>,
+  <a href="10-state-lifecycles.html#illegal-refuse">refusing illegal events</a> and
+  <a href="10-state-lifecycles.html#expiry">expiry and timeouts</a> (page 10). Threads:
+  <a href="11-concurrency.html#race-kinds">kinds of race</a> and <a href="11-concurrency.html#optimistic">optimistic
+  locking</a> (page 11). Refunds come from <a href="35-digital-wallet.html#idempotency">page 35</a>; messages from
+  <a href="32-notification-service.html">page 32</a>.
+</p>
+
+<!-- ============================================================ -->
+<h2 id="questions">Questions to ask the interviewer</h2>
+<p>
+  "Design food delivery" can mean the whole company. Narrow it to the order, then ask how each actor behaves. Each
+  answer below changes a class or a rule (<a href="02-lld-round.html#step-clarify">page 02</a> explains why the round
+  starts with questions).
+</p>
+<div class="tablewrap">
+<table>
+  <tr><th>Question</th><th>Why it matters</th><th>What this page assumes</th></tr>
+  <tr><td>One restaurant per order, or several?</td><td>Several restaurants means one order with several pickups.</td><td>One. Several is an extension.</td></tr>
+  <tr><td>Is the order paid when placed?</td><td>Decides whether a cancel needs a refund.</td><td>Yes. The payment side (page 35) refunds on request.</td></tr>
+  <tr><td>Can the restaurant say no?</td><td>Adds a Rejected ending.</td><td>Yes, before it accepts.</td></tr>
+  <tr><td>What if the restaurant does not answer?</td><td>A timer becomes an actor.</td><td>After 5 minutes the system cancels, full refund. An example value.</td></tr>
+  <tr><td>When do we look for a rider?</td><td>Too early and the rider waits; too late and the food goes cold.</td><td>When the restaurant accepts. A real system may wait based on the cooking time.</td></tr>
+  <tr><td>Does a rider have to accept?</td><td>Adds offers, declines and timeouts.</td><td>Yes. One offer at a time, 30 seconds to answer (example).</td></tr>
+  <tr><td>Who may cancel, and what is refunded?</td><td>The cancellation policy.</td><td>Full refund before cooking, half while cooking, none after pickup. An example policy.</td></tr>
+  <tr><td>Who must be told what?</td><td>Decides the events and listeners.</td><td>Customer, restaurant and rider, each about what concerns them.</td></tr>
+</table>
+</div>
+<p>
+  The questions that show experience are "what if nobody answers?" and "who may cancel, and what does it cost?". Most
+  candidates draw only the happy path.
+</p>
+
+<!-- ============================================================ -->
+<h2 id="actors">Use cases and actors</h2>
+<p>
+  An <dfn>actor</dfn> is anyone or anything outside the software that uses it. A <dfn>use case</dfn> is one thing an
+  actor wants done, start to finish. This problem has more actors than most, and they take turns on the same order,
+  like runners in a relay race passing one baton.
+</p>
+<div class="grid3">
+  <div class="card"><h4>Customer</h4>
+    <ul><li>Browse a menu.</li><li>Place an order.</li><li>Track it.</li><li>Cancel it.</li></ul></div>
+  <div class="card"><h4>Restaurant</h4>
+    <ul><li>Mark items as not available.</li><li>Accept or reject an order.</li><li>Mark it preparing, then ready.</li><li>Cancel if it cannot make it.</li></ul></div>
+  <div class="card"><h4>Rider</h4>
+    <ul><li>Go online or offline.</li><li>Accept or decline an offer.</li><li>Pick up and deliver.</li><li>Report a problem to support.</li></ul></div>
+</div>
+<p>
+  Two more actors are easy to forget. <b>Support staff</b> can cancel at any status before the end, for example when
+  a rider has an accident. The <b>system's timers</b> act too: they cancel an order the restaurant never accepted,
+  withdraw an offer a rider never answered, and cancel an order no rider took. Treat a timer as an actor with its own
+  rights, and the design gets simpler, because every change has a "who".
+</p>
+
+<!-- ============================================================ -->
+<h2 id="classes">Entities and the class diagram</h2>
+<p>
+  Underline the nouns in the task: customer, restaurant, menu, item, order, address, rider, offer, cancel, refund,
+  message (<a href="04-modelling-a-domain.html#nouns-verbs">page 04</a> shows the method). The people become ids, not
+  classes: the design does not need a Customer object to move an order. The rest split into what was ordered, the
+  order itself, and who carries it.
+</p>
+<div class="tablewrap">
+<table>
+  <tr><th>Class</th><th>What it holds</th><th>What it is responsible for</th></tr>
+  <tr><td><code>Restaurant</code>, <code>MenuItem</code></td><td>name, location, open; each item's price and an <code>available</code> switch</td><td>saying what can be ordered right now</td></tr>
+  <tr><td><code>Location</code> (record)</td><td>x and y on a flat map, in km</td><td>distances; a real system uses latitude, longitude and a maps service</td></tr>
+  <tr><td><code>Order</code></td><td>customer, restaurant, lines, drop address, total; status, rider, version, history, a lock</td><td>one order's current state and how it got there</td></tr>
+  <tr><td><code>OrderItem</code> (record)</td><td>item id, name, quantity, unit price</td><td>one line, with the price copied at order time</td></tr>
+  <tr><td><code>Status</code>, <code>Event</code>, <code>Lifecycle</code></td><td>the statuses, the events, and the table of legal moves</td><td>the state machine as data</td></tr>
+  <tr><td><code>CancellationPolicy</code> (interface)</td><td>nothing; one implementation per policy</td><td>who may cancel when, and the refund</td></tr>
+  <tr><td><code>OrderService</code></td><td>orders, restaurants, the policy, the bus</td><td>placing orders; <code>fire</code>, the only way to change one; the timers</td></tr>
+  <tr><td><code>EventBus</code>, <code>OrderEvent</code></td><td>listeners; one event per change, with a sequence number</td><td>telling everyone else what changed</td></tr>
+  <tr><td><code>Rider</code></td><td>location, speed, state (offline, available, offered, busy)</td><td>being taken by at most one order at a time</td></tr>
+  <tr><td><code>Offer</code> (record)</td><td>order, rider, expiry time</td><td>one assignment in progress</td></tr>
+  <tr><td><code>Dispatcher</code>, <code>AssignmentStrategy</code></td><td>riders, open offers, who was asked</td><td>finding a rider: rank, claim, offer, fall through</td></tr>
+</table>
+</div>
+<figure class="viz" data-viz="p36-classes" data-title="The classes of a food order"
+        data-hint="Tap a class to see its job and its closest partners."></figure>
+<p>
+  Read it in three columns. On the left, <b>what was ordered</b>: a restaurant owns its menu items, an order owns its
+  lines (filled diamonds) and points at its restaurant. In the middle, <b>the order's door</b>: <code>OrderService</code>
+  changes orders, asks the policy about cancels, and publishes events. On the right, <b>who carries it</b>: the
+  dispatcher ranks riders through a strategy and keeps one open offer per order. Notice what is missing: nothing on
+  the right changes an order's status. The rider side asks <code>OrderService</code>, like everyone else.
+</p>
+
+<h3 id="menu">The menu, and copying the price into the order</h3>
+<p>
+  A <code>MenuItem</code> has an <code>available</code> switch. The restaurant turns it off when the kitchen runs out
+  of an item, and <code>place</code> refuses an order that contains it. The check happens when the order is placed, so
+  an item can still run out a second later; then the restaurant rejects the order or cancels it with a full refund.
+  That is why both those transitions exist.
+</p>
+<p>
+  An <code>OrderItem</code> <b>copies</b> the item's name and price. If the restaurant raises the biryani from ₹240 to
+  ₹260 tomorrow, Asha's order from today must still say ₹240. An order line that only pointed at the menu item would
+  change old orders, receipts and refunds. Prices are whole paise in a <code>long</code>, never a
+  <code>double</code> (<a href="33-splitwise.html#money">page 33</a> explains why).
+</p>
+
+<!-- ============================================================ -->
+<h2 id="flows">Key flows</h2>
+<p>
+  A <dfn>sequence diagram</dfn> shows who calls whom, in time order, top to bottom. Four flows cover what is hard about
+  this problem. A solid arrow with a filled head is a call that waits for an answer; an arrow with an open head is an
+  event that is sent and not waited for.
+</p>
+<figure class="viz" data-viz="p36-flows" data-title="Four flows through one order"
+        data-hint="Pick a flow, then play it or step with the arrows."></figure>
+<ol class="steps">
+  <li><b>Happy path.</b> Place (checks), accept, find a rider, cook, pick up, deliver. Each step is one call to
+  <code>fire</code>, and each change becomes an event that the other parties hear about.</li>
+  <li><b>No answer.</b> A timer cancels the order "only if it is still the version I read". A late accept from the
+  restaurant is then refused, so the kitchen never cooks a refunded order.</li>
+  <li><b>Finding a rider.</b> One offer at a time. A decline or 30 seconds of silence moves to the next rider. A late
+  accept is refused. If nobody is left, the order waits and a second timer eventually cancels it.</li>
+  <li><b>Cancel while cooking.</b> The policy decides the refund; the restaurant and the rider are told; the rider is
+  freed.</li>
+</ol>
+
+<!-- ============================================================ -->
+<h2 id="patterns">Patterns used and why</h2>
+<p>
+  Four ideas carry the design: a state machine for the order, a strategy for cancelling, a strategy for choosing
+  riders, and events for telling everyone. Each one is a reminder of a Part 1 page, applied here.
+</p>
+
+<h3 id="pattern-state">A state machine, written as a table</h3>
+<p>
+  Without a state machine, the code fills with checks like <code>if (status != DELIVERED &amp;&amp; status !=
+  CANCELLED &amp;&amp; !(status == PICKED_UP &amp;&amp; who == CUSTOMER))</code> scattered over every method, and one
+  forgotten check lets a rider "deliver" an order that was never picked up. A <dfn>state machine</dfn> is a fixed list
+  of statuses and the events that move between them; each arrow is a <dfn>transition</dfn>
+  (<a href="10-state-lifecycles.html#sm-words">page 10</a>). Here each transition also names the actors allowed to
+  send it.
+</p>
+<p class="code-title">The statuses, and the lifecycle as a table (Java, from FoodDelivery.java)</p>
+<pre class="code"><code>enum Status {
+    PLACED, ACCEPTED, PREPARING, READY_FOR_PICKUP, PICKED_UP, DELIVERED, REJECTED, CANCELLED;
+    boolean isFinal() { return this == DELIVERED || this == REJECTED || this == CANCELLED; }
+    boolean needsRider() { return this == ACCEPTED || this == PREPARING || this == READY_FOR_PICKUP; }
+}
+
+/** The order lifecycle as data: from a status, on an event, to a status, and who may fire it.
+    CANCEL is not in the table: the CancellationPolicy decides it. */
+static final class Lifecycle {
+    record Rule(Status from, Event event, Status to, Set&lt;Actor&gt; who, boolean assignedRiderOnly) {}
+
+    static final List&lt;Rule&gt; RULES = List.of(
+            new Rule(Status.PLACED, Event.ACCEPT, Status.ACCEPTED, EnumSet.of(Actor.RESTAURANT), false),
+            new Rule(Status.PLACED, Event.REJECT, Status.REJECTED, EnumSet.of(Actor.RESTAURANT), false),
+            new Rule(Status.ACCEPTED, Event.START_PREPARING, Status.PREPARING, EnumSet.of(Actor.RESTAURANT), false),
+            new Rule(Status.PREPARING, Event.MARK_READY, Status.READY_FOR_PICKUP, EnumSet.of(Actor.RESTAURANT), false),
+            new Rule(Status.READY_FOR_PICKUP, Event.PICK_UP, Status.PICKED_UP, EnumSet.of(Actor.RIDER), true),
+            new Rule(Status.PICKED_UP, Event.DELIVER, Status.DELIVERED, EnumSet.of(Actor.RIDER), true));
+
+    static Rule find(Status from, Event e) {
+        for (Rule r : RULES) if (r.from() == from &amp;&amp; r.event() == e) return r;
+        return null;
+    }
+}</code></pre>
+<p>
+  A table is easier to read, test and print than eight classes. The <a href="08-behavioural-patterns.html#state">state
+  pattern</a> (page 08), with one class per status, pays off when each status behaves very differently; here every
+  status does the same thing, "check and move", so data is enough (<a href="20-vending-machine.html#enum-or-state">page
+  20</a> compares the two).
+</p>
+
+<h3 id="pattern-policy">Cancelling as a strategy</h3>
+<p>
+  "Can I cancel?" has a different answer for each actor and each status, and the business changes it often: a
+  promotion, a new country, a restaurant that wants a stricter rule. A <dfn>strategy</dfn> is an interface with
+  swappable implementations (<a href="08-behavioural-patterns.html#strategy">page 08</a>). The order asks the policy
+  "may this actor cancel now, and what is refunded?" and does not know the rules. The rules below are an <b>example
+  policy</b> for this page, not any company's real one.
+</p>
+<div class="tablewrap">
+<table>
+  <tr><th>Status</th><th>Customer</th><th>Restaurant</th><th>Support</th><th>System timer</th><th>Rider</th></tr>
+  <tr><td>Placed</td><td>yes, 100%</td><td>no (it rejects instead)</td><td>yes, 100%</td><td>yes, 100% (accept timeout)</td><td>no</td></tr>
+  <tr><td>Accepted</td><td>yes, 100%</td><td>yes, 100%</td><td>yes, 100%</td><td>yes, 100% (no rider)</td><td>no</td></tr>
+  <tr><td>Preparing</td><td>yes, 50%</td><td>yes, 100%</td><td>yes, 100%</td><td>yes, 100% (no rider)</td><td>no</td></tr>
+  <tr><td>Ready for pickup</td><td>yes, 50%</td><td>no</td><td>yes, 100%</td><td>yes, 100% (no rider)</td><td>no</td></tr>
+  <tr><td>Picked up</td><td>no (ask support)</td><td>no</td><td>yes, 0%</td><td>no</td><td>no</td></tr>
+  <tr><td>Delivered, Rejected, Cancelled</td><td colspan="5">no: final statuses</td></tr>
+</table>
+</div>
+<p class="code-title">The example policy (Java)</p>
+<pre class="code"><code>/** An EXAMPLE policy: full refund before cooking starts, half while cooking, none after pickup. */
+static final class StandardCancellation implements CancellationPolicy {
+    public CancelDecision decide(Actor who, Status at) {
+        if (at.isFinal()) return CancelDecision.no("the order is already " + at);
+        return switch (who) {
+            case CUSTOMER -&gt; switch (at) {
+                case PLACED, ACCEPTED -&gt; CancelDecision.yes(100, "cooking has not started");
+                case PREPARING, READY_FOR_PICKUP -&gt; CancelDecision.yes(50, "the food is being made");
+                default -&gt; CancelDecision.no("the food is on its way; the customer must ask support");
+            };
+            case RESTAURANT -&gt; at == Status.ACCEPTED || at == Status.PREPARING
+                    ? CancelDecision.yes(100, "the restaurant cannot make it")
+                    : CancelDecision.no("the restaurant rejects a new order, and cannot cancel once it is ready");
+            case SYSTEM -&gt; at.ordinal() &lt;= Status.READY_FOR_PICKUP.ordinal()
+                    ? CancelDecision.yes(100, "a timer ran out (no accept, or no rider)")
+                    : CancelDecision.no("timers do not cancel food that is on its way");
+            case SUPPORT -&gt; CancelDecision.yes(at == Status.PICKED_UP ? 0 : 100, "support decided");
+            case RIDER -&gt; CancelDecision.no("a rider declines an offer or calls support; never cancels");
+        };
+    }
+}</code></pre>
+<p>
+  The policy only <b>decides</b> the refund. The money is moved by the payment side, with an idempotency key
+  (<code>refund-o7</code>), so a retried request cannot refund twice. <a href="35-digital-wallet.html#idempotency">Page
+  35</a> builds that part. A rider has no cancel at all: a rider who cannot go on declines the offer before
+  accepting, or calls support after, because cancelling hurts two other people.
+</p>
+
+<h3 id="pattern-assign">Choosing a rider as a strategy</h3>
+<p>
+  "Which rider gets this order?" is the part of the system a delivery company tunes most, so it must be easy to
+  swap. The dispatcher asks an <code>AssignmentStrategy</code> for a ranked list of free riders and works down it.
+  Two simple strategies, and one extension:
+</p>
+<ul>
+  <li><b>Nearest rider:</b> sort by straight-line distance to the restaurant. Easy to explain; ignores speed, roads
+  and traffic.</li>
+  <li><b>Best ETA:</b> sort by the estimated time to reach the restaurant. An <dfn>ETA</dfn> ("estimated time of
+  arrival") comes from a maps service in real life; here it is distance divided by the rider's speed.</li>
+  <li><b>Batching (extension):</b> give the order to a rider already collecting another order from the same
+  restaurant, going the same way. One trip, two drops, at the cost of a few minutes for the first customer.</li>
+</ul>
+<figure class="viz" data-viz="p36-assign" data-title="Rank, claim, offer, fall through"
+        data-hint="Switch the strategy and watch the list reorder. Then decline or let the offer time out."></figure>
+<p>
+  Whatever the strategy, the offer rules stay the same: claim the first rider in the list who is still free, give
+  them 30 seconds, and on a decline or a timeout mark them as asked and go to the next. Finding "free riders near
+  this restaurant" quickly among thousands is a geospatial index problem: a grid, geohash or quadtree that returns
+  the riders in nearby cells instead of measuring the distance to every rider
+  (<a href="../../dsa-interview/pages/38-geospatial-indexing.html#knn">DSA page 38</a>).
+  <a href="37-ride-matching.html">Page 37</a> goes deeper into matching, where it is the core of the problem.
+</p>
+<p class="code-title">One offer at a time, from the ranked list (Java)</p>
+<pre class="code"><code>/** Offers the order to the best rider not asked yet. If another order claims that rider a moment
+    earlier, claim() fails and the loop moves on to the next one. */
+Optional&lt;Offer&gt; offerNext(Order o, long now) {
+    synchronized (o) { if (!o.status.needsRider() || o.riderId != null) return Optional.empty(); }
+    if (offers.containsKey(o.id)) return Optional.empty();             // one open offer per order
+    Set&lt;String&gt; tried = asked.computeIfAbsent(o.id, k -&gt; ConcurrentHashMap.newKeySet());
+    for (Rider r : strategy.rank(o.restaurant.at, riders.values())) {
+        if (tried.contains(r.id) || !r.claim()) continue;              // asked before, or taken a moment ago
+        Offer of = new Offer(o.id, r.id, now + offerTimeout);
+        if (offers.putIfAbsent(o.id, of) != null) { r.release(); return Optional.empty(); }
+        tried.add(r.id);
+        return Optional.of(of);
+    }
+    return Optional.empty();                                           // nobody free: try again on the next tick
+}</code></pre>
+
+<h3 id="pattern-observer">Telling everyone: domain events and observers</h3>
+<p>
+  When the restaurant accepts, the customer must be told, the dispatcher must start, and the tracking screen must
+  change. If <code>fire</code> called each of those directly, every new feature (an email, a loyalty point, an
+  analytics count) would mean editing the order code. Instead, every change produces a <dfn>domain event</dfn>, a
+  record that says "this happened to this order" (<a href="09-modern-patterns.html#events">page 09</a>), and the
+  <code>EventBus</code> hands it to every <dfn>listener</dfn> that subscribed. That is the
+  <a href="08-behavioural-patterns.html#observer">observer pattern</a> (page 08). Three listeners here:
+</p>
+<ul>
+  <li><b>Notifier:</b> picks who needs a message (Asha: "on the way"; the restaurant: "cancelled, stop cooking") and
+  hands it to the notification service (<a href="32-notification-service.html">page 32</a>).</li>
+  <li><b>TrackingView:</b> the data behind Asha's "track your order" screen.</li>
+  <li><b>Dispatcher:</b> starts looking for a rider when an order is accepted, and frees the rider when it ends.</li>
+</ul>
+<p>
+  Events between services travel through a message bus such as the one on <a href="29-pub-sub.html">page 29</a>,
+  which usually promises <b>at least once</b> delivery: an event may arrive twice, and two events may arrive in the
+  wrong order (<a href="10-state-lifecycles.html#idem-delivery">page 10</a>). So each event carries the order's
+  <dfn>sequence number</dfn> (1, 2, 3 … per order) and the whole current picture (status and rider). Listeners use it
+  to be <dfn>idempotent</dfn>, which means that handling the same event twice has the same effect as handling it once:
+</p>
+<figure class="viz" data-viz="p36-events" data-title="Events that arrive late and twice"
+        data-hint="Deliver all nine with the sequence check, then switch to 'Apply as they come' and deliver again."></figure>
+<p class="code-title">The tracking view: an older event never overwrites a newer one (Java)</p>
+<pre class="code"><code>/** The customer's "track your order" screen. Events can arrive late or twice; the newest seq wins. */
+static final class TrackingView implements OrderListener {
+    record Line(long seq, Status status, String riderId) {}
+    final Map&lt;String, Line&gt; lines = new ConcurrentHashMap&lt;&gt;();
+    public void on(OrderEvent e) {
+        lines.merge(e.orderId(), new Line(e.seq(), e.to(), e.riderId()),
+                (old, now) -&gt; now.seq() &gt; old.seq() ? now : old);       // an older event never wins
+    }
+}</code></pre>
+<p>
+  The notifier follows the same rule for messages: for each order and each recipient it remembers the newest sequence
+  number it has sent, and sends nothing for an event that is not newer. A repeat sends nothing a second time, and a
+  late "on the way" never arrives after "delivered". Skipping an older event loses nothing, because every event
+  carries the whole current picture, not only what changed.
+</p>
+
+<h3 id="other-choices">Other choices, and alternatives rejected</h3>
+<div class="tablewrap">
+<table>
+  <tr><th>Choice</th><th>Why</th><th>Rejected alternative, and why</th></tr>
+  <tr><td>One door: <code>fire(order, event, actor)</code></td><td>Every rule, lock, record and event in one place.</td><td>Setters like <code>setStatus</code>: any caller can skip the rules.</td></tr>
+  <tr><td>Actor checked on every transition</td><td>The server, not the app, decides who may do what.</td><td>Hiding buttons in the app: anyone can call the API directly.</td></tr>
+  <tr><td>Timers as actors, with a version check</td><td>A late timer cannot undo a newer change.</td><td>A timer that cancels "if older than 5 minutes": it cancels orders accepted a moment ago.</td></tr>
+  <tr><td>Dispatcher listens for "accepted"</td><td>The order code does not know about riders.</td><td><code>fire</code> calling the dispatcher: the order and the rider side grow into one class.</td></tr>
+  <tr><td>One offer at a time</td><td>Simple, fair, and no rider is wasted on an order someone else took.</td><td>Offer to everyone and take the first accept: faster, but many riders get "already taken". A valid choice if you guard it (see the follow-ups).</td></tr>
+  <tr><td>Price copied into each line</td><td>Old orders never change.</td><td>A line that points at the menu item: a price change rewrites history.</td></tr>
+</table>
+</div>
+
+<!-- ============================================================ -->
+<h2 id="states">The state machine</h2>
+<p>
+  Here is the order as a machine you can drive. Pick <b>who</b> acts, then press an event. When the current status
+  has an arrow for that event <b>and</b> the arrow is for that actor, the order moves; otherwise it refuses and says
+  why. A <dfn>guard</dfn> is a condition on an arrow that must be true for it to fire; here the guard is "who is
+  asking". A <dfn>final</dfn> status (double border) has no arrows out.
+</p>
+<figure class="viz" data-viz="p36-states" data-title="The life of a food order: who may do what"
+        data-hint="As the restaurant, accept and start cooking. Then try 'pick up' as the customer, 'cancel' as the rider, and 'cancel' as the customer while Preparing."></figure>
+<ul>
+  <li><b>Placed.</b> Saved and paid. The restaurant's 5-minute accept timer is running (example value).</li>
+  <li><b>Accepted.</b> The restaurant said yes; the dispatcher looks for a rider.</li>
+  <li><b>Preparing.</b> Cooking started; from here a customer cancel costs half (example policy).</li>
+  <li><b>Ready for pickup.</b> Packed and waiting for the rider.</li>
+  <li><b>Picked up.</b> On its way. Only support may cancel.</li>
+  <li><b>Delivered</b>, <b>Rejected</b>, <b>Cancelled.</b> Final. Nothing moves the order again; a late event is
+  answered with an error.</li>
+</ul>
+<p>
+  Assigning a rider is <b>not</b> a status. It can happen while the order is Accepted, Preparing or even Ready, so it is
+  a separate fact on the order (<code>riderId</code>). Making "rider assigned" a status would force a fixed order
+  between cooking and finding a rider, which the real world does not follow.
+</p>
+
+<h3 id="timeouts">Timeouts: the system as an actor</h3>
+<p>
+  Three timers keep an order from waiting for ever. All values are examples; a real system tunes them per city and per
+  restaurant.
+</p>
+<ol class="steps">
+  <li><b>Accept timeout</b> (5 minutes in Placed): cancel, full refund. The customer did nothing wrong.</li>
+  <li><b>Offer timeout</b> (30 seconds per offer): withdraw the offer, free the rider, offer the next one.</li>
+  <li><b>No-rider timeout</b> (20 minutes after accept with no rider): cancel with a full refund, or hand the order
+  to support. Which one is a product decision; say it out loud.</li>
+</ol>
+<p>
+  The trap is a timer that acts on old information. The accept timer reads "Placed", and a millisecond later the
+  restaurant accepts. A timer that then cancels "because it was Placed" undoes the accept. So each timer passes the
+  version it read, and <code>fire</code> refuses if the order has changed since. In production each timer is a
+  scheduled job per order (<a href="31-task-scheduler.html">page 31</a> builds the scheduler);
+  <a href="10-state-lifecycles.html#expiry-race">page 10</a> shows the same race for seat holds.
+</p>
+<p class="code-title">One order's timers (Java)</p>
+<pre class="code"><code>/** One order's timers. In production each is a scheduled job for that order. */
+void checkTimers(Order o, long now) {
+    Status s; String rider; long seq, since;
+    synchronized (o) { s = o.status; rider = o.riderId; seq = o.seq; since = o.acceptedAt; }
+    if (s == Status.PLACED &amp;&amp; now - o.placedAt &gt;= ACCEPT_TIMEOUT)
+        fire(o.id, Event.CANCEL, Actor.SYSTEM, "accept-timer", seq, now);      // only if still version seq
+    else if (s.needsRider() &amp;&amp; rider == null &amp;&amp; now - since &gt;= NO_RIDER_TIMEOUT)
+        fire(o.id, Event.CANCEL, Actor.SYSTEM, "no-rider-timer", seq, now);
+    else if (s.needsRider() &amp;&amp; rider == null)
+        dispatcher.offerNext(o, now);                                    // a rider may have become free
+}</code></pre>
+
+<!-- ============================================================ -->
+<h2 id="concurrency">Concurrency: one order, many hands</h2>
+<p>
+  The shared state is each order's status, version and rider, and each rider's state. Different orders can be
+  changed in parallel. The trouble is two actions on the <b>same</b> order, or two orders wanting the <b>same</b>
+  rider, at the same moment.
+</p>
+
+<h3 id="race-cancel">A cancel and an accept at the same second</h3>
+<p>
+  Asha taps Cancel exactly when the restaurant taps Accept. If each request reads the status, decides, and then writes,
+  both can read "Placed" before either writes. The cancel writes Cancelled and refunds ₹320; then the accept writes
+  Accepted over it. The kitchen cooks, a rider is sent, and Asha has her money back. This is a
+  <dfn>check-then-act race</dfn>: acting on the answer to a check after it has gone out of date
+  (<a href="11-concurrency.html#race-kinds">page 11</a>). The code's comparison run reproduces it every time.
+</p>
+<figure class="viz" data-viz="p36-race" data-title="Two races, and their fixes"
+        data-hint="Play 'Cancel vs accept', then the two fixes. Then the two rider races."></figure>
+<p>Two fixes, and the design uses both:</p>
+<ol class="steps">
+  <li><b>A lock per order.</b> Reading the status, checking the rules and writing all happen while holding that
+  order's lock, so the second request sees the first one's result. One lock per order, not one for the whole system,
+  so different orders never wait for each other. In a database, <code>SELECT … FOR UPDATE</code> on the order row
+  does the same (<a href="13-classes-to-tables.html#lock-for-update">page 13</a>).</li>
+  <li><b>A version check (compare-and-set).</b> A <dfn>compare-and-set</dfn> changes a value only if it still equals
+  what you expect, in one step. Each order has a <dfn>version</dfn> number that goes up on every change. A screen
+  sends the version it showed, and the change happens only if the order is still at that version
+  (<a href="11-concurrency.html#optimistic">page 11</a> calls this optimistic locking). This protects people, not
+  only data: if Asha's app said "cancel for a full refund" and cooking has started since, she is asked again instead
+  of getting half back by surprise.</li>
+</ol>
+<p class="code-title">OrderService.fire: the one door, under the order's lock (Java)</p>
+<pre class="code"><code>/** Every status change goes through here, under the order's lock. expectSeq &gt;= 0 means "only if the
+    order has not changed since I saw version expectSeq" (compare-and-set); -1 means "whatever it is". */
+Result fire(String orderId, Event event, Actor who, String whoId, long expectSeq, long now) {
+    Order o = order(orderId);
+    OrderEvent done;
+    long refund = 0;
+    synchronized (o) {                                               // one change at a time per order
+        Status from = o.status;
+        if (expectSeq &gt;= 0 &amp;&amp; expectSeq != o.seq)
+            return Result.refused(from, "the order changed since you saw it (now " + from + ", v" + o.seq + ")");
+        Status to;
+        String what;
+        if (event == Event.CANCEL) {
+            CancelDecision d = policy.decide(who, from);
+            if (!d.allowed())
+                return Result.refused(from, who + " cannot cancel in " + from + ": " + d.reason());
+            to = Status.CANCELLED;
+            refund = o.total * d.refundPercent() / 100;
+            what = "cancelled by " + who + " (" + d.reason() + "), refund " + d.refundPercent() + "%";
+        } else {
+            Lifecycle.Rule rule = Lifecycle.find(from, event);
+            if (rule == null) return Result.refused(from, "no " + event + " transition from " + from);
+            if (!rule.who().contains(who))
+                return Result.refused(from, who + " may not " + event + "; only " + rule.who());
+            if (rule.assignedRiderOnly() &amp;&amp; (o.riderId == null || !o.riderId.equals(whoId)))
+                return Result.refused(from, whoId + " is not the rider assigned to " + o.id);
+            to = rule.to();
+            what = event.toString();
+        }
+        o.status = to;
+        o.refunded = refund;
+        if (to == Status.ACCEPTED) o.acceptedAt = now;
+        done = o.record(from, to, what, who, now);
+    }
+    if (refund &gt; 0) refunds.refund("refund-" + o.id, o.customerId, refund);   // keyed: at most once
+    bus.publish(done);                                                       // outside the lock
+    return new Result(true, done.from(), done.to(), refund, done.what());
+}</code></pre>
+<p>
+  Under the lock: the version check, the rule, the actor, the guard, the write and the history record. Outside it:
+  the refund call and publishing the event, because a slow listener must not hold up the next change to this order.
+  Publishing outside the lock is exactly why two events of one order can reach listeners in the wrong order, and why
+  they carry sequence numbers.
+</p>
+
+<h3 id="race-rider">Two orders, one rider; one order, two riders</h3>
+<p>
+  Two orders are accepted at the same moment, and both rank Ravi first. If each checks "is Ravi free?" and then sets
+  him to offered, both can pass the check, and Ravi gets two orders while another customer waits for him. The fix is
+  to make "take the rider if free" one atomic step: <code>compareAndSet(AVAILABLE, OFFERED)</code> on the rider's state.
+  Exactly one caller gets <code>true</code>; the other moves on to its next rider. In SQL it is
+  <code>UPDATE riders SET state = 'OFFERED' WHERE id = :r AND state = 'AVAILABLE'</code>, and 0 rows means "taken".
+</p>
+<p class="code-title">Claiming a rider (Java)</p>
+<pre class="code"><code>/** The only way to take a free rider: AVAILABLE -&gt; OFFERED in one atomic step. Two orders that both
+    want this rider call it at once; exactly one gets true. */
+boolean claim() { return state.compareAndSet(RiderState.AVAILABLE, RiderState.OFFERED); }</code></pre>
+<p>
+  The opposite race: one order, two riders. It happens if the app shows an order to several riders at once, or if a
+  late accept arrives after the offer moved on. <code>attachRider</code> checks, under the order's lock, that the order
+  has no rider yet and still needs one, so the first accept wins and the second is told "already taken". The two
+  checks together give a one-to-one match: each rider carries at most one order, and each order has at most one
+  rider.
+</p>
+<p class="code-title">Giving the order its rider, once (Java)</p>
+<pre class="code"><code>/** Gives the order its rider, once. Refused if it has one already or no longer needs one. */
+boolean attachRider(String orderId, String riderId, long now) {
+    Order o = order(orderId);
+    OrderEvent e;
+    synchronized (o) {
+        if (o.riderId != null || !o.status.needsRider()) return false;
+        o.riderId = riderId;
+        e = o.record(o.status, o.status, "rider " + riderId + " assigned", Actor.SYSTEM, now);
+    }
+    bus.publish(e);
+    return true;
+}</code></pre>
+
+<h3 id="thread-tests">The real-thread tests</h3>
+<p>
+  The tests start real threads, released together, and assert invariants, not timings
+  (<a href="12-contracts-testing.html#testing">page 12</a>). <b>Cancel vs accept:</b> 2,000 orders, each hit by a
+  customer cancel and a restaurant accept at the same moment, both with the version they saw; every order has exactly
+  one winner, and refunds exist for exactly the cancelled ones. <b>Timer vs accept:</b> the same with the accept timer;
+  never both. <b>Riders:</b> 400 orders on 8 threads compete for 100 riders standing at one spot; exactly 100 are
+  assigned, no rider twice, no order twice. <b>Two riders accept one order:</b> 4 threads for each of 500 orders;
+  exactly one wins each. <b>Repeated events:</b> every event of an order delivered 4 times, shuffled, on 4 threads;
+  no message is sent twice, the customer's last message says delivered, and the screen ends at Delivered.
+</p>
+<p>
+  For comparison, the files also run the two bugs on purpose: check-then-act on the status leaves an order Accepted
+  and refunded, and check-then-set on the rider gives one rider two orders. The Python file runs the same tests with
+  smaller numbers. Python's global interpreter lock does not make "read, check, write" one step
+  (<a href="11-concurrency.html#py-gil">page 11</a>), so the same locks are needed there.
+</p>
+
+<!-- ============================================================ -->
+<h2 id="extensions">Extensions the interviewer asks for</h2>
+<p>
+  The last part of the round is "now add …". Name the classes that change and the ones that do not, before writing
+  code (<a href="02-lld-round.html#step-extend">page 02</a>).
+</p>
+<figure class="viz" data-viz="p36-ext" data-title="What changes for each extension?"
+        data-hint="Pick an extension. Purple changes, green is new, faded is untouched."></figure>
+<ul>
+  <li><b>Scheduled orders</b> ("deliver at 8 pm"). A new first status, Scheduled, and a job that releases the order to
+  the restaurant ahead of time. The rest of the machine is unchanged (<a href="31-task-scheduler.html">page 31</a>
+  for the scheduler).</li>
+  <li><b>Several restaurants in one order.</b> The order becomes a parent of one sub-order per restaurant, each with
+  today's state machine; the parent's status is worked out from the children.</li>
+  <li><b>Live tracking.</b> The rider app sends its location every few seconds. That is a stream of updates, not a
+  status change: keep only the latest location per rider and recompute the ETA. The
+  <a href="../../cb-sys-design/docs/system-design/systems/food-delivery.html">food delivery design</a> in the Design
+  Atlas covers doing it for many riders.</li>
+  <li><b>Tips.</b> A tip record on the order, charged and paid out by the payment side.</li>
+  <li><b>Ratings.</b> One rating per order for the restaurant and one for the rider, allowed only after Delivered. A
+  guard, like any other.</li>
+</ul>
+
+<!-- ============================================================ -->
+<h2 id="code">The code</h2>
+<p>
+  The full design is one Java file, <code>lld-interview/code/36-food-delivery/FoodDelivery.java</code>, and one Python
+  file, <code>lld-interview/code-py/36-food-delivery/food_delivery.py</code>. Run them with
+  <code>java -ea FoodDelivery.java</code> and <code>python3 food_delivery.py</code>. The lifecycle, the policy,
+  <code>fire</code>, the timers, the claim, <code>offerNext</code>, <code>attachRider</code> and the tracking view are
+  shown above. Here is the rider's answer to an offer.
+</p>
+<p class="code-title">A rider accepts or declines (Java)</p>
+<pre class="code"><code>/** The rider taps Accept or Decline. Only the rider holding the open offer, in time, counts. */
+Answer respond(String riderId, String orderId, boolean accept, long now) {
+    Offer of = offers.get(orderId);
+    if (of == null || !of.riderId().equals(riderId))
+        return new Answer(false, "no open offer of " + orderId + " for " + riderId);
+    if (now &gt;= of.expiresAt()) { expireOffers(now); return new Answer(false, "the offer expired"); }
+    if (!offers.remove(orderId, of)) return new Answer(false, "the offer was withdrawn");
+    Rider r = riders.get(riderId);
+    Order o = orders.order(orderId);
+    if (!accept) {
+        r.release();
+        offerNext(o, now);
+        return new Answer(true, riderId + " declined; offered to the next rider");
+    }
+    r.orderId = orderId;
+    r.state.compareAndSet(RiderState.OFFERED, RiderState.BUSY);
+    if (!orders.attachRider(orderId, riderId, now)) {                 // cancelled meanwhile, or taken
+        r.finish();
+        return new Answer(false, orderId + " was cancelled or already has a rider");
+    }
+    return new Answer(true, riderId + " accepted " + orderId);
+}</code></pre>
+<p>
+  Refusals are returned as a <code>Result</code> with a reason, not thrown, because a refused event is a normal answer
+  in this domain ("the order was cancelled, do not cook"); the API layer turns it into a 409
+  (<a href="12-contracts-testing.html#errors-kinds">page 12</a> compares the ways to report errors). Invalid input
+  when placing an order, such as an unknown item, is thrown.
+</p>
+<details>
+<summary>The same door and the same claim in Python</summary>
+<pre class="code"><code>def fire(self, order_id: str, event: Event, who: Actor, who_id: str, expect_seq: int, now: int) -&gt; Result:
+    """Every status change goes through here, under the order's lock. expect_seq &gt;= 0 means "only if the
+    order has not changed since I saw that version" (compare-and-set); -1 means "whatever it is"."""
+    o = self.order(order_id)
+    refund = 0
+    with o.lock:                                             # one change at a time per order
+        frm = o.status
+        if expect_seq &gt;= 0 and expect_seq != o.seq:
+            return refused(frm, f"the order changed since you saw it (now {frm.name}, v{o.seq})")
+        if event is Event.CANCEL:
+            d = self.policy.decide(who, frm)
+            if not d.allowed:
+                return refused(frm, f"{who.name} cannot cancel in {frm.name}: {d.reason}")
+            to = Status.CANCELLED
+            refund = o.total * d.refund_percent // 100
+            what = f"cancelled by {who.name} ({d.reason}), refund {d.refund_percent}%"
+        else:
+            rule = RULES.get((frm, event))
+            if rule is None:
+                return refused(frm, f"no {event.name} transition from {frm.name}")
+            if who not in rule.who:
+                return refused(frm, f"{who.name} may not {event.name}; only {sorted(a.name for a in rule.who)}")
+            if rule.assigned_rider_only and o.rider_id != who_id:
+                return refused(frm, f"{who_id} is not the rider assigned to {o.id}")
+            to, what = rule.to, event.name
+        o.status, o.refunded = to, refund
+        if to is Status.ACCEPTED:
+            o.accepted_at = now
+        done = o._record(frm, to, what, who, now)
+    if refund &gt; 0:
+        self.refunds.refund(f"refund-{o.id}", o.customer_id, refund)   # keyed: at most once
+    self.bus.publish(done)                                               # outside the lock
+    return Result(True, frm, to, refund, what)
+
+
+def _cas(self, expect: RiderState, new: RiderState) -&gt; bool:
+    with self._lock:
+        if self.state is not expect:
+            return False
+        self.state = new
+        return True</code></pre>
+<p>Each order has a <code>threading.Lock</code>. Python has no <code>AtomicReference</code>, so the rider's
+compare-and-set is a short method that checks and sets under the rider's own lock; the effect is the same, one caller
+wins. The cancellation policy and the assignment strategies are classes that match a <code>typing.Protocol</code>,
+and the listeners are callables.</p>
+</details>
+<p class="code-title">What FoodDelivery.java prints (the counts of winners vary from run to run)</p>
+<pre class="code"><code>happy path: PLACED -&gt; ACCEPTED -&gt; ACCEPTED -&gt; PREPARING -&gt; READY_FOR_PICKUP -&gt; PICKED_UP -&gt; DELIVERED (the second ACCEPTED is 'rider assigned'): OK
+notifications: [restaurant:spice &lt;- new order o1, customer:asha &lt;- accepted, customer:asha &lt;- rider ravi is on the way to the restaurant, customer:asha &lt;- being prepared, rider:ravi &lt;- food ready at Spice Route, customer:asha &lt;- on the way, customer:asha &lt;- delivered]
+accept timeout: no answer in 5 min -&gt; CANCELLED by SYSTEM, full refund Rs 320.00: OK
+assignment: ravi declines -&gt; meena; meena's offer times out; nobody left; 20 min -&gt; CANCELLED, full refund: OK
+strategies: nearest offers ravi (0.6 km), best ETA offers meena (2.4 min vs 3.0 min): OK
+edges: sold-out, unknown item, closed restaurant; wrong actor, wrong rider, final status; refunds 100/100/50/50/0; stale view refused; repeated and shuffled events applied once: OK
+threads: 2000 x (customer cancel | restaurant accept) at once: each order exactly one winner (406 cancelled, 1594 accepted), refunds only for the cancelled: OK
+threads: 2000 x (accept timer | restaurant accept) at once: never both; timer won 1197: OK
+threads: 400 orders on 8 threads, 100 riders: 100 assigned, no rider on two orders, no order with two riders: OK
+threads: 4 riders accept each of 500 orders at once: exactly one rider per order: OK
+threads: 7 events x 4 copies, shuffled, on 4 threads: no message twice, the last one says delivered; view shows DELIVERED: OK
+for comparison: cancel and accept with no lock: the order ends ACCEPTED with Rs 320.00 refunded (cooked and refunded)
+for comparison: rider claimed by check-then-set, no compare-and-set: 1 rider, 2 orders
+FoodDelivery: OK</code></pre>
+
+<!-- ============================================================ -->
+<h2 id="storage">Database tables and REST endpoints</h2>
+<p>
+  In production the order is a row, its history and the offers are rows too
+  (<a href="13-classes-to-tables.html#mapping">page 13</a> shows how classes become tables).
+</p>
+<pre class="code"><code>-- PostgreSQL sketch
+CREATE TABLE menu_items (
+  id            bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  restaurant_id bigint NOT NULL REFERENCES restaurants,
+  name          text   NOT NULL,
+  price_paise   bigint NOT NULL CHECK (price_paise &gt; 0),
+  available     boolean NOT NULL DEFAULT true
+);
+CREATE TABLE orders (
+  id            bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  customer_id   bigint NOT NULL,
+  restaurant_id bigint NOT NULL REFERENCES restaurants,
+  status        text   NOT NULL,                     -- 'PLACED', 'ACCEPTED', ...
+  version       bigint NOT NULL DEFAULT 1,           -- goes up on every change
+  rider_id      bigint REFERENCES riders,            -- null until assigned
+  drop_lat      double precision NOT NULL, drop_lng double precision NOT NULL,
+  total_paise   bigint NOT NULL, refunded_paise bigint NOT NULL DEFAULT 0,
+  placed_at     timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX ON orders (status, placed_at);          -- the timers' queries
+CREATE TABLE order_items (
+  order_id bigint NOT NULL REFERENCES orders, line int NOT NULL,
+  item_id bigint NOT NULL, name text NOT NULL,       -- copied at order time
+  qty int NOT NULL CHECK (qty &gt; 0), unit_price_paise bigint NOT NULL,
+  PRIMARY KEY (order_id, line)
+);
+CREATE TABLE order_events (                          -- the history, and the events to publish
+  order_id bigint NOT NULL REFERENCES orders, seq bigint NOT NULL,
+  from_status text, to_status text NOT NULL, actor text NOT NULL, actor_id text,
+  at timestamptz NOT NULL DEFAULT now(), published boolean NOT NULL DEFAULT false,
+  PRIMARY KEY (order_id, seq)
+);
+CREATE TABLE riders (
+  id bigint PRIMARY KEY, state text NOT NULL,        -- 'OFFLINE', 'AVAILABLE', 'OFFERED', 'BUSY'
+  lat double precision, lng double precision
+);
+CREATE TABLE offers (
+  order_id bigint PRIMARY KEY REFERENCES orders,     -- one open offer per order
+  rider_id bigint NOT NULL REFERENCES riders, expires_at timestamptz NOT NULL
+);</code></pre>
+<p class="code-title">A transition and a rider claim, each one statement</p>
+<pre class="code"><code>BEGIN;
+UPDATE orders SET status = 'CANCELLED', version = version + 1, refunded_paise = :refund
+ WHERE id = :id AND version = :seen;                    -- 0 rows: it changed, refuse or ask again
+INSERT INTO order_events (order_id, seq, from_status, to_status, actor)
+VALUES (:id, :seen + 1, :from, 'CANCELLED', 'CUSTOMER');
+COMMIT;
+
+UPDATE riders SET state = 'OFFERED'
+ WHERE id = :rider AND state = 'AVAILABLE';             -- 0 rows: taken, try the next rider</code></pre>
+<p>
+  Writing the event row in the <b>same transaction</b> as the status, and publishing it afterwards from that table,
+  is the <dfn>outbox pattern</dfn>: if the server crashes after the commit, a worker still publishes the event, and if
+  it crashes before, neither exists. The refund request can ride the same way, so a crash cannot lose it
+  (<a href="13-classes-to-tables.html#hld-events">page 13</a>).
+</p>
+<div class="tablewrap">
+<table>
+  <tr><th>Endpoint</th><th>Who calls it</th><th>What it does</th></tr>
+  <tr><td><code>GET /restaurants/{id}/menu</code></td><td>customer</td><td>Items with prices and availability.</td></tr>
+  <tr><td><code>POST /orders</code></td><td>customer</td><td>Body: restaurant, items, address. Header <code>Idempotency-Key</code>. 201 with the order and its version; 409 if an item is sold out or the restaurant is closed.</td></tr>
+  <tr><td><code>GET /orders/{id}</code></td><td>all three</td><td>Status, version, rider, ETA. What each actor may see differs.</td></tr>
+  <tr><td><code>POST /orders/{id}/events</code></td><td>restaurant, rider</td><td>Body: event (<code>ACCEPT</code>, <code>MARK_READY</code>, <code>PICK_UP</code> …) and the version seen. The actor comes from the login, never from the body. 200 with the new version; 409 with the reason if refused.</td></tr>
+  <tr><td><code>POST /orders/{id}/cancel</code></td><td>customer, restaurant, support</td><td>Body: the version seen. 200 with the refund; 409 if not allowed or the order changed.</td></tr>
+  <tr><td><code>PUT /menu-items/{id}/availability</code></td><td>restaurant</td><td>Turn an item on or off.</td></tr>
+  <tr><td><code>POST /offers/{orderId}/answer</code></td><td>rider</td><td>Body: accept or decline. 200; 409 if the offer expired or is not theirs.</td></tr>
+  <tr><td><code>PUT /riders/me/status</code></td><td>rider</td><td>Go online or offline.</td></tr>
+</table>
+</div>
+<p>
+  The status codes are this page's choice; be consistent and document them. For how a delivery platform splits into
+  services, and how location updates scale, see the
+  <a href="../../cb-sys-design/docs/system-design/systems/food-delivery.html">food delivery design</a> and the
+  <a href="../../cb-sys-design/docs/system-design/systems/proximity-service.html">proximity service</a> in the Design
+  Atlas.
+</p>
+
+<!-- ============================================================ -->
+<h2 id="mistakes">Common mistakes</h2>
+<ul>
+  <li><strong>Drawing only the happy path</strong>, with no reject, no timeouts and no cancel.</li>
+  <li><strong>A <code>setStatus</code> anyone can call</strong>, so the rules live in the callers.</li>
+  <li><strong>Checking the event but not the actor</strong>, so a customer's app can send "delivered".</li>
+  <li><strong>Making "rider assigned" a status</strong> in a fixed place in the line.</li>
+  <li><strong>Cancel rules as <code>if</code> chains inside the order</strong> instead of a policy that can change.</li>
+  <li><strong>Reading the status, then writing it</strong> as two steps, so a cancel and an accept both win.</li>
+  <li><strong>A timer that does not check what changed</strong>, so it cancels an order accepted a moment ago.</li>
+  <li><strong>Checking "is the rider free?" and then taking them</strong> in two steps, so a rider gets two orders.</li>
+  <li><strong>No offer timeout</strong>, so one sleeping rider blocks an order for ever.</li>
+  <li><strong>Notifications called inside <code>fire</code></strong>, holding the lock and coupling the order to every
+  channel.</li>
+  <li><strong>Trusting events to arrive once and in order</strong>, so a message is sent twice or the screen goes
+  backwards.</li>
+  <li><strong>Pointing order lines at menu prices</strong>, so a price change rewrites old orders.</li>
+  <li><strong>Stating a real company's rules or timeouts as facts</strong>; say they are examples.</li>
+</ul>
+
+<!-- ============================================================ -->
+<h2 id="follow-ups">Follow-up questions</h2>
+<p>
+  These come after the main design, often in the last ten minutes. Each answer is the length you would say out loud.
+</p>
+
+<details class="sol" id="q-who-may"><summary><span class="badge easy">easy</span> How do you stop a customer's app from marking an order delivered? · follow-up</summary>
+<div class="sol-body">
+<p>"Every transition in my table names the actors allowed to send it, and <code>fire</code> checks the actor before
+anything else changes. The actor comes from the login token on the server, never from the request body. Pick-up and
+deliver also check that the caller is the rider assigned to this order. The app hiding a button is for convenience;
+the server is the one that enforces it."</p>
+</div></details>
+
+<details class="sol" id="q-forgot-ready"><summary><span class="badge easy">easy</span> Restaurants often forget to press "ready". The rider is standing there with the food. What now? · follow-up</summary>
+<div class="sol-body">
+<p>"A rule change, so it goes in the table: allow <code>PICK_UP</code> from Preparing too, for the assigned rider,
+and record that the restaurant skipped Ready. Nothing else changes, because the state machine is data. I'd also count
+how often each restaurant skips it, since it makes cooking-time estimates worse. What I would not do is let the rider
+mark the food ready: that is the restaurant's statement, and the history should say who said what."</p>
+</div></details>
+
+<details class="sol" id="q-no-rider"><summary><span class="badge medium">medium</span> No rider accepts for 20 minutes. Walk me through what the system does. · follow-up</summary>
+<div class="sol-body">
+<p>"Each offer has a 30-second timeout, so riders who ignore it are skipped. When the ranked list runs out, the order
+waits, and on every tick the dispatcher asks the strategy again, because riders finish deliveries and come back all
+the time. After 20 minutes with no rider (an example value), a timer fires with the version it read. If the order is
+still unassigned, the system cancels it with a full refund and tells the restaurant to stop. Some products would
+rather hand it to support or widen the search radius first; I'd ask which. The food may already be cooked, so who pays
+the restaurant for it is a business rule, and the history shows exactly what happened."</p>
+</div></details>
+
+<details class="sol" id="q-broadcast"><summary><span class="badge medium">medium</span> Why not send the offer to five riders at once and take the first to accept? · follow-up</summary>
+<div class="sol-body">
+<p>"It finds a rider faster, and it is a valid choice. Then three things matter. First, the order must get one rider:
+<code>attachRider</code> under the order's lock, or a conditional update <code>WHERE rider_id IS NULL</code>, lets the
+first accept win and tells the others 'already taken'. Second, the five riders must be held while the offer is open,
+or they could each be offered elsewhere too and accept both; or they are not held, and an accept fails if they are busy
+by then. Third, riders see many offers vanish, which is a poor experience. One offer at a time is simpler to reason
+about; broadcasting is an optimisation I'd add with those guards."</p>
+</div></details>
+
+<details class="sol" id="q-many-orders"><summary><span class="badge hard">hard</span> Dinner time: 10,000 orders a minute in one city. What breaks first in your dispatcher? · follow-up</summary>
+<div class="sol-body">
+<p>"Ranking. Today the strategy looks at every rider for every order. I'd keep free riders in a geospatial index, a
+grid or geohash cells, so each order only looks at riders in nearby cells. Second, orders compete for the same riders,
+so many claims fail and retry; that is correct but wasteful. A common answer is to match in small batches: every few
+seconds, take all waiting orders and all free riders in an area and solve them together, which also gives a better
+overall match than first come, first served. Third, the dispatcher is split by city or area, so each instance owns its
+riders and the compare-and-set stays local. The order state machine does not change at all."</p>
+</div></details>
+
+<details class="sol" id="q-crash-refund"><summary><span class="badge hard">hard</span> The order is cancelled, then the server crashes before the refund is requested. Is the money lost? · follow-up</summary>
+<div class="sol-body">
+<p>"In my in-memory code, yes, which is why production uses an outbox. The status change, the history row and a
+'refund owed' row are written in one database transaction. A worker reads unpublished rows and asks the payment side
+for the refund with the key <code>refund-o7</code>, then marks the row done. If it crashes after asking but before
+marking, it asks again, and the key makes the second request a no-op. So the refund happens at least once, and has
+its effect exactly once."</p>
+</div></details>
+
+<details class="sol" id="q-state-classes"><summary><span class="badge medium">medium</span> Why a table and not the State pattern with one class per status? · follow-up</summary>
+<div class="sol-body">
+<p>"Every status here does the same thing: look up the event, check the actor, move. That is data, and a table puts all
+the rules on one screen, easy to test and to print for the product team. The State pattern earns its classes when
+each status behaves differently, like a vending machine where 'insert coin' means different work in each state. If
+Picked up started needing real behaviour, such as checking the rider's location before 'delivered', I'd add a guard
+function to that row first, and move to classes only if many rows grew logic."</p>
+</div></details>
+
+<details class="sol" id="q-test"><summary><span class="badge easy">easy</span> How do you test this? · follow-up</summary>
+<div class="sol-body">
+<p>"A fake clock, so timers are tested by moving time, not by sleeping. Unit tests for every row of the table, every
+actor refused where it should be, every cancel cell of the policy with its refund, and each final status refusing
+everything. Flow tests: happy path, restaurant silent, rider declines then times out then nobody, cancel while cooking.
+Events: repeated and shuffled, and the screen and messages still right."</p>
+<p>"Then real threads, asserting invariants: cancel against accept on thousands of orders, one winner each; timer
+against accept; many orders and few riders, no rider twice and no order twice."</p>
+</div></details>
+
+<!-- ============================================================ -->
+<h2 id="check">Check yourself</h2>
+
+<details class="check"><summary>Why is "rider assigned" not a status in the order's state machine?</summary>
+<p>A rider can be assigned while the order is Accepted, Preparing or Ready. As a status it would force one fixed place
+in the line. It is a separate fact on the order, set once by <code>attachRider</code>.</p></details>
+
+<details class="check"><summary>The restaurant presses Accept exactly when the 5-minute timer fires. What stops both from winning?</summary>
+<p>Both go through <code>fire</code> under the order's lock, and the timer passes the version it read. If the accept
+is first, the version has changed and the timer is refused. If the timer is first, the order is Cancelled, which has
+no accept arrow, and the restaurant is told not to cook.</p></details>
+
+<details class="check"><summary>In the example policy, what does a customer get back for cancelling while the food is Ready for pickup, and who else is told?</summary>
+<p>Half of the total. The restaurant ("cancelled") and the assigned rider ("cancelled, you are free") are told by the
+notifier, and the dispatcher frees the rider.</p></details>
+
+<details class="check"><summary>Two orders both rank Ravi first. Why can he not end up with both?</summary>
+<p>Taking a rider is <code>compareAndSet(AVAILABLE, OFFERED)</code>, one atomic step. One order gets
+<code>true</code>; the other gets <code>false</code> and moves on to its next rider.</p></details>
+
+<details class="check"><summary>Event #6 (picked up) arrives after event #7 (delivered). What does the tracking screen show, and why?</summary>
+<p>Delivered. Each event carries the order's sequence number, and the view keeps the newest one; an older event never
+overwrites it.</p></details>
+
+<details class="check"><summary>Why does the policy only decide the refund, instead of moving the money itself?</summary>
+<p>Moving money belongs to the payment side, which must make a retried refund harmless with an idempotency key. The
+policy stays a pure rule that is easy to test and to swap.</p></details>
+
+<details class="check"><summary>Nearest rider or best ETA: what changes in the dispatcher when you switch?</summary>
+<p>Nothing. Only the strategy object changes, which ranks the riders. Claiming, offering, timeouts and falling
+through stay the same.</p></details>
+
+<!-- ============================================================ -->
+<h2 id="glossary">Words used on this page</h2>
+<dl class="gloss">
+  <dt>Actor</dt><dd>Anyone or anything outside the software that acts on it: a customer, a restaurant, a rider, support, a timer.</dd>
+  <dt>Use case</dt><dd>One thing an actor wants done, start to finish, such as "cancel my order".</dd>
+  <dt>Sequence diagram</dt><dd>A picture of who calls whom, in time order, top to bottom.</dd>
+  <dt>State machine</dt><dd>A fixed set of statuses and the events that move between them.</dd>
+  <dt>Transition</dt><dd>One arrow of a state machine: from a status, on an event, to a status.</dd>
+  <dt>Guard</dt><dd>A condition on a transition that must be true for it to fire, such as "sent by the restaurant".</dd>
+  <dt>Final status</dt><dd>A status with no way out: Delivered, Rejected, Cancelled.</dd>
+  <dt>Strategy</dt><dd>An interface with swappable implementations, such as a cancellation policy or a way to rank riders.</dd>
+  <dt>ETA</dt><dd>Estimated time of arrival: how long until someone gets somewhere.</dd>
+  <dt>Batching</dt><dd>Giving one rider two orders that share a pickup and go the same way.</dd>
+  <dt>Domain event</dt><dd>A record that something happened in the business, such as "order o7 accepted".</dd>
+  <dt>Listener</dt><dd>Code that subscribed to events and runs when one is published; the observer pattern.</dd>
+  <dt>Sequence number</dt><dd>A counter per order, 1, 2, 3 …, carried by each event so readers can order events and spot repeats.</dd>
+  <dt>Idempotent</dt><dd>Doing it twice has the same effect as doing it once.</dd>
+  <dt>At-least-once delivery</dt><dd>A promise that a message arrives, possibly more than once.</dd>
+  <dt>Check-then-act race</dt><dd>Acting on the answer to a check after another thread has made the answer out of date.</dd>
+  <dt>Compare-and-set</dt><dd>Change a value only if it still equals what you expect, in one atomic step.</dd>
+  <dt>Version</dt><dd>A number on a row or object that goes up on every change, used to detect "it changed since I looked".</dd>
+  <dt>Outbox pattern</dt><dd>Writing the events to send in the same transaction as the change, and sending them afterwards from there.</dd>
+  <dt>Geospatial index</dt><dd>A structure that finds things near a point without measuring the distance to every thing.</dd>
+</dl>
+
+<div class="pager">
+  <a class="prev" href="35-digital-wallet.html"><div class="dir">← Previous</div><div class="name">35 · Design a digital wallet and payments</div></a>
+  <a class="next" href="37-ride-matching.html"><div class="dir">Next →</div><div class="name">37 · Ride matching</div></a>
+</div>
+
+</div>
+</body>
+</html>
