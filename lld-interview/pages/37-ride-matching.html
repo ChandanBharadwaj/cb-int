@@ -1,0 +1,999 @@
+<!DOCTYPE html>
+<html lang="en" data-track="lld">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>37 · Design ride matching (ride hailing) — LLD Runbook</title>
+<link rel="stylesheet" href="../../dsa-interview/assets/style.css">
+<script src="../../dsa-interview/assets/app.js"></script>
+<script src="../../dsa-interview/assets/viz.js"></script>
+<script src="../assets/viz/37-ride-matching.js"></script>
+</head>
+<body>
+<header class="site">
+  <div class="wrap">
+    <a class="brand" href="../index.html">⟵ LLD Runbook</a>
+    <nav>
+      <a href="../index.html#curriculum">All topics</a>
+      <a href="../index.html#problems">Problems</a>
+    </nav>
+  </div>
+</header>
+<div class="wrap">
+
+<h1>Design ride matching (ride hailing)</h1>
+<p class="subtitle">Asha taps "Book" for a small car to the station. Within seconds the app must find a free driver
+nearby, of the right car type, offer him the trip, and make sure no other rider gets the same driver. Then it must
+follow the trip to the end and charge a fair price. This problem tests whether you can find "the nearest free
+thing" quickly, keep two requests from taking the same driver, and keep pricing rules easy to change.</p>
+<p>
+  <span class="badge phase">Part 2 · Problem</span>
+  <span class="badge medium">medium</span>
+  <span class="badge prod">Ride-hailing and taxi apps · delivery rider dispatch · home-service and repair bookings · any "find the nearest free X" feature</span>
+</p>
+
+<!-- ============================================================ -->
+<h2 id="the-task">The task</h2>
+<section id="task" data-mock-page="Design ride matching (ride hailing)">
+<p><strong>The problem.</strong> Design the back end that matches riders with drivers in a ride-hailing app. A rider
+asks for a price, books a ride from a pickup point to a drop point in a chosen car type, and the system finds a
+nearby driver who accepts. The trip is then followed from the driver's arrival to the drop, and the rider is
+charged.</p>
+<p><strong>Requirements.</strong> What the system must do:</p>
+<ul>
+  <li>Drivers go online and offline. While online, each driver's app sends its location every few seconds.</li>
+  <li>Each driver has one vehicle of a type (Mini, Sedan, XL) and a rating.</li>
+  <li>A rider gets a price for a pickup, a drop and a car type, and can book that price for a short time.</li>
+  <li>The system finds nearby free drivers of that type and offers the trip to one driver at a time. A driver can
+  accept or decline; a driver who does not answer in time is skipped.</li>
+  <li>If nobody accepts within a time limit, the rider is told that no driver was found.</li>
+  <li>The trip goes through driver assigned, driver arrived, in progress and completed. The rider or the driver can
+  cancel before the ride starts; a rider may pay a cancellation fee.</li>
+  <li>The price depends on distance, time and car type, and rises when many riders ask and few drivers are free.</li>
+</ul>
+<p><strong>Requirements, non-functional.</strong> How well it must do it:</p>
+<ul>
+  <li>Finding nearby drivers must not slow down as the city grows to many thousands of drivers.</li>
+  <li>A driver is never offered two trips at once, and a trip never ends up with two drivers.</li>
+  <li>Location updates arrive all the time, while matching reads the same data.</li>
+  <li>Answers from phones can arrive late, after the system has moved on.</li>
+  <li>Matching and pricing rules change often and must be easy to swap.</li>
+</ul>
+<p><strong>Out of scope.</strong> Maps, road routing and real travel-time estimates (straight-line distance is
+enough), payments in detail, driver onboarding and documents, and running across many servers beyond a sketch of
+tables and endpoints. You have about 45 minutes: questions, classes, the main flows, the threads, then code.</p>
+</section>
+
+<div class="tldr">
+  <div class="k">The design in one breath</div>
+  <p>Drivers' locations live in a <b>GridIndex</b>: the city is cut into square <b>cells</b>, and each cell keeps a
+  set of the drivers inside it. A location update moves a driver between sets only when it crosses a cell edge. To
+  find drivers for a pickup, the index looks at the pickup's cell, then the ring of cells around it, then the next
+  ring, until it has enough <b>candidates</b> (plus one more ring). Filters drop the wrong car type, low ratings and
+  drivers whose location is <b>stale</b>; a <b>MatchStrategy</b> ranks the rest by distance or by ETA. The
+  <b>RideService</b> claims the first driver with a <b>compare-and-set</b> (AVAILABLE → OFFERED), sends one
+  <b>Offer</b> with an id and a timeout, and moves on after a decline or silence. A <b>Trip</b> is a state machine:
+  Requested, Driver assigned, Driver arrived, In progress, Completed, with Cancelled and No driver found. Prices come
+  from a <b>FarePolicy</b> (base + per km + per minute, times a car-type multiplier) wrapped by <b>decorators</b> for
+  surge, promos and tolls; the rider books a <b>Quote</b> that locks the surge and expires.</p>
+  <div class="facts">
+    <div class="fact"><b>1 + 8 + 16 …</b><span>cells per ring: the search reads a few dozen cells, not every driver.</span></div>
+    <div class="fact"><b>1 CAS</b><span>to take a driver: AVAILABLE → OFFERED, so no driver gets two offers.</span></div>
+    <div class="fact"><b>1 offer id</b><span>per offer, so a late answer to an old offer is refused.</span></div>
+    <div class="fact"><b>7 states</b><span>for a trip; 3 of them are final.</span></div>
+  </div>
+</div>
+<p class="small">
+  <b>What you need first.</b> The short card for this problem: <a href="01-topic-guide.html#t-37">ride matching</a>
+  (page 01). The closest earlier problem is <a href="36-food-delivery.html">food delivery</a> (page 36): its
+  <a href="36-food-delivery.html#pattern-assign">rider assignment</a> (rank, claim, offer with a timeout, fall
+  through) is the same pattern used here, so this page reminds you of it and goes deeper into the parts that are new:
+  the location index, the trip states and pricing. Patterns: <a href="08-behavioural-patterns.html#strategy">strategy</a>
+  (page 08) and <a href="07-structural-patterns.html#decorator">decorator</a> (page 07). Lifecycles:
+  <a href="10-state-lifecycles.html#sm-words">states, events and guards</a> and
+  <a href="10-state-lifecycles.html#expiry">expiry</a> (page 10). Threads:
+  <a href="11-concurrency.html#race-kinds">kinds of race</a>, <a href="11-concurrency.html#tool-atomic">atomic
+  variables</a> and <a href="11-concurrency.html#tool-chm">ConcurrentHashMap</a> (page 11). The data structure:
+  <a href="../../dsa-interview/pages/38-geospatial-indexing.html#grid">grids and geohash</a> (DSA page 38).
+</p>
+
+<!-- ============================================================ -->
+<h2 id="questions">Questions to ask the interviewer</h2>
+<p>
+  "Design Uber" can mean a whole company. Narrow it to matching and the trip, then ask how each part behaves. Each
+  answer below changes a class or a rule (<a href="02-lld-round.html#step-clarify">page 02</a> explains why the round
+  starts with questions).
+</p>
+<div class="tablewrap">
+<table>
+  <tr><th>Question</th><th>Why it matters</th><th>What this page assumes</th></tr>
+  <tr><td>How do we measure "nearby"?</td><td>Road distance needs a maps service; straight-line distance does not.</td><td>Straight-line distance on a flat map in km. ETA as distance ÷ the driver's current speed, as a stand-in.</td></tr>
+  <tr><td>How often do drivers send their location?</td><td>Decides how much write traffic the index takes, and when a location is "too old".</td><td>Every few seconds. Silent for over 30 seconds means stale (example).</td></tr>
+  <tr><td>Do drivers have to accept, or are they assigned?</td><td>Accepting adds offers, declines and timeouts.</td><td>They accept. One offer at a time, 15 seconds to answer (example).</td></tr>
+  <tr><td>Which car types, and can a bigger car take a smaller request?</td><td>Decides the filter.</td><td>Mini, Sedan, XL. The type must match exactly. Upgrades are an extension.</td></tr>
+  <tr><td>Is there a minimum driver rating?</td><td>Another filter.</td><td>4.5 (example).</td></tr>
+  <tr><td>Is the price fixed when booking, or worked out at the end?</td><td>Decides what the quote locks.</td><td>The quote locks the surge and the rates for 2 minutes; the final fare uses the real distance and time.</td></tr>
+  <tr><td>How is surge decided?</td><td>Needs demand and supply per area.</td><td>From riders asking and free drivers around the pickup, by an example formula with a cap.</td></tr>
+  <tr><td>Who may cancel, and what does it cost?</td><td>The cancellation rule.</td><td>Rider or driver, before the ride starts. Rider fee ₹50 after 2 minutes or once the driver has arrived (example).</td></tr>
+  <tr><td>How long do we search before giving up?</td><td>A timer becomes an actor.</td><td>2 minutes (example), then No driver found.</td></tr>
+</table>
+</div>
+<p>
+  The questions that show experience: "what if the driver's phone answers late?", "what if two riders get the same
+  driver?" and "how do we find nearby drivers without checking all of them?". Every number on this page is an example
+  for the interview, not any company's real value.
+</p>
+
+<!-- ============================================================ -->
+<h2 id="actors">Use cases and actors</h2>
+<p>
+  An <dfn>actor</dfn> is anyone or anything outside the software that uses it. A <dfn>use case</dfn> is one thing an
+  actor wants done, start to finish.
+</p>
+<div class="grid3">
+  <div class="card"><h4>Rider</h4>
+    <ul><li>Get a price for a ride.</li><li>Book it.</li><li>See the driver coming.</li><li>Cancel.</li><li>Pay at the end.</li></ul></div>
+  <div class="card"><h4>Driver</h4>
+    <ul><li>Go online and offline.</li><li>Send location (the app does it every few seconds).</li><li>Accept or decline an offer.</li><li>Mark arrived, start, complete.</li><li>Cancel before the ride starts.</li></ul></div>
+  <div class="card"><h4>System</h4>
+    <ul><li>The <b>matcher</b>: find, rank and claim drivers.</li><li><b>Pricing</b>: quotes, surge, final fare.</li><li><b>Timers</b>: offer timeout, search limit, stale locations.</li></ul></div>
+</div>
+<p>
+  Treat the system's parts as actors with their own rights. Only the matcher may assign a driver; only a timer may
+  give up on a search. Then every change to a trip has a clear "who", and the trip can refuse a change from the wrong
+  one.
+</p>
+
+<!-- ============================================================ -->
+<h2 id="classes">Entities and the class diagram</h2>
+<p>
+  Underline the nouns in the task: rider, driver, vehicle, type, location, price, request, offer, trip, fee
+  (<a href="04-modelling-a-domain.html#nouns-verbs">page 04</a> shows the method). The rider becomes an id: the
+  design needs no Rider object to match a trip. The rest split into where the drivers are, the ride itself, and the
+  rules that change often.
+</p>
+<div class="tablewrap">
+<table>
+  <tr><th>Class</th><th>What it holds</th><th>What it is responsible for</th></tr>
+  <tr><td><code>Location</code> (record), <code>Cell</code> (record)</td><td>x and y in km; a cell's column and row</td><td>distances; which cell a point is in</td></tr>
+  <tr><td><code>Driver</code></td><td>vehicle type, rating, speed, last location and time, status</td><td>being taken by at most one trip at a time</td></tr>
+  <tr><td><code>VehicleType</code> (enum)</td><td>MINI, SEDAN, XL and a fare multiplier each</td><td>the car types; data only, so an enum is enough</td></tr>
+  <tr><td><code>GridIndex</code></td><td>a map from cell to the set of drivers in it</td><td>location updates; "who is near this point?"</td></tr>
+  <tr><td><code>MatchStrategy</code> (interface)</td><td>nothing; one implementation per rule</td><td>ranking candidates: nearest, or fastest ETA</td></tr>
+  <tr><td><code>FarePolicy</code> (interface) and its decorators</td><td>rates; each decorator wraps another policy</td><td>the price and its receipt lines</td></tr>
+  <tr><td><code>Quote</code> (record)</td><td>pickup, drop, type, surge, estimate, expiry</td><td>the price the rider saw and booked: the ride request</td></tr>
+  <tr><td><code>Trip</code></td><td>rider, quote, status, driver, open offer, version, fee or fare</td><td>one ride's state and how it got there</td></tr>
+  <tr><td><code>Offer</code> (record)</td><td>id, trip, driver, expiry time</td><td>one offer in progress</td></tr>
+  <tr><td><code>RideService</code></td><td>drivers, trips, quotes, the index, the strategy</td><td>the front door: quote, request, offers, trip events, timers</td></tr>
+</table>
+</div>
+<p>
+  The <dfn>ride request</dfn> (pickup, drop, car type) is carried by the <code>Quote</code>: a rider first asks for a
+  price, and booking means "I accept this quote". The <code>Trip</code> is created from it. Keeping the request inside
+  the quote means the price and what was priced can never disagree.
+</p>
+<figure class="viz" data-viz="p37-classes" data-title="The classes of ride matching"
+        data-hint="Tap a class to see its job and its closest partners."></figure>
+<p>
+  Read it in columns. On the left, <b>where the drivers are</b>: the index aggregates drivers (a hollow diamond means
+  the drivers live on without the index), and each driver has a type. In the middle, <b>the ride</b>: the service
+  keeps trips; a trip owns its quote and at most one open offer (filled diamonds), and the offer points at one
+  driver. On top and right, <b>the swappable rules</b>: the service depends on a match strategy and a fare policy,
+  and <code>Surge</code> both implements <code>FarePolicy</code> and wraps one. Nothing in the driver or index code
+  knows about prices.
+</p>
+
+<!-- ============================================================ -->
+<h2 id="flows">Key flows</h2>
+<p>
+  A <dfn>sequence diagram</dfn> shows who calls whom, in time order, top to bottom. A solid arrow with a filled head
+  is a call that waits for an answer; an arrow with an open head is a message that is sent and not waited for.
+</p>
+<figure class="viz" data-viz="p37-flows" data-title="Three flows through one ride"
+        data-hint="Pick a flow, then play it or step with the arrows."></figure>
+<ol class="steps">
+  <li><b>Full ride.</b> Quote, request, search the index, rank, claim, offer, accept, arrive, start, complete. The
+  fare at the end uses the real distance and time with the surge locked in the quote.</li>
+  <li><b>Late accept.</b> An offer times out, the next driver gets a new offer, and the first driver's late answer
+  is refused because it names the old offer id.</li>
+  <li><b>No driver.</b> The search finds nobody; the timer tries again on every tick and gives up after the limit.</li>
+</ol>
+
+<!-- ============================================================ -->
+<h2 id="patterns">Patterns used and why</h2>
+<p>
+  Three ideas carry the design: a location index for "who is near?", a strategy for "who is best?", and a decorated
+  fare policy for "what does it cost?". A fourth, offering one driver at a time, is the same as on
+  <a href="36-food-delivery.html#pattern-assign">page 36</a>.
+</p>
+
+<h3 id="location-index">The location index: a grid of cells</h3>
+<p>
+  The obvious way to find nearby drivers: for each request, measure the distance from the pickup to every online
+  driver and keep the closest. With 20,000 drivers in a city, that is 20,000 distance checks per request, and the
+  list changes every few seconds. It also reads drivers 30 km away who can never be the answer.
+</p>
+<p>
+  The idea: cut the map into square <dfn>cells</dfn> (here 1 km × 1 km), like the squares of a printed street map.
+  Keep a map from each cell to the set of drivers inside it. A driver at (5.6, 5.0) km is in cell (5, 5), found by
+  rounding each coordinate down. Now "who is near the pickup?" reads only the cells near the pickup. This is a
+  <dfn>spatial index</dfn>: a structure that finds things by where they are. DSA page 38 compares grids with geohash,
+  quadtrees and hexagons (<a href="../../dsa-interview/pages/38-geospatial-indexing.html#grid">fixed grids</a>,
+  <a href="../../dsa-interview/pages/38-geospatial-indexing.html#h3">H3</a>); a plain grid is the right size for an
+  interview.
+</p>
+<p>
+  Two operations, and they are not equally frequent:
+</p>
+<ul>
+  <li><b>Location update</b>, every few seconds per driver: thousands per second in a city. A car moves a few metres
+  between updates, so most updates stay in the same cell and only change the stored location and time. When a car
+  crosses a cell edge, it is added to the new cell's set and removed from the old one.</li>
+  <li><b>Search</b>, once per offer: far fewer. Look at the pickup's cell (<dfn>ring</dfn> 0), then the 8 cells
+  around it (ring 1), then the 16 around those (ring 2), and so on, collecting the drivers that pass the filters.
+  Stop when there are enough <dfn>candidates</dfn> (drivers who might get the offer), or at a ring limit.</li>
+</ul>
+<figure class="viz" data-viz="p37-grid" data-title="Searching ring by ring around the pickup"
+        data-hint="Press Search. Then try Need 3, move a car across a cell edge, or press Wait 20 s twice and search again."></figure>
+<p>
+  Look at what the widget shows with <b>Need 1</b>. Ring 1 already has two cars, A and C. Stopping there would pick
+  C, 1.70 km away. But B, in ring 2, is only 1.60 km away: it sits just over the edge of ring 1, while A and C sit in
+  the far corners of their cells. So the search takes <b>one more ring</b> after it has enough. Cells are squares and
+  distance is a circle, so the nearest driver is not always in the nearest ring; one extra ring fixes most of it at a
+  small cost (<a href="../../dsa-interview/pages/38-geospatial-indexing.html#edge">DSA page 38</a> explains this edge
+  problem for geohash cells).
+</p>
+<p class="code-title">A location update moves a driver only when it crosses a cell edge (Java, from RideMatching.java)</p>
+<pre class="code"><code>/** A location update. Moves the driver to a new cell only when it crossed a cell edge. */
+void update(Driver d, Location to, long now) {
+    synchronized (d) {                                    // one driver's updates apply in order
+        Location from = d.at;
+        d.at = to;
+        d.seenAt = now;
+        Cell a = from == null ? null : Cell.of(from), b = Cell.of(to);
+        if (b.equals(a)) return;                          // most updates: same cell, nothing to move
+        cells.computeIfAbsent(b, c -&gt; ConcurrentHashMap.newKeySet()).add(d);   // add first, then remove:
+        if (a != null) cells.get(a).remove(d);            // a search may see the driver twice, never zero times
+    }
+}</code></pre>
+<p class="code-title">The search, ring by ring</p>
+<pre class="code"><code>/** Ring 0 is the pickup's cell, ring 1 the 8 cells around it, ring 2 the 16 around those, and so on.
+    Stops one ring after it has `want` candidates: a driver just over the edge of the next ring can be
+    nearer than one in the far corner of this ring. */
+SearchResult nearby(Location p, int want, int maxRing, Predicate&lt;Driver&gt; ok) {
+    Cell c = Cell.of(p);
+    Set&lt;Driver&gt; found = new LinkedHashSet&lt;&gt;();            // a set: a moving driver may be in two cells for a moment
+    int enoughAt = -1, rings = 0, looked = 0;
+    for (int r = 0; r &lt;= maxRing; r++) {
+        for (int dx = -r; dx &lt;= r; dx++)
+            for (int dy = -r; dy &lt;= r; dy++) {
+                if (Math.max(Math.abs(dx), Math.abs(dy)) != r) continue;   // only the ring's edge
+                looked++;
+                Set&lt;Driver&gt; s = cells.get(new Cell(c.cx() + dx, c.cy() + dy));
+                if (s != null) for (Driver d : s) if (ok.test(d)) found.add(d);   // weakly consistent: no exception
+            }
+        rings = r + 1;
+        if (enoughAt &lt; 0 &amp;&amp; found.size() &gt;= want) enoughAt = r;
+        if (enoughAt &gt;= 0 &amp;&amp; r &gt;= enoughAt + 1) break;
+    }
+    return new SearchResult(new ArrayList&lt;&gt;(found), rings, looked);
+}</code></pre>
+<p>
+  The cost: a search reads 1 + 8 + 16 + 24 = 49 cells at most with a 3-ring limit, plus the drivers in them, whatever
+  the size of the city. An update is one or two hash-set operations, because each is a lookup by cell. The cell size is
+  the knob: too big, and a busy cell in a city centre holds hundreds of drivers that every search reads; too small,
+  and a quiet suburb needs many empty rings. Pick it so a typical ring 1 holds a handful of drivers; a real system may
+  use smaller cells downtown (adaptive structures like quadtrees do that by themselves, see
+  <a href="../../dsa-interview/pages/38-geospatial-indexing.html#quadtree">DSA page 38</a>).
+</p>
+<p>
+  <b>Stale locations.</b> A driver whose phone goes into a tunnel or runs out of battery stops sending updates, but
+  the index still has the last location. A <dfn>stale</dfn> location is one older than a limit (30 seconds here, an
+  example). The search filter skips stale drivers, and the timer's sweep sets them OFFLINE and removes them from the
+  index. The next update from the phone brings the driver back. Try <b>Wait 20 s</b> twice in the widget: D and G go
+  stale.
+</p>
+
+<h3 id="pattern-match">Choosing a driver: filters, a strategy, one offer at a time</h3>
+<p>
+  The candidates from the index go through two steps. First, <b>filters</b> that say yes or no: the right car type,
+  a rating of at least 4.5 (example), status AVAILABLE, a fresh location, and not already asked for this trip. Then a
+  <code>MatchStrategy</code> <b>ranks</b> the rest. A <dfn>strategy</dfn> is an interface with swappable
+  implementations (<a href="08-behavioural-patterns.html#strategy">page 08</a>), so the service does not change when
+  the ranking rule does.
+</p>
+<ul>
+  <li><b>Nearest:</b> sort by straight-line distance to the pickup. Easy to explain; ignores roads, one-way streets
+  and traffic.</li>
+  <li><b>Fastest ETA:</b> sort by the estimated time to reach the pickup. An <dfn>ETA</dfn> ("estimated time of
+  arrival") comes from a maps service in real life; the code uses distance ÷ the driver's current speed. In the
+  code's test, Ravi is 0.60 km away but crawling at 12 km/h (3.0 min); Meena is 1.28 km away at 30 km/h (2.6 min).
+  Nearest picks Ravi, fastest ETA picks Meena.</li>
+</ul>
+<p>
+  The offer rules are the same as page 36: claim the first driver in the ranking who is still free, give them a
+  short time to answer (15 seconds here), and on a decline or silence mark them as asked and go to the next.
+  <a href="36-food-delivery.html#pattern-assign">Page 36</a> explains why one offer at a time and why the claim is a
+  compare-and-set; <a href="36-food-delivery.html#q-broadcast">its follow-up</a> covers offering to several drivers at
+  once.
+</p>
+<p class="code-title">Search, rank, claim the first one still free (Java)</p>
+<pre class="code"><code>/** Finds candidates ring by ring, ranks them, and claims the first one still free. One open offer per trip. */
+Optional&lt;Offer&gt; offerNext(Trip t, long now) {
+    synchronized (t) { if (t.status != TripStatus.REQUESTED || t.offer != null) return Optional.empty(); }
+    SearchResult sr = index.nearby(t.quote.pickup(), WANT, MAX_RING, d -&gt; eligible(d, t, now));
+    for (Driver d : strategy.rank(t.quote.pickup(), sr.drivers())) {
+        if (!d.claim()) continue;                            // another trip took this driver a moment ago
+        synchronized (t) {
+            if (t.status != TripStatus.REQUESTED || t.offer != null) { d.release(); return Optional.empty(); }
+            t.offer = new Offer(seq.incrementAndGet(), t.id, d.id, now + OFFER_TIMEOUT);
+            t.asked.add(d.id);
+            return Optional.of(t.offer);
+        }
+    }
+    return Optional.empty();                                 // nobody free nearby: try again on the next tick
+}</code></pre>
+<p>
+  <b>Batch matching, an extension.</b> Matching each request the moment it arrives is <dfn>greedy</dfn>: the best
+  choice now, never revisited. When many requests arrive in the same second, it can be worse overall: rider 1 takes
+  the driver who was the only one near rider 2. Matching can instead collect the requests of a short window (say 2
+  seconds) and pair riders with drivers all at once, to make the total pickup time as small as possible. That is a
+  <dfn>bipartite matching</dfn> or <dfn>assignment problem</dfn>
+  (<a href="../../dsa-interview/pages/37-graphs-at-scale.html#matching">DSA page 37</a>). In the design it is
+  another strategy, one that ranks pairs instead of drivers; the claim and offer steps stay the same. Mention it as a
+  trade-off (a short wait for every rider against better pairs overall); do not build it in a 45-minute round.
+</p>
+
+<h3 id="pattern-pricing">Pricing: a meter wrapped by decorators</h3>
+<p>
+  A fare has a core rule and several adjustments that come and go: surge in busy times, a promo code, a toll on the
+  route, an airport fee. Putting them all in one <code>price()</code> method with flags (<code>if (surge) … if
+  (promo) …</code>) means every new rule edits that method. A <dfn>decorator</dfn> is an object that implements an
+  interface by wrapping another object of the same interface and changing its result
+  (<a href="07-structural-patterns.html#decorator">page 07</a>), like putting a gift in a box, then the box in
+  wrapping paper.
+</p>
+<ul>
+  <li><code>MeterFare</code>: base + per km + per minute, times the car-type multiplier. Example rates: ₹40 base,
+  ₹10 per km, ₹1.50 per minute; Mini × 1.0, Sedan × 1.3, XL × 1.8.</li>
+  <li><code>Surge(inner, x)</code>: multiplies the inner fare by the surge multiplier.</li>
+  <li><code>Promo(inner, %, cap)</code>: takes a percentage off, up to a cap.</li>
+  <li><code>Tolls(inner, amount)</code>: adds the tolls.</li>
+</ul>
+<p>
+  The order is part of the rule. <code>Tolls(Promo(Surge(meter)))</code> adds the toll last, so the surge never
+  multiplies a toll. Nest them the other way and the same classes give a higher price. Each step adds a line to the
+  receipt, so the rider can see where the money came from.
+</p>
+<p>
+  <b>Surge.</b> When many riders ask and few drivers are free, a higher price does two things: some riders wait or
+  choose another option, and more drivers come to the area. The design needs only a number per area. The page's
+  <b>example</b> rule counts riders asking (<dfn>demand</dfn>) and free drivers (<dfn>supply</dfn>) in the pickup's
+  cell and the 8 around it. While supply covers demand, the multiplier is 1.0. Above that it is
+  1 + 0.5 × (demand ÷ supply − 1), read as "half a step up for every extra rider per driver", rounded to 0.1 and
+  capped at 2.5. The cap protects riders from extreme prices. Real companies use their own models; do not quote any
+  formula as theirs.
+</p>
+<figure class="viz" data-viz="p37-surge" data-title="Surge from demand and supply, and a receipt built by decorators"
+        data-hint="Move the sliders. Then switch to 'Tolls inside surge' and compare the receipt."></figure>
+<p class="code-title">The example surge rule, and two decorators (Java)</p>
+<pre class="code"><code>/** EXAMPLE surge rule, in tenths: 1.0 while supply covers demand, then 1 + 0.5 x (demand/supply - 1),
+    rounded to 0.1 and capped at 2.5. Real companies use their own models; this one is for the interview. */
+static int surgeX10(int demand, int supply) {
+    if (demand &lt;= supply) return 10;
+    if (supply == 0) return 25;
+    int x10 = 10 + (5 * (demand - supply) + supply / 2) / supply;
+    return Math.min(25, x10);
+}
+
+static final class Surge implements FarePolicy {
+    final FarePolicy inner; final int x10;
+    Surge(FarePolicy inner, int x10) { this.inner = inner; this.x10 = x10; }
+    public Fare price(TripFacts t) {
+        Fare f = inner.price(t);
+        if (x10 == 10) return f;
+        long p = (f.paise() * x10 + 5) / 10;
+        return f.then(p, "surge x" + (x10 / 10) + "." + (x10 % 10) + " = " + rs(p));
+    }
+}
+
+/** Added last, so surge and promos never change a toll. */
+static final class Tolls implements FarePolicy {
+    final FarePolicy inner; final long toll;
+    Tolls(FarePolicy inner, long toll) { this.inner = inner; this.toll = toll; }
+    public Fare price(TripFacts t) {
+        Fare f = inner.price(t);
+        return f.then(f.paise() + toll, "toll +" + rs(toll) + " = " + rs(f.paise() + toll));
+    }
+}</code></pre>
+<p>
+  The multiplier is kept in tenths (15 means × 1.5) and money in paise, so every step is integer arithmetic and the
+  receipt adds up exactly (<a href="20-vending-machine.html#money">page 20</a> explains why money is never a
+  <code>double</code>).
+</p>
+<p>
+  <b>The quote.</b> The rider is shown a price before booking. If the surge rose between the screen and the tap, the
+  rider would pay more than they agreed to. So <code>quote()</code> works out the surge and an estimate, saves them as
+  a <code>Quote</code> with an id and an <dfn>expiry</dfn> (2 minutes here), and <code>request()</code> books the
+  quote by its id. An expired quote is refused ("ask for a new price"), a quote can be used once, and only by the rider
+  it was made for. At the end, <code>complete()</code> prices the real distance and time with the <b>surge locked in
+  the quote</b>. Some apps instead charge exactly the quoted price; either is fine if you say which.
+</p>
+
+<h3 id="other-choices">Other choices, and alternatives rejected</h3>
+<div class="tablewrap">
+<table>
+  <tr><th>Choice</th><th>Why</th><th>Rejected alternative, and why</th></tr>
+  <tr><td>A grid of fixed cells</td><td>A cell is one hash lookup; updates and searches are both cheap and easy to explain.</td><td>Scanning every driver: cost grows with the city. A quadtree or R-tree: better for uneven density, more code than a round allows (mention it).</td></tr>
+  <tr><td>Status changed only by compare-and-set</td><td>Two trips cannot both take one driver, with no lock held across the search.</td><td>One global lock around matching: correct, but every request in the city waits for every other.</td></tr>
+  <tr><td>Offer ids</td><td>An answer counts only for the offer that is open now.</td><td>Matching answers by trip id: a late answer looks like a new one.</td></tr>
+  <tr><td>Strategy for ranking</td><td>Nearest, ETA, pool, airport queue are separate classes.</td><td>An <code>if (mode == …)</code> chain in the matcher.</td></tr>
+  <tr><td>Decorators for price adjustments</td><td>New adjustments are new classes; the order is visible in one line.</td><td>Flags inside one <code>price()</code> method. A <a href="08-behavioural-patterns.html#chain">chain of rules</a> is also fine; a decorator chain is the same idea with one interface.</td></tr>
+  <tr><td>Vehicle type as an enum</td><td>Types differ only in data (multiplier).</td><td>A subclass per type: no behaviour differs, so subclasses add nothing. A type that behaves differently (pool) becomes a strategy.</td></tr>
+  <tr><td>Trip states as a table</td><td>The legal moves and who may make them are one list to read and test.</td><td>One class per state: each state here only checks and moves, so data is enough (<a href="20-vending-machine.html#enum-or-state">page 20</a> compares).</td></tr>
+</table>
+</div>
+
+<!-- ============================================================ -->
+<h2 id="states">The state machine</h2>
+<p>
+  A <dfn>state machine</dfn> is a fixed list of states and the events that move between them; each arrow is a
+  <dfn>transition</dfn>, and a <dfn>guard</dfn> is a condition that must be true for the arrow to be taken
+  (<a href="10-state-lifecycles.html#sm-words">page 10</a>). A <dfn>final</dfn> state has no arrows out. Here the
+  guard is mostly "who is asking". Drive the trip below as the rider, the driver or the system.
+</p>
+<figure class="viz" data-viz="p37-states" data-title="The life of a trip: who may do what"
+        data-hint="As System, press assign. Then try start as the driver, cancel as the rider after Wait 1 min three times, and anything after Completed."></figure>
+<div class="tablewrap">
+<table>
+  <tr><th>From</th><th>Event</th><th>To</th><th>Who may send it</th></tr>
+  <tr><td>Requested</td><td>assign</td><td>Driver assigned</td><td>system (the matcher, when a driver accepts the open offer in time)</td></tr>
+  <tr><td>Requested</td><td>give up</td><td>No driver found</td><td>system (the search limit timer)</td></tr>
+  <tr><td>Requested</td><td>cancel</td><td>Cancelled</td><td>rider</td></tr>
+  <tr><td>Driver assigned</td><td>arrive</td><td>Driver arrived</td><td>the assigned driver</td></tr>
+  <tr><td>Driver assigned, Driver arrived</td><td>cancel</td><td>Cancelled</td><td>rider or the assigned driver</td></tr>
+  <tr><td>Driver arrived</td><td>start</td><td>In progress</td><td>the assigned driver</td></tr>
+  <tr><td>In progress</td><td>complete</td><td>Completed</td><td>the assigned driver</td></tr>
+</table>
+</div>
+<p class="code-title">The table in code, and the example fee rule (Java)</p>
+<pre class="code"><code>static final List&lt;Rule&gt; RULES = List.of(
+        new Rule(TripStatus.REQUESTED, TripEvent.ASSIGN, TripStatus.DRIVER_ASSIGNED, EnumSet.of(Actor.SYSTEM)),
+        new Rule(TripStatus.REQUESTED, TripEvent.GIVE_UP, TripStatus.NO_DRIVER_FOUND, EnumSet.of(Actor.SYSTEM)),
+        new Rule(TripStatus.REQUESTED, TripEvent.CANCEL, TripStatus.CANCELLED, EnumSet.of(Actor.RIDER)),
+        new Rule(TripStatus.DRIVER_ASSIGNED, TripEvent.ARRIVE, TripStatus.DRIVER_ARRIVED, EnumSet.of(Actor.DRIVER)),
+        new Rule(TripStatus.DRIVER_ASSIGNED, TripEvent.CANCEL, TripStatus.CANCELLED, EnumSet.of(Actor.RIDER, Actor.DRIVER)),
+        new Rule(TripStatus.DRIVER_ARRIVED, TripEvent.START, TripStatus.IN_PROGRESS, EnumSet.of(Actor.DRIVER)),
+        new Rule(TripStatus.DRIVER_ARRIVED, TripEvent.CANCEL, TripStatus.CANCELLED, EnumSet.of(Actor.RIDER, Actor.DRIVER)),
+        new Rule(TripStatus.IN_PROGRESS, TripEvent.COMPLETE, TripStatus.COMPLETED, EnumSet.of(Actor.DRIVER)));
+
+/** EXAMPLE fee rule: free while searching and for 2 minutes after a driver is assigned; Rs 50 after that or
+    once the driver has arrived. A driver who cancels never costs the rider anything. */
+static long cancelFee(Actor who, TripStatus at, long sinceAssigned) {
+    if (who != Actor.RIDER) return 0;
+    if (at == TripStatus.DRIVER_ARRIVED) return CANCEL_FEE;
+    if (at == TripStatus.DRIVER_ASSIGNED &amp;&amp; sinceAssigned &gt; FREE_CANCEL) return CANCEL_FEE;
+    return 0;
+}</code></pre>
+<p>
+  Every other (state, event) pair is refused with a reason: 34 of the 42 pairs, and the code tests all of them
+  (<a href="10-state-lifecycles.html#illegal-test">page 10</a> shows the technique). Three details matter:
+</p>
+<ul>
+  <li><b>Searching is not a state of its own.</b> Offers come and go while the trip stays Requested; the open offer
+  is a separate field. A decline or a timeout changes the offer, not the trip.</li>
+  <li><b>No cancel once the ride has started.</b> In progress can only complete. A real app would let the rider end
+  the ride early; that is "complete" at a new drop point.</li>
+  <li><b>The fee is a policy, not a state.</b> The example rule: free while searching and for 2 minutes after a
+  driver is assigned; ₹50 after that or once the driver has arrived; a driver who cancels costs the rider nothing.
+  It is a small function so the business can change it; on page 36 the same idea is a full
+  <a href="36-food-delivery.html#pattern-policy">cancellation strategy</a>.</li>
+</ul>
+<p>
+  After a terminal state the driver must be freed: Completed and Cancelled set the driver back to AVAILABLE, and a
+  cancel while an offer is open releases the offered driver too. Forgetting this leaves drivers stuck "busy" with no
+  trip, which looks like a shortage of cars.
+</p>
+
+<!-- ============================================================ -->
+<h2 id="concurrency">Concurrency: many requests, one map</h2>
+<p>
+  The shared state: each driver's status and location, the cell sets of the index, and each trip's status and open
+  offer. Thousands of threads touch it: location updates, requests, driver answers and timers. Three races matter.
+</p>
+
+<h3 id="race-driver">Two requests take the same driver</h3>
+<p>
+  Two riders book at the same second, and both rankings put Ravi first. If each thread checks "is Ravi AVAILABLE?" and
+  then sets OFFERED, both checks can pass before either writes: Ravi gets two offers. This is a
+  <dfn>check-then-act race</dfn>: acting on a check that another thread has made out of date
+  (<a href="11-concurrency.html#race-kinds">page 11</a>). The fix is to make "take him if free" one atomic step, a
+  <dfn>compare-and-set</dfn> (CAS): change the value only if it still equals what you expect
+  (<a href="11-concurrency.html#tool-atomic">page 11</a>). Exactly one caller gets <code>true</code>; the other moves
+  to its next candidate. No lock is held while searching.
+</p>
+<p class="code-title">The claim (Java)</p>
+<pre class="code"><code>/** The only way to take a free driver: AVAILABLE -&gt; OFFERED in one atomic step. */
+boolean claim() { return status.compareAndSet(DriverStatus.AVAILABLE, DriverStatus.OFFERED); }
+void release() { status.compareAndSet(DriverStatus.OFFERED, DriverStatus.AVAILABLE); }</code></pre>
+<p>
+  <code>offerNext</code> (above) then takes the trip's lock and checks the trip still needs a driver; if the rider
+  cancelled a moment ago, it releases the driver it just claimed. The trip's lock and the driver's status are never
+  waited for in the opposite order, so there is no <a href="11-concurrency.html#gran-deadlock">deadlock</a>.
+</p>
+
+<h3 id="race-index">Location updates while a search reads the index</h3>
+<p>
+  A search walks a cell's set while a location update adds a driver to it or removes one. With a plain
+  <code>HashSet</code> in Java, walking a set that another thread changes can throw
+  <code>ConcurrentModificationException</code>, or worse, silently miss entries. Two common fixes:
+</p>
+<ul>
+  <li><b>Concurrent sets (the Java code).</b> Each cell's set is <code>ConcurrentHashMap.newKeySet()</code>, and the
+  cells live in a <code>ConcurrentHashMap</code>. Its iterators are <dfn>weakly consistent</dfn>: they never throw,
+  and they may or may not see a change made during the walk (<a href="11-concurrency.html#tool-chm">page 11</a>).
+  For matching that is fine, because a location is a few seconds old anyway.</li>
+  <li><b>Lock striping (the Python code).</b> Python has no concurrent set, and changing a set while another thread
+  iterates it raises <code>RuntimeError</code>. So the cells share 16 locks: cell c uses lock
+  <code>hash(c) % 16</code>. An update locks only its cell's stripe, and a search copies a cell's set under that
+  stripe's lock. This is <dfn>lock striping</dfn>: fewer locks than cells, more than one, so unrelated cells rarely
+  wait for each other. Java's <code>ConcurrentHashMap</code> once worked this way inside (Java 7 used 16 segments by
+  default); since Java 8 it locks per bin.</li>
+</ul>
+<p>
+  One more detail: when a driver changes cell, the update <b>adds to the new cell first, then removes from the old
+  one</b>. A search running in between may see the driver twice, and the result is a set, so that does no harm.
+  Removing first would open a moment when the driver is in no cell at all and a search misses a free car. Updates of
+  one driver hold that driver's lock, so two updates from the same phone cannot interleave and leave it in two cells.
+</p>
+<details>
+<summary>The striped index in Python</summary>
+<pre class="code"><code>class GridIndex:
+    STRIPES = 16
+
+    def __init__(self) -&gt; None:
+        self.cells: dict[Cell, set[Driver]] = {}
+        self.locks = [threading.Lock() for _ in range(self.STRIPES)]
+
+    def _lock(self, c: Cell) -&gt; threading.Lock:
+        return self.locks[hash(c) % self.STRIPES]
+
+    def _add(self, c: Cell, d: Driver) -&gt; None:
+        with self._lock(c):
+            self.cells.setdefault(c, set()).add(d)
+
+    def _discard(self, c: Cell, d: Driver) -&gt; None:
+        with self._lock(c):
+            s = self.cells.get(c)
+            if s is not None:
+                s.discard(d)
+
+    def members(self, c: Cell) -&gt; list[Driver]:
+        with self._lock(c):
+            return list(self.cells.get(c, ()))
+
+def update(self, d: Driver, to: Location, now: int) -&gt; None:
+    """A location update. Moves the driver to a new cell only when it crossed a cell edge."""
+    with d.move_lock:
+        frm = d.at
+        d.at, d.seen_at = to, now
+        a, b = (cell_of(frm) if frm else None), cell_of(to)
+        if a == b:
+            return
+        self._add(b, d)                 # add first, then remove: seen twice for a moment, never zero times
+        if a is not None:
+            self._discard(a, d)</code></pre>
+</details>
+
+<h3 id="race-late">The driver accepts after the offer has moved on</h3>
+<p>
+  Ravi's offer expires at 12:00:15. The timer withdraws it and offers the trip to Meena. Then Ravi's "accept",
+  tapped at 12:00:14 on a slow network, arrives. If the answer only says "accept trip t7", the service cannot tell it
+  from a valid one, and the trip may end up with Ravi while Meena also accepts. The fix: every offer has its own
+  <dfn>offer id</dfn>, the answer must carry it, and <code>respond</code> checks, under the trip's lock, that it names
+  the open offer and that the offer has not expired. The id works like a <dfn>version</dfn> number
+  (<a href="11-concurrency.html#optimistic">page 11</a> calls this optimistic locking): "only if nothing changed
+  since you were shown it".
+</p>
+<figure class="viz" data-viz="p37-race" data-title="Two races, and their fixes, step by step"
+        data-hint="Play 'Check, then set', then 'Compare-and-set'. Then the two late-accept cases."></figure>
+<p class="code-title">The driver answers (Java)</p>
+<pre class="code"><code>/** The driver answers an offer. Only the open offer, by its id, before it expires, counts. */
+Result respond(String driverId, String tripId, long offerId, boolean accept, long now) {
+    Trip t = trips.get(tripId);
+    Driver d = drivers.get(driverId);
+    Result r;
+    synchronized (t) {
+        Offer o = t.offer;
+        if (o == null || o.id() != offerId || !o.driverId().equals(driverId))
+            return Result.no("offer " + offerId + " is no longer open");
+        if (now &gt;= o.expiresAt()) { expire(t, now); r = Result.no("the offer expired"); }
+        else {
+            t.offer = null;
+            if (!accept) { d.release(); r = Result.yes(driverId + " declined", t.id); }
+            else {
+                d.status.compareAndSet(DriverStatus.OFFERED, DriverStatus.ON_TRIP);
+                t.driverId = driverId;
+                t.assignedAt = now;
+                return move(t, TripEvent.ASSIGN, Actor.SYSTEM, "matcher");
+            }
+        }
+    }
+    offerNext(t, now);                                       // outside the lock: look for the next driver
+    return r;
+}</code></pre>
+<p>
+  The timer's withdrawal (<code>expire</code>) runs under the same lock, so a timer and an accept that arrive
+  together cannot both win: either the accept lands first and the timer finds no open offer, or the timer lands first
+  and the accept finds the offer gone. The next search runs outside the lock, so a slow search never holds up an
+  answer to this trip.
+</p>
+
+<h3 id="thread-tests">The real-thread tests</h3>
+<p>
+  The tests start real threads, released together by a barrier, and assert invariants, not timings
+  (<a href="12-contracts-testing.html#testing">page 12</a>). <b>Many requests, few drivers:</b> 400 requests on 8
+  threads for 100 drivers standing in one cell; exactly 100 offers, no driver offered twice. <b>Two requests, one
+  driver:</b> 500 rounds; exactly one offer each round. <b>Updates during searches:</b> 4 threads move 200 drivers
+  100,000 times while 4 threads search; no exception, and at the end every driver is in exactly one cell, the right
+  one. <b>Accept vs timeout:</b> 1,000 trips, each hit by an in-time accept and the timer at once; either assigned
+  (driver ON_TRIP) or expired (driver AVAILABLE, no offer), never both. <b>Cancel vs accept:</b> 1,000 trips; every
+  trip ends Cancelled with its driver AVAILABLE, whichever came first.
+</p>
+<p>
+  For comparison, the file also runs the bug on purpose: a check-then-set claim, with both threads held between the
+  check and the set, gives one driver two offers every time. The Python file runs the same tests with smaller numbers.
+  Python's global interpreter lock does not make "check, then set" one step
+  (<a href="11-concurrency.html#py-gil">page 11</a>), so it needs the same locks.
+</p>
+
+<!-- ============================================================ -->
+<h2 id="extensions">Extensions the interviewer asks for</h2>
+<p>
+  The last part of the round is "now add …". Name the classes that change and the ones that do not, before writing
+  code (<a href="02-lld-round.html#step-extend">page 02</a>).
+</p>
+<figure class="viz" data-viz="p37-ext" data-title="What changes for each extension?"
+        data-hint="Pick an extension. Purple changes, green is new, faded is untouched."></figure>
+<ul>
+  <li><b>Pool (shared rides).</b> A <code>SharedRide</code> groups two or three trips in one car. A new strategy
+  prefers a car already on a shared ride when the detour stays small; the fare policy gives a lower shared price; the
+  driver needs a seat count, because a pooled car can still take one more rider. The hardest part to say out loud:
+  each extra pickup delays riders already in the car, so the detour limit is a promise to them.</li>
+  <li><b>Scheduled rides.</b> A <code>ScheduledRide</code> and a job in a scheduler
+  (<a href="31-task-scheduler.html">page 31</a>) that runs today's request flow some minutes before the pickup time.
+  Say whether the price is fixed at booking or quoted when the job fires.</li>
+  <li><b>Driver ratings.</b> A <code>Rating</code> per side per trip, only after Completed and only once. The driver
+  keeps a sum and a count, updated atomically; the filter and the ranking read the average.</li>
+  <li><b>Several stops.</b> An ordered list of <code>Stop</code>s on the trip, an "arrived at stop" event, and a
+  quote for the whole route. Matching cares only about the first pickup, so it does not change.</li>
+  <li><b>Airport queues.</b> At an airport, drivers who arrived first are served first, not nearest first. An
+  <code>AirportQueue</code> holds drivers in the airport zone in arrival order; the strategy for pickups in that zone
+  takes the head of the queue.</li>
+</ul>
+
+<!-- ============================================================ -->
+<h2 id="code">The code</h2>
+<p>
+  The full design is one Java file, <code>lld-interview/code/37-ride-matching/RideMatching.java</code>, and one Python
+  file, <code>lld-interview/code-py/37-ride-matching/ride_matching.py</code>. Run them with
+  <code>java -ea RideMatching.java</code> and <code>python3 ride_matching.py</code>. The index, the claim,
+  <code>offerNext</code>, <code>respond</code>, the surge rule, two decorators, the transition table and the fee rule
+  are shown above. The rest is plumbing: <code>quote</code>, <code>request</code>, <code>cancel</code>,
+  <code>complete</code> and <code>tick</code>, each a few lines under the trip's lock.
+</p>
+<details>
+<summary>The claim in Python</summary>
+<pre class="code"><code>def cas(self, expect: DriverStatus, new: DriverStatus) -&gt; bool:
+    with self.lock:
+        if self.status is not expect:
+            return False
+        self.status = new
+        return True
+
+def claim(self) -&gt; bool:
+    """The only way to take a free driver: AVAILABLE -&gt; OFFERED in one step."""
+    return self.cas(DriverStatus.AVAILABLE, DriverStatus.OFFERED)</code></pre>
+<p>Python has no <code>AtomicReference</code>, so the driver's compare-and-set is a short method that checks and sets
+under the driver's own lock; the effect is the same, one caller wins. The strategies and the fare policies are
+classes that match a <code>typing.Protocol</code>; the transition table is a dict keyed by (status, event).</p>
+</details>
+<p class="code-title">What RideMatching.java prints (the accept/expire split varies from run to run)</p>
+<pre class="code"><code>happy path: quote Rs 177.50, offered to ravi (kiran is nearer but rated 4.2), REQUESTED -&gt; DRIVER_ASSIGNED -&gt; DRIVER_ARRIVED -&gt; IN_PROGRESS -&gt; COMPLETED, fare Rs 195.00: OK
+strategies: nearest offers ravi (0.60 km), fastest ETA offers meena (2.6 min vs 3.0 min): OK
+offers: ravi declines -&gt; meena; meena silent 15 s -&gt; withdrawn; late and old accepts refused; nobody left after 120 s -&gt; NO_DRIVER_FOUND: OK
+stale: ravi silent for 40 s is skipped, then set OFFLINE and removed from the index: OK
+rings: want 1 -&gt; 2 rings, 9 cells, 2 found; want 2 -&gt; 3 rings, 25 cells, 3 found; everything -&gt; 4 rings, 49 cells, 6 found, the driver 4 rings out is never found; a move across an edge changes cell: OK
+rules: 34 illegal (status, event) pairs refused; wrong driver, rider as driver, start before arrive: OK
+fees: searching Rs 0, 1 min after assign Rs 0, after arrival Rs 50.00, driver cancels Rs 0: OK
+quotes: expired, someone else's and reused quotes refused: OK
+pricing: surge 4/4 -&gt; 1.0, 6/4 -&gt; 1.3, 12/4 -&gt; 2.0, 20/2 -&gt; 2.5 (cap); [meter Rs 185.00 x SEDAN 130% = Rs 240.50, surge x1.5 = Rs 360.75, promo -Rs 50.00 = Rs 310.75, toll +Rs 60.00 = Rs 370.75]: OK
+threads: 400 requests on 8 threads, 100 drivers: 100 offers, no driver offered twice: OK
+threads: 2 requests for 1 driver at once, 500 rounds: exactly one offer each time: OK
+threads: 100000 location updates during 12056 searches: no exception, every driver in exactly one cell, the right one: OK
+threads: 1000 x (accept | offer timeout) at once: never both; 810 accepted, 190 expired: OK
+threads: 1000 x (rider cancel | driver accept) at once: every trip cancelled, free, and its driver AVAILABLE again (1000): OK
+for comparison: driver claimed by check-then-set, no compare-and-set: 1 driver, 2 offers
+RideMatching: OK</code></pre>
+<p>
+  Refusals come back as a <code>Result</code> with a reason, not as exceptions, because "the offer expired" is a
+  normal answer in this domain (<a href="12-contracts-testing.html#errors-result">page 12</a>). The API layer turns
+  it into a 409.
+</p>
+
+<!-- ============================================================ -->
+<h2 id="storage">Database tables and REST endpoints</h2>
+<p>
+  Trips, quotes and offers are rows (<a href="13-classes-to-tables.html#mapping">page 13</a> shows how classes become
+  tables). Live locations are different: thousands of writes a second, each worth keeping for only a few seconds. They
+  belong in memory (the grid index in the matching service, or an in-memory store such as Redis, whose
+  <code>GEOADD</code> and <code>GEOSEARCH</code> commands do this job, see
+  <a href="../../dsa-interview/pages/38-geospatial-indexing.html#redis">DSA page 38</a>), not in the main database.
+  The database keeps the driver's status, which matters for correctness.
+</p>
+<pre class="code"><code>-- PostgreSQL sketch
+CREATE TABLE drivers (
+  id           bigint PRIMARY KEY,
+  vehicle_type text   NOT NULL CHECK (vehicle_type IN ('MINI', 'SEDAN', 'XL')),
+  rating_sum   bigint NOT NULL DEFAULT 0, rating_count int NOT NULL DEFAULT 0,
+  status       text   NOT NULL DEFAULT 'OFFLINE'      -- OFFLINE, AVAILABLE, OFFERED, ON_TRIP
+);
+CREATE TABLE quotes (
+  id          uuid PRIMARY KEY,
+  rider_id    bigint NOT NULL,
+  vehicle_type text  NOT NULL,
+  pickup_lat  double precision NOT NULL, pickup_lng double precision NOT NULL,
+  drop_lat    double precision NOT NULL, drop_lng   double precision NOT NULL,
+  surge_x10   int    NOT NULL CHECK (surge_x10 BETWEEN 10 AND 25),
+  estimate_paise bigint NOT NULL,
+  expires_at  timestamptz NOT NULL,
+  used        boolean NOT NULL DEFAULT false
+);
+CREATE TABLE trips (
+  id          bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  rider_id    bigint NOT NULL,
+  quote_id    uuid   NOT NULL UNIQUE REFERENCES quotes,   -- one trip per quote
+  status      text   NOT NULL,                            -- REQUESTED, DRIVER_ASSIGNED, ...
+  version     bigint NOT NULL DEFAULT 1,
+  driver_id   bigint REFERENCES drivers,
+  assigned_at timestamptz, fee_paise bigint, fare_paise bigint,
+  requested_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE TABLE offers (
+  id          bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,   -- the offer id the driver sends back
+  trip_id     bigint NOT NULL REFERENCES trips,
+  driver_id   bigint NOT NULL REFERENCES drivers,
+  expires_at  timestamptz NOT NULL,
+  answer      text                                   -- null while open; ACCEPTED, DECLINED, EXPIRED
+);
+CREATE UNIQUE INDEX one_open_offer ON offers (trip_id) WHERE answer IS NULL;</code></pre>
+<p class="code-title">Claim a driver, and accept an offer, each in one statement</p>
+<pre class="code"><code>UPDATE drivers SET status = 'OFFERED'
+ WHERE id = :driver AND status = 'AVAILABLE';            -- 0 rows: taken, try the next driver
+
+BEGIN;
+UPDATE offers SET answer = 'ACCEPTED'
+ WHERE id = :offer AND driver_id = :me AND answer IS NULL AND expires_at &gt; now();
+                                                          -- 0 rows: expired, withdrawn or not yours: 409
+UPDATE trips SET status = 'DRIVER_ASSIGNED', driver_id = :me, assigned_at = now(), version = version + 1
+ WHERE id = :trip AND status = 'REQUESTED';
+UPDATE drivers SET status = 'ON_TRIP' WHERE id = :me AND status = 'OFFERED';
+COMMIT;</code></pre>
+<p>
+  The partial unique index keeps at most one open offer per trip, the <code>UNIQUE</code> on
+  <code>trips.quote_id</code> makes a quote usable once, and each <code>WHERE</code> clause is a compare-and-set
+  (<a href="13-classes-to-tables.html#lock-version">page 13</a>).
+</p>
+<div class="tablewrap">
+<table>
+  <tr><th>Endpoint</th><th>Who calls it</th><th>What it does</th></tr>
+  <tr><td><code>POST /quotes</code></td><td>rider</td><td>Body: pickup, drop, vehicle type. 201 with the quote id, price estimate, surge and expiry.</td></tr>
+  <tr><td><code>POST /trips</code></td><td>rider</td><td>Body: quote id. Header <code>Idempotency-Key</code>, so a retried tap books one trip. 201 with the trip; 409 if the quote expired or was used.</td></tr>
+  <tr><td><code>GET /trips/{id}</code></td><td>rider, driver</td><td>Status, driver, car, ETA, version.</td></tr>
+  <tr><td><code>POST /trips/{id}/cancel</code></td><td>rider, driver</td><td>200 with the fee; 409 if the ride has started or ended.</td></tr>
+  <tr><td><code>POST /trips/{id}/events</code></td><td>driver</td><td>Body: <code>ARRIVE</code>, <code>START</code> or <code>COMPLETE</code> (with distance and time). The actor comes from the login, never from the body. 409 with the reason if refused.</td></tr>
+  <tr><td><code>POST /offers/{id}/answer</code></td><td>driver</td><td>Body: accept or decline. 200; 409 if the offer expired, was withdrawn or is not theirs.</td></tr>
+  <tr><td><code>PUT /drivers/me/status</code></td><td>driver</td><td>Go online or offline.</td></tr>
+  <tr><td><code>PUT /drivers/me/location</code></td><td>driver app</td><td>Every few seconds: position and time. In production this is often a long-lived connection rather than one request each time.</td></tr>
+</table>
+</div>
+<p>
+  The status codes are this page's choice; be consistent and document them. For how a ride-hailing platform splits
+  into services, shards locations by region and streams them, see the
+  <a href="../../cb-sys-design/docs/system-design/systems/ride-sharing.html">ride-sharing design</a> and the
+  <a href="../../cb-sys-design/docs/system-design/systems/proximity-service.html">proximity service</a> in the Design
+  Atlas.
+</p>
+
+<!-- ============================================================ -->
+<h2 id="mistakes">Common mistakes</h2>
+<ul>
+  <li><strong>Scanning every driver</strong> for each request, or not explaining how "nearby" is found at all.</li>
+  <li><strong>Stopping the search in the first ring that has a driver</strong>, and missing a nearer driver just
+  over the edge.</li>
+  <li><strong>Trusting old locations</strong>: no time on each location, so a driver whose phone died keeps getting
+  offers.</li>
+  <li><strong>Removing a moving driver from the old cell before adding to the new one</strong>, so a search in
+  between misses a free car.</li>
+  <li><strong>Checking "is the driver free?" and then taking them</strong> in two steps, so a driver gets two
+  offers.</li>
+  <li><strong>One lock around all of matching</strong>, so the whole city waits for one search.</li>
+  <li><strong>Answers matched by trip id only</strong>, so a late accept wins after the offer moved on.</li>
+  <li><strong>No offer timeout or search limit</strong>, so a sleeping driver or an empty area holds a rider for
+  ever.</li>
+  <li><strong>Making "searching" or "offered" a trip state</strong> instead of a field, so every decline changes the
+  trip's state.</li>
+  <li><strong>Forgetting to free the driver</strong> after a cancel or the end of a trip.</li>
+  <li><strong>Pricing in one method full of flags</strong>, or surge that multiplies tolls by accident.</li>
+  <li><strong>Charging the surge of the moment of booking, not the one shown</strong>: no quote, no expiry.</li>
+  <li><strong>Money in a <code>double</code></strong>.</li>
+  <li><strong>Stating a real company's formula or timeouts as facts</strong>; say they are examples.</li>
+</ul>
+
+<!-- ============================================================ -->
+<h2 id="follow-ups">Follow-up questions</h2>
+<p>
+  These come after the main design, often in the last ten minutes. Each answer is the length you would say out loud.
+</p>
+
+<details class="sol" id="q-cell-size"><summary><span class="badge medium">medium</span> How do you choose the cell size? What about a city centre and a suburb? · follow-up</summary>
+<div class="sol-body">
+<p>"I pick it so that a normal search finishes in one or two rings: a cell about as wide as the distance a driver
+can cover in a few minutes, here 1 km. Too large, and a busy downtown cell holds hundreds of drivers that every
+search reads; too small, and a suburb search walks many empty rings."</p>
+<p>"If density is very uneven, I'd either keep two grids (fine cells downtown, coarse elsewhere) or use an adaptive
+structure such as a quadtree, which splits a cell when it holds too many drivers. Hexagon grids like H3 are another
+option; their neighbours are all the same distance apart, which makes rings rounder. For the interview a fixed grid
+plus the extra ring is enough, and I'd say the alternatives."</p>
+</div></details>
+
+<details class="sol" id="q-why-not-db"><summary><span class="badge medium">medium</span> Why not write every location to the database and query it? · follow-up</summary>
+<div class="sol-body">
+<p>"A location is worth something for a few seconds and arrives every few seconds per driver, so a busy city sends
+thousands of writes a second that nobody will read later. A database would spend its effort on durability we do not
+need. I keep live locations in memory, in the matching service's grid or in an in-memory store with geo commands,
+partitioned by city or region. If that memory is lost, drivers re-send their position within seconds, so recovery is
+free."</p>
+<p>"What must be durable is the driver's status, the trip and the offers, because they decide money and promises.
+Those go to the database with compare-and-set updates. For analytics, the location stream can be sampled into cheap
+storage separately."</p>
+</div></details>
+
+<details class="sol" id="q-broadcast-many"><summary><span class="badge medium">medium</span> Why offer one driver at a time? It is slow when drivers decline. · follow-up</summary>
+<div class="sol-body">
+<p>"One at a time is simple and fair: no driver is shown a trip that someone else then takes. The cost is latency:
+each decline or silence adds up to the offer timeout. Two ways to cut it: a shorter timeout for drivers who usually
+answer fast, and offering to the next driver in the background while the first is still deciding."</p>
+<p>"The other choice is offering to a few drivers at once and taking the first accept. Then the trip needs a guard
+that only the first accept wins (the same check under the trip's lock), and the others get 'taken by another
+driver', which drivers dislike if it happens often. Page 36 discusses the same trade-off for delivery riders."</p>
+</div></details>
+
+<details class="sol" id="q-batch"><summary><span class="badge hard">hard</span> Ten riders request in the same second in one area. Is first come, first served the best? · follow-up</summary>
+<div class="sol-body">
+<p>"Not always. Matching each request on arrival is greedy: rider 1 may take the only driver who can reach rider 2,
+while another driver could have served rider 1 almost as well. If I collect requests for a short window, say two
+seconds, I can solve a small assignment problem: riders on one side, drivers on the other, edge weights equal to
+pickup time, and find the pairing with the smallest total. That is bipartite matching; the Hungarian algorithm or a
+min-cost flow solves it for small groups."</p>
+<p>"In my design it is a new strategy that returns pairs, followed by the same claim and offer steps per pair. The
+trade-off is the window: every rider waits up to two seconds more, in exchange for better pairs overall. I would
+mention it as an extension, not build it in the round."</p>
+</div></details>
+
+<details class="sol" id="q-surge-fair"><summary><span class="badge medium">medium</span> How do you stop surge from jumping around, or being gamed? · follow-up</summary>
+<div class="sol-body">
+<p>"Three things. First, smooth the inputs: count demand and supply over the last minute or two, not this second,
+and over a cell and its neighbours, so one rider tapping repeatedly or one cell edge does not swing the price.
+Second, cap it and move it in small steps per update. Third, the quote locks the multiplier the rider saw for two
+minutes, so the price does not change between the screen and the tap."</p>
+<p>"Demand should count riders, not taps: one rider asking five times is one rider. And surge is a policy behind an
+interface, so a city with rules about maximum prices gets a different implementation without touching the
+matcher."</p>
+</div></details>
+
+<details class="sol" id="q-driver-vanishes"><summary><span class="badge medium">medium</span> The driver's phone goes silent after accepting. What happens? · follow-up</summary>
+<div class="sol-body">
+<p>"Before assignment, a silent driver is handled by the stale filter: they are skipped and soon set offline. After
+assignment the trip is Driver assigned and the rider is waiting. I'd add a timer on that state: if the driver has
+not moved closer or sent a location for, say, two minutes, the system asks the driver's app, and if still silent it
+cancels on the driver's behalf (no fee for the rider) and creates a new request from the same quote, with this
+driver excluded."</p>
+<p>"That is a new event, 'driver lost', from the system, in the table like any other. The point is that every state
+where someone waits has a timer, just as Requested has the search limit."</p>
+</div></details>
+
+<details class="sol" id="q-scale"><summary><span class="badge hard">hard</span> One server cannot hold every city. How do you split the matcher? · follow-up</summary>
+<div class="sol-body">
+<p>"Matching is local: a rider in one city never needs a driver in another. So I partition by region, one matcher
+owning a set of cells, and route location updates and requests by the cell they fall in. A driver crossing a region
+boundary is handed from one owner to the next, the same add-then-remove order as between cells."</p>
+<p>"Searches near a boundary need cells from two owners; either the owner also reads a thin border strip from its
+neighbour, or regions overlap slightly. The driver's status stays a single compare-and-set in one place, so a driver
+seen by two regions still cannot be claimed twice. The ride-sharing design in the Design Atlas goes into this."</p>
+</div></details>
+
+<details class="sol" id="q-test"><summary><span class="badge easy">easy</span> How do you test this? · follow-up</summary>
+<div class="sol-body">
+<p>"The clock is a number passed in, so offer timeouts, the search limit, stale locations and the free-cancel window
+are tests that run in microseconds. I'd test the ring search on a hand-made map (how many rings, which drivers, the
+one just over the edge), each strategy on two drivers where they disagree, every (state, event) pair against the
+table, the fee rule, the surge formula at its edges, and the decorator order."</p>
+<p>"Then real-thread tests that assert invariants: many requests for few drivers never offer one driver twice; an
+accept racing the timeout ends assigned or expired, never both; location updates during searches never throw and
+leave each driver in exactly one cell."</p>
+</div></details>
+
+<!-- ============================================================ -->
+<h2 id="check">Check yourself</h2>
+
+<details class="check"><summary>The search with "need 1" finds a driver in ring 1. Why does it still read ring 2?</summary>
+<p>Cells are squares and distance is a circle. A driver in the far corner of a ring 1 cell can be farther than one
+just over the edge in ring 2. One extra ring catches that case for a small cost.</p></details>
+
+<details class="check"><summary>A driver moves from cell (5, 5) to cell (6, 5). In which order does the index change, and why?</summary>
+<p>Add to (6, 5) first, then remove from (5, 5). A search in between may see the driver twice, which a set
+absorbs. The other order leaves a moment when the driver is in no cell and a search misses a free car.</p></details>
+
+<details class="check"><summary>Two requests both rank Ravi first. What makes sure only one gets him?</summary>
+<p>The claim is one compare-and-set on Ravi's status, AVAILABLE → OFFERED. Exactly one call succeeds; the other
+fails and moves to its next candidate.</p></details>
+
+<details class="check"><summary>Ravi's accept arrives after his offer expired and Meena got a new one. What stops it?</summary>
+<p>The answer carries offer id #41. Under the trip's lock, the open offer is #42, so #41 is refused. Without offer
+ids, the late answer would look valid.</p></details>
+
+<details class="check"><summary>Why is "searching for a driver" not a state of the trip?</summary>
+<p>Offers come and go many times while the trip waits; each decline or timeout would be a state change. The trip
+stays Requested and the open offer is a field. Only real milestones (assigned, arrived, started, done) are
+states.</p></details>
+
+<details class="check"><summary>Surge is 2.0 when Asha sees the price and 2.5 when she taps Book a minute later. What does she pay?</summary>
+<p>The 2.0 rate. She books her quote by its id, and the quote locked the surge for two minutes. If the quote had
+expired, the booking would be refused and she would be shown the new price first.</p></details>
+
+<details class="check"><summary>Why do tolls wrap the surge decorator, not the other way round?</summary>
+<p>The outer decorator runs last. With tolls outside, the toll is added after surge and promo, so it is never
+multiplied. Inside, the surge would multiply the toll too.</p></details>
+
+<!-- ============================================================ -->
+<h2 id="glossary">Words used on this page</h2>
+<dl class="gloss">
+  <dt>Actor</dt><dd>Anyone or anything outside the software that uses it: a rider, a driver, a timer.</dd>
+  <dt>Use case</dt><dd>One thing an actor wants done, start to finish, such as "book a ride".</dd>
+  <dt>Ride request</dt><dd>Pickup, drop and car type; here carried by the quote the rider books.</dd>
+  <dt>Quote</dt><dd>A price shown before booking, saved with an id; it locks the surge and expires.</dd>
+  <dt>Expiry</dt><dd>The time after which something (a quote, an offer) is no longer valid.</dd>
+  <dt>Spatial index</dt><dd>A structure that finds things by where they are, without checking every thing.</dd>
+  <dt>Cell</dt><dd>One square of the grid laid over the map; each keeps the drivers inside it.</dd>
+  <dt>Ring</dt><dd>The cells at the same distance, in cells, from the pickup's cell: 1, then 8, then 16 …</dd>
+  <dt>Candidate</dt><dd>A driver found by the search who might get the offer.</dd>
+  <dt>Stale location</dt><dd>A location older than a limit; the driver may no longer be there.</dd>
+  <dt>ETA</dt><dd>Estimated time of arrival: how soon a driver can reach the pickup.</dd>
+  <dt>Strategy</dt><dd>An interface for one decision, with swappable implementations: here ranking drivers.</dd>
+  <dt>Greedy</dt><dd>Taking the best-looking choice now and never revisiting it.</dd>
+  <dt>Bipartite matching</dt><dd>Pairing items of two groups (riders, drivers), each used at most once.</dd>
+  <dt>Assignment problem</dt><dd>Bipartite matching that makes the total cost, such as pickup time, as small as possible.</dd>
+  <dt>Decorator</dt><dd>An object that implements an interface by wrapping another object of it and changing its result.</dd>
+  <dt>Demand, supply</dt><dd>Riders asking for a ride, and free drivers, in an area.</dd>
+  <dt>Sequence diagram</dt><dd>A picture of who calls whom, in time order, top to bottom.</dd>
+  <dt>State machine</dt><dd>A fixed set of states and the events that move between them.</dd>
+  <dt>Transition</dt><dd>One arrow of a state machine: from a state, on an event, to a state.</dd>
+  <dt>Guard</dt><dd>A condition that must be true for a transition to happen.</dd>
+  <dt>Final state</dt><dd>A state with no arrows out.</dd>
+  <dt>Check-then-act race</dt><dd>Acting on a check after another thread has made it out of date.</dd>
+  <dt>Compare-and-set (CAS)</dt><dd>Change a value only if it still equals what you expect, in one atomic step.</dd>
+  <dt>Weakly consistent iterator</dt><dd>An iterator that never throws when the collection changes, and may or may not see the change.</dd>
+  <dt>Lock striping</dt><dd>Sharing a fixed set of locks among many items, chosen by hash, so unrelated items rarely wait for each other.</dd>
+  <dt>Offer id</dt><dd>A number that names one offer, so an answer can say which offer it answers.</dd>
+  <dt>Version</dt><dd>A number that changes on every change, used to detect "it changed since I looked".</dd>
+</dl>
+
+<div class="pager">
+  <a class="prev" href="36-food-delivery.html"><div class="dir">← Previous</div><div class="name">36 · Design a food delivery order lifecycle</div></a>
+  <a class="next" href="38-online-auction.html"><div class="dir">Next →</div><div class="name">38 · Online auction</div></a>
+</div>
+
+</div>
+</body>
+</html>
