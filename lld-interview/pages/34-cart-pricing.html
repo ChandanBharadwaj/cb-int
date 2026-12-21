@@ -1,0 +1,1241 @@
+<!DOCTYPE html>
+<html lang="en" data-track="lld">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>34 · Design a shopping cart and pricing engine — LLD Runbook</title>
+<link rel="stylesheet" href="../../dsa-interview/assets/style.css">
+<script src="../../dsa-interview/assets/app.js"></script>
+<script src="../../dsa-interview/assets/viz.js"></script>
+<script src="../assets/viz/34-cart-pricing.js"></script>
+</head>
+<body>
+<header class="site">
+  <div class="wrap">
+    <a class="brand" href="../index.html">⟵ LLD Runbook</a>
+    <nav>
+      <a href="../index.html#curriculum">All topics</a>
+      <a href="../index.html#problems">Problems</a>
+    </nav>
+  </div>
+</header>
+<div class="wrap">
+
+<h1>Design a shopping cart and pricing engine</h1>
+<p class="subtitle">A shopper puts three T-shirts and a pair of headphones in a cart, types two coupon codes, and
+expects a total they can trust. Behind that total sit offers that may or may not combine, a fixed order of steps,
+rounding to the paisa, taxes, and a checkout that must not sell a single-use coupon twice. This problem tests whether
+you can turn business rules into small objects and say out loud the order in which they run.</p>
+<p>
+  <span class="badge phase">Part 2 · Problem</span>
+  <span class="badge medium">medium</span>
+  <span class="badge prod">Online shop checkouts · coupon codes · offers in food-delivery and travel apps · any bill with discounts and tax</span>
+</p>
+
+<!-- ============================================================ -->
+<h2 id="the-task">The task</h2>
+<section id="task" data-mock-page="Design a shopping cart and pricing engine">
+<p><strong>The problem.</strong> Design the cart and the pricing of an online shop. Shoppers add products to a cart,
+change quantities, enter coupon codes, and see a price breakdown: each discount, shipping, tax and the total. When
+they check out, the cart becomes an order at the price they were shown. The shop's marketing team keeps adding new
+kinds of offers.</p>
+<p><strong>Requirements.</strong> What the system must do:</p>
+<ul>
+  <li>Products have an id (a <abbr title="stock keeping unit">SKU</abbr>), a name, a category and a price. Prices can
+  change at any time.</li>
+  <li>A shopper has one cart: add a product, change its quantity, remove it, enter or remove a coupon code.</li>
+  <li>Discounts of several kinds: percent off a category, percent or fixed amount off the order, "buy 2 get 1 free",
+  a bundle price for products bought together, tiered "spend more, save more", free shipping.</li>
+  <li>Automatic offers apply by themselves; coupons apply only when entered. Some offers may be combined, others may
+  not. Some have a maximum discount.</li>
+  <li>Shipping is a flat fee, free above an amount. Tax depends on the product's category.</li>
+  <li>The shopper sees why the total is what it is, including why an entered coupon did not apply.</li>
+  <li>Checkout turns the cart into an order. A coupon may have a usage limit (once in total, once per shopper), and
+  stock is limited.</li>
+</ul>
+<p><strong>Requirements, non-functional.</strong> How well it must do it:</p>
+<ul>
+  <li>Money is exact, and the same cart always gets the same total, to the paisa.</li>
+  <li>The shopper is never charged an amount they were not shown.</li>
+  <li>A shopper may have the cart open on a phone and a laptop at once. Many shoppers check out at the same moment,
+  some with the same coupon.</li>
+  <li>A new kind of offer can be added without changing the code of the others.</li>
+</ul>
+<p><strong>Out of scope.</strong> Taking the payment (page 35 covers wallets and payments), search and product pages,
+delivery, returns beyond a sketch, the real tax rules of any country, and running on many servers beyond a sketch of
+tables and endpoints. You have about 45 minutes: questions, classes, the main flows, the threads, then code.</p>
+</section>
+
+<div class="tldr">
+  <div class="k">The design in one breath</div>
+  <p>The <b>Cart</b> is a small versioned record: lines of product and quantity, and coupon codes. It never stores the
+  price it will charge. A <b>PricingEngine</b> prices it from live prices by running a fixed list of <b>pricing
+  steps</b>: promotions, then shipping, then tax per line. Every offer is a <b>Rule</b>: a <b>Condition</b> that says
+  when it applies (small tests joined with and, or, not) and an <b>Action</b> that says what it takes off (one class
+  per kind of discount). Rules run item offers first, then order offers, in priority order; an exclusive rule is tried
+  alone and the option that saves most wins. Money is whole paise; a percent rounds once, and an order discount is
+  shared across lines so tax can be worked out per line. The result is a <b>PriceBreakdown</b> that lists every step.
+  <b>Checkout</b> locks the cart, reprices, refuses if the total moved, reserves stock, redeems coupons in one atomic
+  step each, and saves an <b>Order</b> that copies every price.</p>
+  <div class="facts">
+    <div class="fact"><b>0 floats</b><span>every amount is whole paise; every rounding rule is written down.</span></div>
+    <div class="fact"><b>1 rule = 2 parts</b><span>a condition (when) and an action (how much).</span></div>
+    <div class="fact"><b>3 steps</b><span>promotions, shipping, tax, always in that order.</span></div>
+    <div class="fact"><b>1 atomic step</b><span>to check and record a coupon use, so a single-use code is used once.</span></div>
+  </div>
+</div>
+<p class="small">
+  <b>What you need first.</b> The short card for this problem: <a href="01-topic-guide.html#t-34">cart and
+  pricing</a> (page 01). Patterns, each with a one-line reminder where it is used:
+  <a href="08-behavioural-patterns.html#strategy">strategy</a> and
+  <a href="08-behavioural-patterns.html#chain">chain of responsibility</a> (page 08),
+  <a href="07-structural-patterns.html#composite">composite</a> (page 07) and
+  <a href="09-modern-patterns.html#specification">specification</a> (page 09). Lifecycles:
+  <a href="10-state-lifecycles.html#sm-words">states, events and guards</a> and
+  <a href="10-state-lifecycles.html#idem-keys">idempotency keys</a> (page 10). Threads:
+  <a href="11-concurrency.html#race-kinds">kinds of race</a> and
+  <a href="11-concurrency.html#optimistic">optimistic locking</a> (page 11). Tables:
+  <a href="13-classes-to-tables.html#lock-version">version columns</a> and
+  <a href="13-classes-to-tables.html#lock-constraints">unique constraints</a> (page 13). Money as whole paise and the
+  largest remainder method come from <a href="33-splitwise.html#money">the Splitwise page</a> (page 33).
+</p>
+
+<!-- ============================================================ -->
+<h2 id="questions">Questions to ask the interviewer</h2>
+<p>
+  "Design a cart with discounts" hides a dozen business decisions. Each answer below changes a class or a rule
+  (<a href="02-lld-round.html#step-clarify">page 02</a> explains why the round starts with questions). Ask, write
+  the answer down, and say what you assume when the interviewer says "your call".
+</p>
+<div class="tablewrap">
+<table>
+  <tr><th>Question</th><th>Why it matters</th><th>What this page assumes</th></tr>
+  <tr><td>Which kinds of offer?</td><td>Each kind becomes one small class.</td><td>Percent off a category, percent or fixed off the order, buy X get Y, bundle, tiered, free shipping.</td></tr>
+  <tr><td>Can offers combine? Which ones cannot?</td><td>The heart of the problem: the order and the exclusions change the total.</td><td>Most offers stack. A rule marked <em>exclusive</em> cannot combine with any other discount; the engine picks whichever saves the shopper more.</td></tr>
+  <tr><td>Percent before fixed, or fixed before percent?</td><td>₹1,000 with 10% off and ₹100 off is ₹800 one way and ₹810 the other.</td><td>Item offers first, then order offers by priority; percentages before fixed amounts.</td></tr>
+  <tr><td>Does "₹200 off orders over ₹2,000" look at the cart before or after other discounts?</td><td>The same cart can qualify or not.</td><td>Conditions look at the cart before discounts. Shipping's free-above amount looks at the amount after discounts.</td></tr>
+  <tr><td>Are shelf prices with or without tax?</td><td>Decides whether tax is added at the end or is already inside the price.</td><td>Either, as a setting. The examples add tax; the widget shows both.</td></tr>
+  <tr><td>Which price does the shopper pay: the one when they added the item, or today's?</td><td>Prices change while carts wait.</td><td>Today's price, always shown before checkout. The price when added is kept only to say "this changed".</td></tr>
+  <tr><td>Is stock held when an item goes into the cart?</td><td>Holding stock for carts that are never bought hides it from real buyers.</td><td>No. Stock is checked and reserved at checkout.</td></tr>
+  <tr><td>Coupon limits?</td><td>A limit is shared state that many checkouts race for.</td><td>A total limit and a per-shopper limit per coupon.</td></tr>
+  <tr><td>One currency or several?</td><td>Rounding and fixed amounts depend on the currency.</td><td>One (rupees). Several is an extension.</td></tr>
+</table>
+</div>
+<p>
+  The ordering question is the one that shows you have thought about it. Most candidates write
+  <code>total -= discount</code> in a loop and never notice that the loop's order is a business decision.
+</p>
+
+<!-- ============================================================ -->
+<h2 id="actors">Use cases and actors</h2>
+<p>
+  An <dfn>actor</dfn> is anyone or anything outside the software that uses it. A <dfn>use case</dfn> is one thing an
+  actor wants done, start to finish.
+</p>
+<div class="grid3">
+  <div class="card"><h4>Shopper</h4>
+    <ul><li>Add, change and remove items.</li><li>Enter or remove a coupon code.</li><li>See the price breakdown and why a coupon did not apply.</li><li>Check out at the total shown.</li></ul></div>
+  <div class="card"><h4>Marketing or merchandising team</h4>
+    <ul><li>Create an offer: its condition, its discount, its dates.</li><li>Mark it stackable or exclusive, set a priority and a cap.</li><li>Issue coupon codes with usage limits.</li><li>Change product prices.</li></ul></div>
+  <div class="card"><h4>Other systems</h4>
+    <ul><li>Inventory reports and reserves stock.</li><li>Payment takes the money after the order (<a href="35-digital-wallet.html">page 35</a>).</li><li>A scheduler expires old carts and starts or ends sales.</li></ul></div>
+</div>
+<p>
+  The shopper never sends a price. Every amount the shopper sees is worked out by the server from the cart, the
+  catalog and the rules. That one fact protects the shop from a tampered request and drives most of the design.
+</p>
+
+<!-- ============================================================ -->
+<h2 id="classes">Entities and the class diagram</h2>
+<p>
+  Underline the nouns in the task: product, price, cart, line, quantity, coupon, offer, discount, shipping, tax,
+  total, order, stock (<a href="04-modelling-a-domain.html#nouns-verbs">page 04</a> shows the method). Then ask which
+  ones vary by kind. "What does an offer take off?" has six answers today and more next month, so it becomes an
+  interface. "When does an offer apply?" also varies, and its answers combine, so it becomes a second interface.
+</p>
+<div class="tablewrap">
+<table>
+  <tr><th>Class</th><th>What it holds</th><th>What it is responsible for</th></tr>
+  <tr><td><code>Catalog</code>, <code>Product</code></td><td>SKU, name, category, live price</td><td>answering "what does this cost now?"</td></tr>
+  <tr><td><code>Cart</code> (record), <code>CartLine</code></td><td>lines (SKU, quantity, price when added), coupon codes, version, status</td><td>being a value: every change makes a new cart with version + 1</td></tr>
+  <tr><td><code>CartStore</code>, <code>CartService</code></td><td>the carts by id</td><td>refusing a change made from an old version</td></tr>
+  <tr><td><code>Rule</code></td><td>a condition, an action, priority, exclusive or not, coupon code, cap</td><td>one offer: "when this holds, take that off"</td></tr>
+  <tr><td><code>Condition</code> (interface)</td><td>small tests joined by and, or, not</td><td>answering "does this offer apply to this cart?"</td></tr>
+  <tr><td><code>Action</code> (interface) and seven records</td><td>the numbers of one kind of discount</td><td>working out how much to take off each line</td></tr>
+  <tr><td><code>RuleGroup</code></td><td>other rules or groups; ALL or BEST</td><td>combining offers: apply all of them, or keep the best one</td></tr>
+  <tr><td><code>PricingEngine</code>, <code>PricingStep</code></td><td>the steps, in order</td><td>turning a cart into a <code>PriceBreakdown</code></td></tr>
+  <tr><td><code>PriceBreakdown</code></td><td>lines, adjustments with reasons, subtotal, discount, shipping, tax, total, notes</td><td>what the shopper sees, and what the order keeps</td></tr>
+  <tr><td><code>Inventory</code></td><td>stock per SKU</td><td>reserving all lines or none</td></tr>
+  <tr><td><code>CouponLedger</code></td><td>each coupon's limits and its uses</td><td>checking a limit and recording a use as one step</td></tr>
+  <tr><td><code>CheckoutService</code>, <code>Order</code></td><td>orders by idempotency key</td><td>turning a cart into an order, or undoing everything</td></tr>
+</table>
+</div>
+<figure class="viz" data-viz="p34-classes" data-title="The classes of the cart and pricing engine"
+        data-hint="Tap a class to see its job and its closest partners."></figure>
+<p>
+  Read it in three bands. At the top, the <b>cart</b>: <code>CartService</code> changes a versioned
+  <code>Cart</code>, and the <code>Catalog</code> holds live prices. In the middle, <b>checkout</b>:
+  <code>CheckoutService</code> uses <code>Inventory</code> and the <code>CouponLedger</code> and writes an
+  <code>Order</code>. At the bottom, <b>pricing</b>: the engine owns its steps (filled diamond), and the promotions
+  are a tree of <code>Rule</code>s and <code>RuleGroup</code>s, both of which are a <code>Promotion</code>. Each rule
+  has one <code>Condition</code> and one <code>Action</code>.
+</p>
+
+<h3 id="money">Money in whole paise, and where rounding happens</h3>
+<p>
+  A <code>double</code> stores most decimal fractions approximately: <code>0.1 + 0.2</code> is
+  <code>0.30000000000000004</code> in Java and Python. On a bill with percentages and tax, those tiny errors show up
+  as a total that is a paisa off, or two totals for the same cart. So every amount is an integer count of
+  <dfn>paise</dfn> (hundredths of a rupee; the general name is <dfn>minor units</dfn>, such as cents for dollars).
+  ₹3,500 is <code>350000</code> in a <code>long</code>. Percentages are stored as <dfn>basis points</dfn>, hundredths
+  of a percent, so 10% is <code>1000</code> and no fraction is ever stored. Java's <code>BigDecimal</code> and
+  Python's <code>decimal.Decimal</code> are also exact and are a fine answer; you still have to choose a rounding
+  rule wherever you divide.
+</p>
+<p>
+  Integers make addition exact. Division is where rounding happens, and a pricing engine divides in two places, so
+  it needs two written rules:
+</p>
+<ol class="steps">
+  <li><b>A percent of an amount</b> rounds <dfn>half up</dfn> to the paisa (1.5 paise becomes 2, 1.4 becomes 1),
+  once. 10% of ₹2,950.00 is exactly ₹295.00; 10% of ₹0.15 is 1.5 paise, which becomes 2.</li>
+  <li><b>An order-level amount shared across lines</b> uses the <dfn>largest remainder method</dfn> from
+  <a href="33-splitwise.html#splits">page 33</a>: each line gets its rounded-down share, and the few paise left over go
+  one each to the lines with the largest fractions, ties to the earlier line. The parts always add up to the whole.
+  ₹150 off headphones (₹2,000) and a case (₹300) is ₹130.43 and ₹19.57: 13,043.47 and 1,956.52 paise round down to
+  13,043 and 1,956, and the one paisa left over goes to the case, whose fraction is larger.</li>
+</ol>
+<p class="code-title">The two rounding rules (Java, from CartPricing.java)</p>
+<pre class="code"><code>/** amount * bp / 10000, rounded half up to the paisa. bp is basis points: 1000 is 10%. amount &gt;= 0. */
+static long pct(long amount, long bp) {
+    return (Math.multiplyExact(amount, bp) * 2 + 10_000) / 20_000;
+}
+
+/** Shares `total` in proportion to the weights, in whole paise, adding up to total exactly.
+    Everyone gets floor(total * w / W); the paise left over go one each to the largest remainders,
+    ties to the earlier line. Same input, same output. (The same method as page 33.) */
+static long[] allocate(long total, long[] w) {
+    int n = w.length;
+    long sumW = 0;
+    for (long x : w) sumW += x;
+    long[] share = new long[n], rem = new long[n];
+    if (sumW == 0 || total == 0) return share;
+    long given = 0;
+    for (int i = 0; i &lt; n; i++) {
+        long p = Math.multiplyExact(total, w[i]);
+        share[i] = p / sumW;
+        rem[i] = p % sumW;
+        given += share[i];
+    }
+    Integer[] order = new Integer[n];
+    for (int i = 0; i &lt; n; i++) order[i] = i;
+    Arrays.sort(order, Comparator.&lt;Integer&gt;comparingLong(i -&gt; -rem[i]).thenComparingInt(i -&gt; i));
+    for (int k = 0; k &lt; total - given; k++) share[order[k]]++;
+    return share;
+}</code></pre>
+<p>
+  Why share an order discount across lines at all? Because tax is worked out per line, at each line's own rate, on
+  what that line really costs after discounts; a refund of one item later also needs to know how much of the
+  coupon that item carried. Where tax is rounded matters too:
+</p>
+<div class="tablewrap">
+<table>
+  <tr><th>Three items at ₹0.10, tax 5%</th><th>Exact tax</th><th>Rounded</th></tr>
+  <tr><td>Round per line</td><td>0.5 + 0.5 + 0.5 paise</td><td>1 + 1 + 1 = <b>3 paise</b></td></tr>
+  <tr><td>Round once per order</td><td>1.5 paise</td><td><b>2 paise</b></td></tr>
+</table>
+</div>
+<p>
+  Neither is wrong in general. Some tax authorities say which to use and others leave it to the seller, so this is
+  a question for the shop's finance team, not a coding choice. This page rounds tax per line, because the invoice
+  shows tax per line and the lines must add up to the total shown. The important part is that the rule is
+  <dfn>deterministic</dfn> (the same input always gives the same output), written down, and tested.
+</p>
+
+<h3 id="live-price">The live price, and the price when added</h3>
+<p>
+  Asha puts a ₹300 case in her cart on Monday. On Tuesday the shop raises it to ₹350. On Wednesday she checks out.
+  Which price? There are two common answers:
+</p>
+<div class="versus">
+  <div><h4>Live price (this page)</h4>
+    <ul><li>The cart stores only SKU and quantity; pricing always reads the catalog.</li>
+    <li>A price change, a new offer or an expired coupon shows up at once.</li>
+    <li>The shopper may see a different total than yesterday, so checkout must catch it (below).</li>
+    <li>The line also keeps the price when added, only to show "was ₹300, now ₹350".</li></ul></div>
+  <div><h4>Price held from the moment of adding</h4>
+    <ul><li>The cart stores a price and maybe an expiry for it.</li>
+    <li>Kind to shoppers, but the shop sells at a price it has since withdrawn.</li>
+    <li>Every rule and coupon must also be frozen, or the hold means little.</li>
+    <li>Used for short holds, such as a ticket or a flash-sale slot, more than for ordinary carts.</li></ul></div>
+</div>
+<p>
+  The rule that makes the live price safe: <b>never charge an amount the shopper was not shown</b>. The checkout
+  request carries the total the shopper accepted. If repricing gives a different total, checkout refuses with
+  "price changed", returns the new breakdown, and the shopper confirms. The <b>order</b> is where prices freeze: it
+  copies every line, discount and tax as charged, so a later price change never alters a past order. Shops differ
+  in how they handle a price that drops after an order; that is a policy question, not a pricing one.
+</p>
+
+<h3 id="stock">When to check stock</h3>
+<p>
+  Checking stock when an item is added feels safe, but holding it there means every abandoned cart hides stock from
+  someone who would buy it, and many carts are never bought. This page checks stock at checkout instead, and reserves
+  all lines at once or none. The cost: a shopper can reach checkout and find an item gone. Shops soften that by
+  showing "only 2 left" on the product page and in the cart, which is a read, not a hold. A third option sits between
+  the two: hold stock for a few minutes from the start of checkout, or from "add to cart" during a flash sale, and
+  release it when the hold expires (<a href="10-state-lifecycles.html#expiry-holds">page 10</a> covers holds that
+  expire). Which one fits depends on how scarce the stock is; say that in the interview, then pick.
+</p>
+
+<!-- ============================================================ -->
+<h2 id="flows">Key flows</h2>
+<p>
+  A <dfn>sequence diagram</dfn> shows who calls whom, in time order, top to bottom. Four flows cover the
+  requirements.
+</p>
+<figure class="viz" data-viz="p34-flows" data-title="Four flows through the cart and checkout"
+        data-hint="Pick a flow, then play it or step with the arrows."></figure>
+<ol class="steps">
+  <li><b>Add to cart.</b> The service checks the product exists and writes a new cart version, but only if the
+  version the app sent is still current. No price is stored for charging, and no stock is held.</li>
+  <li><b>Checkout.</b> Lock the cart by moving it to CheckingOut. Reprice. Compare with the accepted total. Reserve
+  stock. Redeem the coupons that were applied. Save the order. Each step either succeeds or stops the whole
+  checkout.</li>
+  <li><b>Price changed.</b> Repricing gives a new total, so checkout stops before taking anything and returns the
+  new breakdown with a note on what changed.</li>
+  <li><b>Coupon used up.</b> The coupon was valid when entered, but its last use went to someone else. Checkout
+  undoes the stock reservation, in reverse order, and reopens the cart.</li>
+</ol>
+<p>
+  The order of the checkout steps is chosen on purpose. Pricing comes first because it takes nothing. Stock comes
+  before coupons because a stock failure is more common and cheaper to undo. If the order write fails at the end,
+  both are released. A database transaction does the same undoing for you when all the data lives in one database;
+  when stock or coupons live in other services, the code must undo each step itself.
+</p>
+
+<!-- ============================================================ -->
+<h2 id="patterns">Patterns used and why</h2>
+<p>
+  The first version many people write is one long method: <code>if (coupon.equals("SAVE10")) total -= total / 10; else if
+  ...</code>. It works for two offers. With twenty, nobody can say in which order they run, adding an offer means
+  editing the method every other offer lives in, and "why is my total ₹2,810.35?" has no answer except reading the
+  code. Every pattern below removes one of those problems.
+</p>
+
+<h3 id="pattern-rule">A rule is a condition plus an action</h3>
+<p>
+  Look at any offer a marketing team writes: "<em>if</em> the cart has 3 T-shirts, <em>then</em> one is free",
+  "<em>if</em> the code WELCOME20 is entered on a first order and the cart has no gift card, <em>then</em> 20% off,
+  up to ₹600". Each has two parts that change independently. The same "first order" test goes with many discounts,
+  and the same "20% off" goes with many tests. So a <code>Rule</code> holds one of each, plus the settings that decide
+  how it combines with others: a priority, an exclusive flag, a coupon code if it needs one, and a cap.
+</p>
+
+<h4 id="pattern-spec">Specification, for "when does it apply?"</h4>
+<p>
+  A <a href="09-modern-patterns.html#specification">specification</a> (page 09) is a small object that answers one
+  yes-or-no question about something, and that can be combined with <code>and</code>, <code>or</code> and
+  <code>not</code> into bigger questions. It is like a filter in a shopping app: "brand is X" and "price under ₹500"
+  are separate filters, and you tick both. Here each condition reads a <code>PricingContext</code>: the cart's lines
+  at live prices, the shopper, the coupons entered, and the time.
+</p>
+<figure class="viz" data-viz="p34-spec" data-title="A rule's condition as a tree of and, or, not"
+        data-hint="Turn the facts on and off. Watch which boxes are true, false, or never checked."></figure>
+<p class="code-title">Conditions that combine (Java)</p>
+<pre class="code"><code>sealed interface Condition permits Is, All, Any, Not {
+    boolean test(PricingContext c);
+    default Condition and(Condition o) { return new All(List.of(this, o)); }
+    default Condition or(Condition o) { return new Any(List.of(this, o)); }
+    default Condition negate() { return new Not(this); }
+}
+record Is(String text, Predicate&lt;PricingContext&gt; p) implements Condition {
+    public boolean test(PricingContext c) { return p.test(c); }
+    public String toString() { return text; }
+}
+record All(List&lt;Condition&gt; parts) implements Condition {
+    public boolean test(PricingContext c) { return parts.stream().allMatch(x -&gt; x.test(c)); }
+    public String toString() { return "(" + String.join(" and ", parts.stream().map(Object::toString).toList()) + ")"; }
+}
+record Any(List&lt;Condition&gt; parts) implements Condition {
+    public boolean test(PricingContext c) { return parts.stream().anyMatch(x -&gt; x.test(c)); }
+    public String toString() { return "(" + String.join(" or ", parts.stream().map(Object::toString).toList()) + ")"; }
+}
+record Not(Condition inner) implements Condition {
+    public boolean test(PricingContext c) { return !inner.test(c); }
+    public String toString() { return "not " + inner; }
+}
+static Condition always() { return new Is("always", c -&gt; true); }
+static Condition entered(String code) { return new Is("coupon " + code, c -&gt; c.coupons().contains(code)); }
+static Condition firstOrder() { return new Is("first order", c -&gt; c.shopper().firstOrder()); }
+static Condition member() { return new Is("member", c -&gt; c.shopper().member()); }
+static Condition minSubtotal(long paise) { return new Is("subtotal &gt;= " + rs(paise), c -&gt; c.subtotal() &gt;= paise); }
+static Condition hasQty(String sku, int n) { return new Is(n + "+ " + sku, c -&gt; c.qty(sku) &gt;= n); }
+static Condition has(Category cat) { return new Is("has " + cat, c -&gt; c.has(cat)); }
+static Condition between(long fromMinute, long toMinute) { return new Is("sale window", c -&gt; c.nowMinute() &gt;= fromMinute &amp;&amp; c.nowMinute() &lt; toMinute); }</code></pre>
+<p>
+  Each condition prints itself (<code>toString</code>), so when a coupon does not apply, the engine can say which
+  part failed: "WELCOME20: not applied, its conditions are not met (coupon WELCOME20 and first order and not has
+  GIFT_CARD)". The time is a field of the context, not a call to the clock inside a condition, so a test can price a
+  cart "at 10:30 on sale day". Do not go further and build a rules language with its own parser; the topic card on
+  page 01 warns against it. A list of rule objects built in code, or loaded from a table of a few known kinds, is
+  enough.
+</p>
+
+<h4 id="pattern-strategy">Strategy, for "how much comes off?"</h4>
+<p>
+  A <a href="08-behavioural-patterns.html#strategy">strategy</a> (page 08) is an interface for one decision, with one
+  class per way of making it. The decision here is "how much does this offer take off each line?". Each kind of
+  discount is one small record, and the interface is <code>sealed</code>, so Java lists the seven kinds in one place
+  (<a href="../../docs/java/sealed-pattern-matching.html">sealed types</a>, in the Interview Atlas).
+</p>
+<p class="code-title">Four of the seven actions (Java)</p>
+<pre class="code"><code>/** How much to take off each line, given the lines' current net amounts. The engine clamps and caps. */
+sealed interface Action permits PercentOffItems, PercentOffOrder, FixedOffOrder, BuyXGetY, BundleOff, Tiered, FreeShipping {
+    Stage stage();
+    long[] discounts(Work w, PricingContext c);
+}
+/** bp off every line of one category, rounded per line. */
+record PercentOffItems(Category category, long bp) implements Action {
+    public Stage stage() { return Stage.ITEM; }
+    public long[] discounts(Work w, PricingContext c) {
+        long[] d = new long[w.net.length];
+        for (int i = 0; i &lt; d.length; i++) if (w.lines.get(i).category() == category) d[i] = pct(w.net[i], bp);
+        return d;
+    }
+}
+/** bp off the whole order: rounded once, then shared across lines by largest remainder. */
+record PercentOffOrder(long bp) implements Action {
+    public Stage stage() { return Stage.ORDER; }
+    public long[] discounts(Work w, PricingContext c) { return allocate(pct(w.netTotal(), bp), w.net.clone()); }
+}
+/** A fixed amount off the order, never more than the order. */
+record FixedOffOrder(long paise) implements Action {
+    public Stage stage() { return Stage.ORDER; }
+    public long[] discounts(Work w, PricingContext c) { return allocate(Math.min(paise, w.netTotal()), w.net.clone()); }
+}
+/** For every buy + get units of one product, `get` of them are free. */
+record BuyXGetY(String sku, int buy, int get) implements Action {
+    public Stage stage() { return Stage.ITEM; }
+    public long[] discounts(Work w, PricingContext c) {
+        long[] d = new long[w.net.length];
+        for (int i = 0; i &lt; d.length; i++) {
+            Line l = w.lines.get(i);
+            if (!l.sku().equals(sku)) continue;
+            int free = l.qty() / (buy + get) * get;
+            d[i] = w.net[i] * free / l.qty();
+        }
+        return d;
+    }
+}</code></pre>
+<p>
+  An action only works out amounts. It does not check its own condition, clamp at zero or apply a cap; the rule does
+  those, once, for every kind. That keeps each action a few lines long and impossible to get those parts wrong in.
+</p>
+
+<h3 id="pipeline">A fixed pipeline of pricing steps</h3>
+<p>
+  Pricing happens in stages, and the stages depend on each other: shipping's "free above ₹999" needs the amount after
+  discounts, and tax needs each line's amount after discounts and must come last. So the engine holds a list of
+  <code>PricingStep</code>s and runs them in order on one working state. This is a <dfn>pipeline</dfn>: each stage
+  takes the result of the stage before. It is a cousin of the
+  <a href="08-behavioural-patterns.html#chain">chain of responsibility</a> (page 08); the difference is that every
+  step runs, rather than the first one that can handle the request. A new stage, such as a gift-wrap fee or a
+  payment-method surcharge, is one more class in the list.
+</p>
+<p class="code-title">The steps after promotions: shipping and tax (Java)</p>
+<pre class="code"><code>/** A flat fee, waived above a threshold (after discounts) or by a FreeShipping rule. */
+record ShippingStep(long fee, long freeFrom, List&lt;Rule&gt; shippingRules) implements PricingStep {
+    public void apply(Work w, PricingContext c) {
+        w.shipping = fee;
+        if (w.netTotal() &gt;= freeFrom) { w.shipping = 0; return; }
+        for (Rule r : shippingRules) {
+            if (r.when().test(c)) {
+                w.adjustments.add(new Adjustment(r.id(), r.label(), null, fee));
+                w.applied.add(r.id());
+                w.shipping = 0;
+                return;
+            }
+        }
+    }
+}
+
+/** Tax per line, on the line's net after discounts, rounded per line. inclusive: prices already contain
+    the tax, so it is worked out from inside the price and the total does not grow. */
+record TaxStep(Map&lt;Category, Long&gt; bp, boolean inclusive) implements PricingStep {
+    public void apply(Work w, PricingContext c) {
+        for (int i = 0; i &lt; w.net.length; i++) {
+            long r = bp.getOrDefault(w.lines.get(i).category(), 0L);
+            w.tax[i] = inclusive ? (w.net[i] * r * 2 + 10_000 + r) / (2 * (10_000 + r)) : pct(w.net[i], r);
+        }
+    }
+}</code></pre>
+
+<h3 id="composite">Composite, for combining offers</h3>
+<p>
+  Some offers stack and some do not. "WELCOME20 cannot be combined with other offers" means: apply it alone, or apply
+  the others without it, whichever is better for the shopper. That is a choice between options, and each option is
+  itself a group of rules. The <a href="07-structural-patterns.html#composite">composite</a> pattern (page 07) fits:
+  a <code>Rule</code> is a leaf, a <code>RuleGroup</code> holds other promotions, and both answer the same
+  <code>apply</code> call. A group in ALL mode applies every child in order. A group in BEST mode tries each child on
+  a copy of the working state and keeps the copy that saved the most.
+</p>
+<figure class="fig">
+<svg viewBox="0 0 440 190" role="img" aria-label="the stacking policy as a tree">
+  <g class="g-edge"><line x1="220" y1="44" x2="120" y2="92"/><line x1="220" y1="44" x2="340" y2="92"/>
+  <line x1="120" y1="116" x2="45" y2="150"/><line x1="120" y1="116" x2="120" y2="150"/><line x1="120" y1="116" x2="195" y2="150"/></g>
+  <g class="g-node s-active"><rect x="150" y="20" width="140" height="26" rx="13"/><text x="220" y="33">BEST of</text></g>
+  <g class="g-node s-done"><rect x="45" y="92" width="150" height="26" rx="13"/><text x="120" y="105">ALL stackable</text></g>
+  <g class="g-node s-compare"><rect x="270" y="92" width="140" height="26" rx="6"/><text x="340" y="105">WELCOME20</text></g>
+  <g class="g-node"><rect x="10" y="150" width="70" height="26" rx="6"/><text x="45" y="163">B2G1</text></g>
+  <g class="g-node"><rect x="85" y="150" width="70" height="26" rx="6"/><text x="120" y="163">…</text></g>
+  <g class="g-node"><rect x="160" y="150" width="80" height="26" rx="6"/><text x="200" y="163">FLAT200</text></g>
+</svg>
+<figcaption>The stacking policy is itself a small tree: BEST of (ALL stackable rules) and each exclusive rule
+alone. "Only one offer per order" is BEST over every rule; a new policy is a different tree, not new engine
+code.</figcaption>
+</figure>
+<p class="code-title">Rule, RuleGroup and the policy tree (Java)</p>
+<pre class="code"><code>sealed interface Promotion permits Rule, RuleGroup {
+    /** Applies itself to w and returns how much it took off. */
+    long apply(Work w, PricingContext c);
+}
+
+/** A leaf: when the condition holds, the action runs; each line is clamped to [0, its net], then the cap. */
+record Rule(String id, String label, Condition when, Action then, int priority, boolean exclusive, String coupon, long cap) implements Promotion {
+    public long apply(Work w, PricingContext c) {
+        if (!when.test(c)) return 0;
+        long[] d = then.discounts(w, c);
+        long sum = 0;
+        for (int i = 0; i &lt; d.length; i++) { d[i] = Math.max(0, Math.min(d[i], w.net[i])); sum += d[i]; }   // never below zero
+        if (cap &gt; 0 &amp;&amp; sum &gt; cap) { d = allocate(cap, d); sum = cap; }                                    // "up to Rs 600"
+        if (sum == 0) return 0;
+        for (int i = 0; i &lt; d.length; i++) {
+            if (d[i] == 0) continue;
+            w.net[i] -= d[i];
+            w.adjustments.add(new Adjustment(id, label, w.lines.get(i).sku(), d[i]));
+        }
+        w.applied.add(id);
+        return sum;
+    }
+}
+
+/** ALL: every child in order, each seeing the result of the ones before. BEST: try each child on a copy,
+    keep the one that takes off the most (a tie keeps the earlier child). */
+record RuleGroup(String name, boolean best, List&lt;Promotion&gt; children) implements Promotion {
+    public long apply(Work w, PricingContext c) {
+        if (!best) {
+            long sum = 0;
+            for (Promotion p : children) sum += p.apply(w, c);
+            return sum;
+        }
+        Work bestW = null;
+        long bestSum = -1;
+        for (Promotion p : children) {
+            Work trial = w.copy();
+            long s = p.apply(trial, c);
+            if (s &gt; bestSum) { bestSum = s; bestW = trial; }
+        }
+        if (bestW != null) w.takeFrom(bestW);
+        return Math.max(0, bestSum);
+    }
+}
+
+enum Stacking { STACK, BEST_SINGLE, APPLY_ALL }
+
+static final Comparator&lt;Rule&gt; ORDER = Comparator.&lt;Rule&gt;comparingInt(r -&gt; r.then().stage().ordinal())
+        .thenComparingInt(Rule::priority).thenComparing(Rule::id);
+
+/** STACK (the policy this page argues for): stackable rules all apply, in stage then priority order; each
+    exclusive rule is tried alone; the best of those options wins. BEST_SINGLE: only the single best rule.
+    APPLY_ALL: everything, ignoring "exclusive" (the bug the tests show). */
+static Promotion tree(List&lt;Rule&gt; rules, Stacking policy) {
+    List&lt;Rule&gt; discountRules = rules.stream().filter(r -&gt; r.then().stage() != Stage.SHIPPING).sorted(ORDER).toList();
+    List&lt;Promotion&gt; stackable = new ArrayList&lt;&gt;(), options = new ArrayList&lt;&gt;();
+    switch (policy) {
+        case APPLY_ALL -&gt; { return new RuleGroup("everything", false, new ArrayList&lt;&gt;(discountRules)); }
+        case BEST_SINGLE -&gt; { return new RuleGroup("best single rule", true, new ArrayList&lt;&gt;(discountRules)); }
+        default -&gt; {
+            for (Rule r : discountRules) (r.exclusive() ? options : stackable).add(r);
+            options.add(0, new RuleGroup("stackable", false, stackable));
+            return options.size() == 1 ? options.get(0) : new RuleGroup("best of", true, options);
+        }
+    }
+}</code></pre>
+
+<h3 id="stacking">Stacking order and conflicts</h3>
+<p>
+  Rules that stack run in a fixed order: by stage (item offers, then order offers), then by priority, then by id so
+  that ties are broken the same way every time. The order is not a detail. Take a ₹1,000 cart with 10% off and ₹100
+  off:
+</p>
+<figure class="viz" data-viz="p34-order" data-title="Percent first or fixed first?"
+        data-hint="Move the sliders. The gap stays percent × fixed amount, whatever the cart."></figure>
+<p>
+  Percent first gives ₹1,000 − ₹100 − ₹100 = ₹800. Fixed first gives ₹1,000 − ₹100 = ₹900, then 10% of ₹900 is ₹90, so
+  ₹810. The gap is always the percent of the fixed amount (10% of ₹100 = ₹10), because applying the fixed amount first
+  shrinks the base the percent is taken from. This page applies percentages first, so a "₹200 off" coupon is always
+  worth exactly ₹200 (unless the order is smaller). Fixed first is also defensible, since it is cheaper for the shop.
+  What is not defensible is an order that depends on the order coupons were typed in, or on a hash map. The rules
+  that keep conflicts under control:
+</p>
+<ul>
+  <li><b>Stackable or exclusive.</b> A stackable rule combines with others. An exclusive rule is tried alone, against
+  the stack, and the option that saves the shopper more wins. Real shops use richer versions, such as groups of offers
+  that exclude each other; the composite above handles those as more groups.</li>
+  <li><b>Best discount or apply all.</b> "Best" means trying options and keeping one; "apply all" means running every
+  rule. This design does both, at different levels of the tree. Trying every combination of n rules would cost
+  2<sup>n</sup> pricing runs, so the tree tries only the options the policy names: one stack plus one run per
+  exclusive rule.</li>
+  <li><b>Caps.</b> "20% off, up to ₹600" is a cap on one rule. The rule works out 20%, and if that is more than ₹600
+  it shares ₹600 across the same lines, by largest remainder. A cap on the whole order (for example, "discounts never
+  more than half the subtotal") is a further step after promotions, if the shop wants one.</li>
+  <li><b>Never below zero.</b> Every line is clamped: a rule can take a line to ₹0 but never below. A ₹500 coupon on
+  a ₹150 order takes ₹150, and the shopper pays shipping only.</li>
+  <li><b>Coupons versus automatic offers.</b> A coupon is a rule whose condition includes "this code was entered",
+  plus a usage limit checked at checkout. Everything else about it is the same rule.</li>
+</ul>
+
+<h3 id="tax">Taxes after discounts</h3>
+<p>
+  In this page's model, tax is worked out on what the shopper pays for each line after discounts, at the line's
+  category rate: 5% for clothes and 18% for electronics here. Those rates are examples for the page, not a claim
+  about any country's law. Two settings vary by country and shop:
+</p>
+<ul>
+  <li><b>Tax added or tax included.</b> In the US, sales tax is usually added at checkout, and the rate depends on
+  where the order is delivered. In India and in the European Union, prices shown to shoppers usually already include
+  GST or VAT. When tax is included, the engine works the tax out from inside the price, as net × rate ÷ (1 + rate),
+  and the total does not grow. The <code>TaxStep</code> above has both.</li>
+  <li><b>What a discount does to the taxable amount.</b> A shop's own discount usually lowers the amount that is
+  taxed, as here. Discounts paid for by someone else (a card issuer, a manufacturer), loyalty points, shipping and
+  gift cards can each be treated differently depending on the country. In the interview, keep tax behind one
+  <code>TaxStep</code> (or a <code>TaxPolicy</code> interface per country), say which rule you assume, and say that
+  the finance team owns the real one.</li>
+</ul>
+
+<h3 id="breakdown">The price breakdown the shopper sees</h3>
+<p>
+  Every rule that takes something off records an <code>Adjustment</code>: which rule, which line, how much. The
+  breakdown groups them into the rows a shopper reads, and adds notes for coupons that did not apply and prices
+  that changed. The same object is copied into the order, so support staff see exactly what the shopper saw.
+</p>
+<figure class="viz" data-viz="p34-bill" data-title="One cart, priced step by step"
+        data-hint="Play it. Then pick WELCOME20, then All three, then try Apply everything."></figure>
+<p>
+  The cart is 3 T-shirts at ₹400, headphones at ₹2,000 and a case at ₹300. With SAVE10 and FLAT200 the bill reads:
+</p>
+<pre class="code"><code>Subtotal Rs 3500.00
+Buy 2 T-shirts, get 1 free -Rs 400.00
+Headphones + case: Rs 150 off -Rs 150.00
+SAVE10: 10% off -Rs 295.00
+FLAT200: Rs 200 off -Rs 200.00
+Shipping Rs 0.00
+Tax Rs 355.35
+Total Rs 2810.35</code></pre>
+<p>
+  Three things in the widget are worth saying in an interview. With WELCOME20 alone, the exclusive coupon (₹600)
+  beats the automatic offers (₹550), so the T-shirt offer and the bundle do not apply; the shopper should see that
+  explained, not wonder where "buy 2 get 1" went. With all three coupons, the stack (₹1,045) wins and WELCOME20 is
+  listed as "not applied". And "Apply everything" shows the bug of ignoring the exclusive flag: ₹491 more given away
+  on one order.
+</p>
+
+<h3 id="other-choices">Other choices, and alternatives rejected</h3>
+<div class="tablewrap">
+<table>
+  <tr><th>Choice</th><th>Why</th><th>Rejected alternative, and why</th></tr>
+  <tr><td>Whole paise in a <code>long</code></td><td>Exact, fast, maps to <code>bigint</code>.</td><td><code>double</code>: totals a paisa off, and two servers can disagree.</td></tr>
+  <tr><td>Rule = condition + action</td><td>Each part reused and tested alone; a new kind is one class.</td><td>One class per offer ("Welcome20Offer"): the "first order" test is copied into many classes.</td></tr>
+  <tr><td>A fixed list of steps</td><td>The order is visible in one place and the same every time.</td><td>Each rule deciding when it runs: nobody can tell the order without running it.</td></tr>
+  <tr><td>Stacking policy as a tree of groups</td><td>"Exclusive", "best of" and "one per order" are trees, not code paths.</td><td>Flags checked inside a loop: every new policy edits the loop.</td></tr>
+  <tr><td>Conditions read the cart before discounts</td><td>A rule's eligibility does not depend on the order of other rules.</td><td>Thresholds after discounts: also valid, but then adding an offer can switch another off. Pick one and tell the shopper.</td></tr>
+  <tr><td>Live prices, total confirmed at checkout</td><td>One price source; never an unseen charge.</td><td>Stored prices in the cart: a withdrawn price stays on sale.</td></tr>
+  <tr><td>Stock reserved at checkout</td><td>Abandoned carts hold nothing.</td><td>Reserve at add: stock vanishes into carts that are never bought.</td></tr>
+</table>
+</div>
+
+<!-- ============================================================ -->
+<h2 id="states">The state machine</h2>
+<p>
+  A <dfn>state machine</dfn> is a fixed list of states and the events that move between them; each arrow is a
+  <dfn>transition</dfn> (<a href="10-state-lifecycles.html#sm-words">page 10</a> has the full vocabulary). The cart
+  has a short one, and its point is the CheckingOut state: while a checkout runs, nothing may change what is being
+  charged.
+</p>
+<figure class="viz" data-viz="p34-states" data-title="The life of a cart"
+        data-hint="Check out, then try to edit. Then fail and place an order."></figure>
+<ul>
+  <li><b>Active.</b> Edits are allowed; each one is a new version. Nothing is reserved.</li>
+  <li><b>CheckingOut.</b> Entered by compare-and-set, so only one checkout can start. Edits are refused (409) until it
+  ends.</li>
+  <li><b>Ordered.</b> Final. The order holds the snapshot; a new cart starts empty.</li>
+  <li><b>Abandoned.</b> Final. A scheduled job expires carts with no activity for a long time. Nothing was reserved,
+  so there is nothing to release.</li>
+</ul>
+<p>
+  The order that checkout creates has its own, longer lifecycle (placed, paid, shipped, delivered, returned), which
+  <a href="10-state-lifecycles.html#sm-order">page 10</a> draws. The cart stops at Ordered.
+</p>
+
+<!-- ============================================================ -->
+<h2 id="concurrency">Concurrency: coupons, stock and two devices</h2>
+<p>
+  Pricing itself shares nothing: it reads a cart, the catalog and the rules, and builds a fresh working state each
+  time, so any number of threads can price at once. The shared state is elsewhere:
+</p>
+<ul>
+  <li><b>A coupon's uses</b>, shared by every checkout that applies that coupon.</li>
+  <li><b>Stock</b>, shared by every checkout of that product.</li>
+  <li><b>A cart</b>, shared by the shopper's own devices and by checkout.</li>
+  <li><b>The idempotency key</b> of a checkout, when the app sends the same request twice.</li>
+</ul>
+
+<h3 id="coupon-race">A single-use coupon, redeemed twice</h3>
+<p>
+  ONCE50 may be used once. Two shoppers press "place order" at the same moment. If checkout first asks "has ONCE50
+  been used?" and then records the use, both ask before either records, both hear "no", and both orders get the
+  discount. This is a <dfn>check-then-act race</dfn>: an answer is acted on after it has gone out of date
+  (<a href="11-concurrency.html#race-kinds">page 11</a> lists it among the kinds of race). A per-shopper limit has the
+  same race when one shopper checks out from two devices.
+</p>
+<figure class="viz" data-viz="p34-race" data-title="Two races, and their fixes"
+        data-hint="Play 'Coupon: check, then use', then 'Coupon: one step'. Then the two cart versions."></figure>
+<p>
+  The fix is to make "check the limit and record the use" one step that nothing can split:
+</p>
+<ol class="steps">
+  <li><b>In memory:</b> <code>ConcurrentHashMap.compute(code, ...)</code> runs the whole function atomically for
+  that key (its documentation says so), so two redemptions of the same coupon take turns, while other coupons are
+  rarely held up.</li>
+  <li><b>In SQL, for a total limit:</b> one conditional update,
+  <code>UPDATE coupons SET used = used + 1 WHERE code = ? AND used &lt; max_uses</code>. The database runs it as one
+  step; if it changes 0 rows, the coupon is used up.</li>
+  <li><b>In SQL, for a per-shopper limit of one:</b> a unique constraint on <code>(coupon_code, user_id)</code> in the
+  redemptions table. The second insert fails, whatever the timing
+  (<a href="13-classes-to-tables.html#lock-constraints">page 13</a>).</li>
+  <li><b>For retries:</b> the order id goes into the redemption. A repeated redeem for the same order finds it and
+  answers "ok" without a second use, so a timeout and a retry never count twice.</li>
+</ol>
+<p class="code-title">Check and record in one step (Java)</p>
+<pre class="code"><code>    /** Redeeming is check-and-record in one atomic step per coupon (ConcurrentHashMap.compute holds that key). */
+    static final class CouponLedger {
+        private final Map&lt;String, Coupon&gt; coupons = new ConcurrentHashMap&lt;&gt;();
+        private final ConcurrentHashMap&lt;String, List&lt;Redemption&gt;&gt; used = new ConcurrentHashMap&lt;&gt;();
+        void add(Coupon c) { coupons.put(c.code(), c); used.put(c.code(), List.of()); }
+    ...
+        void redeem(String code, String userId, String orderId) {
+            Coupon c = coupons.get(code);
+            if (c == null) return;                                        // an automatic or unlimited rule
+            used.compute(code, (k, list) -&gt; {
+                if (list.stream().anyMatch(r -&gt; r.orderId().equals(orderId))) return list;          // a retry: no second use
+                if (list.size() &gt;= c.totalLimit()) throw new CouponRejected(code + " has been used up");
+                if (list.stream().filter(r -&gt; r.userId().equals(userId)).count() &gt;= c.perUser())
+                    throw new CouponRejected(code + " was already used by this account");
+                List&lt;Redemption&gt; n = new ArrayList&lt;&gt;(list);
+                n.add(new Redemption(orderId, userId));
+                return List.copyOf(n);
+            });
+        }
+    ...
+}</code></pre>
+<p>
+  Stock has the same shape and the same fix: reserve every line in one step, under one lock in memory, or with
+  <code>UPDATE stock SET qty = qty - :n WHERE sku = :s AND qty &gt;= :n</code> for each line inside one transaction.
+</p>
+
+<h3 id="cart-race">One cart, two devices</h3>
+<p>
+  Asha has the cart open on her phone and her laptop. Both show version 4 with three T-shirts. On the phone she adds
+  socks; on the laptop, a case. If each device sends back the whole cart, the second write overwrites the first and
+  the socks vanish. This is a <dfn>lost update</dfn>: two read-change-write steps overlap, and one write overwrites the
+  other. Nobody sees an error.
+</p>
+<p>
+  The fix is <dfn>optimistic locking</dfn> (<a href="11-concurrency.html#optimistic">page 11</a>): every write says
+  which version it started from, and the store accepts it only if that is still the current version. A refused write
+  reloads and tries again. "Optimistic" because nothing is locked while the shopper thinks; conflicts are rare, so
+  you pay only when one happens. In the code, the cart is an immutable record and the store swaps the old record for
+  the new one with <code>ConcurrentHashMap.replace(id, old, new)</code>, which succeeds only if the old one is still
+  there. In a database it is a <code>version</code> column (<a href="13-classes-to-tables.html#lock-version">page
+  13</a>); over HTTP it is an <code>If-Match</code> header.
+</p>
+<p class="code-title">Compare-and-set on the cart's version (Java)</p>
+<pre class="code"><code>    /** Optimistic locking: a change names the version it started from, and wins only if that is still current. */
+    static final class CartStore {
+        private final ConcurrentHashMap&lt;String, Cart&gt; carts = new ConcurrentHashMap&lt;&gt;();
+    ...
+        Cart update(String id, long expectedVersion, UnaryOperator&lt;Cart&gt; change) {
+            Cart cur = get(id);
+            if (cur.version() != expectedVersion) throw new StaleCart("cart is at version " + cur.version() + ", you sent " + expectedVersion);
+            if (cur.status() != CartStatus.ACTIVE) throw new Refused("cart is " + cur.status() + ", it cannot change now");
+            Cart next = change.apply(cur).next();
+            if (!carts.replace(id, cur, next)) throw new StaleCart("cart changed while you were editing it");
+            return next;
+        }
+    ...
+}</code></pre>
+<p>
+  Sending the change ("add one case") rather than the whole cart makes the retry automatic: the server applies the
+  same change to the fresh cart. A plain lock around the cart would also work in memory, but a lock cannot be held
+  across two HTTP requests, which is where this race lives.
+</p>
+
+<h3 id="double-tap">The same checkout, twice</h3>
+<p>
+  A shopper taps "place order", the network stalls, and the app sends the request again. Without care, that is two
+  orders. The request carries an <dfn>idempotency key</dfn>, a value that marks it as "the same request again"
+  (<a href="10-state-lifecycles.html#idem-keys">page 10</a>). Checkout stores each order under its key and returns the
+  stored order for a repeat. If the two copies arrive at the same moment, the compare-and-set from Active to
+  CheckingOut lets only one start; the other gets "checkout in progress" and asks again.
+</p>
+
+<h3 id="thread-tests">The real-thread tests</h3>
+<p>
+  The tests start real threads, released together by a latch, and assert invariants, not timings
+  (<a href="12-contracts-testing.html#testing">page 12</a>). <b>Single-use coupon:</b> 16 shoppers check out at once
+  with FLAT200 limited to one use; exactly one order is placed, 15 are refused, and the stock the 15 reserved is all
+  given back. <b>Last units:</b> 20 buyers, 5 headphones; exactly 5 orders and stock ends at 0, never below.
+  <b>Two devices:</b> two threads each make 5,000 edits to one cart with the version check and retry; the cart ends at
+  version 10,000, so no edit was lost. <b>Double tap:</b> 200 checkouts each sent twice at once; 200 orders, never two
+  for one key. The Python file runs the same tests with smaller numbers.
+</p>
+<p>
+  For comparison, the Java file also runs the two devices without the version check. On our runs a few thousand of
+  the 10,000 edits were lost, a different number each run. The Python version calls <code>time.sleep(0)</code> between
+  the read and the write so the loss shows up reliably; the GIL does not make "read, change, write" one step
+  (<a href="11-concurrency.html#py-gil">page 11</a>).
+</p>
+
+<!-- ============================================================ -->
+<h2 id="extensions">Extensions the interviewer asks for</h2>
+<p>
+  The last part of the round is "now add …". Name the classes that change and the ones that do not, before writing
+  code (<a href="02-lld-round.html#step-extend">page 02</a>).
+</p>
+<figure class="viz" data-viz="p34-ext" data-title="What changes for each extension?"
+        data-hint="Pick an extension. Purple changes, green is new, faded is untouched."></figure>
+<ul>
+  <li><b>A new rule type</b> ("every second item half price"). New: one <code>Action</code> record. Nothing else
+  changes, which is the test of whether the design is right.</li>
+  <li><b>Several currencies.</b> New: a <code>PriceList</code> per currency. Changed: the catalog looks prices up in
+  the shopper's list, and the engine rounds to the currency's minor unit, because not every currency has two decimal
+  places. Fixed amounts in rules ("₹200 off") need a value per currency, set by people, not converted at today's
+  rate. The order records its currency.</li>
+  <li><b>Loyalty points.</b> New: a <code>LoyaltyAccount</code> with an atomic, idempotent <code>redeem</code>,
+  exactly like a coupon. Changed: checkout redeems points and releases them on failure. Points often behave more like
+  a way of paying than a discount, and their effect on tax depends on local rules, so ask before modelling them as an
+  <code>Action</code>.</li>
+  <li><b>A/B price tests.</b> New: an <code>Experiment</code> that assigns each shopper to a group by hashing their id
+  (so they see the same price every visit), and a price list per group. Changed: the catalog. The order records which
+  price list was used. Showing different shoppers different prices raises legal and trust questions in some places,
+  so mention that the business must check before shipping it.</li>
+  <li><b>A flash sale.</b> New: a <code>SaleWindow</code> condition that reads the time from the context. Changed:
+  inventory, because scarce stock with many buyers is where a short hold at "add to cart", a per-shopper quantity
+  limit and a queue in front of checkout start to pay off. Price the sale from the same rules; only stock behaves
+  differently.</li>
+</ul>
+
+<!-- ============================================================ -->
+<h2 id="code">The code</h2>
+<p>
+  The full design is one Java file, <code>lld-interview/code/34-cart-pricing/CartPricing.java</code>, and one Python
+  file, <code>lld-interview/code-py/34-cart-pricing/cart_pricing.py</code>. Run them with
+  <code>java -ea CartPricing.java</code> and <code>python3 cart_pricing.py</code>. The rounding rules, conditions,
+  actions, rules and steps are shown above. Here is checkout: lock, price, compare, reserve, redeem, save, and undo
+  in reverse order on any refusal.
+</p>
+<p class="code-title">Checkout (Java)</p>
+<pre class="code"><code>Order checkout(String cartId, long expectedVersion, long acceptedTotal, String idempotencyKey, Shopper shopper, long now) {
+    Order done = byKey.get(idempotencyKey);
+    if (done != null) return done;                                // the same request again: same answer
+    Cart c = carts.get(cartId);
+    if (c.version() != expectedVersion || c.status() != CartStatus.ACTIVE) {
+        done = byKey.get(idempotencyKey);
+        if (done != null) return done;
+        throw new StaleCart("cart is at version " + c.version() + " (" + c.status() + "), you sent " + expectedVersion);
+    }
+    if (c.lines().isEmpty()) throw new Refused("the cart is empty");
+    Cart locked = carts.move(c, CartStatus.CHECKING_OUT);         // Active -&gt; CheckingOut: edits now refused
+    String orderId = "o" + ids.incrementAndGet();
+    List&lt;String&gt; redeemed = new ArrayList&lt;&gt;();
+    boolean reserved = false;
+    try {
+        PriceBreakdown b = engine.price(locked, shopper, now);   // live prices, now
+        if (b.total() != acceptedTotal) throw new PriceChanged(b, acceptedTotal);
+        inventory.reserve(locked.quantities());
+        reserved = true;
+        for (String code : engine.couponsUsed(b)) { couponLedger.redeem(code, shopper.id(), orderId); redeemed.add(code); }
+        Order o = new Order(orderId, cartId, shopper.id(), expectedVersion, b, List.copyOf(redeemed));
+        byKey.put(idempotencyKey, o);
+        carts.move(locked, CartStatus.ORDERED);
+        return o;
+    } catch (RuntimeException e) {                                // undo in reverse order, then reopen the cart
+        for (String code : redeemed) couponLedger.release(code, orderId);
+        if (reserved) inventory.release(locked.quantities());
+        carts.move(locked, CartStatus.ACTIVE);
+        throw e;
+    }
+}</code></pre>
+<p>
+  Each refusal is its own exception type (<code>PriceChanged</code>, <code>OutOfStock</code>,
+  <code>CouponRejected</code>, <code>StaleCart</code>), all subclasses of <code>Refused</code>, so the API layer maps
+  each one to a status code and a message (<a href="12-contracts-testing.html#errors-kinds">page 12</a> compares the
+  ways to report errors). <code>PriceChanged</code> carries the fresh breakdown, so the app can show it at once.
+</p>
+<details>
+<summary>The same rule, policy tree and coupon ledger in Python</summary>
+<pre class="code"><code>@dataclass(frozen=True, eq=False)
+class Rule:
+    id: str
+    label: str
+    when: Condition
+    then: Action
+    priority: int
+    exclusive: bool = False
+    coupon: str | None = None
+    cap: int = 0
+
+    def apply(self, w: Work, c: PricingContext) -&gt; int:
+        if not self.when.test(c):
+            return 0
+        d = [max(0, min(x, n)) for x, n in zip(self.then.discounts(w, c), w.net)]   # never below zero
+        if self.cap and sum(d) &gt; self.cap:
+            d = allocate(self.cap, d)                                              # "up to Rs 600"
+        if not sum(d):
+            return 0
+        for i, x in enumerate(d):
+            if x:
+                w.net[i] -= x
+                w.adjustments.append(Adjustment(self.id, self.label, w.lines[i].sku, x))
+        w.applied.append(self.id)
+        return sum(d)
+
+
+@dataclass(frozen=True, eq=False)
+class RuleGroup:
+    name: str
+    best: bool
+    children: tuple[Promotion, ...]
+
+    def apply(self, w: Work, c: PricingContext) -&gt; int:
+        if not self.best:
+            return sum(p.apply(w, c) for p in self.children)
+        best_w, best_sum = None, -1
+        for p in self.children:
+            trial = w.copy()
+            s = p.apply(trial, c)
+            if s &gt; best_sum:          # a tie keeps the earlier child
+                best_w, best_sum = trial, s
+        if best_w is not None:
+            w.take_from(best_w)
+        return max(0, best_sum)
+
+
+Promotion = Union[Rule, RuleGroup]
+
+
+class Stacking(Enum):
+    STACK = "STACK"
+    BEST_SINGLE = "BEST_SINGLE"
+    APPLY_ALL = "APPLY_ALL"
+
+
+def order_key(r: Rule) -&gt; tuple[int, int, str]:
+    return (r.then.stage.value, r.priority, r.id)
+
+
+def tree(rules: list[Rule], policy: Stacking) -&gt; Promotion:
+    disc = sorted((r for r in rules if r.then.stage is not Stage.SHIPPING), key=order_key)
+    if policy is Stacking.APPLY_ALL:
+        return RuleGroup("everything", False, tuple(disc))
+    if policy is Stacking.BEST_SINGLE:
+        return RuleGroup("best single rule", True, tuple(disc))
+    stackable = RuleGroup("stackable", False, tuple(r for r in disc if not r.exclusive))
+    options = (stackable,) + tuple(r for r in disc if r.exclusive)
+    return options[0] if len(options) == 1 else RuleGroup("best of", True, options)
+
+
+class CouponLedger:
+    ...
+    def redeem(self, code: str, user_id: str, order_id: str) -&gt; None:
+        c = self._coupons.get(code)
+        if c is None:
+            return
+        with self._lock:
+            used = self._used[code]
+            if any(o == order_id for o, _ in used):
+                return   # a retry: no second use
+            if len(used) &gt;= c.total_limit:
+                raise CouponRejected(f"{code} has been used up")
+            if sum(1 for _, u in used if u == user_id) &gt;= c.per_user:
+                raise CouponRejected(f"{code} was already used by this account")
+            used.append((order_id, user_id))</code></pre>
+<p>Conditions combine with <code>&amp;</code>, <code>|</code> and <code>~</code>, so a rule reads
+<code>entered("WELCOME20") &amp; first_order() &amp; ~has(Category.GIFT_CARD)</code>. Python's <code>dict</code> has
+no compare-and-set, so the cart store holds a small lock only around "check the version, then write"; the caller's
+change is worked out outside it. The actions are frozen dataclasses and a <code>Union</code> type plays the part of
+the sealed interface.</p>
+</details>
+<p class="code-title">What CartPricing.java prints</p>
+<pre class="code"><code>rounding: 10% of Rs 2950 = Rs 295; Rs 200 shared by largest remainder adds up exactly; tax on 3 x Rs 0.10 at 5%: per line 3 paise, per order 2 paise: OK
+pricing: Subtotal Rs 3500.00 | Buy 2 T-shirts, get 1 free -Rs 400.00 | Headphones + case: Rs 150 off -Rs 150.00 | SAVE10: 10% off -Rs 295.00 | FLAT200: Rs 200 off -Rs 200.00 | Shipping Rs 0.00 | Tax Rs 355.35 | Total Rs 2810.35
+pricing: percent then fixed saves Rs 1045, fixed then percent Rs 1025; WELCOME20 alone wins only without the other coupons; tax included and excluded; never below zero; 2000 random carts: OK
+checkout: price changed -&gt; refused and reopened; stale version refused; order is a snapshot; retry returns the same order; out of stock and coupon limit undo everything: OK
+threads: 16 checkouts raced for a single-use coupon: 1 order, 15 refused, stock released: OK
+threads: 20 buyers, 5 headphones: 5 orders, stock 0, never negative: OK
+threads: 2 devices x 5000 edits to one cart with a version check: version 10000, none lost (109 retries): OK
+threads: 200 double-tapped checkouts: 200 orders, never 2 for one key: OK
+for comparison: 2 devices, no version check -&gt; 2876 of 10000 edits lost (varies run to run)
+CartPricing: OK</code></pre>
+
+<!-- ============================================================ -->
+<h2 id="storage">Database tables and REST endpoints</h2>
+<p>
+  In production the cart, the rules and the coupon uses become tables (<a href="13-classes-to-tables.html#mapping">page
+  13</a> shows the mapping from classes to tables). Rules are stored as rows of a few known kinds with their
+  parameters, not as code.
+</p>
+<pre class="code"><code>-- PostgreSQL sketch
+CREATE TABLE products (sku text PRIMARY KEY, name text NOT NULL, category text NOT NULL,
+                       price_paise bigint NOT NULL CHECK (price_paise &gt;= 0));
+CREATE TABLE stock    (sku text PRIMARY KEY REFERENCES products, qty int NOT NULL CHECK (qty &gt;= 0));
+CREATE TABLE carts (
+  id      bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  user_id bigint NOT NULL,
+  status  text   NOT NULL CHECK (status IN ('ACTIVE','CHECKING_OUT','ORDERED','ABANDONED')),
+  version bigint NOT NULL DEFAULT 0,                       -- optimistic lock
+  updated_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE TABLE cart_lines (
+  cart_id bigint NOT NULL REFERENCES carts, sku text NOT NULL REFERENCES products,
+  qty     int    NOT NULL CHECK (qty BETWEEN 1 AND 10),
+  price_when_added_paise bigint NOT NULL,                  -- only for "price changed" notices
+  PRIMARY KEY (cart_id, sku)
+);
+CREATE TABLE cart_coupons (cart_id bigint REFERENCES carts, code text, PRIMARY KEY (cart_id, code));
+CREATE TABLE promotions (                                  -- one row per rule
+  id         text PRIMARY KEY,
+  label      text NOT NULL,
+  action     text NOT NULL,        -- 'PERCENT_ORDER', 'FIXED_ORDER', 'BUY_X_GET_Y', ...
+  params     jsonb NOT NULL,       -- {"bp": 2000} or {"sku": "TSHIRT", "buy": 2, "get": 1}
+  condition  jsonb NOT NULL,       -- a small and/or/not tree of known tests
+  priority   int NOT NULL, exclusive boolean NOT NULL, cap_paise bigint,
+  coupon_code text UNIQUE,         -- null for automatic offers
+  starts_at timestamptz, ends_at timestamptz
+);
+CREATE TABLE coupons (code text PRIMARY KEY, max_uses int NOT NULL, per_user int NOT NULL,
+                      used int NOT NULL DEFAULT 0 CHECK (used &lt;= max_uses));
+CREATE TABLE coupon_redemptions (
+  code text NOT NULL REFERENCES coupons, user_id bigint NOT NULL, order_id bigint NOT NULL,
+  PRIMARY KEY (code, order_id),
+  UNIQUE (code, user_id)           -- per_user = 1; a larger limit needs a count instead
+);
+CREATE TABLE orders (
+  id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  cart_id bigint NOT NULL REFERENCES carts, user_id bigint NOT NULL,
+  idempotency_key text NOT NULL UNIQUE,
+  total_paise bigint NOT NULL, breakdown jsonb NOT NULL,   -- the snapshot the shopper saw
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE TABLE order_lines (order_id bigint REFERENCES orders, sku text, qty int, unit_paise bigint,
+                          discount_paise bigint, tax_paise bigint, PRIMARY KEY (order_id, sku));</code></pre>
+<p class="code-title">Checkout in one transaction</p>
+<pre class="code"><code>BEGIN;
+UPDATE carts SET status = 'CHECKING_OUT', version = version + 1
+ WHERE id = :cart AND version = :v AND status = 'ACTIVE';         -- 0 rows: stale cart (409)
+-- price in the application; compare with :accepted_total (409 PriceChanged if different)
+UPDATE stock SET qty = qty - :n WHERE sku = :sku AND qty &gt;= :n;  -- per line; 0 rows: out of stock
+UPDATE coupons SET used = used + 1 WHERE code = :c AND used &lt; max_uses;   -- 0 rows: used up
+INSERT INTO coupon_redemptions (code, user_id, order_id) VALUES (:c, :u, :o); -- unique: per-user limit
+INSERT INTO orders (...) VALUES (...);                             -- unique idempotency_key
+INSERT INTO order_lines (...) VALUES (...), (...);
+UPDATE carts SET status = 'ORDERED', version = version + 1 WHERE id = :cart;
+COMMIT;                                                            -- any failure: ROLLBACK undoes all</code></pre>
+<p>
+  In one database, the transaction does the undoing that the Java code does by hand. Lock rows in the same order in
+  every transaction (for example, stock rows by SKU) so two checkouts cannot wait for each other forever
+  (<a href="11-concurrency.html#gran-order">page 11</a> explains lock ordering).
+</p>
+<div class="tablewrap">
+<table>
+  <tr><th>Endpoint</th><th>Who calls it</th><th>What it does</th></tr>
+  <tr><td><code>GET /cart</code></td><td>shopper</td><td>The cart, its version, and a fresh price breakdown with notes.</td></tr>
+  <tr><td><code>POST /cart/lines</code></td><td>shopper</td><td>Body: SKU and quantity to add. Header <code>If-Match: "4"</code>. 200 with version 5; 412 if the cart moved on; 409 while checking out.</td></tr>
+  <tr><td><code>PATCH /cart/lines/{sku}</code>, <code>DELETE …</code></td><td>shopper</td><td>Change or remove a line, with <code>If-Match</code>.</td></tr>
+  <tr><td><code>POST /cart/coupons</code></td><td>shopper</td><td>Enter a code. 200 with the new breakdown, which says whether it applied and why not. The code is not used up until checkout.</td></tr>
+  <tr><td><code>POST /checkout</code></td><td>shopper</td><td>Body: cart version and accepted total. Header <code>Idempotency-Key</code>. 201 with the order; 409 with the new breakdown if the price changed, or with the reason for out of stock or a coupon refusal.</td></tr>
+  <tr><td><code>POST /promotions</code>, <code>POST /coupons</code></td><td>marketing</td><td>Create offers and codes; 400 if a rule's parameters are invalid.</td></tr>
+  <tr><td><code>PUT /products/{sku}/price</code></td><td>merchandising</td><td>Change a price. Carts see it at their next pricing; orders never do.</td></tr>
+</table>
+</div>
+
+<!-- ============================================================ -->
+<h2 id="mistakes">Common mistakes</h2>
+<ul>
+  <li><strong>Money in a <code>double</code></strong>, and rounding in many places with no written rule.</li>
+  <li><strong>Trusting a price from the client</strong>, so a tampered request sets its own total.</li>
+  <li><strong>One long <code>if</code>/<code>else</code> chain of offers</strong>, so every new offer edits the method
+  every other offer lives in.</li>
+  <li><strong>Never saying the order</strong> in which discounts apply, or letting it depend on the order coupons were
+  typed in or on a hash map.</li>
+  <li><strong>Ignoring "cannot be combined"</strong>, or handling it with a special case for one coupon.</li>
+  <li><strong>A total that can go below zero</strong>, or a capped coupon that takes more than its cap.</li>
+  <li><strong>Tax on the price before discounts</strong>, or one tax rate for the whole order when lines have
+  different rates.</li>
+  <li><strong>Checking a coupon's limit, then recording the use</strong> in a separate step, so a single-use code is
+  used twice.</li>
+  <li><strong>Reserving stock at "add to cart"</strong> with no expiry, so abandoned carts hold it forever.</li>
+  <li><strong>Charging a new price silently</strong> when it changed since the shopper looked.</li>
+  <li><strong>An order that points at live prices</strong> instead of copying them, so last month's order total
+  changes when a price does.</li>
+  <li><strong>Writing back the whole cart without a version</strong>, so two devices lose each other's edits.</li>
+  <li><strong>Building a rules language with a parser</strong> in a 45-minute round, when a list of rule objects is
+  enough.</li>
+</ul>
+
+<!-- ============================================================ -->
+<h2 id="follow-ups">Follow-up questions</h2>
+<p>
+  These come after the main design, often in the last ten minutes. Each answer is the length you would say out loud.
+</p>
+
+<details class="sol" id="q-order"><summary><span class="badge easy">easy</span> 10% off and ₹100 off on a ₹1,000 cart. What does the shopper pay? · follow-up</summary>
+<div class="sol-body">
+<p>"It depends on the order, and the order is a business decision I'd make explicit. Percent first: ₹1,000 − ₹100 =
+₹900, then − ₹100 = ₹800. Fixed first: ₹900, then 10% of that is ₹90, so ₹810. The difference is always the percent
+of the fixed amount."</p>
+<p>"My engine runs item offers, then order offers, by priority, and I give percentages the lower priority numbers so
+they run first. That makes a ₹100 coupon worth exactly ₹100. Whatever the choice, it is fixed, the same on every
+server, and each step is shown on the bill."</p>
+</div></details>
+
+<details class="sol" id="q-threshold"><summary><span class="badge medium">medium</span> "₹200 off orders over ₹2,000": over ₹2,000 before or after other discounts? · follow-up</summary>
+<div class="sol-body">
+<p>"Both are used, so I'd ask. Before discounts is simpler: whether a rule applies does not depend on which other
+rules ran, so adding an offer cannot switch another one off. After discounts is fairer to the shop: a ₹2,100 cart
+with ₹300 of other discounts arguably should not get it."</p>
+<p>"In my design, conditions read the <code>PricingContext</code>, which holds the cart before discounts. To support
+the other choice I'd add the running amount to the context and a condition that reads it, and then the rule's
+position in the order starts to matter, so I'd give such rules a late priority. The breakdown note says which amount
+the threshold used."</p>
+</div></details>
+
+<details class="sol" id="q-coupon-race"><summary><span class="badge medium">medium</span> A single-use coupon is used by two orders. How did it happen, and how do you stop it? · follow-up</summary>
+<div class="sol-body">
+<p>"Check-then-act: two checkouts both read 'used 0 times' before either wrote 'used once'. The fix is to make the
+check and the write one step. In SQL, <code>UPDATE coupons SET used = used + 1 WHERE code = ? AND used &lt;
+max_uses</code>, and treat 0 rows as 'used up'. For one use per shopper, a unique constraint on (code, user). In
+memory, <code>ConcurrentHashMap.compute</code> on the code."</p>
+<p>"Two more details. The redemption records the order id, so a retried redeem for the same order does not count
+twice. And it happens inside checkout, after the stock reservation, with a release if anything later fails, so a
+failed checkout does not burn the code."</p>
+</div></details>
+
+<details class="sol" id="q-refund"><summary><span class="badge medium">medium</span> The shopper returns one T-shirt from an order that used FLAT200. How much do you refund? · follow-up</summary>
+<div class="sol-body">
+<p>"What that T-shirt really cost: its price minus its share of every discount, plus its tax on that amount. That is
+why the engine shares order discounts across lines and the order stores each line's discount and tax: the refund is
+read from the order, not recomputed from today's rules."</p>
+<p>"Then a policy question: if the return takes the order below FLAT200's ₹2,000 minimum, does the shop claw back the
+coupon? Some do, some do not. If yes, I reprice the remaining lines with the order's original rules and prices and
+refund the difference. And whether the coupon's use is given back is another policy choice; I'd default to no."</p>
+</div></details>
+
+<details class="sol" id="q-many-rules"><summary><span class="badge hard">hard</span> The shop has 5,000 active promotions. Pricing is slow. What do you do? · follow-up</summary>
+<div class="sol-body">
+<p>"Most promotions cannot apply to a given cart, so avoid testing them at all. I'd index rules by what they need:
+by SKU and category for item offers, by coupon code for coupon rules, and keep a small list of order-wide automatic
+rules. For a cart I collect the rules from the index entries its lines and codes hit, then run only those."</p>
+<p>"Second, rules change rarely and carts change often, so I'd build the rule tree once per rules version and cache
+it, not per request. Third, the BEST groups price each option on a copy, so I'd keep exclusive rules few and
+measure. Finally, the cart page can show a cached breakdown, but checkout always reprices from scratch."</p>
+</div></details>
+
+<details class="sol" id="q-price-change"><summary><span class="badge easy">easy</span> The price went up while the item sat in the cart. What does the shopper pay? · follow-up</summary>
+<div class="sol-body">
+<p>"Today's price, but never without seeing it. The cart stores SKU and quantity, and the price when added only for a
+notice. Pricing always reads live prices. Checkout sends the total the shopper accepted; if repricing gives a
+different total, I refuse with 'price changed', return the new breakdown with 'was ₹300, now ₹350', and the shopper
+confirms. If the business wants to honour the old price for a while, that is a price hold with an expiry, stored on
+the cart line and used by pricing until it expires."</p>
+</div></details>
+
+<details class="sol" id="q-test"><summary><span class="badge easy">easy</span> How do you test a pricing engine? · follow-up</summary>
+<div class="sol-body">
+<p>"Each action and condition on its own, with numbers I can check by hand. Then whole carts with known totals,
+including the order of rules, an exclusive coupon that wins and one that loses, a cap, a coupon bigger than the
+order, tax added and included. Then properties on thousands of random carts: no line below zero, adjustments add up
+to the discount, caps hold, an exclusive rule never appears with another discount, and the same cart prices the same
+twice. The clock is a field in the context, so time-based rules are tested at fixed times."</p>
+<p>"For checkout, real threads: many checkouts on a single-use coupon, more buyers than stock, two devices editing
+one cart, and the same checkout sent twice. Each asserts an invariant at the end."</p>
+</div></details>
+
+<!-- ============================================================ -->
+<h2 id="check">Check yourself</h2>
+
+<details class="check"><summary>Why does the cart not store the price it will charge?</summary>
+<p>Prices and offers change while carts wait. Pricing reads live prices every time, so there is one source of truth.
+The shopper is protected by the accepted total sent at checkout, and the order is where prices are frozen.</p></details>
+
+<details class="check"><summary>What are the two parts of a rule, and which pattern is each?</summary>
+<p>A condition (when it applies), which is a specification that combines with and, or, not; and an action (how much
+it takes off each line), which is a strategy with one class per kind of discount.</p></details>
+
+<details class="check"><summary>₹1,000, 20% off and ₹100 off. What are the two possible totals?</summary>
+<p>Percent first: ₹800, then ₹700. Fixed first: ₹900, then 20% off is ₹720. The gap is 20% of ₹100, which is ₹20.</p></details>
+
+<details class="check"><summary>WELCOME20 is exclusive. How does the engine decide whether to use it?</summary>
+<p>It prices two options on copies of the working state: all stackable rules together, and WELCOME20 alone. It keeps
+the one that saves more, and adds a note explaining why the other did not apply.</p></details>
+
+<details class="check"><summary>Why are order-level discounts shared across the lines?</summary>
+<p>Tax is worked out per line at each line's rate, on what that line costs after discounts, and a refund of one item
+needs that item's share. The largest remainder method makes the shares add up to the discount exactly.</p></details>
+
+<details class="check"><summary>Two checkouts use a single-use coupon at the same moment. What goes wrong, and what is the fix?</summary>
+<p>A check-then-act race: both see "unused" and both record a use. Make the check and the record one step: a
+conditional UPDATE, a unique constraint, or <code>ConcurrentHashMap.compute</code> in memory.</p></details>
+
+<details class="check"><summary>Why is stock reserved at checkout and not when an item is added?</summary>
+<p>Many carts are never bought; holding stock for them hides it from buyers. The cost is that an item can sell out
+before checkout, which the shopper learns at checkout. A short hold with an expiry is the middle ground for scarce
+stock.</p></details>
+
+<!-- ============================================================ -->
+<h2 id="glossary">Words used on this page</h2>
+<dl class="gloss">
+  <dt>SKU</dt><dd>Stock keeping unit: the id of one product variant, such as "T-shirt, blue, medium".</dd>
+  <dt>Actor</dt><dd>Anyone or anything outside the software that uses it: a shopper, the marketing team, an inventory system.</dd>
+  <dt>Use case</dt><dd>One thing an actor wants done, start to finish, such as "check out".</dd>
+  <dt>Paise, minor units</dt><dd>Hundredths of a rupee; in general, the smallest unit of a currency. Amounts are whole numbers of them.</dd>
+  <dt>Basis point</dt><dd>One hundredth of a percent. 10% is 1,000 basis points.</dd>
+  <dt>Round half up</dt><dd>Round to the nearest whole unit, and a half goes up: 1.5 becomes 2, 1.4 becomes 1.</dd>
+  <dt>Largest remainder method</dt><dd>Give each part its rounded-down share, then hand the leftover units one each to the largest fractions.</dd>
+  <dt>Deterministic</dt><dd>The same input always gives the same output, on every run and every server.</dd>
+  <dt>Rule</dt><dd>One offer: a condition, an action, a priority, exclusive or not, an optional coupon code and cap.</dd>
+  <dt>Specification</dt><dd>A small object that answers one yes-or-no question and combines with and, or, not.</dd>
+  <dt>Strategy</dt><dd>An interface for one decision, with one class per way of making it.</dd>
+  <dt>Composite</dt><dd>A pattern where a group and a single item answer the same calls, so groups can hold groups.</dd>
+  <dt>Pipeline</dt><dd>A fixed list of steps, each taking the result of the one before.</dd>
+  <dt>Stackable, exclusive</dt><dd>A stackable offer combines with others; an exclusive one applies only alone.</dd>
+  <dt>Cap</dt><dd>The most an offer may take off, as in "20% off, up to ₹600".</dd>
+  <dt>Price breakdown</dt><dd>The list of steps from subtotal to total that the shopper sees and the order keeps.</dd>
+  <dt>Sequence diagram</dt><dd>A picture of who calls whom, in time order, top to bottom.</dd>
+  <dt>State machine</dt><dd>A fixed set of states and the events that move between them.</dd>
+  <dt>Transition</dt><dd>One arrow of a state machine: from a state, on an event, to a state.</dd>
+  <dt>Check-then-act race</dt><dd>Acting on the answer to a check after another thread has made the answer out of date.</dd>
+  <dt>Lost update</dt><dd>Two read-change-write steps overlap, and the second write overwrites the first.</dd>
+  <dt>Optimistic locking</dt><dd>Each write names the version it started from and is refused if that is no longer current.</dd>
+  <dt>Idempotency key</dt><dd>A value that marks a request as "the same one again", so repeating it has no extra effect.</dd>
+</dl>
+
+<div class="pager">
+  <a class="prev" href="33-splitwise.html"><div class="dir">← Previous</div><div class="name">33 · Design Splitwise (expense sharing)</div></a>
+  <a class="next" href="35-digital-wallet.html"><div class="dir">Next →</div><div class="name">35 · Digital wallet and payments</div></a>
+</div>
+
+</div>
+</body>
+</html>
