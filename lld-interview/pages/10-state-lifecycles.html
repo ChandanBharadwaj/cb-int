@@ -1,0 +1,1310 @@
+<!DOCTYPE html>
+<html lang="en" data-track="lld">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>10 · State and lifecycles — LLD Runbook</title>
+<link rel="stylesheet" href="../../dsa-interview/assets/style.css">
+<script src="../../dsa-interview/assets/app.js"></script>
+<script src="../../dsa-interview/assets/viz.js"></script>
+<script src="../assets/viz/10-state-lifecycles.js"></script>
+</head>
+<body>
+<header class="site">
+  <div class="wrap">
+    <a class="brand" href="../index.html">⟵ LLD Runbook</a>
+    <nav>
+      <a href="../index.html#curriculum">All topics</a>
+      <a href="../index.html#problems">Problems</a>
+    </nav>
+  </div>
+</header>
+<div class="wrap">
+
+<h1>State and lifecycles</h1>
+<p class="subtitle">Orders, payments and bookings move through a fixed set of statuses, and many bugs in business code are a move that should never have happened: a delivered order cancelled, a payment taken twice, a seat held forever. This page shows how to write a lifecycle down as a state machine, keep it in one table, refuse every illegal move, make repeated requests harmless, keep a history of every change and let holds expire on time.</p>
+<p>
+  <span class="badge phase">Part 1 · Knowledge</span>
+  <span class="badge prod">order, payment and booking lifecycles · Thread.State · Idempotency-Key header · JPA @Enumerated · Redis key expiry</span>
+</p>
+
+<div class="tldr">
+  <div class="k">In one line</div>
+  <p>List every <b>state</b> an object can be in and every <b>event</b> that moves it, in one <b>transition table</b>. Anything not in the table is <b>refused</b>, and rules that depend on data become <b>guards</b>. Make commands that may arrive twice <b>idempotent</b> with a stored <b>idempotency key</b>, and record every move in an <b>audit trail</b>. Treat time as an event: holds <b>expire</b> on a read or by a sweeper, and the clock is passed in so tests can move it.</p>
+  <div class="facts">
+    <div class="fact"><b>1 table</b><span>(state, event) → next state. The code, the diagram and the tests all come from it.</span></div>
+    <div class="fact"><b>42 pairs</b><span>7 order states × 6 events. Test every one: 7 move, 35 must be refused and change nothing.</span></div>
+    <div class="fact"><b>key → result</b><span>a retry with the same idempotency key gets the stored answer, not a second charge.</span></div>
+    <div class="fact"><b>now ≥ expiresAt</b><span>is checked on every read and by a sweeper; the final write is a compare-and-set.</span></div>
+  </div>
+</div>
+
+<!-- ============================================================ -->
+<h2 id="before">What you need first</h2>
+<p>
+  <a href="08-behavioural-patterns.html#state">Page 08</a> taught the <b>state pattern</b>: each status becomes an object,
+  and the order hands every call to its current state object. It also compared
+  <a href="08-behavioural-patterns.html#state-enum">state objects with an enum</a> and asked
+  <a href="08-behavioural-patterns.html#state-transitions">who owns the transitions</a>. This page does not repeat that
+  pattern. It goes one level up, to the lifecycle itself: how to find it, write it down, enforce it, store it, and keep
+  it correct when requests repeat and time passes.
+  <a href="09-modern-patterns.html#events">Page 09</a> explained <b>domain events</b> (a record of "this happened") and
+  the <a href="09-modern-patterns.html#events-tx">transactional outbox</a>; this page uses both for the audit trail.
+  <a href="03-oop-essentials.html#enums">Page 03</a> covered enums and <a href="03-oop-essentials.html#sealed">sealed
+  interfaces</a>, and <a href="04-modelling-a-domain.html#invariants">page 04</a> introduced invariants.
+</p>
+<p>Words used all through this page:</p>
+<ul>
+  <li>A <dfn>lifecycle</dfn> is the path an object takes from the moment it is created to the moment nothing more can happen to it: an order from "placed" to "delivered".</li>
+  <li>A <dfn>status</dfn> (or <dfn>state</dfn>) is where the object is on that path right now. It is usually one field, such as <code>status = PAID</code>.</li>
+  <li>A <dfn>command</dfn> is a request to change something: "pay order O-1". It may be accepted or refused. An <dfn>event</dfn> in a state machine is the name of what happened or was asked for: <code>pay</code>, <code>ship</code>, <code>timeout</code>.</li>
+  <li><dfn>Paise</dfn> are hundredths of a rupee. Amounts are whole numbers of paise, as on pages 04 to 09: ₹499 is <code>49_900</code>.</li>
+</ul>
+
+<!-- ============================================================ -->
+<h2 id="why">What goes wrong without a lifecycle</h2>
+<p>
+  Most shops start with a <code>status</code> string on the order and a few <code>if</code>s. Each of these bugs has
+  happened in real shops, and each one is a move nobody wrote down as forbidden:
+</p>
+<ul>
+  <li><b>A delivered order is cancelled.</b> The cancel button checked "not cancelled" instead of "not shipped". The customer gets a refund and keeps the parcel.</li>
+  <li><b>A refund is paid twice.</b> The support tool and the customer both press Refund within a second. Each request reads <code>DELIVERED</code> and each one sends money.</li>
+  <li><b>A payment is captured twice.</b> The phone loses signal after the server took the money; the app retries and the server takes it again.</li>
+  <li><b>A seat is held forever.</b> The customer closed the tab during payment. Nothing ever turns the hold back into a free seat, so the show looks sold out.</li>
+  <li><b>An order is "shipped" with no tracking number.</b> A batch job set the status column directly, and the courier page shows a blank.</li>
+</ul>
+<p>
+  The fix is the same every time. Write down the states, the moves between them and the rules for each move, in one
+  place. Then make the code obey that one place, refuse everything else, and record what happened. The rest of this page
+  is that idea, worked through on three real lifecycles.
+</p>
+
+<!-- ============================================================ -->
+<h2 id="machines">State machines for orders, payments and bookings</h2>
+
+<h3 id="sm-words">The words, on one concrete order</h3>
+<p>
+  Asha orders a kettle for ₹499. The shop takes her money, the warehouse packs the kettle, a courier ships and delivers
+  it. Before it is packed, she may cancel; if she had already paid, she gets her money back. Within 7 days of delivery
+  she may return it for a refund. That paragraph is a complete lifecycle. Here are the words for its parts.
+</p>
+<ul>
+  <li>A <dfn>state machine</dfn> is a list of the states an object can be in, plus the moves allowed between them. Anything not on the list cannot happen.</li>
+  <li>A <dfn>state</dfn> is a situation that lasts until something happens: <b>Placed</b>, <b>Paid</b>, <b>Packed</b>, <b>Shipped</b>, <b>Delivered</b>, <b>Cancelled</b>, <b>Refunded</b>.</li>
+  <li>An <dfn>event</dfn> is a thing that happens or is asked for and may change the state: <code>pay</code>, <code>pack</code>, <code>ship</code>, <code>deliver</code>, <code>cancel</code>, <code>return</code>.</li>
+  <li>A <dfn>transition</dfn> is one allowed move: "in Placed, the event <code>pay</code> moves the order to Paid". It is drawn as an arrow labelled with the event.</li>
+  <li>A <dfn>guard</dfn> is an extra condition on a transition, written in square brackets: <code>return [within 7 days]</code>. The arrow exists, but it is taken only when the guard is true.</li>
+  <li>An <dfn>action</dfn> is the work done while a transition happens: charge the card, refund the money, stamp the delivery time.</li>
+  <li>The <dfn>initial state</dfn> is where every new object starts (Placed; drawn with a dot and an arrow pointing in). A <dfn>final state</dfn> (or <dfn>terminal state</dfn>) has no arrows out: Cancelled and Refunded. It is drawn with a double border.</li>
+</ul>
+<div class="analogy">
+  <div class="ico">🚦</div>
+  <div>
+    <div class="t">A board game with arrows</div>
+    <p>The states are squares, the transitions are arrows painted between them, and the events are cards you play.
+    A card moves your piece only if an arrow with that card's name leaves your square. A guard is a rule printed on
+    the arrow ("only if you rolled a six"). Cancelled and Refunded are squares with no arrows out: the game ends there.</p>
+  </div>
+</div>
+
+<h3 id="sm-order">The order lifecycle</h3>
+<p>
+  Here is Asha's order as a machine you can drive. Each button sends one event. When the current state has an arrow
+  for it, the order follows the arrow, runs the action and writes a line in the audit log (who, when, from, to). When
+  it has no arrow, or the guard on the arrow is false, the order refuses and stays where it is.
+</p>
+<figure class="viz" data-viz="p10-order" data-title="An order lifecycle: try every event, including the wrong ones"
+        data-hint="Press the events in order, then try cancel after packing, ship with no tracking id, or a return after 8 days."></figure>
+<p>
+  Notice three different kinds of refusal. <b>No arrow</b>: <code>cancel</code> in Packed is not in the lifecycle at
+  all, because the warehouse has already done work (this shop's rule; another shop could allow it). <b>A false
+  guard</b>: <code>ship</code> in Packed has an arrow, but the guard <code>[tracking id]</code> stops it until there is a
+  tracking number. <b>Time</b>: <code>return</code> in Delivered depends on how long ago the order was delivered, so the
+  same event is accepted on day 7 and refused on day 8. Only accepted moves reach the audit log.
+</p>
+<p>
+  One event can also mean different work in different states. <code>cancel</code> in Placed only changes the status;
+  <code>cancel</code> in Paid also refunds ₹499. The event is the same; the transition, and so the action, is not.
+</p>
+
+<h3 id="sm-payment">The payment lifecycle</h3>
+<p>
+  Card payments usually happen in two steps, and the words matter in interviews:
+</p>
+<ul>
+  <li><dfn>Authorise</dfn>: ask the customer's bank to <b>hold</b> ₹499 on the card. The money is reserved but not taken; the customer sees it as "pending".</li>
+  <li><dfn>Capture</dfn>: take the money that was held. Shops often capture when they ship, so a cancelled order needs no refund.</li>
+  <li><dfn>Void</dfn>: release a hold that was never captured. No money moved, so nothing needs to be refunded.</li>
+  <li><dfn>Refund</dfn>: send captured money back. This is a new money movement, and can take days to reach the customer.</li>
+</ul>
+<p>
+  So a payment starts in <b>Created</b>. The bank either authorises it (<b>Authorised</b>) or declines it
+  (<b>Failed</b>). An authorised payment is either captured (<b>Captured</b>) or voided (<b>Voided</b>). A hold also does
+  not last for ever: the card network and the customer's bank put a time limit on it. The limit depends on the card
+  type and the provider (often a few days to about a week for online card payments), and payment providers document
+  theirs. When it runs out, the payment ends in Voided as well. A captured payment can later be refunded
+  (<b>Refunded</b>).
+</p>
+<figure class="viz" data-viz="p10-payment" data-title="A payment lifecycle: authorise, then capture, void or let the hold expire"
+        data-hint="Try capture before authorise, capture twice, or refund a voided payment."></figure>
+<p>
+  Two arrows join Authorised to Voided: <code>void</code> (the shop let go) and <code>expire</code> (time ran out).
+  They end in the same state, but the audit log should still say which one happened, because "why did this payment not
+  go through?" is the first question support asks. Real payment providers have more states than this (one that waits
+  for the customer to approve in their banking app, one for disputes), but every one of them has this core.
+</p>
+
+<h3 id="sm-booking">The seat booking lifecycle</h3>
+<p>
+  Ravi picks seat A5 for a film. The cinema cannot sell A5 to anyone else while he types his card number, but it also
+  cannot keep A5 for ever if he walks away. So the seat is <dfn>held</dfn> (reserved for one customer for a short time,
+  here 10 minutes). A hold ends in exactly one of three ways: Ravi pays (<b>Confirmed</b>), Ravi lets it go
+  (<b>Released</b>), or the 10 minutes pass (<b>Expired</b>). The seat is free again after Released or Expired.
+</p>
+<figure class="viz" data-viz="p10-booking" data-title="A seat hold: confirmed, released or expired"
+        data-hint="Confirm, release or let the clock run out. Then try a second event from an end state."></figure>
+<p>
+  The new thing here is <code>timeout</code>. Nobody presses a "timeout" button: the event comes from the clock. How the
+  system notices that 10 minutes have passed, and what happens when Ravi's payment arrives at the same moment as the
+  timeout, is the subject of <a href="#expiry">timeouts and expiry</a> below.
+</p>
+<div class="tablewrap">
+<table>
+  <tr><th>Lifecycle</th><th>Initial</th><th>Main path</th><th>Side branches</th><th>Final states</th></tr>
+  <tr><td>Order</td><td>Placed</td><td>Paid → Packed → Shipped → Delivered</td><td>cancel (Placed, Paid), return (Delivered, 7 days)</td><td>Cancelled, Refunded</td></tr>
+  <tr><td>Payment</td><td>Created</td><td>Authorised → Captured</td><td>decline, void, expire, refund</td><td>Failed, Voided, Refunded</td></tr>
+  <tr><td>Seat hold</td><td>Held</td><td>Confirmed</td><td>release, timeout</td><td>Confirmed, Released, Expired</td></tr>
+</table>
+</div>
+<p>
+  Delivered is not final in this design, because a return can still leave it. Many shops add a <code>close</code> event
+  when the return window ends, moving the order to a final Completed state, so a report can count finished orders.
+</p>
+
+<h3 id="sm-find">Finding states and transitions from requirements</h3>
+<p>
+  In an interview you get a paragraph, not a diagram. These steps turn one into the other. They work because
+  requirements describe lifecycles in a few recurring phrases.
+</p>
+<ol class="steps">
+  <li><b>Find the object with a status.</b> Look for a noun that "becomes" something or is "still" something: an order that becomes paid, a hold that is still valid. That object gets the state machine. The others usually do not.</li>
+  <li><b>List the states from adjectives and past participles.</b> "Paid", "packed", "shipped", "on hold", "expired". Each is a situation that lasts. Merge words that mean the same ("dispatched" and "shipped").</li>
+  <li><b>List the events from verbs.</b> "The customer pays", "the courier delivers", "support refunds". Add the ones nobody presses: "after 10 minutes" is a timer event; "when the bank declines" is an event from outside.</li>
+  <li><b>Turn "only", "before", "after" and "unless" into arrows and guards.</b> "Only paid orders can be packed" is an arrow from Paid. "Returns within 7 days" is a guard on the return arrow. "Cannot cancel after packing" means there is no cancel arrow out of Packed.</li>
+  <li><b>Turn "then" and "also" into actions.</b> "Cancelling a paid order refunds it" is the action on Paid → Cancelled. "Send an email when shipped" is an action, or better, a domain event that a handler reacts to.</li>
+  <li><b>Mark the start and the ends.</b> Where is a new object created? Which states allow nothing more? An end state with no way out is a promise: no future code may change a refunded order.</li>
+  <li><b>Fill the table, then ask about every empty cell.</b> For each state and each event, is the answer "move", "refuse" or "I don't know"? Every "I don't know" is a question for the interviewer. "Can a customer cancel an order that is on its way?" is a good question; nobody thinks of it until they look at the empty cell.</li>
+</ol>
+<div class="tip">
+  <p><b>A state is not every field.</b> "Has a coupon" or "gift wrapped" are attributes, not states: they do not change
+  which events are allowed. Ask "does this change what the object may do next?" If not, it is a field.</p>
+</div>
+
+<h3 id="sm-table">A transition table as the source of truth</h3>
+<p>
+  A <dfn>transition table</dfn> has one row per state and one column per event. Each cell says what happens when that
+  event arrives in that state: the next state, or "refused". It holds exactly the same information as the diagram, but
+  it shows the empty cells too, and the empty cells are where bugs hide.
+</p>
+<div class="tablewrap">
+<table>
+  <tr><th>state \ event</th><th>pay</th><th>pack</th><th>ship</th><th>deliver</th><th>cancel</th><th>return</th></tr>
+  <tr><td><b>Placed</b></td><td>Paid [amount = total]</td><td>–</td><td>–</td><td>–</td><td>Cancelled</td><td>–</td></tr>
+  <tr><td><b>Paid</b></td><td>–</td><td>Packed</td><td>–</td><td>–</td><td>Cancelled + refund</td><td>–</td></tr>
+  <tr><td><b>Packed</b></td><td>–</td><td>–</td><td>Shipped [tracking id]</td><td>–</td><td>–</td><td>–</td></tr>
+  <tr><td><b>Shipped</b></td><td>–</td><td>–</td><td>–</td><td>Delivered</td><td>–</td><td>–</td></tr>
+  <tr><td><b>Delivered</b></td><td>–</td><td>–</td><td>–</td><td>–</td><td>–</td><td>Refunded [≤ 7 days]</td></tr>
+  <tr><td><b>Cancelled</b></td><td>–</td><td>–</td><td>–</td><td>–</td><td>–</td><td>–</td></tr>
+  <tr><td><b>Refunded</b></td><td>–</td><td>–</td><td>–</td><td>–</td><td>–</td><td>–</td></tr>
+</table>
+</div>
+<p>
+  "Source of truth" means every other description is made from this one. The code reads the table to decide each move.
+  The diagram on this page could be drawn from it. The tests walk through every cell of it. A product manager can read
+  it and say "a packed order should still be cancellable" without reading Java. When the rule changes, one cell changes.
+</p>
+<figure class="viz" data-viz="p10-table" data-title="The transition table, live: tap any cell to fire that event in that state"
+        data-hint="Tap a cell. The order is put in that row's state, the column's event is sent, and the cell is marked as tried."></figure>
+<p>
+  Tapping every cell is what a good test suite does: 7 states × 6 events = 42 pairs. Only 7 cells move the order; the
+  other 35 must refuse, and a refusal must leave the order exactly as it was. That is the subject of
+  <a href="#illegal-test">testing every pair</a> below.
+</p>
+<p class="code-title">The table in code (Java)</p>
+<pre class="code"><code>enum Status { PLACED, PAID, PACKED, SHIPPED, DELIVERED, CANCELLED, REFUNDED }
+enum Event { PAY, PACK, SHIP, DELIVER, CANCEL, RETURN }
+
+static final Map&lt;Status, Map&lt;Event, Status&gt;&gt; TABLE = new EnumMap&lt;&gt;(Status.class);
+static {
+    for (Status s : Status.values()) TABLE.put(s, new EnumMap&lt;&gt;(Event.class));
+    allow(Status.PLACED,    Event.PAY,     Status.PAID);
+    allow(Status.PLACED,    Event.CANCEL,  Status.CANCELLED);
+    allow(Status.PAID,      Event.PACK,    Status.PACKED);
+    allow(Status.PAID,      Event.CANCEL,  Status.CANCELLED);
+    allow(Status.PACKED,    Event.SHIP,    Status.SHIPPED);
+    allow(Status.SHIPPED,   Event.DELIVER, Status.DELIVERED);
+    allow(Status.DELIVERED, Event.RETURN,  Status.REFUNDED);
+}
+static void allow(Status from, Event e, Status to) { TABLE.get(from).put(e, to); }
+static boolean isFinal(Status s) { return TABLE.get(s).isEmpty(); }</code></pre>
+<p>
+  <code>EnumMap</code> is a map whose keys are the constants of one enum; it is stored as an array indexed by the
+  constant, so a lookup costs one array read. Seven lines of <code>allow</code> are the whole lifecycle. "Final" is not
+  a separate list that could drift: a state is final when its row is empty.
+</p>
+<details>
+<summary>The same table in Python</summary>
+<pre class="code"><code>TABLE: dict[tuple[Status, Event], Status] = {
+    (Status.PLACED, Event.PAY): Status.PAID,
+    (Status.PLACED, Event.CANCEL): Status.CANCELLED,
+    (Status.PAID, Event.PACK): Status.PACKED,
+    (Status.PAID, Event.CANCEL): Status.CANCELLED,
+    (Status.PACKED, Event.SHIP): Status.SHIPPED,
+    (Status.SHIPPED, Event.DELIVER): Status.DELIVERED,
+    (Status.DELIVERED, Event.RETURN): Status.REFUNDED,
+}
+
+
+def is_final(s: Status) -&gt; bool:
+    return not any(frm is s for frm, _ in TABLE)</code></pre>
+</details>
+<p>
+  The guards live next to the table, keyed by event. Each one returns <code>null</code> when the move may go ahead, or
+  the reason it may not, so a refusal can tell the user exactly which rule stopped it:
+</p>
+<pre class="code"><code>interface Guard { String check(Order o, Cmd c); }
+static final Duration RETURN_WINDOW = Duration.ofDays(7);
+static final Map&lt;Event, Guard&gt; GUARDS = Map.of(
+    Event.PAY, (o, c) -&gt; c.amount() == o.total ? null
+            : "amount " + c.amount() + " does not match total " + o.total,
+    Event.SHIP, (o, c) -&gt; c.tracking() != null &amp;&amp; !c.tracking().isBlank() ? null
+            : "a shipped order needs a tracking id",
+    Event.RETURN, (o, c) -&gt; Duration.between(o.deliveredAt, o.clock.instant())
+            .compareTo(RETURN_WINDOW) &lt;= 0 ? null : "the 7-day return window has closed");</code></pre>
+<p>
+  <code>Cmd</code> is the command: the event plus the data it carries (who asked, the amount, the tracking id, a
+  reason). The return guard reads the time from <code>o.clock</code>, an injected <code>java.time.Clock</code>, so a
+  test can move time forward instead of waiting 8 days (see <a href="#expiry-clock">injecting a clock</a>).
+</p>
+
+<h3 id="sm-real">Where you see state machines</h3>
+<ul>
+  <li><b>The JDK</b>: <code>Thread.getState()</code> returns a <code>Thread.State</code> (<code>NEW</code>, <code>RUNNABLE</code>, <code>BLOCKED</code>, <code>WAITING</code>, <code>TIMED_WAITING</code>, <code>TERMINATED</code>), and calling <code>start()</code> on a thread that was already started throws <code>IllegalThreadStateException</code>: an illegal transition, refused. Since Java 19, <code>Future.state()</code> returns <code>RUNNING</code>, <code>SUCCESS</code>, <code>FAILED</code> or <code>CANCELLED</code>.</li>
+  <li><b>Business systems</b>: orders, payments, refunds, bookings, support tickets, loan applications, insurance claims, delivery jobs. Problem pages <a href="20-vending-machine.html">20 (vending machine)</a>, <a href="21-atm.html">21 (ATM)</a>, <a href="24-movie-booking.html">24 (movie booking)</a> and <a href="35-digital-wallet.html">35 (digital wallet)</a> each have one.</li>
+  <li><b>Libraries</b>: Spring Statemachine builds machines from configuration in Java. Workflow engines keep long-running lifecycles (days or weeks, with timers) outside your code; the Design Atlas page on <a href="../../cb-sys-design/docs/architecture/topics/durable-execution.html">durable execution</a> covers them.</li>
+  <li><b>Networks</b>: a TCP connection moves between states such as LISTEN, ESTABLISHED and TIME_WAIT, which is why tools like <code>netstat</code> print a state per connection.</li>
+</ul>
+<p>
+  <b>When not to use one.</b> If the object has two states and one move (active and disabled), a boolean is clearer. If
+  the status is only shown and never restricts what may happen next, a plain field is enough. And an interview rarely
+  needs a state-machine library: an enum and a table are shorter and everyone can read them.
+</p>
+
+<!-- ============================================================ -->
+<h2 id="implement">Enum-based versus state-pattern implementations</h2>
+<p>
+  There are two common ways to turn the table into code. Both are correct; they suit different lifecycles. Page 08
+  showed the <a href="08-behavioural-patterns.html#state-code">state pattern's classes</a>; here the question is which
+  one to pick for a real lifecycle, and what each costs when the lifecycle changes.
+</p>
+
+<h3 id="impl-enum">An enum plus the table, and one <code>transition</code> method</h3>
+<p>
+  The status is an enum. The table says which moves exist. One method on the order looks up the move, checks the
+  guard, runs the action, records the move and checks the rules. Every event goes through this one door:
+</p>
+<pre class="code"><code>Result handle(Cmd c) {
+    Status to = TABLE.get(status).get(c.event());
+    if (to == null) return new Refused(status, c.event(), "cannot " + c.event() + " when " + status);
+    Guard g = GUARDS.get(c.event());
+    String why = g == null ? null : g.check(this, c);
+    if (why != null) return new Refused(status, c.event(), why);
+    Transition t = new Transition(history.size() + 1, clock.instant(), c.actor(), status, to,
+            c.event(), c.amount(), c.tracking(), c.reason());
+    Status from = status;
+    apply(t);
+    history.add(t);                     // same transaction as the status, in a database
+    checkInvariants();
+    return new Moved(from, to);
+}
+
+/* the actions: field changes for one accepted transition. No checks: it already happened. */
+void apply(Transition t) {
+    switch (t.event()) {
+        case PAY -&gt; paid = t.amount();
+        case SHIP -&gt; tracking = t.tracking();
+        case DELIVER -&gt; deliveredAt = t.at();
+        case CANCEL -&gt; refunded = paid;            // a paid order gets its money back
+        case RETURN -&gt; refunded = paid;
+        case PACK -&gt; { }
+    }
+    status = t.to();
+}</code></pre>
+<p>
+  The split between <code>handle</code> and <code>apply</code> is deliberate. <code>handle</code> decides: it may
+  refuse. <code>apply</code> only changes fields for a move that was already accepted, and never refuses. That split is
+  what lets the order be <a href="#event-sourcing">rebuilt from its history</a> later.
+</p>
+<details>
+<summary>The same <code>handle</code> and <code>apply</code> in Python</summary>
+<pre class="code"><code>def handle(self, c: Cmd) -&gt; Result:
+    to = TABLE.get((self.status, c.event))
+    if to is None:
+        return Refused(self.status, c.event, f"cannot {c.event.value} when {self.status.value}")
+    guard = GUARDS.get(c.event)
+    why = guard(self, c) if guard else None
+    if why is not None:
+        return Refused(self.status, c.event, why)
+    t = Transition(len(self.history) + 1, self.now(), c.actor, self.status, to,
+                   c.event, c.amount, c.tracking, c.reason)
+    frm = self.status
+    self.apply(t)
+    self.history.append(t)  # same transaction as the status, in a database
+    self.check_invariants()
+    return Moved(frm, to)
+
+def apply(self, t: Transition) -&gt; None:
+    """The actions: field changes for one accepted transition. No checks."""
+    match t.event:
+        case Event.PAY:
+            self.paid = t.amount
+        case Event.SHIP:
+            self.tracking = t.tracking
+        case Event.DELIVER:
+            self.delivered_at = t.at
+        case Event.CANCEL | Event.RETURN:
+            self.refunded = self.paid
+        case Event.PACK:
+            pass
+    self.status = t.to</code></pre>
+<p>Python enum members cannot carry their own method bodies the way Java enum constants can, so the Python version
+always keeps the table as a <code>dict</code>.</p>
+</details>
+
+<h3 id="impl-objects">State objects with Java sealed types</h3>
+<p>
+  The other way gives each state its own type. With Java 21 <dfn>sealed</dfn> interfaces (an interface that lists every
+  class allowed to implement it) and records, each state carries only the data that state has. A
+  <code>Shipped</code> record has a tracking id; a <code>Placed</code> record has nothing. Each record overrides only the
+  events it allows; the interface's default refuses the rest.
+</p>
+<pre class="code"><code>sealed interface OrderState permits Placed, Paid, OnHold, Packed, Shipped, Delivered, Cancelled {
+    default OrderState pay(long amount)       { throw refuse("pay"); }
+    default OrderState hold(String why)       { throw refuse("hold"); }
+    default OrderState release()              { throw refuse("release"); }
+    default OrderState pack()                 { throw refuse("pack"); }
+    default OrderState ship(String tracking)  { throw refuse("ship"); }
+    default OrderState deliver()              { throw refuse("deliver"); }
+    default OrderState cancel()               { throw refuse("cancel"); }
+    private IllegalStateException refuse(String what) {
+        return new IllegalStateException("cannot " + what + " when " + getClass().getSimpleName());
+    }
+}
+record Placed() implements OrderState {
+    public OrderState pay(long amount) { return new Paid(amount); }
+    public OrderState cancel() { return new Cancelled(0); }
+}
+record Paid(long amount) implements OrderState {
+    public OrderState pack() { return new Packed(amount); }
+    public OrderState cancel() { return new Cancelled(amount); }           // refund in full
+    public OrderState hold(String why) { return new OnHold(amount, why); } // new
+}
+record Shipped(long amount, String tracking) implements OrderState {
+    Shipped {                                     // the invariant lives in the type
+        if (tracking == null || tracking.isBlank())
+            throw new IllegalArgumentException("a shipped order needs a tracking id");
+    }
+    public OrderState deliver() { return new Delivered(amount, tracking); }
+}</code></pre>
+<p>
+  This version already includes a new state, <b>On hold</b>, which a fraud check uses to pause a paid order. Because
+  the interface is sealed, a <code>switch</code> over it with no <code>default</code> is checked by the compiler: it must
+  name every state. When <code>OnHold</code> was added, every such switch in the code base stopped compiling until it
+  handled the new state. The compiler made the list of places to change.
+</p>
+<pre class="code"><code>static String label(OrderState s) {
+    return switch (s) {
+        case Placed p -&gt; "Waiting for payment";
+        case Paid p -&gt; "Paid";
+        case OnHold h -&gt; "Being checked: " + h.why();
+        case Packed p -&gt; "Packed";
+        case Shipped sh -&gt; "On its way, tracking " + sh.tracking();
+        case Delivered d -&gt; "Delivered";
+        case Cancelled c -&gt; c.refunded() &gt; 0 ? "Cancelled and refunded" : "Cancelled";
+    };
+}</code></pre>
+<p>
+  The same check works for an enum: a <code>switch</code> expression over an enum with no <code>default</code> must
+  cover every constant. Writing <code>default</code> in such a switch throws that safety away, because the new constant
+  quietly falls into the default branch.
+</p>
+<details>
+<summary>The same state objects in Python</summary>
+<pre class="code"><code>@dataclass(frozen=True)
+class Paid(_State):
+    amount: int
+
+    def pack(self) -&gt; OrderState:
+        return Packed(self.amount)
+
+    def cancel(self) -&gt; OrderState:
+        return Cancelled(self.amount)
+
+    def hold(self, why: str) -&gt; OrderState:  # new
+        return OnHold(self.amount, why)
+
+
+@dataclass(frozen=True)
+class Shipped(_State):
+    amount: int
+    tracking: str
+
+    def __post_init__(self) -&gt; None:  # the invariant lives in the type
+        if not self.tracking or not self.tracking.strip():
+            raise ValueError("a shipped order needs a tracking id")
+
+
+OrderState = Placed | Paid | OnHold | Packed | Shipped | Delivered | Cancelled
+
+
+def label(s: OrderState) -&gt; str:
+    match s:
+        case OnHold(why=why):
+            return f"Being checked: {why}"
+        case Shipped(tracking=t):
+            return f"On its way, tracking {t}"
+        ...
+        case _:
+            assert_never(s)</code></pre>
+<p>Python has no sealed types. The union alias lists the classes, and a type checker such as mypy reports a
+<code>match</code> that misses one when the last case calls <code>typing.assert_never</code>. Without a type checker,
+the missing case is found only when it runs.</p>
+</details>
+
+<h3 id="impl-compare">What changes when a new state arrives</h3>
+<p>
+  The real test of a lifecycle design is the day the business adds a state. Here the fraud team asks for
+  <b>On hold</b>: a paid order can be held, a held order can be released back to Paid or cancelled, and a held order
+  must not be packed. Switch between the two designs and see which lines the change touches.
+</p>
+<figure class="viz" data-viz="p10-addstate" data-title="Adding &quot;On hold&quot;: what changes in each design"
+        data-hint="Pick a design, then add the new state. Green lines are new; amber lines are existing code that had to change."></figure>
+<div class="versus">
+  <div><h4>Enum + table</h4><ul>
+    <li>The whole lifecycle in one place: easy to read, draw, test and review</li>
+    <li>Storing it is one column with the name</li>
+    <li>A new state is new rows; the <code>handle</code> method does not change</li>
+    <li>Data that only one state has (a tracking id, a hold reason) sits on the order as fields that are empty in other states</li>
+  </ul><div class="pick">Pick for most business lifecycles: orders, bookings, tickets, payments.</div></div>
+  <div><h4>State objects (sealed types)</h4><ul>
+    <li>Each state carries only its own data, so "shipped means a tracking id" is true by construction</li>
+    <li>Behaviour that differs a lot by state lives in that state's class</li>
+    <li>The full map of moves is spread over the classes; you rebuild the table in your head</li>
+    <li>Storing it means mapping each type to a name and its fields to columns</li>
+  </ul><div class="pick">Pick when states hold different data or behave very differently (a game, a protocol, a vending machine).</div></div>
+</div>
+<p>
+  A common middle way: keep the enum and the table for the moves, and give the order small nullable fields with
+  invariants that say which state needs which field. You keep one readable table and still catch "shipped with no
+  tracking id". That is what the <code>OrderLifecycle</code> code on this page does.
+</p>
+
+<h3 id="impl-db">Storing the state in a database column</h3>
+<p>
+  In a real system the order lives in a table, and its state is one column. Four habits keep that column honest.
+</p>
+<ol class="steps">
+  <li><b>Store the name, not a number.</b> Write <code>'PAID'</code>, not <code>1</code>. By default JPA stores an enum field as its <dfn>ordinal</dfn> (its position in the list, counting from 0); <code>@Enumerated(EnumType.STRING)</code> makes it store the name. Positions move: when <code>ON_HOLD</code> was inserted after <code>PAID</code>, every later constant's number went up by one, and old rows holding <code>2</code> (Packed) now read as On hold. <code>OrderStates.java</code> asserts exactly that.</li>
+  <li><b>Let the database refuse unknown values.</b> A <code>CHECK (status IN (...))</code> constraint, or a PostgreSQL enum type, stops a typo such as <code>'SHIPED'</code> from being saved by a script. PostgreSQL can add a value to an enum type with <code>ALTER TYPE ... ADD VALUE</code> but has no command to remove one, which is why many teams prefer a text column with a check.</li>
+  <li><b>Change the state with a conditional update.</b> Write <code>UPDATE orders SET status = 'PACKED' WHERE id = ? AND status = 'PAID'</code>. If another request changed the order a moment ago, the update matches 0 rows and you know you lost. This is a <dfn>compare-and-set</dfn>: set the new value only if the old value is still what you read. <a href="11-concurrency.html">Page 11</a> explains it with optimistic locking and version columns.</li>
+  <li><b>Keep the history in its own table</b>, written in the same transaction as the status. That is the <a href="#audit">audit trail</a>.</li>
+</ol>
+<pre class="code"><code>-- schema sketch (PostgreSQL)
+CREATE TABLE orders (
+  id          text PRIMARY KEY,
+  total_paise bigint NOT NULL,
+  status      text   NOT NULL CHECK (status IN
+              ('PLACED','PAID','ON_HOLD','PACKED','SHIPPED','DELIVERED','CANCELLED','REFUNDED')),
+  tracking_id text,
+  version     int    NOT NULL DEFAULT 0,
+  CHECK (status NOT IN ('SHIPPED','DELIVERED') OR tracking_id IS NOT NULL)   -- an invariant
+);
+
+UPDATE orders SET status = 'SHIPPED', tracking_id = 'TRK-7', version = version + 1
+ WHERE id = 'O-1' AND status = 'PACKED';       -- 0 rows updated = someone moved it first</code></pre>
+<p>
+  The last <code>CHECK</code> is an invariant written in the database. It is a second line of defence: the code
+  should never try to break it, but if a migration script does, the database refuses. <code>OrderStates.java</code>
+  shows the code side: <code>toRow</code> turns each sealed state into a status name plus its fields, and
+  <code>fromRow</code> turns them back. More on mapping classes to tables is on <a href="13-classes-to-tables.html">page 13</a>.
+</p>
+
+<!-- ============================================================ -->
+<h2 id="illegal">Illegal transitions and invariants</h2>
+
+<h3 id="illegal-refuse">Refusing an event: an exception or a result</h3>
+<p>
+  An <dfn>illegal transition</dfn> is an event that has no arrow from the current state, or whose guard is false. The
+  code must refuse it and change nothing. The question is how the refusal travels back to the caller. There are two
+  styles, and the code file has both.
+</p>
+<pre class="code"><code>/* the answer to a command: a sealed result instead of an exception */
+sealed interface Result permits Moved, Refused {}
+record Moved(Status from, Status to) implements Result {}
+record Refused(Status state, Event event, String reason) implements Result {}
+
+static final class IllegalTransitionException extends RuntimeException {
+    final Refused refused;
+    IllegalTransitionException(Refused r) { super(r.reason()); refused = r; }
+}
+
+void fire(Cmd c) {
+    if (handle(c) instanceof Refused r) throw new IllegalTransitionException(r);
+}</code></pre>
+<div class="versus">
+  <div><h4>Throw an exception</h4><ul>
+    <li>The caller cannot forget to check: an unhandled refusal stops the request</li>
+    <li>Fits a bug: code that should never send this event</li>
+    <li>Maps cleanly to an HTTP 409 Conflict in one exception handler</li>
+  </ul><div class="pick">Use when a refusal means the caller did something wrong.</div></div>
+  <div><h4>Return a result</h4><ul>
+    <li>The refusal is a normal answer with a reason the user can read</li>
+    <li>Fits an expected case: a customer clicking Cancel too late</li>
+    <li>The type says "this can be refused", so callers handle it in a <code>switch</code></li>
+  </ul><div class="pick">Use when refusals are part of the normal flow, such as a button a user can press at the wrong time.</div></div>
+</div>
+<p>
+  Either way, three rules hold. The refusal names the state, the event and the rule that stopped it ("cannot CANCEL
+  when PACKED", "the 7-day return window has closed"), not "invalid request". A refusal changes nothing: no field, no
+  history row, no email. And the check happens before any side effect, because a card charged before the refusal is
+  money taken for nothing. <a href="12-contracts-testing.html">Page 12</a> covers exceptions versus results in general.
+</p>
+
+<h3 id="invariants">Invariants tied to states</h3>
+<p>
+  An <dfn>invariant</dfn> is a rule that must be true every time anyone looks. In a lifecycle, many invariants depend
+  on the state: a rule that holds in Shipped may not hold in Placed. Write them down next to the table:
+</p>
+<div class="tablewrap">
+<table>
+  <tr><th>In these states</th><th>this must be true</th><th>because</th></tr>
+  <tr><td>Paid, Packed, Shipped, Delivered, Refunded</td><td><code>paid == total</code></td><td>nothing ships unpaid</td></tr>
+  <tr><td>Shipped, Delivered, Refunded</td><td><code>tracking != null</code></td><td>the customer can follow the parcel</td></tr>
+  <tr><td>Delivered</td><td><code>deliveredAt != null</code></td><td>the return window is counted from it</td></tr>
+  <tr><td>every state</td><td><code>refunded &lt;= paid</code></td><td>never send back more than was taken</td></tr>
+  <tr><td>Cancelled, Refunded</td><td><code>refunded == paid</code></td><td>a closed order owes nothing</td></tr>
+</table>
+</div>
+<pre class="code"><code>void checkInvariants() {
+    boolean wasPaid = status != Status.PLACED &amp;&amp; status != Status.CANCELLED;
+    if (wasPaid &amp;&amp; paid != total) broken("a " + status + " order is paid in full");
+    boolean leftWarehouse = status == Status.SHIPPED || status == Status.DELIVERED || status == Status.REFUNDED;
+    if (leftWarehouse &amp;&amp; tracking == null) broken("a " + status + " order has a tracking id");
+    if (status == Status.DELIVERED &amp;&amp; deliveredAt == null) broken("a delivered order has a delivery time");
+    if (refunded &gt; paid) broken("never refund more than was paid");
+    if ((status == Status.REFUNDED || status == Status.CANCELLED) &amp;&amp; refunded != paid) broken("a closed order owes nothing");
+}</code></pre>
+<p>
+  Guards and invariants are related but not the same. A <b>guard</b> is checked before a move and decides whether it
+  may happen ("is there a tracking id to ship with?"). An <b>invariant</b> is checked after every move and should never
+  fail; if it does, the code has a bug ("we are in Shipped and there is no tracking id"). The guard keeps the invariant
+  true. <code>handle</code> calls <code>checkInvariants()</code> after each move, and the test in the code file shows it
+  catching code that sets <code>status = SHIPPED</code> directly, skipping <code>ship()</code>.
+</p>
+<p>
+  There are three places to make an invariant hold, from strongest to weakest: in the <b>type</b> (a
+  <code>Shipped</code> record cannot be built without a tracking id), in the <b>database</b> (a <code>CHECK</code>
+  constraint), and in a <b>method</b> called after every change. Use the strongest one your design allows.
+</p>
+
+<h3 id="illegal-test">Testing every (state, event) pair</h3>
+<p>
+  Tests usually check the happy path: place, pay, pack, ship, deliver. The bugs live in the other 35 cells. A
+  lifecycle test should try every state with every event, and compare the answer with an expected grid written out by
+  hand. Writing the grid by hand matters: a test that reads the same <code>TABLE</code> the code uses would agree with
+  any mistake in it.
+</p>
+<pre class="code"><code>static final String[] EXPECTED = {
+    //          PAY   PACK    SHIP     DELIVER    CANCEL     RETURN
+    "PLACED     PAID  -       -        -          CANCELLED  -",
+    "PAID       -     PACKED  -        -          CANCELLED  -",
+    "PACKED     -     -       SHIPPED  -          -          -",
+    "SHIPPED    -     -       -        DELIVERED  -          -",
+    "DELIVERED  -     -       -        -          -          REFUNDED",
+    "CANCELLED  -     -       -        -          -          -",
+    "REFUNDED   -     -       -        -          -          -",
+};
+
+for (String row : EXPECTED) {
+    String[] cell = row.trim().split("\\s+");
+    Status s = Status.valueOf(cell[0]);
+    for (Event e : Event.values()) {
+        String want = cell[1 + e.ordinal()];
+        Order o = orderIn(s, clock);                  // reach s by a known path of legal events
+        int before = o.history.size();
+        Result r = o.handle(validCmd(e));             // valid data, so only the table decides
+        if (want.equals("-")) {
+            assert r instanceof Refused : s + " + " + e + " must be refused";
+            assert o.status == s &amp;&amp; o.history.size() == before : "a refusal changes nothing";
+            refused++;
+        } else {
+            assert r instanceof Moved m &amp;&amp; m.to() == Status.valueOf(want) : s + " + " + e + " -&gt; " + want;
+            assert o.history.size() == before + 1 : "every move is audited";
+            allowed++;
+        }
+    }
+}
+assert allowed == 7 &amp;&amp; refused == 35;</code></pre>
+<p>
+  The loop sends each event with valid data (the right amount, a real tracking id), so a refusal can only come from the
+  table. Guards get their own small tests: the same state and event, once with good data and once with bad. The
+  return-window test sets the clock to day 7 (accepted) and day 8 (refused), the two values on either side of the
+  limit. In Python the same test is a loop over <code>Status</code> and <code>Event</code>; for larger lifecycles,
+  <code>pytest.mark.parametrize</code> or JUnit's <code>@ParameterizedTest</code> turns each pair into its own named
+  test, so a failure says exactly which cell broke.
+</p>
+
+<!-- ============================================================ -->
+<h2 id="idempotency">Idempotent commands and idempotency keys</h2>
+
+<h3 id="idem-what">What idempotent means</h3>
+<p>
+  An operation is <dfn>idempotent</dfn> when doing it twice has the same effect as doing it once. "Set the status to
+  Shipped" is idempotent: after the second call the order is still Shipped. "Add ₹499 to the balance" is not: after
+  the second call the balance is ₹998 higher. A light switch's "off" button is idempotent; a doorbell is not.
+</p>
+<p>
+  HTTP builds this into its methods: <code>GET</code>, <code>PUT</code> and <code>DELETE</code> are defined as
+  idempotent, and <code>POST</code> is not. "Create a payment" is a <code>POST</code>, because creating two payments
+  is sometimes exactly what the customer wants (two coffees, two orders). That is the root of the problem below.
+</p>
+
+<h3 id="idem-retries">Why the same command arrives twice</h3>
+<p>
+  The client sends "pay ₹499". The server charges the card and sends back "201 Created". The reply is lost: the phone
+  went into a tunnel, a load balancer timed out, the app was killed. The client cannot tell "the server never got it"
+  from "the server did it and the answer got lost". The safe thing for the client is to try again, so it does. Other
+  ways the same command arrives twice:
+</p>
+<ul>
+  <li>a customer <b>double-clicks</b> Pay, or presses it again because the page looks stuck;</li>
+  <li>an HTTP client or a gateway <b>retries automatically</b> after a timeout;</li>
+  <li>a message broker <b>delivers a message again</b> because the consumer crashed before saying it was done.</li>
+</ul>
+<p>
+  The state machine protects part of this. A second <code>capture</code> on the same payment finds it in Captured,
+  which has no capture arrow, so it is refused: no second charge. But the client now gets "409 cannot capture when
+  Captured" for a capture that worked, and may tell the customer the payment failed. And the state machine cannot
+  protect a <b>create</b>: the retried "pay ₹499" makes a new payment, in Created, which happily moves to Captured.
+  Nothing tells the server it is the same purchase.
+</p>
+
+<h3 id="idem-keys">Idempotency keys: store the key, return the stored result</h3>
+<p>
+  The fix is to let the client say "this is the same request as before". The client makes up a random, unique
+  <dfn>idempotency key</dfn> (such as a UUID) once per user action and sends it with the request, usually in an
+  <code>Idempotency-Key</code> header. It sends the same key on every retry of that action. The server keeps a table
+  of keys:
+</p>
+<ol class="steps">
+  <li><b>New key</b>: claim it (store "in progress"), do the work, then store the response next to the key, in the same transaction as the work.</li>
+  <li><b>Known key, finished</b>: do not do the work again. Return the stored response, the same status and body the first call produced.</li>
+  <li><b>Known key, still running</b>: the first call has not finished. Answer 409 Conflict ("try again shortly") and do nothing.</li>
+  <li><b>Known key, different request</b>: the client reused a key for something else, which is a client bug. Refuse with 422 and do nothing.</li>
+</ol>
+<figure class="viz" data-viz="p10-idem" data-title="The reply is lost and the client retries: with and without an idempotency key"
+        data-hint="Pick a request and the key setting, press Send, then Retry. Watch how many times the bank charges."></figure>
+<p class="code-title">The idempotency layer (Java)</p>
+<pre class="code"><code>static final class IdempotencyStore {
+    private record Entry(String fingerprint, Response response) {}   // response null = still running
+    private final ConcurrentHashMap&lt;String, Entry&gt; entries = new ConcurrentHashMap&lt;&gt;();
+
+    Response run(String key, String fingerprint, Supplier&lt;Response&gt; work) {
+        if (key == null) return work.get();                           // no key: no protection
+        Entry mine = new Entry(fingerprint, null);
+        Entry seen = entries.putIfAbsent(key, mine);                  // claim the key atomically
+        if (seen != null) {
+            if (!seen.fingerprint().equals(fingerprint))
+                return new Response(422, "key " + key + " was used for a different request");
+            if (seen.response() == null)
+                return new Response(409, "a request with key " + key + " is still running");
+            return seen.response().asReplay();                         // the stored answer
+        }
+        Response r;
+        try { r = work.get(); }
+        catch (RuntimeException e) { entries.remove(key, mine); throw e; }   // nothing done: retry is safe
+        entries.put(key, new Entry(fingerprint, r));
+        return r;
+    }
+}
+
+/* POST /payments {order, amount}: authorise and capture in one call */
+Response pay(String key, String order, long amount) {
+    return keys.run(key, "POST /payments order=" + order + " amount=" + amount, () -&gt; {
+        Payment p = new Payment("P-" + seq.incrementAndGet(), amount);
+        payments.put(p.id, p);
+        p.move(PayEvent.AUTHORISE);
+        slowBank();
+        bank.capture(amount);
+        p.move(PayEvent.CAPTURE);
+        return new Response(201, p.id + " CAPTURED " + amount);
+    });
+}</code></pre>
+<p>
+  <code>putIfAbsent</code> on a <code>ConcurrentHashMap</code> is atomic: if eight copies of the request arrive at the
+  same moment, exactly one of them gets <code>null</code> back and does the work. The code file tests that with eight
+  real threads and one key (one charge), and eight threads with no key (eight charges). In a database the same claim is
+  an <code>INSERT</code> into a table whose primary key is the idempotency key: the second insert fails with a
+  unique-key error, and that error means "someone else has this key".
+</p>
+<details>
+<summary>The same layer in Python</summary>
+<pre class="code"><code>class IdempotencyStore:
+    def __init__(self) -&gt; None:
+        self._entries: dict[str, _Entry] = {}
+        self._lock = threading.Lock()
+
+    def run(self, key: str | None, fingerprint: str, work: Callable[[], Response]) -&gt; Response:
+        if key is None:
+            return work()  # no key: no protection
+        mine = _Entry(fingerprint, None)
+        with self._lock:  # claim the key atomically
+            seen = self._entries.setdefault(key, mine)
+        if seen is not mine:
+            if seen.fingerprint != fingerprint:
+                return Response(422, f"key {key} was used for a different request")
+            if seen.response is None:
+                return Response(409, f"a request with key {key} is still running")
+            return replace(seen.response, replayed=True)  # the stored answer
+        try:
+            r = work()
+        except Exception:
+            with self._lock:
+                del self._entries[key]  # nothing done: a retry is safe
+            raise
+        with self._lock:
+            self._entries[key] = _Entry(fingerprint, r)
+        return r</code></pre>
+</details>
+
+<h3 id="idem-conflict">Same key, different payload</h3>
+<p>
+  The server stores a <dfn>fingerprint</dfn> of the request with the key: a string or hash built from the method, the
+  path and the fields that matter (<code>POST /payments order=O-1 amount=49900</code>). On a repeat, it compares
+  fingerprints. If the amount is now ₹599, replaying "₹499 captured" would be a lie, and running the new request would
+  break the promise that one key means one action. So it refuses. The IETF draft "The Idempotency-Key HTTP Header
+  Field" (from the HTTP APIs working group) recommends exactly these answers: 422 for a key reused with a different
+  payload, 409 for a retry while the first request is still being processed, and 400 when a required key is missing.
+  It lists Stripe among the APIs that use an <code>Idempotency-Key</code> header.
+</p>
+<p>Details that come up in a design review:</p>
+<ul>
+  <li><b>Scope the key</b> to the caller (store it as account + key), so two customers who happen to send the same key never see each other's results.</li>
+  <li><b>Keys expire.</b> The table cannot grow for ever, so keys are deleted after a while. The draft says a server should publish how long it keeps them; a client must not retry with an old key after that.</li>
+  <li><b>Store the outcome, not only successes.</b> If the bank declined the card, a retry with the same key should get the same decline, not a second attempt. If the server failed before doing anything (the work threw and nothing was saved), it removes the key so a retry can try again, as the code above does.</li>
+  <li><b>One key per user action</b>, made when the user presses Pay. A new key per HTTP attempt protects nothing.</li>
+</ul>
+
+<h3 id="idem-delivery">Idempotency and at-least-once delivery</h3>
+<p>
+  Message brokers and outbox relays usually promise <dfn>at-least-once delivery</dfn>: every message arrives, some
+  more than once. <a href="09-modern-patterns.html#events-tx">Page 09's outbox</a> is an example: the relay can publish
+  an event and crash before marking it sent, so it publishes again on restart. The idempotency key of a message is its
+  <b>event id</b>. A consumer that must not repeat its work stores the ids it has handled and skips repeats:
+</p>
+<pre class="code"><code>static final class LoyaltyPoints {
+    final Map&lt;String, Long&gt; points = new HashMap&lt;&gt;();
+    private final Set&lt;String&gt; handled = new HashSet&lt;&gt;();     // a table with a unique key, in a database
+    void on(PaymentCaptured e, String customer) {
+        if (!handled.add(e.eventId())) return;                // seen it: do nothing
+        points.merge(customer, e.amount() / 10_000, Long::sum); // 1 point per ₹100
+    }
+}</code></pre>
+<p>
+  At-least-once delivery plus an idempotent consumer gives the effect of "exactly once" for the work that matters.
+  The other way to get there is to make the work naturally idempotent: "set points for payment P-1 to 4" instead of
+  "add 4 points". A state machine helps here too: <code>deliver</code> on an order that is already Delivered can be
+  answered "already done" instead of an error, because the second message means nothing new. The Interview Atlas page
+  on <a href="../../docs/kafka/ordering-idempotency.html">Kafka ordering and idempotency</a> covers the broker side.
+</p>
+<div class="usedin"><span class="k">Used in</span><span>payment APIs with an <code>Idempotency-Key</code> header</span><span>HTTP <code>PUT</code> and <code>DELETE</code></span><span>outbox relays and their consumers</span><span>the Design Atlas <a href="../../cb-sys-design/docs/systems/payment-gateway.html">payment gateway</a></span></div>
+
+<!-- ============================================================ -->
+<h2 id="audit">Audit trails and domain events</h2>
+
+<h3 id="audit-log">Recording every transition</h3>
+<p>
+  Asha phones support: "I cancelled, where is my money?" Support needs to see, for order O-1, every move it made: who
+  asked, when, from which state to which, and why. An <dfn>audit trail</dfn> is that list. It is <dfn>append-only</dfn>:
+  rows are added, never changed or deleted, so it can be trusted later. In the code, each accepted move becomes one
+  <code>Transition</code> record:
+</p>
+<pre class="code"><code>/* one accepted transition: the audit row and the stored event */
+record Transition(int seq, Instant at, String actor, Status from, Status to,
+                  Event event, long amount, String tracking, String reason) {}</code></pre>
+<div class="tablewrap">
+<table>
+  <tr><th>seq</th><th>at</th><th>actor</th><th>from → to</th><th>event</th><th>details</th></tr>
+  <tr><td>1</td><td>2 Mar 11:00</td><td>asha</td><td>Placed → Paid</td><td>pay</td><td>amount 49900</td></tr>
+  <tr><td>2</td><td>2 Mar 11:30</td><td>asha</td><td>Paid → Cancelled</td><td>cancel</td><td>reason "ordered twice by mistake"; refunded 49900</td></tr>
+</table>
+</div>
+<p>
+  Four habits make an audit trail useful. Write the row in the <b>same transaction</b> as the status change, so there
+  is never a status without its history or a history row for a change that was rolled back. Record the <b>actor</b>
+  (customer, support agent, warehouse system, the sweeper job), because "the system did it" is a real answer and must
+  be visible. Record the <b>reason</b> when a human gives one. And give each row a <b>sequence number</b> per order, so
+  the order of events is clear even when two rows have the same timestamp.
+</p>
+<p>
+  Refused commands are usually <b>not</b> audit rows, because nothing changed. If support needs to see "Asha tried to
+  cancel three times after packing", log refusals separately, in the application log or a separate table.
+</p>
+
+<h3 id="audit-vs-column">Event history or current-state column: keep both</h3>
+<p>
+  There are two ways to know an order's state. Read the <code>status</code> column, or read its history and take the
+  <code>to</code> of the last row. Most systems keep both, for different jobs:
+</p>
+<div class="tablewrap">
+<table>
+  <tr><th></th><th>Current-state column</th><th>Event history</th></tr>
+  <tr><td>Answers</td><td>"Where is O-1 now?"; "all orders packed but not shipped"</td><td>"How did O-1 get here, who did it, when?"</td></tr>
+  <tr><td>Cost to read</td><td>one row, one index lookup</td><td>all rows of that order</td></tr>
+  <tr><td>Can be wrong?</td><td>if a script writes it directly, yes</td><td>append-only, so it stays as written</td></tr>
+  <tr><td>Used for</td><td>screens, queries, the next transition</td><td>support, disputes, compliance, analytics, debugging</td></tr>
+</table>
+</div>
+<p>
+  Each history row is also a <a href="09-modern-patterns.html#events">domain event</a>: <code>OrderPaid</code>,
+  <code>OrderCancelled</code>. The same transaction can write it to the outbox, so the email service and the loyalty
+  service hear about it without the order service calling them. The audit trail and the event stream are often the
+  same data seen from two sides.
+</p>
+
+<h3 id="event-sourcing">Rebuilding state from events: event sourcing in brief</h3>
+<p>
+  Take the idea one step further: keep only the history, and work out the current state by replaying it. That is
+  <dfn>event sourcing</dfn>. A bank statement is the picture: the balance is not stored as the truth; it is what you get
+  when you add up every line from the start. In the code, replay starts from a fresh order and runs
+  <code>apply</code> for each stored transition, with no guards, because each one was already accepted when it happened:
+</p>
+<pre class="code"><code>/* event sourcing: the current state is a fold over the history */
+static Order replay(String id, long total, Clock clock, List&lt;Transition&gt; history) {
+    Order o = new Order(id, total, clock);
+    for (Transition t : history) { o.apply(t); o.history.add(t); }
+    return o;
+}</code></pre>
+<figure class="viz" data-viz="p10-replay" data-title="Replaying O-1's history rebuilds its state, one event at a time"
+        data-hint="Step through the events. Each one runs apply() and changes only the fields it names."></figure>
+<p>
+  What it gives you: a complete history by construction; the state at any moment in the past (replay a prefix: the
+  first 3 events of O-1 give Shipped, and the test asserts it); and new views built later from old events. What it
+  costs: every read of the current state needs a replay, so real systems also store a <dfn>snapshot</dfn> (the state
+  after event N) and replay only what came after. Events are stored for ever, so changing an event's shape later means
+  code that reads both the old and the new shape. Queries such as "all packed orders" need a separate table kept up to
+  date from the events (a <dfn>projection</dfn>). Axon Framework in Java and databases such as EventStoreDB are built
+  around this style.
+</p>
+<p>
+  <b>When not to use it.</b> For most order, booking and ticket systems, a status column plus an append-only history
+  table gives the audit and the events without the costs. Choose event sourcing when the history <b>is</b> the product
+  (a ledger, an audit-heavy financial system, a collaborative editor) or when you must answer "what did we believe on
+  that date?" often. Do not choose it because it sounds modern.
+</p>
+
+<!-- ============================================================ -->
+<h2 id="expiry">Timeouts and expiry</h2>
+
+<h3 id="expiry-holds">Holds and reservations that expire</h3>
+<p>
+  Some states are allowed to last only so long. A seat hold lasts 10 minutes. A card authorisation lasts as long as
+  the card network and bank allow, then the hold drops off the card. A cart reservation on a flash-sale item might last
+  15 minutes. An unpaid order might be cancelled after 24 hours. Each of these is a transition triggered by
+  <b>time</b>, not by a person.
+</p>
+<p>
+  The first design decision is to store <b>when</b> the state ends, not how long it lasts: <code>expiresAt =
+  heldAt + 10 minutes</code>, saved with the hold. Then "has it expired?" is one comparison anyone can make at any time:
+  <code>now ≥ expiresAt</code>. In the code a hold is still live while <code>clock.instant().isBefore(expiresAt)</code>,
+  so at exactly 10:00 it has expired. Pick one rule for the boundary and test it, because "is 10 minutes inside or
+  outside?" is a classic off-by-one bug.
+</p>
+<p>
+  The second decision: a database row does not change by itself at 10:00. Something has to notice that the time has
+  passed and move the hold to Expired. There are two ways, and most systems use both.
+</p>
+
+<h3 id="expiry-lazy">Lazy expiry on read, or a scheduled sweeper</h3>
+<ul>
+  <li><dfn>Lazy expiry</dfn>: whoever reads the hold checks <code>now ≥ expiresAt</code> first, and if so, expires it on the spot and acts as if it were expired. Nothing runs in the background. The stored row can say Held long after 10:00, until somebody looks.</li>
+  <li>A <dfn>sweeper</dfn>: a scheduled job (every minute, every 5 minutes) finds every Held row with <code>expiresAt ≤ now</code> and moves it to Expired. Rows become correct even if nobody reads them, and the job can send "your hold expired" emails and free the seat in any search index. But between 10:00 and the next run, the row is out of date.</li>
+</ul>
+<figure class="viz" data-viz="p10-hold" data-title="Seat A5 is held for 10 minutes: what the stored row says, and who sets it to Expired"
+        data-hint="Drag the clock past 18:10. Then switch between lazy, sweeper and both, and let Ravi ask for the seat or Asha pay late."></figure>
+<pre class="code"><code>boolean live(Hold h) { return clock.instant().isBefore(h.expiresAt); }
+
+/* lazy expiry: reading a stale hold expires it */
+Hold read(String holdId) {
+    Hold h = holds.get(holdId);
+    if (h.status() == HoldStatus.HELD &amp;&amp; !live(h)) expire(h, "read");
+    return h;
+}
+
+/* the sweeper: one pass over every hold; a scheduled job runs it every few minutes */
+int sweep() {
+    int n = 0;
+    for (Hold h : holds.values())
+        if (h.status() == HoldStatus.HELD &amp;&amp; !live(h)) { expire(h, "sweeper"); n++; }
+    return n;
+}
+
+void expire(Hold h, String by) {
+    if (h.move(HoldStatus.HELD, HoldStatus.EXPIRED)) log.add(h.id + " EXPIRED by " + by);
+}</code></pre>
+<p>
+  The sweeper is itself idempotent: running it twice in a row expires nothing the second time, because the first run
+  already moved every stale hold out of Held. That matters, because schedulers can run a job twice (two instances, a
+  restart). In Java, a <code>ScheduledExecutorService</code> runs <code>sweep</code> every few minutes in one process;
+  across many servers, a scheduler that runs it on one server at a time, or a database query with
+  <code>FOR UPDATE SKIP LOCKED</code> so servers split the rows, does the same job.
+  Redis uses both ideas for keys with a time to live: a key is expired when a client touches it after its time, and a
+  background task also samples keys with a timeout and deletes the expired ones.
+</p>
+<div class="decide">
+  <div><span>correctness for the person reading</span><span>→</span><span>lazy check on every read and every command</span></div>
+  <div><span>rows correct for queries, reports and search</span><span>→</span><span>a sweeper as well</span></div>
+  <div><span>side effects at expiry (email, release stock)</span><span>→</span><span>the sweeper, or the lazy check, emits a domain event</span></div>
+  <div><span>very many timers with exact times</span><span>→</span><span>a delay queue or timing wheel (DSA page 32)</span></div>
+</div>
+<p>
+  The last row points to the DSA track: <a href="../../dsa-interview/pages/32-rate-limiting-scheduling.html">DSA page 32</a>
+  covers timing wheels and delay queues for systems with millions of timers.
+</p>
+
+<h3 id="expiry-race">Confirm versus expire: a race</h3>
+<p>
+  Ravi presses Pay at 9:59. The server checks the hold: live. It charges his card, which takes two seconds. At 10:00
+  the sweeper runs, sees the hold is stale and expires it; Meera, who was waiting, gets seat A5. At 10:01 Ravi's request
+  finishes and writes Confirmed. The seat is now sold twice. Each step was correct on its own; the bug is the gap
+  between "check" and "write". A <dfn>race condition</dfn> is a bug like this, where the result depends on which of two
+  things happens first.
+</p>
+<figure class="viz" data-viz="p10-race" data-title="Ravi's payment and the sweeper reach the same hold at the same time"
+        data-hint="Play it with a plain write, then with a compare-and-set write."></figure>
+<p>
+  The fix is to make the final write conditional: move the hold from Held to Confirmed <b>only if it is still
+  Held</b>. Whoever writes second finds the wrong status, changes nothing, and must undo its own side effect: Ravi's
+  card is voided (or refunded) and he is told "your hold expired".
+</p>
+<pre class="code"><code>/* compare-and-set: changes the status only if nobody changed it first */
+synchronized boolean move(HoldStatus expected, HoldStatus next) {
+    if (status != expected) return false;
+    status = next;
+    return true;
+}
+
+/* GOOD: the final write is a compare-and-set; the loser undoes its side effect */
+String confirmSafe(String holdId, Runnable chargeCard, Runnable voidCard) {
+    Hold h = read(holdId);
+    if (h.status() != HoldStatus.HELD) return "refused: hold is " + h.status();
+    chargeCard.run();
+    if (h.move(HoldStatus.HELD, HoldStatus.CONFIRMED)) { log.add(h.id + " CONFIRMED"); return "confirmed"; }
+    voidCard.run();
+    return "refused: hold became " + h.status() + " during payment";
+}</code></pre>
+<p>
+  In a database, <code>move</code> is the conditional update from earlier: <code>UPDATE holds SET status = 'CONFIRMED'
+  WHERE id = ? AND status = 'HELD'</code>, and "0 rows updated" means you lost. The code file runs the race with 300
+  rounds of two real threads and asserts that every round has exactly one winner and that money is kept only for a
+  confirmed seat. Another fix is to <b>authorise</b> the card first, win the hold, and only then <b>capture</b>, so
+  the loser voids a hold instead of refunding money. Locks, optimistic version columns and the other tools for
+  this kind of bug are on <a href="11-concurrency.html">page 11</a>.
+</p>
+
+<h3 id="expiry-clock">Injecting a clock for tests</h3>
+<p>
+  Code that calls <code>Instant.now()</code> or <code>time.time()</code> directly cannot be tested at 9:59 and 10:00
+  without waiting. Pass the clock in instead. Java has <code>java.time.Clock</code> for this:
+  production passes <code>Clock.systemUTC()</code>, a test passes <code>Clock.fixed(...)</code>, or a small subclass it
+  can move forward. Page 09 showed the same idea as <a href="09-modern-patterns.html#di">dependency injection</a>.
+</p>
+<pre class="code"><code>static final class TestClock extends Clock {
+    private volatile Instant now;
+    TestClock(Instant start) { now = start; }
+    void advance(Duration d) { now = now.plus(d); }
+    @Override public Instant instant() { return now; }
+    @Override public ZoneId getZone() { return ZoneOffset.UTC; }
+    @Override public Clock withZone(ZoneId zone) { return this; }
+}
+
+// in main(): the boundary, tested to the second
+Hold b1 = b.hold("B1", "asha");
+clock.advance(Duration.ofMinutes(10));
+assert b.confirm(b1.id).equals("refused: hold is EXPIRED");
+
+// lazy expiry: the stored status stays HELD until somebody reads it
+Hold c1 = b.hold("C1", "asha");
+clock.advance(Duration.ofMinutes(11));
+assert c1.status() == HoldStatus.HELD : "nothing ran at 10 minutes";
+assert b.owners("C1").isEmpty() &amp;&amp; c1.status() == HoldStatus.EXPIRED : "the read expired it";</code></pre>
+<details>
+<summary>The same clock in Python</summary>
+<pre class="code"><code>class FakeClock:
+    def __init__(self, start: datetime) -&gt; None:
+        self.t = start
+
+    def __call__(self) -&gt; datetime:
+        return self.t
+
+    def advance(self, d: timedelta) -&gt; None:
+        self.t += d
+
+
+clock = FakeClock(datetime(2026, 3, 2, 18, 0, tzinfo=timezone.utc))
+b = BookingService(clock, timedelta(minutes=10))   # takes any callable returning a datetime</code></pre>
+<p>Python has no clock class in the standard library, so the service takes a callable. Production passes
+<code>lambda: datetime.now(timezone.utc)</code>; the test passes the fake.</p>
+</details>
+<p>
+  Two more clock habits. Store and compare times in UTC (<code>Instant</code> in Java, timezone-aware
+  <code>datetime</code> in Python), so a change to daylight saving time cannot make a hold last an hour longer. And
+  when several servers compare times, their clocks differ by a little; leave a small margin on decisions that must be
+  exact, or let the database's clock decide (<code>WHERE expires_at &lt;= now()</code>).
+</p>
+
+<!-- ============================================================ -->
+<h2 id="run">Run the code</h2>
+<p>
+  Every claim on this page is checked by an assert in four Java files in
+  <code>lld-interview/code/10-state-lifecycles/</code> (<code>OrderLifecycle.java</code>, <code>OrderStates.java</code>,
+  <code>PaymentIdempotency.java</code>, <code>SeatHolds.java</code>) and their Python versions in
+  <code>lld-interview/code-py/10-state-lifecycles/</code>. Run one with <code>java -ea OrderLifecycle.java</code> or
+  <code>python3 order_lifecycle.py</code>.
+</p>
+<p class="code-title">What the four Java files print</p>
+<pre class="code"><code>pairs: 42 tried, 7 allowed, 35 refused, refusals change nothing
+guards: wrong amount, missing tracking id, return after 8 days refused
+audit: PAID -&gt; CANCELLED by asha, 30 min after paying
+replay: 5 transitions rebuild REFUNDED; 3 rebuild SHIPPED
+OrderLifecycle: OK
+
+enum: PLACED -&gt; PAID -&gt; ON_HOLD -&gt; PAID -&gt; PACKED; pack when ON_HOLD refused
+sealed: OnHold(why) -&gt; Paid -&gt; Packed -&gt; Shipped(TRK-7); blank tracking rejected
+column: stored by name; ordinal 2 changed meaning when ON_HOLD was added
+OrderStates: OK
+
+pay twice, no key: 2 payments, 99800 paise taken
+pay twice, key k-7f3: 1 payment, retry replayed; changed amount -&gt; 422
+capture twice, no key: 409 cannot CAPTURE when CAPTURED; with key: 200 replayed
+8 threads, one key: 1 capture; no key: 8 captures
+PaymentIdempotency: OK
+
+confirm at 9 min: confirmed; at 10 min: refused (expired)
+lazy: HELD until read at 11 min; sweeper: 2 expired, second pass 0
+race: plain write sells A7 twice; compare-and-set refuses and voids the card
+threads: 300 rounds, exactly one winner each (the split between the two changes from run to run)
+SeatHolds: OK</code></pre>
+
+<!-- ============================================================ -->
+<h2 id="in-interview">In the interview</h2>
+<p>
+  Lifecycles come up in almost every LLD problem with money or a booking in it, often as a follow-up: "what if the
+  customer cancels now?", "what if the payment is retried?", "what if they never pay?". A strong answer draws the
+  machine (or writes the table) before any class, names the guards, says what is refused and how, and brings up
+  idempotency and expiry before being asked. Interviewers listen for the empty cells: the moves you decided to refuse.
+</p>
+
+<details class="sol" id="q-order-lifecycle"><summary>"Model the lifecycle of an order in an online shop."</summary>
+<div class="sol-body">
+<p>"I'd start by listing states and events, and I'd confirm the rules with you as I go. States: Placed, Paid, Packed,
+Shipped, Delivered, and two ends, Cancelled and Refunded. Events: pay, pack, ship, deliver, cancel, return. Main path:
+Placed, pay, Paid, pack, Packed, ship, Shipped, deliver, Delivered. Cancel is allowed from Placed and Paid; from Paid
+it also refunds. Can a customer cancel after packing? I'll assume no. Return is allowed from Delivered within 7 days
+and ends in Refunded. Guards: pay only for the exact total, ship only with a tracking id, return only inside the
+window.</p>
+<p>In code I'd write a <code>Status</code> enum, an <code>Event</code> enum and one transition table, a map from
+(state, event) to next state, plus a small map of guards. The order has one entry point, <code>handle(command)</code>:
+look up the move, refuse if it's missing or the guard is false, otherwise run the action, write a history row and
+check the invariants. Nobody sets the status field from outside. In the database the status is a text column with a
+check constraint, changes are conditional updates (<code>WHERE status = 'PAID'</code>), and an
+<code>order_history</code> table gets one row per move in the same transaction. Each history row is also a domain
+event that goes to the outbox for emails and analytics. I'd test every state with every event against a grid I write
+by hand, which is 42 cases here, and the guards on both sides of each limit. If states started carrying very
+different data, I'd move to sealed state records."</p>
+</div></details>
+
+<details class="sol" id="q-capture-twice"><summary>"How do you stop a payment being captured twice?"</summary>
+<div class="sol-body">
+<p>"Two layers. First, the state machine: capture is only allowed from Authorised, and the change is a conditional
+update, <code>UPDATE payments SET status = 'CAPTURED' WHERE id = ? AND status = 'AUTHORISED'</code>, done before or
+together with the call to the payment provider, never after an unconditional read. A second capture on the same payment
+is then refused, even if two arrive at once. That protects the money but not the caller: a client whose first reply
+was lost gets '409 already captured' for a capture that worked.</p>
+<p>So the second layer is an idempotency key. The client generates one key per user action and sends it on every
+retry. The server stores key, a fingerprint of the request and the response, in the same transaction as the work,
+with the key as a unique primary key so two concurrent requests cannot both claim it. A repeat with the same key and
+fingerprint gets the stored response; the same key while the first is still running gets 409; the same key with a
+different body gets 422. Keys are scoped to the account and deleted after a documented time. If the payment provider accepts
+an idempotency key, as Stripe does, I'd send it one too, so my own retry to them is also safe. Without a key, a
+retried 'create payment' makes a second payment that the state machine can't recognise as a duplicate. That's the
+real double charge. Events from captured payments go to consumers that dedupe by event id, because delivery is at
+least once."</p>
+</div></details>
+
+<details class="sol" id="q-expired-holds"><summary>"How do expired seat holds get released?"</summary>
+<div class="sol-body">
+<p>"Each hold stores <code>expires_at</code>, not a duration. Nothing happens by itself at that moment, so I use two
+mechanisms. Every read and every command checks <code>now &gt;= expires_at</code> first and treats a stale hold as
+expired, moving it to Expired on the spot. That's lazy expiry, and it makes every decision correct. And a sweeper job
+runs every minute or so, finds held rows past their time and expires them in batches. That keeps the table right for
+queries and seat maps, and it emits a HoldExpired event so we can email the customer and release the seat
+everywhere. The sweeper is idempotent and safe to run on several servers if it uses conditional updates or
+<code>SKIP LOCKED</code>.</p>
+<p>The dangerous case is confirm racing with expire: the customer pays at 9:59, the card takes two seconds, the
+sweeper expires the hold at 10:00 and someone else takes the seat. So confirm's final write is a compare-and-set,
+<code>UPDATE holds SET status = 'CONFIRMED' WHERE id = ? AND status = 'HELD' AND expires_at &gt; now()</code>. If it
+updates 0 rows, we lost, and we void the card authorisation and tell the customer. Better still, authorise the card
+first, win the hold, then capture. Time comes from an injected clock so tests can check 9:59 and 10:00 exactly."</p>
+</div></details>
+
+<details class="sol" id="q-enum-or-state"><summary>"Enum or state pattern: which would you use for this lifecycle?"</summary>
+<div class="sol-body">
+<p>"For most business lifecycles, an enum plus a transition table. The whole lifecycle is in one place, so it's easy to
+review, draw and test exhaustively; it stores as a single column; and adding a state is new rows, not new classes.
+Behaviour that differs by state usually lives in the actions, which are small.</p>
+<p>I'd switch to state objects, sealed records in Java 21, when states carry different data or behave very
+differently. For example, Shipped has a tracking id and a courier, OnHold has a reason and a reviewer, and a
+vending machine's states each handle a coin differently. Then each record holds only its own fields, so an invariant
+like 'shipped means a tracking id' is enforced by the constructor, and a pattern switch with no default makes the
+compiler list every place that must handle a new state. The cost is that the map of moves is spread across classes,
+and storage needs a mapping from types to a status name and columns. Either way, I'd never put a <code>default</code>
+branch in a switch over states, so the compiler catches the new one."</p>
+</div></details>
+
+<details class="sol" id="q-illegal-event"><summary>"What happens if the warehouse sends 'ship' for an order that was cancelled a minute ago?"</summary>
+<div class="sol-body">
+<p>"The table has no ship arrow out of Cancelled, so the command is refused and nothing changes: no status update, no
+history row, no email to the customer. The refusal names the state and the event, 'cannot SHIP when CANCELLED', and
+the API returns 409 so the warehouse system knows the order is no longer valid and can put the box back. Because the
+status change is a conditional update, this also holds if the cancel and the ship arrive at the same moment: only one
+of them finds the order in the state it expects. I'd also log the refusal, because a warehouse shipping cancelled
+orders often is a process problem worth a dashboard."</p>
+</div></details>
+
+<details class="sol" id="q-event-sourcing"><summary>"Would you use event sourcing for orders?"</summary>
+<div class="sol-body">
+<p>"Probably not as the main store. I'd keep a status column for reads and an append-only history table written in the
+same transaction, which gives support the full story and gives other services events through an outbox. Event sourcing
+means the events are the only truth and the state is rebuilt by replaying them. It pays off when history is the product,
+like a ledger, or when we often need 'what did we know on this date'. The costs are real: snapshots to keep replays
+fast, projections for every query, and versioning every event shape for ever. If the team needed it, I'd keep the
+command handler the same and only change how state is loaded and saved, because the split between deciding (guards)
+and applying (actions) is already there."</p>
+</div></details>
+
+<!-- ============================================================ -->
+<h2 id="mistakes">Common mistakes</h2>
+<ul>
+  <li><strong>Setting <code>status</code> from anywhere.</strong> A setter, a batch script or a raw <code>UPDATE</code> skips every guard. One method changes the state.</li>
+  <li><strong>Checking "not cancelled" instead of "is Placed or Paid".</strong> A deny list lets every new state through; an allow list (the table) refuses it until someone decides.</li>
+  <li><strong>A <code>default</code> branch in a switch over states</strong>, so a new state falls into it silently.</li>
+  <li><strong>Doing the side effect before the check</strong>: charging, emailing or refunding, then finding the move is illegal.</li>
+  <li><strong>"Invalid request" as the refusal message</strong>, instead of the state, the event and the rule.</li>
+  <li><strong>Storing an enum's ordinal</strong> (JPA's default) instead of its name.</li>
+  <li><strong>Testing only the happy path</strong>, and not the 35 cells that must refuse.</li>
+  <li><strong>Read, decide, then write without a condition</strong>, so two requests both act on the same old state.</li>
+  <li><strong>Relying on the state machine alone for retries.</strong> It cannot tell a retried create from a new one; that needs an idempotency key.</li>
+  <li><strong>Making the idempotency key per HTTP attempt</strong> instead of per user action, or not comparing the request body.</li>
+  <li><strong>Storing the key and doing the work in different transactions</strong>, so a crash leaves one without the other.</li>
+  <li><strong>An audit trail that can be edited</strong>, or that is written after the commit and lost in a crash.</li>
+  <li><strong>Waiting for a timer to fire at exactly 10:00</strong> instead of storing <code>expiresAt</code> and checking it.</li>
+  <li><strong>Only a sweeper</strong>, so a hold looks valid for minutes after it expired; or <strong>only lazy expiry</strong>, so no "your hold expired" email ever goes out.</li>
+  <li><strong><code>Instant.now()</code> inside business code</strong>, so the 10-minute rule can only be tested by waiting.</li>
+  <li><strong>Event sourcing for a simple CRUD lifecycle</strong>, paying for snapshots and projections with no need for them.</li>
+</ul>
+
+<!-- ============================================================ -->
+<h2 id="check">Check yourself</h2>
+
+<details class="check"><summary>Requirement: "A support ticket is opened by a customer, assigned to an agent, and resolved. A resolved ticket can be reopened within 14 days." List the states, events and guards.</summary>
+<p>States: Open, Assigned, Resolved, and a final Closed if tickets close after 14 days. Events: assign, resolve,
+reopen, and a timer event close. Guard: <code>reopen [within 14 days of resolving]</code>. Questions for the
+interviewer from the empty cells: can an Open ticket be resolved without an agent? Does reopen go back to Open or to
+the same agent?</p></details>
+
+<details class="check"><summary>Is "has a gift message" a state of the order?</summary>
+<p>No. It does not change which events are allowed next, so it is a field. A state is a situation that changes what
+the object may do.</p></details>
+
+<details class="check"><summary>A test reads <code>TABLE</code> and asserts that the code follows <code>TABLE</code>. Why is that weak?</summary>
+<p>It agrees with any mistake in the table: if someone adds a cancel arrow out of Shipped by accident, the test still
+passes. The expected grid should be written out by hand, separately, as the spec.</p></details>
+
+<details class="check"><summary>A payment API has no idempotency keys. The client retries a timed-out "capture P-1". What does the customer pay, and what does the client see?</summary>
+<p>The customer pays once, because the state machine refuses capture in Captured. The client sees a 409 refusal for a
+capture that worked, and may wrongly report the payment as failed. With a key it would get the stored 200.</p></details>
+
+<details class="check"><summary>The same idempotency key arrives with amount ₹599 after a first request for ₹499. What should the server do?</summary>
+<p>Refuse with 422 and do nothing. The fingerprint differs, so this is a different request with a reused key: neither
+replaying the ₹499 result nor charging ₹599 is right.</p></details>
+
+<details class="check"><summary>A hold expires at 10:00. The sweeper runs every 5 minutes, at 10:00:30 next. Ravi asks for the seat at 10:00:10. Who should get it?</summary>
+<p>Ravi. With lazy expiry, his request checks <code>now ≥ expiresAt</code>, expires the old hold and gives him the
+seat. A sweeper alone would make him wait until 10:00:30 and see the seat as taken.</p></details>
+
+<details class="check"><summary>Why does the code store <code>expiresAt</code> instead of starting a 10-minute timer in memory?</summary>
+<p>A timer in memory is lost if the server restarts, and other servers cannot see it. A stored time survives restarts,
+any server can compare it with the clock, and tests can move the clock instead of waiting.</p></details>
+
+<details class="check"><summary>Replay of O-1's 5 events takes 1 ms. A popular product's inventory has 2 million events. What do you add?</summary>
+<p>A snapshot: store the state after, say, every 10,000 events, and replay only the events after the latest snapshot.
+For queries such as "items below 10 in stock", keep a projection table updated from the events.</p></details>
+
+<!-- ============================================================ -->
+<h2 id="glossary">Words used on this page</h2>
+<dl class="gloss">
+  <dt>Lifecycle</dt><dd>The path an object takes from creation until nothing more can happen to it.</dd>
+  <dt>State / status</dt><dd>Where the object is on that path now; a situation that lasts until an event.</dd>
+  <dt>State machine</dt><dd>The list of states and the allowed moves between them; anything else is refused.</dd>
+  <dt>Event</dt><dd>Something that happens or is asked for and may change the state: pay, ship, timeout.</dd>
+  <dt>Command</dt><dd>A request to change something, carrying the event and its data; it may be accepted or refused.</dd>
+  <dt>Transition</dt><dd>One allowed move: in this state, this event leads to that state.</dd>
+  <dt>Guard</dt><dd>An extra condition on a transition, such as <code>[within 7 days]</code>; the move happens only when it is true.</dd>
+  <dt>Action</dt><dd>The work done during a transition: charge, refund, stamp a time.</dd>
+  <dt>Initial / final (terminal) state</dt><dd>Where every new object starts / a state with no moves out.</dd>
+  <dt>Transition table</dt><dd>A grid of states × events whose cells give the next state or "refused"; the source of truth.</dd>
+  <dt>Illegal transition</dt><dd>An event with no arrow from the current state, or whose guard is false.</dd>
+  <dt>Invariant</dt><dd>A rule that must be true every time anyone looks, often tied to a state.</dd>
+  <dt>Sealed interface</dt><dd>A Java interface that lists every class allowed to implement it, so a switch over it can be checked for completeness.</dd>
+  <dt>Exhaustive switch</dt><dd>A switch with a case for every possible value and no default; the compiler rejects one that misses a case.</dd>
+  <dt>Ordinal</dt><dd>An enum constant's position in its list, counting from 0; it changes when constants are inserted.</dd>
+  <dt>Compare-and-set / conditional update</dt><dd>Change a value only if it still equals what you expected; <code>UPDATE ... WHERE status = 'HELD'</code>.</dd>
+  <dt>Authorise / capture / void / refund</dt><dd>Hold money on a card / take the held money / release a hold that was not taken / send taken money back.</dd>
+  <dt>Idempotent</dt><dd>Doing it twice has the same effect as doing it once.</dd>
+  <dt>Idempotency key</dt><dd>A unique value the client sends with every retry of one action, so the server can recognise repeats.</dd>
+  <dt>Fingerprint</dt><dd>A summary of a request's method, path and important fields, stored with the key to catch a reused key.</dd>
+  <dt>At-least-once delivery</dt><dd>Every message arrives, some more than once.</dd>
+  <dt>Dedupe</dt><dd>Skip a message or request already handled, usually by its id.</dd>
+  <dt>Audit trail</dt><dd>An append-only list of every change: who, when, from, to, why.</dd>
+  <dt>Append-only</dt><dd>Rows are added and never changed or deleted.</dd>
+  <dt>Domain event</dt><dd>An immutable record, in the past tense, of something that happened in the business.</dd>
+  <dt>Event sourcing</dt><dd>Keeping only the events and rebuilding the current state by replaying them.</dd>
+  <dt>Snapshot / projection</dt><dd>A saved state after event N, so replay can start there / a table kept up to date from events for queries.</dd>
+  <dt>Hold</dt><dd>A short reservation of something limited (a seat, stock, money on a card) for one customer.</dd>
+  <dt>Lazy expiry</dt><dd>Checking the expiry time whenever something is read, and expiring it then.</dd>
+  <dt>Sweeper</dt><dd>A scheduled job that finds every expired item and moves it to its expired state.</dd>
+  <dt>Race condition</dt><dd>A bug where the result depends on which of two things happens first.</dd>
+  <dt>Injected clock</dt><dd>A clock passed into the code, so tests can use a fixed or movable time.</dd>
+  <dt>Paise</dt><dd>Hundredths of a rupee; amounts here are whole numbers of paise.</dd>
+</dl>
+
+<div class="pager">
+  <a class="prev" href="09-modern-patterns.html"><div class="dir">← Previous</div><div class="name">09 · Modern code patterns and anti-patterns</div></a>
+  <a class="next" href="11-concurrency.html"><div class="dir">Next →</div><div class="name">11 · Concurrency in LLD</div></a>
+</div>
+
+</div>
+</body>
+</html>
