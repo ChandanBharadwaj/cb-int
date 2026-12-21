@@ -1,0 +1,1026 @@
+<!DOCTYPE html>
+<html lang="en" data-track="lld">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>28 · Design a logging framework — LLD Runbook</title>
+<link rel="stylesheet" href="../../dsa-interview/assets/style.css">
+<script src="../../dsa-interview/assets/app.js"></script>
+<script src="../../dsa-interview/assets/viz.js"></script>
+<script src="../assets/viz/28-logging-framework.js"></script>
+</head>
+<body>
+<header class="site">
+  <div class="wrap">
+    <a class="brand" href="../index.html">⟵ LLD Runbook</a>
+    <nav>
+      <a href="../index.html#curriculum">All topics</a>
+      <a href="../index.html#problems">Problems</a>
+    </nav>
+  </div>
+</header>
+<div class="wrap">
+
+<h1>Design a logging framework</h1>
+<p class="subtitle">Every service writes lines such as "order 42 paid" so people can see later what happened. This
+problem asks for the library behind <code>log.info(…)</code>: levels, a tree of named loggers, several outputs with
+their own formats, safe use from many threads, and writing in the background so a slow disk does not slow the
+app.</p>
+<p>
+  <span class="badge phase">Part 2 · Problem</span>
+  <span class="badge medium">medium</span>
+  <span class="badge prod">SLF4J with Logback or Log4j 2 · <code>java.util.logging</code> · Python's <code>logging</code> module</span>
+</p>
+
+<!-- ============================================================ -->
+<h2 id="the-task">The task</h2>
+<section id="task" data-mock-page="Design a logging framework">
+<p><strong>The problem.</strong> Your company runs forty Java services. Each one writes its own logs in its own
+way: some with <code>System.out.println</code>, some to files that fill the disk, and none with the request id that
+would let you follow one customer's order through the services. Last week a service froze because its log disk was
+slow. Design the logging library every service will use. Application code calls it from many threads at once.</p>
+<p><strong>Requirements.</strong> What the library must do:</p>
+<ul>
+  <li>Code gets a logger by name, usually the class name (<code>com.shop.orders.OrderService</code>), and logs a
+  message at a level: TRACE, DEBUG, INFO, WARN or ERROR, with values and an optional exception.</li>
+  <li>Each logger has a minimum level. Messages below it cost almost nothing and produce no output.</li>
+  <li>The same message can go to several destinations (console, a file, a JSON file for a log shipper), each with
+  its own format and its own rules about what it accepts.</li>
+  <li>Levels and destinations are set per package, and a setting for <code>com.shop</code> applies to everything
+  under it unless a more specific one overrides it.</li>
+  <li>An operator can change a logger's level while the service runs, for example to turn on DEBUG for one package
+  during an incident.</li>
+  <li>Context such as the request id and user id is added to every line written while handling that request,
+  without passing it to every call.</li>
+  <li>Log files are rotated so they never fill the disk.</li>
+</ul>
+<p><strong>Requirements, non-functional.</strong> How well it must do it:</p>
+<ul>
+  <li>Many threads log at once. A line is never mixed with another line, and never half written.</li>
+  <li>A slow or full disk must not freeze request threads; the team must be able to choose between "wait" and "drop
+  some lines" and know which lines were dropped.</li>
+  <li>Nothing already accepted is lost on a normal shutdown.</li>
+  <li>Logging never throws an exception into the application.</li>
+  <li>New outputs and formats can be added without editing the core.</li>
+</ul>
+<p><strong>Out of scope.</strong> Shipping logs to a central store, searching them and dashboards: those are other
+systems. Metrics and tracing. Parsing a configuration file format (assume the configuration arrives as objects). You
+have about 45 minutes: questions, classes, the main flows, the threads, then code.</p>
+</section>
+
+<div class="tldr">
+  <div class="k">The design in one breath</div>
+  <p>A <b>LogManager</b> is the registry of <b>Logger</b>s, one per dotted name, arranged as a tree under a root.
+  Application code sees only a small <b>Log</b> interface (the facade), whose null object <b>NopLog</b> does
+  nothing. A call such as <code>log.info("order {} paid", 42)</code> first checks the logger's <b>effective level</b>
+  (its own level, or the nearest ancestor's), and only then formats the message and builds an immutable
+  <b>LogEvent</b> that carries a copy of the thread's <b>MDC</b> context. The event goes to this logger's
+  <b>Appender</b>s, then its parent's, up to the root, unless a logger on the way has <b>additivity</b> off. Each
+  appender runs its <b>Filter</b>s, turns the event into one line with its <b>Layout</b> (a pattern or JSON), and
+  writes it under its <b>own lock</b>. An <b>AsyncAppender</b> puts events on a bounded queue that one worker thread
+  drains into a file; when the queue is full it <b>blocks</b>, <b>drops the newest</b>, or <b>drops low levels</b>,
+  and <code>stop()</code> flushes it. A <b>builder</b> assembles the configuration.</p>
+  <div class="facts">
+    <div class="fact"><b>1 comparison</b><span>for a disabled message: its level against the effective level, before any formatting.</span></div>
+    <div class="fact"><b>1 lock</b><span>per appender, held while one whole line is written.</span></div>
+    <div class="fact"><b>3 policies</b><span>for a full queue: block the caller, drop the newest, or drop TRACE/DEBUG/INFO first.</span></div>
+    <div class="fact"><b>0 exceptions</b><span>reach the application from a failing appender; they are counted instead.</span></div>
+  </div>
+</div>
+<p class="small">
+  <b>What you need first.</b> The short card for this problem: <a href="01-topic-guide.html#t-28">logging
+  framework</a> (page 01). Patterns, each with a one-line reminder where it is used:
+  <a href="08-behavioural-patterns.html#chain">chain of responsibility</a>,
+  <a href="08-behavioural-patterns.html#observer">observer</a>,
+  <a href="08-behavioural-patterns.html#strategy">strategy</a> and
+  <a href="08-behavioural-patterns.html#template">template method</a> (page 08);
+  <a href="07-structural-patterns.html#facade">facade</a>, <a href="07-structural-patterns.html#adapter">adapter</a> and
+  <a href="07-structural-patterns.html#decorator">decorator</a> (page 07);
+  <a href="06-creational-patterns.html#singleton">singleton</a>, <a href="06-creational-patterns.html#factory">factory</a>
+  and <a href="06-creational-patterns.html#builder">builder</a> (page 06);
+  <a href="09-modern-patterns.html#null-object">null object</a> (page 09). Threads:
+  <a href="11-concurrency.html#tool-queue">a bounded <code>BlockingQueue</code> between producers and a
+  consumer</a> and <a href="11-concurrency.html#race-kinds">kinds of race</a> (page 11). Testing:
+  <a href="12-contracts-testing.html#deterministic">an injected clock</a> (page 12). In the Interview Atlas:
+  <a href="../../docs/python/errors-logging.html">Python errors and logging</a>,
+  <a href="../../docs/spring/actuator-observability.html">Spring Boot Actuator</a> and
+  <a href="../../docs/spring/async-scheduling.html">why <code>@Async</code> loses the MDC</a>.
+</p>
+
+<!-- ============================================================ -->
+<h2 id="questions">Questions to ask the interviewer</h2>
+<p>
+  "Design a logger" sounds small, and the questions decide how big it is (<a href="02-lld-round.html#step-clarify">page
+  02</a> explains why the round starts this way). Write the answers down, and say what you assume when the
+  interviewer says "your call".
+</p>
+<div class="tablewrap">
+<table>
+  <tr><th>Question</th><th>Why it matters</th><th>What this page assumes</th></tr>
+  <tr><td>Which levels?</td><td>Decides the enum and the comparisons.</td><td>TRACE &lt; DEBUG &lt; INFO &lt; WARN &lt; ERROR, plus OFF for "nothing".</td></tr>
+  <tr><td>How many destinations, and which?</td><td>One output is a method; many outputs is an interface.</td><td>Any number per logger: console, file, rolling file, JSON file, later a network one.</td></tr>
+  <tr><td>Which formats?</td><td>A format per destination means the format is separate from the output.</td><td>A pattern (<code>%d %level [%thread] %logger - %msg</code>) and JSON, one event per line.</td></tr>
+  <tr><td>Configuration per package?</td><td>Leads to the logger tree and inheritance.</td><td>Yes: a level on <code>com.shop</code> applies to <code>com.shop.orders</code> unless it has its own.</td></tr>
+  <tr><td>Change levels without a restart?</td><td>Levels must be read on every call, not copied at start-up.</td><td>Yes, from an admin endpoint.</td></tr>
+  <tr><td>Synchronous or asynchronous writing?</td><td>Async needs a queue, a worker thread and a full-queue policy.</td><td>Both: sync by default, an async wrapper for files.</td></tr>
+  <tr><td>What if the disk is slow or full?</td><td>Waiting freezes request threads; dropping loses evidence.</td><td>The team picks a policy per appender. Errors writing are counted, never thrown.</td></tr>
+  <tr><td>Structured (JSON) logs?</td><td>A log shipper parses JSON without fragile patterns.</td><td>A JSON layout now; key-value fields as an extension.</td></tr>
+  <tr><td>Context such as a request id?</td><td>Passing it to every call is noisy and gets forgotten.</td><td>A per-thread context map (the MDC) copied into each event.</td></tr>
+</table>
+</div>
+<p>
+  A good extra question shows you think about failure: "Is it acceptable to lose the last second of logs if the
+  process is killed?" The honest answer shapes the async design, and the <a href="#follow-ups">follow-ups</a> come
+  back to it.
+</p>
+
+<!-- ============================================================ -->
+<h2 id="actors">Use cases and actors</h2>
+<p>
+  An <dfn>actor</dfn> is anyone or anything outside the software that uses it. A <dfn>use case</dfn> is one thing an
+  actor wants done, start to finish. A library's main actors are programs and the people who run them.
+</p>
+<div class="grid3">
+  <div class="card"><h4>Application code</h4>
+    <ul><li>Get a logger for its class.</li><li>Log a message with values and an exception.</li><li>Put the request id in the context at the start of a request and remove it at the end.</li></ul></div>
+  <div class="card"><h4>Operator</h4>
+    <ul><li>Set levels and destinations at start-up.</li><li>Turn on DEBUG for one package during an incident, then back off.</li><li>See whether lines are being dropped.</li></ul></div>
+  <div class="card"><h4>Log shipper</h4>
+    <ul><li>A separate program (an agent on the machine or a container sidecar) that reads the files or stdout.</li><li>Parses each line, ideally JSON.</li><li>Sends lines to a central store; copes with rotated files.</li></ul></div>
+</div>
+<p>
+  The shipper never calls the library, but it is why two rules exist: one event per line, so a reader can split the
+  file safely, and rotation by renaming, which shippers are built to follow.
+</p>
+
+<!-- ============================================================ -->
+<h2 id="classes">Entities and the class diagram</h2>
+<p>
+  Underline the nouns: logger, name, level, message, event, destination, format, rule, context, configuration
+  (<a href="04-modelling-a-domain.html#nouns-verbs">page 04</a> shows the method). Each of "where to", "in what
+  shape" and "whether to" can change on its own, so each gets its own interface: <code>Appender</code>,
+  <code>Layout</code> and <code>Filter</code>.
+</p>
+<div class="tablewrap">
+<table>
+  <tr><th>Class</th><th>What it holds</th><th>What it is responsible for</th></tr>
+  <tr><td><code>Log</code> (interface)</td><td>nothing</td><td>what application code calls: <code>info(format, args…)</code>, <code>isEnabled(level)</code></td></tr>
+  <tr><td><code>Logger</code></td><td>name, parent, own level (or none), additivity, its appenders</td><td>the level check, building the event, handing it up the tree</td></tr>
+  <tr><td><code>NopLog</code></td><td>nothing</td><td>a logger that does nothing, for when logging is off</td></tr>
+  <tr><td><code>LogManager</code></td><td>a map from name to <code>Logger</code>, the root</td><td>one logger per name, parents created on the way</td></tr>
+  <tr><td><code>Level</code> (enum)</td><td>TRACE … ERROR, OFF</td><td>ordering: "is WARN at least INFO?"</td></tr>
+  <tr><td><code>LogEvent</code> (record)</td><td>time, level, logger name, thread, formatted message, context, error</td><td>one immutable record of one call</td></tr>
+  <tr><td><code>Appender</code> (interface), <code>AbstractAppender</code>, <code>ConsoleAppender</code>, <code>FileAppender</code>, <code>RollingFileAppender</code></td><td>a layout, filters, a lock, the open file</td><td>one destination: filter, format, write</td></tr>
+  <tr><td><code>AsyncAppender</code></td><td>a bounded queue, a worker thread, the target appender, a full-queue policy</td><td>writing in the background</td></tr>
+  <tr><td><code>Layout</code> (interface), <code>PatternLayout</code>, <code>JsonLayout</code></td><td>a compiled pattern, or nothing</td><td>event → one line of text</td></tr>
+  <tr><td><code>Filter</code> (interface), <code>ThresholdFilter</code></td><td>a rule</td><td>"should this appender take this event?"</td></tr>
+  <tr><td><code>MDC</code></td><td>a map per thread</td><td>the context copied into each event</td></tr>
+  <tr><td><code>LogConfig</code> and its <code>Builder</code></td><td>levels, additivity, which appender on which logger</td><td>installing a configuration on a manager</td></tr>
+</table>
+</div>
+<figure class="viz" data-viz="p28-classes" data-title="The classes of the logging framework"
+        data-hint="Tap a class to see its job and its closest partners."></figure>
+<p>
+  Read it from the top. <code>LogManager</code> owns every <code>Logger</code> (filled diamond). <code>Logger</code>
+  and <code>NopLog</code> implement <code>Log</code> (dashed line, hollow triangle). A logger holds any number of
+  appenders (hollow diamond: an appender can be shared by several loggers), creates <code>LogEvent</code>s and reads
+  the <code>MDC</code>. <code>AbstractAppender</code> and <code>AsyncAppender</code> implement <code>Appender</code>;
+  the async one also holds another appender, its target. <code>AbstractAppender</code> uses one <code>Layout</code>
+  and any number of <code>Filter</code>s. Each logger also points to its parent logger; the next part shows that
+  tree.
+</p>
+
+<h3 id="api">The interface callers see</h3>
+<p>
+  Application code should depend on one small interface and nothing else. The message is a <dfn>parameterised
+  message</dfn>: a pattern with <code>{}</code> holes and the values passed separately. The library fills the holes
+  only after the level check passed, so a disabled DEBUG line never turns its values into text.
+</p>
+<p class="code-title">Log: the facade, and its null object (Java, from LoggingFramework.java)</p>
+<pre class="code"><code>interface Log {
+    String name();
+    boolean isEnabled(Level level);
+    void log(Level level, String format, Object... args);
+    void log(Level level, Supplier&lt;String&gt; message);
+
+    default void info(String format, Object... args) { log(Level.INFO, format, args); }
+    default void debug(Supplier&lt;String&gt; message) { log(Level.DEBUG, message); }
+    // trace, debug, warn, error: the same one-liners
+}
+
+enum NopLog implements Log {                     // null object: safe to call, does nothing
+    INSTANCE;
+    public boolean isEnabled(Level level) { return false; }
+    public void log(Level level, String format, Object... args) { }
+    public void log(Level level, Supplier&lt;String&gt; message) { }
+}
+
+record LogEvent(long timeMillis, Level level, String logger, String thread,
+                String message, Map&lt;String, String&gt; mdc, Throwable error) {}</code></pre>
+<p>
+  A last argument that is a <code>Throwable</code> and has no <code>{}</code> left for it becomes the event's error,
+  which is how SLF4J treats it too: <code>log.error("payment {} failed", id, e)</code> prints the id and attaches
+  the exception.
+</p>
+
+<h3 id="tree">The logger tree and the effective level</h3>
+<p>
+  Loggers are named with dots, like Java packages, and the dots make a tree: <code>com.shop.orders</code> is a child
+  of <code>com.shop</code>, which is a child of <code>com</code>, which is a child of the <dfn>root logger</dfn> (the
+  logger at the top, which every other logger descends from). A logger may have no level of its own. Its
+  <dfn>effective level</dfn> is then the level of the nearest ancestor that has one; the root always has one. That is
+  how "DEBUG for <code>com.shop</code>" reaches a hundred classes with one setting, and how one noisy class can
+  still be set to WARN.
+</p>
+<p>
+  The tree is also how an event travels. It goes to the appenders of the logger it was logged on, then to its
+  parent's, and so on up to the root. <dfn>Additivity</dfn> is a switch on each logger: when it is off, the event
+  stops climbing after that logger's appenders. It is how an audit logger writes only to its own file and not also
+  to the console.
+</p>
+<figure class="viz" data-viz="p28-tree" data-title="Logger tree: who decides the level, and who prints"
+        data-hint="Tap a logger, set its level and additivity, and pick the level of the message it logs."></figure>
+<p>
+  Two separate walks happen up the same tree, and the widget shows both. The <b>level walk</b> stops at the first
+  logger that has a level. The <b>appender walk</b> visits every logger up to the root (or to the first one with
+  additivity off) and prints on all their appenders. Note what the appender walk does <em>not</em> do: it does not
+  check the parents' levels again. A DEBUG message logged on <code>com.shop.orders</code> with effective level DEBUG
+  is printed by the root's console appender even though the root's own level is INFO. Logback works this way, and
+  people are often surprised by it; an appender that should see less uses a <code>ThresholdFilter</code>.
+</p>
+<p class="code-title">Logger: the level walk and the appender walk (Java)</p>
+<pre class="code"><code>Level effectiveLevel() {
+    for (Logger l = this; l != null; l = l.parent) {
+        Level v = l.level;                                  // volatile: an admin change is seen at once
+        if (v != null) return v;
+    }
+    throw new IllegalStateException("root has no level");
+}
+
+public void log(Level lv, String format, Object... args) {
+    if (!isEnabled(lv)) return;                             // the cheap check first: nothing formatted yet
+    MessageFormatter.Formatted m = MessageFormatter.format(format, args);
+    callAppenders(new LogEvent(manager.now(), lv, name, Thread.currentThread().getName(),
+                               m.text(), MDC.copy(), m.error()));
+}
+
+void callAppenders(LogEvent e) {                            // chain up the tree
+    for (Logger l = this; l != null; l = l.parent) {
+        for (Appender a : l.appenders) a.append(e);
+        if (!l.additive) break;
+    }
+}</code></pre>
+<p>
+  The level walk costs one step per level of the tree, about five for a typical class name, and does no locking.
+  Logback goes further: each logger caches its effective level and, when an operator changes a level, updates the
+  cached value in the loggers below. That makes the check one comparison, at the price of more work on the rare
+  change. Mention it; the walk is fine for the interview.
+</p>
+
+<!-- ============================================================ -->
+<h2 id="flows">Key flows</h2>
+<p>
+  One call goes through a fixed series of steps, a <dfn>pipeline</dfn>. Each step can stop it: the level check,
+  then each appender's filters. The player follows one call through every step, with two appenders that format the
+  same event differently.
+</p>
+<figure class="viz" data-viz="p28-pipeline" data-title="One log call, step by step"
+        data-hint="Pick a call and a format for the file appender, then play it or step with the arrows."></figure>
+<p>
+  A <dfn>sequence diagram</dfn> shows who calls whom, in time order, top to bottom. Four flows cover the
+  requirements.
+</p>
+<figure class="viz" data-viz="p28-flows" data-title="Four flows through the library"
+        data-hint="Pick a flow, then play it or step with the arrows."></figure>
+<ol class="steps">
+  <li><b>Synchronous write.</b> The logger checks the level, builds the event with a copy of the MDC, and calls each
+  appender on the way up the tree. The appender filters, formats outside its lock, then writes the line inside it.
+  The caller waits for the disk.</li>
+  <li><b>Asynchronous write.</b> The async appender only puts the event on a queue, which takes microseconds, and
+  returns. A worker thread takes events off the queue and calls the real file appender. The caller waits only if
+  the queue is full and the policy says block.</li>
+  <li><b>Effective level lookup.</b> <code>isEnabled(DEBUG)</code> on <code>com.shop.orders</code> climbs until a
+  logger has a level. Nothing is formatted and no event is built when the answer is no.</li>
+  <li><b>Shutdown flush.</b> A JVM shutdown hook calls <code>LogManager.shutdown()</code>. Each async appender stops
+  taking events, puts a "stop" marker at the back of its queue, and waits (up to a time limit) while the worker
+  writes everything in front of the marker; then the file is closed.</li>
+</ol>
+<div class="warn"><p>
+  <b>The event must be complete before it leaves the calling thread.</b> In the async flow, the worker formats the
+  event later, on another thread. If the event still held the caller's mutable objects, or looked up the MDC at that
+  point, it would print values from the wrong moment or the wrong thread. So the message is formatted and the MDC
+  copied when the event is built. Logback's async appender calls <code>prepareForDeferredProcessing()</code> on each
+  event before queueing it, for this reason.
+</p></div>
+
+<!-- ============================================================ -->
+<h2 id="patterns">Patterns used and why</h2>
+
+<h3 id="pattern-chain">Chain of responsibility, up the logger tree</h3>
+<p>
+  What goes wrong without it: each logger would need its own copy of every appender it should write to, and "send
+  everything under <code>com.shop</code> to <code>shop.log</code>" would mean attaching the file to every logger.
+  A <a href="08-behavioural-patterns.html#chain">chain of responsibility</a> (page 08) is a line of handlers that
+  each may act on a request and pass it on. Here every logger on the path acts (its appenders write) and passes the
+  event to its parent; additivity off ends the chain. It is like a letter copied to each office up a company's
+  hierarchy until one office says "this stays here". Python's <code>logging</code> calls the same switch
+  <code>propagate</code>.
+</p>
+<p>
+  The classic chain stops at the first handler that takes the request; this one usually goes all the way. Say that
+  difference out loud: it is a chain in shape, with every link allowed to act.
+</p>
+
+<h3 id="pattern-observer">Observer-like fan-out to appenders</h3>
+<p>
+  One event goes to several appenders that do not know about each other, and appenders can be added or removed at
+  run time. That is the <a href="08-behavioural-patterns.html#observer">observer</a> idea (page 08): the logger is the
+  subject, the appenders are its listeners. The list is a <code>CopyOnWriteArrayList</code>, because it is read on
+  every log call and changed almost never: reading needs no lock, and a change copies the small array. The usual
+  observer warning applies with force here: a slow appender slows every caller, because the loop calls each one in
+  turn on the caller's thread. That is the reason for the async appender.
+</p>
+
+<h3 id="pattern-strategy">Strategy for layouts and filters</h3>
+<p>
+  The same event must become <code>12:00:00.000 INFO [main] com.shop.orders - order 42 paid</code> on the console
+  and <code>{"level":"INFO","msg":"order 42 paid",…}</code> in the file the shipper reads. A
+  <a href="08-behavioural-patterns.html#strategy">strategy</a> (page 08) puts each way of doing one job behind an
+  interface: <code>Layout.format(event)</code> returns one line, and the appender does not care how. A
+  <code>Filter</code> is also a strategy, for "should this appender take this event?". Each appender has its own
+  layout and filters, so the console can show everything as text while an errors file keeps only WARN and above as
+  JSON.
+</p>
+<p>
+  <code>PatternLayout</code> compiles its pattern once, at start-up, into a list of small functions (one for
+  <code>%d</code>, one for <code>%level</code>, one for the text between), so formatting an event does not parse the
+  pattern again.
+</p>
+
+<h3 id="pattern-template">Template method inside every appender</h3>
+<p>
+  Every appender must do the same steps in the same order: ignore events when stopped, run the filters, format,
+  take the lock, write, and never let an exception escape. If each appender wrote those steps itself, one would
+  forget the lock and another would let an <code>IOException</code> reach the caller. A
+  <a href="08-behavioural-patterns.html#template">template method</a> (page 08) fixes the steps in a base class and
+  leaves one step open: a subclass writes only <code>write(line)</code>. Logback's <code>AppenderBase</code> is built
+  this way.
+</p>
+<p class="code-title">AbstractAppender.append: the fixed steps (Java)</p>
+<pre class="code"><code>public final void append(LogEvent e) {
+    if (!started) return;
+    for (Filter f : filters) if (!f.allows(e)) return;    // 1. filters: any "no" stops it here
+    String line = layout.format(e);                        // 2. format outside the lock: it can be slow
+    synchronized (lock) {                                  // 3. one whole line at a time
+        try { write(line); written.incrementAndGet(); }
+        catch (IOException | RuntimeException ex) { failed.incrementAndGet(); }   // never throws into the app
+    }
+}
+
+protected abstract void write(String line) throws IOException;   // the one step a subclass writes</code></pre>
+
+<h3 id="pattern-facade">Facade and adapters: SLF4J over Logback or Log4j 2</h3>
+<p>
+  What goes wrong without it: a library you depend on logs with Log4j 2, another with <code>java.util.logging</code>,
+  your code with Logback, and you get three configurations and three output formats. A
+  <a href="07-structural-patterns.html#facade">facade</a> (page 07) is one small, simple interface in front of a
+  bigger system. In Java the standard facade is <b>SLF4J</b> (Simple Logging Facade for Java): libraries and
+  applications call <code>org.slf4j.Logger</code>, and one <dfn>binding</dfn> (the implementation found on the
+  classpath, such as Logback) does the work. The <code>Log</code> interface on this page plays SLF4J's role.
+</p>
+<p>
+  The other direction uses <a href="07-structural-patterns.html#adapter">adapters</a> (page 07), called bridges in
+  this world: a library that calls <code>java.util.logging</code> directly is routed into SLF4J by a bridge handler,
+  so its lines reach your appenders and your format. Spring Boot uses Logback by default when you use its starters,
+  and its documentation says it also includes this routing, so libraries that use <code>java.util.logging</code>,
+  Commons Logging, Log4j or SLF4J all end up in the same place.
+</p>
+
+<h3 id="pattern-nop">Null object for "no logging"</h3>
+<p>
+  When no implementation is configured, code still calls <code>log.info(…)</code>. Checking <code>if (log != null)</code>
+  everywhere is noise, and one forgotten check is a crash. A <a href="09-modern-patterns.html#null-object">null
+  object</a> (page 09) is a real object that does nothing: <code>NopLog</code>. SLF4J 2 does exactly this: when it
+  finds no binding it prints a warning ("No SLF4J providers were found") and falls back to a no-operation logger.
+</p>
+
+<h3 id="pattern-registry">Singleton registry and factory for loggers</h3>
+<p>
+  <code>LogManager.getLogger(name)</code> is a <a href="06-creational-patterns.html#factory">factory</a> (page 06) and
+  a registry: the same name always returns the same <code>Logger</code>, so a level set on it is seen by every
+  class that holds it. It creates the parents on the way, so the tree has no gaps. The usual Java habit is a static
+  field, <code>private static final Logger log = LoggerFactory.getLogger(OrderService.class)</code>, which needs one
+  process-wide manager: a <a href="06-creational-patterns.html#singleton">singleton</a>. This is one of the few
+  places where a singleton earns its keep. The design still keeps the manager a plain class with a public
+  constructor, and <code>getDefault()</code> is only a convenience, so tests build their own manager with a fake clock
+  (<a href="06-creational-patterns.html#singleton-not">page 06</a> explains why a singleton you cannot replace hurts
+  tests).
+</p>
+
+<h3 id="pattern-builder">Builder for the configuration</h3>
+<p>
+  A configuration has many optional parts: levels for some loggers, additivity for a few, appenders on others. A
+  <a href="06-creational-patterns.html#builder">builder</a> (page 06) collects them step by step and checks the whole
+  at <code>build()</code>, here by giving the root a level if none was set. It is the in-code twin of a
+  <code>logback.xml</code> or <code>log4j2.xml</code> file, and it makes a test's configuration one readable
+  expression.
+</p>
+<pre class="code"><code>LogConfig.builder()
+        .level("ROOT", Level.INFO).level("com.shop", Level.DEBUG)
+        .appender("ROOT", console).appender("com.shop", jsonFile)
+        .appender("com.shop.audit", audit).additive("com.shop.audit", false)
+        .build().applyTo(manager);</code></pre>
+
+<h3 id="other-choices">Other choices, and alternatives rejected</h3>
+<div class="tablewrap">
+<table>
+  <tr><th>Choice</th><th>Why</th><th>Rejected alternative, and why</th></tr>
+  <tr><td>Level check before formatting</td><td>A disabled call costs one comparison.</td><td>Build the string, then check: every disabled DEBUG line still pays for <code>toString()</code> and concatenation.</td></tr>
+  <tr><td>Immutable <code>LogEvent</code> with the message already formatted</td><td>Safe to hand to the async worker; every appender sees the same values.</td><td>Keep the arguments and format later: an argument changed after the call prints the new value.</td></tr>
+  <tr><td>A lock per appender</td><td>Two files never wait for each other.</td><td>One global lock: a slow file appender blocks the console. No lock: lines mix (see <a href="#concurrency">concurrency</a>).</td></tr>
+  <tr><td>Appenders count their failures</td><td>A full disk must not crash the request that logged.</td><td>Throw from <code>append</code>: a logging problem becomes an outage.</td></tr>
+  <tr><td>Level stored only where it was set</td><td>Changing <code>com.shop</code> changes all children at once; clearing a level means "inherit again".</td><td>Copy the parent's level into each child at creation: a later change to the parent does not reach them.</td></tr>
+  <tr><td>One <code>Logger</code> per name in a registry</td><td>Static fields across the code base share it; one change reaches all.</td><td><code>new Logger(name)</code> everywhere: a level change reaches none of the copies.</td></tr>
+  <tr><td>Files or stdout, read by a shipper</td><td>Local appends are fast and survive a network outage.</td><td>Write each line to a database: see <a href="#storage">storage</a>.</td></tr>
+</table>
+</div>
+
+<!-- ============================================================ -->
+<h2 id="states">States: none for events, a small one for appenders</h2>
+<p>
+  A log event has no lifecycle in the sense of <a href="10-state-lifecycles.html#sm-words">page 10</a>: it is built,
+  written, and forgotten. There is no "pending, approved, shipped", so this design has no state machine for events,
+  and drawing one would be decoration.
+</p>
+<p>
+  An appender does have a short life, worth one sentence in the interview: <b>built</b> (configured, not yet open)
+  → <code>start()</code> → <b>started</b> (file open, accepting events) → <code>stop()</code> → <b>stopped</b> (file
+  closed; events are ignored). <code>append</code> on a stopped appender returns at once, which matters during
+  shutdown, when some threads are still logging. An async appender's <code>stop()</code> is the flush: it waits for
+  its queue to empty before stopping its target.
+</p>
+
+<!-- ============================================================ -->
+<h2 id="concurrency">Concurrency: many threads, one file</h2>
+<p>
+  Two hundred request threads log at the same time into the same <code>app.log</code>. What do they share?
+</p>
+<ul>
+  <li><b>Each appender's output</b>: the open file, its byte count for rotation, its buffer.</li>
+  <li><b>The logger tree</b>: levels, additivity flags and appender lists, read on every call and changed by an
+  operator.</li>
+  <li><b>The async queue</b>, filled by every caller and emptied by one worker.</li>
+</ul>
+
+<h3 id="interleave">The race: lines that mix</h3>
+<p>
+  Say an appender writes a line in two pieces: the start (time, level, thread) and then the rest. Thread A writes its
+  start, thread B writes its start, then both write their ends. The file now holds
+  <code>[A] order paid[B] order paid ok</code> on one line and <code> ok</code> on the next. A log shipper cannot
+  parse either. This is a <a href="11-concurrency.html#race-kinds">race</a> (page 11): the result depends on how the
+  threads happen to be scheduled.
+</p>
+<figure class="viz" data-viz="p28-race" data-title="Two threads, one log file"
+        data-hint="Pick no lock or a lock per appender, then step through. Watch the file."></figure>
+<p>
+  The fix is to make "write one whole line" a single step that no other thread can enter halfway: format the whole
+  line first, outside any lock, then write it while holding the appender's lock. The lock also protects the byte
+  count and the rename during rotation, which are a check-then-act on shared state. The lock is per appender, so the
+  console and the file never wait for each other. (Java's <code>BufferedWriter</code> happens to lock inside each
+  <code>write</code> call, but that does not cover the byte count or the rollover, so the appender's own lock is the
+  one to rely on.)
+</p>
+<p>
+  The tree needs less: levels and additivity are <code>volatile</code> fields, so a change made by the admin thread
+  is seen by the next call on every thread, and each appender list is a <code>CopyOnWriteArrayList</code>. The
+  registry is a <code>ConcurrentHashMap</code> whose <code>computeIfAbsent</code> makes exactly one logger per
+  name, even when two threads ask for a new name at the same moment
+  (<a href="11-concurrency.html#tool-chm">page 11</a> covers the compute methods). The parent is created before that
+  call, because the function given to <code>computeIfAbsent</code> must not change the same map.
+</p>
+
+<h3 id="async">The async appender: a bounded queue and one worker</h3>
+<p>
+  With the lock in place, lines are safe, but every caller still waits for the disk. When the disk stalls for a
+  second, every request thread that logs stalls for a second. The async appender puts a queue between the callers
+  and the disk: this is the producer-consumer shape from <a href="11-concurrency.html#tool-queue">page 11</a>, with
+  many producers (request threads) and one consumer (the worker). The queue is <dfn>bounded</dfn> (it has a fixed
+  size), because an unbounded queue in front of a slow disk grows until the process runs out of memory.
+</p>
+<p>
+  So the real question is what happens when the queue is full. There are three honest answers, and each loses
+  something:
+</p>
+<div class="tablewrap">
+<table>
+  <tr><th>Policy</th><th>When the queue is full</th><th>You keep</th><th>You lose</th></tr>
+  <tr><td><b>Block</b></td><td>The caller waits in <code>put</code> until the worker frees a slot.</td><td>Every line.</td><td>Speed: request threads now run at disk speed. The freeze from the problem statement returns, later.</td></tr>
+  <tr><td><b>Drop newest</b></td><td><code>offer</code> fails and the event is counted as dropped.</td><td>The app's speed.</td><td>Any line, including the ERROR that explains the incident.</td></tr>
+  <tr><td><b>Drop low levels</b></td><td>When fewer than a fifth of the slots are free, TRACE, DEBUG and INFO are dropped; WARN and ERROR still wait.</td><td>Speed under normal overload, and every WARN and ERROR.</td><td>Detail lines exactly when things go wrong; callers of WARN and ERROR can still wait.</td></tr>
+</table>
+</div>
+<p>
+  The third is Logback's default. Its <code>AsyncAppender</code> has a queue of 256 by default, and once the free
+  room falls below a fifth of the queue it discards TRACE, DEBUG and INFO events and blocks for the rest. Setting
+  <code>neverBlock</code> makes it use <code>offer</code> instead, so a full queue drops even errors. Log4j 2's
+  <code>AsyncAppender</code> blocks by default, with a buffer of 1,024. (Both read from their source code at the time
+  of writing; check the current documentation for your version.) Whatever you choose, <b>count the drops</b> and
+  expose the count, because a log that silently skips lines is worse than one that says it did.
+</p>
+<figure class="viz" data-viz="p28-async" data-title="Async appender: a fast app, a slow disk, a full queue"
+        data-hint="Set the app's logging rate above the disk speed, then switch the policy. Watch waiting time against dropped lines."></figure>
+<p class="code-title">AsyncAppender.append and stop (Java)</p>
+<pre class="code"><code>public void append(LogEvent e) {
+    if (!started) return;
+    switch (policy) {
+        case BLOCK -&gt; put(e);                               // waits while the queue is full
+        case DROP_NEWEST -&gt; { if (!queue.offer(e)) dropped.incrementAndGet(); }
+        case DROP_LOW_LEVELS -&gt; {
+            if (e.level().atLeast(Level.WARN)) put(e);       // WARN and ERROR are never dropped: they wait
+            else if (queue.remainingCapacity() &lt; lowLevelRoom || !queue.offer(e)) dropped.incrementAndGet();
+        }
+    }
+}
+
+private void drain() {                                      // the worker thread
+    while (true) {
+        LogEvent e = queue.take();
+        if (e == STOP) return;                              // the poison pill: everything before it is written
+        target.append(e);
+    }
+}
+
+public void stop() {                                        // the flush
+    started = false;
+    putWaiting(STOP);
+    worker.join(maxFlushMillis);                            // a time limit, so a dead disk cannot hang shutdown
+    target.stop();
+}</code></pre>
+<p>
+  A <dfn>poison pill</dfn> is a special item put on a queue to tell the consumer to stop; everything queued before it
+  is processed first, so the flush is exact. The worker is a <dfn>daemon thread</dfn> (one that does not keep the JVM
+  alive), so a forgotten <code>stop()</code> cannot prevent exit, and the shutdown hook is what flushes. A kill with
+  <code>kill -9</code> runs no hook at all, so whatever is still in the queue is lost: one more reason to keep
+  queues small and to write WARN and ERROR in a way that waits.
+</p>
+
+<h3 id="mdc">The MDC: context per thread, and why it leaks in thread pools</h3>
+<p>
+  The <dfn>MDC</dfn> (mapped diagnostic context) is a small map of context values, such as the request id, that the
+  library copies into every event logged by the current thread. A filter at the start of each request does
+  <code>MDC.put("requestId", id)</code>, and every line written while handling that request carries the id, with no
+  extra argument anywhere. In SLF4J and Logback it is stored in a <code>ThreadLocal</code>: a variable that has a
+  separate value for each thread.
+</p>
+<p>
+  That choice has two consequences, and interviewers ask about both:
+</p>
+<ul>
+  <li><b>It does not follow the work.</b> Code that hands a task to an executor, a <code>CompletableFuture</code> or
+  an <code>@Async</code> method runs it on another thread, whose MDC is empty. The lines from the task have no
+  request id. The fix is to capture the map when the task is submitted and install it around the task:
+  <code>MDC.wrap(task)</code> below. Spring offers a <code>TaskDecorator</code> for exactly this; the Atlas page on
+  <a href="../../docs/spring/async-scheduling.html"><code>@Async</code></a> shows one.</li>
+  <li><b>It stays on pool threads.</b> A pool thread is reused for the next task. If a task puts a value and never
+  removes it, the next, unrelated task on that thread logs with the old request id: a wrong id is worse than none.
+  Always remove in <code>finally</code>, or use the closeable form (<code>MDC.putCloseable</code> in SLF4J) in a
+  try-with-resources block.</li>
+</ul>
+<p class="code-title">MDC.wrap: carry the context to another thread (Java)</p>
+<pre class="code"><code>static Runnable wrap(Runnable task) {
+    Map&lt;String, String&gt; captured = copy();               // on the submitting thread, now
+    return () -&gt; {
+        Map&lt;String, String&gt; before = copy();             // the worker's own context
+        replace(captured);
+        try { task.run(); } finally { replace(before); }   // put the worker back as it was
+    };
+}</code></pre>
+<p>
+  The demo checks all three cases on a one-thread pool: a plain task logs <code>-</code> for the request id, a wrapped
+  task logs <code>r-2</code>, and a task after one that forgot to clean up logs <code>r-leak</code>. In Python the
+  same design uses a <code>contextvars.ContextVar</code>; in Python 3.13 a new thread or a pool task starts without
+  the caller's values, and <code>contextvars.copy_context().run</code> plays the role of <code>wrap</code>.
+</p>
+
+<h3 id="thread-tests">The real-thread tests</h3>
+<p>
+  The tests assert invariants, not timings. <b>Broken lines can happen:</b> two threads each write the start of a
+  line, wait at a barrier, then write the end; the file always holds a mixed line, which proves the check below can
+  fail. <b>Sync file:</b> 8 threads start together at a barrier and each logs 2,000 numbered lines through one
+  <code>FileAppender</code>. Every line of the file must match the full pattern (none mixed, none cut), there must be
+  exactly 16,000, and each thread's numbers must appear in order. <b>Async, block:</b> the same 16,000 through a
+  64-slot queue; after <code>stop()</code> all must be there, whole, in each thread's order, with 0 dropped.
+  <b>Async, drop newest, exact count:</b> the worker is held on its first event, so the 16-slot queue fills; 4
+  threads then log 100 events each. Because <code>offer</code> on a full queue fails at once, exactly 16 are queued
+  and exactly 384 dropped on every run. <b>Drop low levels:</b> with the worker held, 200 INFO events leave 14 queued
+  and 186 dropped; 2 WARN take the last slots, and an ERROR waits until the worker is released, then is written.
+</p>
+
+<!-- ============================================================ -->
+<h2 id="extensions">Extensions the interviewer asks for</h2>
+<p>
+  The last part of the round is "now add …". Name the classes that change and the ones that do not, before writing
+  code (<a href="02-lld-round.html#step-extend">page 02</a>).
+</p>
+<figure class="viz" data-viz="p28-ext" data-title="What changes for each extension?"
+        data-hint="Pick an extension. Purple changes, green is new, faded is untouched."></figure>
+<ul>
+  <li><b>Structured logs with fields.</b> JSON lines are already there, but the message is still one string. To
+  search by <code>orderId</code>, the event needs separate key-value fields: <code>log.atInfo().kv("orderId",
+  42).log("paid")</code>. SLF4J 2's fluent API has this shape (<code>addKeyValue</code>, shortened to
+  <code>kv</code>). Changed: <code>Log</code> gains the fluent calls, <code>LogEvent</code> gains a field map, and
+  <code>JsonLayout</code> writes the fields. Appenders and filters do not change. Spring Boot (3.4 and later) can
+  write structured JSON in the ECS, GELF and Logstash formats with one property,
+  <code>logging.structured.format.console</code>.</li>
+  <li><b>A network or Kafka appender.</b> A new <code>KafkaAppender</code> extends <code>AbstractAppender</code> and
+  sends each line to a topic. Always wrap it in an <code>AsyncAppender</code>, because the network is slower and
+  less reliable than a disk, and decide what happens when the broker is down: drop, or fall back to a local file.
+  Nothing else changes, which is the payoff of the <code>Appender</code> interface.</li>
+  <li><b>Sampling and rate limiting noisy logs.</b> A loop that logs the same warning 50,000 times a second floods
+  the disk. A new <code>SamplingFilter</code> implements <code>Filter</code>: it lets the first N per second through
+  per message pattern, then one in a hundred, and counts the rest. Inside it sits a token bucket, the same algorithm
+  as the <a href="27-rate-limiter.html">rate limiter on page 27</a>, keyed by logger and message pattern. Nothing
+  else changes.</li>
+  <li><b>Rotation by size or by time.</b> <code>RollingFileAppender</code> extends <code>FileAppender</code>: before
+  each write it asks "is it time to roll?", and if so closes the file, renames <code>app.log</code> to
+  <code>app.1.log</code> (and older ones up by one, deleting the oldest), and opens a fresh <code>app.log</code>. The
+  code on this page rolls by size. A <code>RollingPolicy</code> interface (size, time, both) is the next step; Logback
+  has <code>SizeAndTimeBasedRollingPolicy</code> and Python has <code>RotatingFileHandler</code> and
+  <code>TimedRotatingFileHandler</code>. The roll happens under the appender's lock, so no line is split across two
+  files.</li>
+  <li><b>Redaction of secrets.</b> A <code>RedactingLayout</code> is a <a href="07-structural-patterns.html#decorator">decorator</a>
+  (page 07): it implements <code>Layout</code>, wraps another layout, and replaces anything that looks like a card
+  number, a token or <code>password=…</code> in the finished line. A filter could only drop the line, and the
+  evidence with it. Redaction is a safety net; the real rule is not to log secrets in the first place.</li>
+</ul>
+
+<!-- ============================================================ -->
+<h2 id="code">The code</h2>
+<p>
+  The full design is one Java file, <code>lld-interview/code/28-logging-framework/LoggingFramework.java</code>, and
+  one Python file, <code>lld-interview/code-py/28-logging-framework/logging_framework.py</code>. Run them with
+  <code>java -ea LoggingFramework.java</code> and <code>python3 logging_framework.py</code>. The facade, the logger's
+  two walks, the template method, the async appender and <code>MDC.wrap</code> are shown above. Here are the
+  registry and the rolling file.
+</p>
+<p class="code-title">LogManager.getLogger: one logger per name, parents first (Java)</p>
+<pre class="code"><code>Logger getLogger(String name) {
+    if (name == null || name.isEmpty() || name.equals("ROOT")) return root;
+    Logger found = loggers.get(name);
+    if (found != null) return found;
+    int dot = name.lastIndexOf('.');
+    Logger parent = dot &lt; 0 ? root : getLogger(name.substring(0, dot));   // made first, outside computeIfAbsent
+    return loggers.computeIfAbsent(name, n -&gt; new Logger(n, parent, this));
+}</code></pre>
+<p class="code-title">RollingFileAppender: roll before a write that would not fit (Java)</p>
+<pre class="code"><code>protected void write(String line) throws IOException {
+    long len = line.getBytes(StandardCharsets.UTF_8).length;
+    if (size &gt; 0 &amp;&amp; size + len &gt; maxBytes) rollover();     // never split a line across two files
+    super.write(line);
+}
+
+private void rollover() throws IOException {               // runs under the appender's lock
+    out.close();
+    Files.deleteIfExists(backup(file, maxFiles - 1));
+    for (int i = maxFiles - 2; i &gt;= 1; i--)
+        if (Files.exists(backup(file, i)))
+            Files.move(backup(file, i), backup(file, i + 1), StandardCopyOption.REPLACE_EXISTING);
+    Files.move(file, backup(file, 1), StandardCopyOption.REPLACE_EXISTING);
+    open();
+}</code></pre>
+<details>
+<summary>The logger, the appender and the async appender in Python</summary>
+<pre class="code"><code>class AbstractAppender:
+    def append(self, e: LogEvent) -&gt; None:
+        if not self._started:
+            return
+        if not all(f(e) for f in self._filters):     # 1. any "no" stops it here
+            return
+        line = self._layout.format(e)                # 2. format outside the lock
+        with self._lock:                             # 3. one whole line at a time
+            try:
+                self._write(line)
+                self.written += 1
+            except Exception:                        # logging never raises into the app
+                self.failed += 1
+
+
+class AsyncAppender:
+    def append(self, e: LogEvent) -&gt; None:
+        if not self._started:
+            return
+        if self._policy is WhenFull.BLOCK:
+            self._put(e)
+        elif self._policy is WhenFull.DROP_NEWEST:
+            try:
+                self._q.put_nowait(e)
+            except queue.Full:
+                self._inc("dropped")
+        elif e.level &gt;= Level.WARN:
+            self._put(e)                             # WARN and ERROR are never dropped: they wait
+        elif self._capacity - self._q.qsize() &lt; self._low_room:
+            self._inc("dropped")
+        else:
+            try:
+                self._q.put_nowait(e)
+            except queue.Full:
+                self._inc("dropped")
+
+
+class Logger:
+    def log(self, level: Level, fmt: str, *args) -&gt; None:
+        if not self.is_enabled(level):               # the cheap check first: nothing formatted yet
+            return
+        text, error = format_message(fmt, args)
+        self._call(LogEvent(self._manager.now(), level, self.name,
+                            threading.current_thread().name, text, MDC.copy(), error))
+
+    def _call(self, e: LogEvent) -&gt; None:
+        node = self
+        while node is not None:                      # up the tree until additivity is off
+            for a in node._appenders:
+                a.append(e)
+            if not node.additive:
+                break
+            node = node.parent</code></pre>
+<p>Python has no <code>synchronized</code>, so each appender holds a <code>threading.Lock</code>. The GIL does not
+make "write the start, write the end" one step; the file's <code>broken_lines_without_lock</code> test shows a mixed
+line with a <code>threading.Barrier</code>. The appender list is a tuple that is replaced, never changed in place,
+the Python stand-in for <code>CopyOnWriteArrayList</code>. The MDC is a <code>contextvars.ContextVar</code> holding a
+read-only mapping, so copying it into an event costs nothing.</p>
+</details>
+<p>
+  The demo <code>main</code> asserts each behaviour on this page: the tree and its effective levels, additivity, two
+  appenders with different layouts, filters, lazy messages and the null object, the MDC across a thread pool,
+  rotation, and the real-thread tests.
+</p>
+<p class="code-title">What LoggingFramework.java prints</p>
+<pre class="code"><code>tree: com.shop.orders inherits INFO -&gt; DEBUG -&gt; own WARN -&gt; DEBUG again; additivity off keeps audit lines out of console and JSON; threshold and lambda filters per appender: OK
+  console: INFO  com.shop.orders - order 42 paid, 3 items
+  json:    {"ts":"2023-11-14T22:13:20Z","level":"INFO","logger":"com.shop.orders","thread":"main","msg":"order 42 paid, 3 items"}
+lazy: disabled debug never calls toString or the supplier; Throwable as last argument; NopLog: OK
+mdc: try-with-resources removes the key; a pool task sees nothing, a wrapped task sees r-2, and a forgotten put leaks into the next task: OK
+rotation: 40 lines of 30 bytes, 200-byte files, keep 3: 6 rollovers, newest 16 lines kept whole and in order: OK
+threads, sync file: two writes per line without a lock break lines (forced with a barrier); 8 threads x 2000 lines through one FileAppender: 16000 whole lines, per-thread order kept: OK
+threads, async BLOCK: 8 threads x 2000 through a 64-slot queue; callers waited 1655 times (varies by run); after stop(): 16000 lines, 0 dropped, none broken: OK
+drop newest: worker stuck, 16-slot queue, 4 threads x 100 events: 16 queued, exactly 384 dropped, no caller ever waited; 17 written after stop(): OK
+drop low levels: 200 INFO from one thread with the worker stuck: 14 queued, exactly 186 dropped; 2 WARN queued; an ERROR on a full queue waited, then was written: OK
+LoggingFramework: OK</code></pre>
+<p>
+  The time in the JSON line comes from the fake clock the test passes in, so the output is the same on every run
+  except for the one count marked "varies by run". The Python file runs the same checks with 8 threads of 1,000
+  lines.
+</p>
+
+<!-- ============================================================ -->
+<h2 id="storage">Admin endpoints, and why logs go to files, not a database</h2>
+<p>
+  The library keeps its configuration in memory; it has no tables. Two things still meet the outside world.
+</p>
+<p>
+  <b>Changing a level at run time.</b> The operator's use case needs an endpoint. Spring Boot Actuator already has
+  one, the <code>loggers</code> endpoint: <code>GET /actuator/loggers</code> lists every logger with its
+  <code>configuredLevel</code> and <code>effectiveLevel</code> (the same two ideas as this page), and a
+  <code>POST</code> to <code>/actuator/loggers/{name}</code> with a JSON body sets the level; leaving
+  <code>configuredLevel</code> out clears it, so the logger inherits again. It must be exposed on purpose and kept
+  behind admin authentication, because anyone who can call it can turn on DEBUG and fill the disk (the
+  <a href="../../docs/spring/actuator-observability.html">Actuator page</a> in the Atlas covers securing it).
+</p>
+<pre class="code"><code>POST /actuator/loggers/com.shop.orders
+Content-Type: application/json
+
+{"configuredLevel": "DEBUG"}</code></pre>
+<p>
+  In this design the endpoint calls <code>LogManager.setLevel(name, level)</code>, which writes one
+  <code>volatile</code> field; the next call on every thread sees it. If you build your own, add an expiry ("DEBUG
+  for 15 minutes") so a forgotten change does not run for a month, and log who changed what.
+</p>
+<p>
+  <b>Why files or stdout plus a shipper, and not a database.</b> It is a fair interview question, and the answer is
+  about failure:
+</p>
+<ul>
+  <li><b>Speed.</b> Appending a line to a local file takes microseconds. An insert per line is a network round trip
+  and a transaction, on every log call of every request.</li>
+  <li><b>Independence.</b> The moment you most need logs is when something is broken, often the database or the
+  network. A local file keeps working; a shipper sends it later and retries.</li>
+  <li><b>Volume and shape.</b> Logs are written once, read rarely, searched by text and time, and deleted after a
+  few weeks. Log stores are built for that; a transactional database is built for updates and joins.</li>
+  <li><b>Containers.</b> In containers the common practice is to write to stdout and let the platform collect it,
+  so the application does not manage files at all.</li>
+</ul>
+<p>
+  The central store, its indexes and retention are system design; the
+  <a href="../../cb-sys-design/docs/system-design/systems/observability.html">observability system</a> in the Design
+  Atlas covers them. Counting dropped lines and errors per appender is the library's part: publish them as
+  metrics, so "the logger dropped 40,000 INFO lines in the incident" is visible on a dashboard.
+</p>
+
+<!-- ============================================================ -->
+<h2 id="mistakes">Common mistakes</h2>
+<ul>
+  <li><strong>String concatenation before the level check</strong>: <code>log.debug("cart " + cart)</code> builds
+  the string, calling <code>cart.toString()</code>, even when DEBUG is off. Use <code>log.debug("cart {}", cart)</code>,
+  or a supplier for expensive work: <code>log.debug(() -&gt; dump(cart))</code>.</li>
+  <li><strong>Logging secrets</strong>: passwords, tokens, card numbers, full request bodies. Logs are copied to many
+  places and kept for weeks. Log ids, not contents.</li>
+  <li><strong>Synchronous file logging on a hot path</strong>, so a slow disk freezes request threads.</li>
+  <li><strong>An unbounded async queue</strong>, which turns a slow disk into an out-of-memory crash.</li>
+  <li><strong>Dropping without counting</strong>, so nobody knows the log is incomplete.</li>
+  <li><strong>No flush on shutdown</strong>, so the last lines before a restart, the ones that explain it, are
+  lost.</li>
+  <li><strong>Writing one line in several <code>write</code> calls without a lock</strong>, so lines from threads
+  mix.</li>
+  <li><strong>One global lock for all appenders</strong>, so the slow file holds up the console.</li>
+  <li><strong>Letting an appender's exception reach the caller</strong>, so a full disk becomes failed orders.</li>
+  <li><strong>MDC without cleanup</strong>, so a pool thread carries the last request's id into the next one, or
+  forgetting that the MDC does not follow work to another thread.</li>
+  <li><strong>Formatting the message on the async worker</strong> from mutable arguments, so it prints values from
+  a later moment.</li>
+  <li><strong>Copying the parent's level into each child</strong>, so a later change to <code>com.shop</code> reaches
+  nobody.</li>
+  <li><strong>Interpreting text inside messages</strong>: a framework that evaluates patterns found in logged data
+  lets an attacker run code by sending a crafted string (see the Log4Shell follow-up).</li>
+</ul>
+
+<!-- ============================================================ -->
+<h2 id="follow-ups">Follow-up questions</h2>
+<p>
+  These come after the main design. Each answer is the length you would say out loud.
+</p>
+
+<details class="sol" id="q-slf4j"><summary><span class="badge easy">easy</span> SLF4J, Logback, Log4j 2: which is which, and would you write this at work? · follow-up</summary>
+<div class="sol-body">
+<p>"SLF4J is the facade: the <code>Logger</code> interface my code calls. Logback and Log4j 2 are implementations;
+one is bound at run time, found on the classpath. My <code>Log</code> interface plays SLF4J's role and my
+<code>Logger</code> and appenders play Logback's. If no implementation is present, SLF4J 2 warns and uses a
+no-operation logger: the null object."</p>
+<p>"At work I would not write this. Spring Boot gives me Logback by default, with routing for libraries that log
+through <code>java.util.logging</code> or Commons Logging. Writing it in an interview shows I know what those
+libraries do for me: the tree, additivity, layouts, a lock per appender, async queues and the MDC."</p>
+</div></details>
+
+<details class="sol" id="q-jul"><summary><span class="badge easy">easy</span> How does <code>java.util.logging</code> compare? · follow-up</summary>
+<div class="sol-body">
+<p>"It is the logging package in the JDK. Same ideas, different names: a <code>Logger</code> per dotted name in a
+tree, <code>Handler</code>s instead of appenders, a <code>Formatter</code> instead of a layout, <code>Filter</code>s,
+and a <code>useParentHandlers</code> flag instead of additivity. Its levels are SEVERE, WARNING, INFO, CONFIG, FINE,
+FINER and FINEST. It has no parameterised <code>{}</code> messages of the SLF4J kind, but it has methods that take a
+<code>Supplier&lt;String&gt;</code>, so <code>log.fine(() -&gt; dump(cart))</code> builds the text only when FINE
+is on."</p>
+<p>"Most applications bridge it into SLF4J so that every library's lines end up in one configuration and one
+format."</p>
+</div></details>
+
+<details class="sol" id="q-python"><summary><span class="badge medium">medium</span> How does Python's <code>logging</code> module map onto this design? · follow-up</summary>
+<div class="sol-body">
+<p>"Almost one to one. <code>logging.getLogger("app.db")</code> returns a <code>Logger</code> in a tree by dots; a
+logger with level <code>NOTSET</code> uses its ancestors', and <code>getEffectiveLevel()</code> walks up. A
+<code>Handler</code> is an appender, a <code>Formatter</code> is a layout, and filters can sit on loggers and
+handlers. <code>propagate</code> is additivity. Each handler has its own lock: <code>Handler.handle</code> runs the
+filters, then calls <code>emit</code> while holding the handler's lock. One detail differs from my design: Python
+creates a placeholder for a missing parent and fixes the tree up when the parent is created later, where my manager
+creates the parents at once."</p>
+<p>"For background writing there is <code>QueueHandler</code> plus <code>QueueListener</code>: the handler puts
+records on a queue, and a listener thread passes them to the real handlers. The handler uses
+<code>put_nowait</code>, so with a bounded queue a full queue raises <code>queue.Full</code> inside the handler; the
+logging module reports that as a logging error on stderr, and the record is lost. That is 'drop newest' with a noisy
+report, and an unbounded queue is the 'never drop, maybe run out of memory' choice. I checked this behaviour by
+running it on Python 3.13; check your version."</p>
+</div></details>
+
+<details class="sol" id="q-cost"><summary><span class="badge easy">easy</span> Should code wrap every debug call in <code>if (log.isDebugEnabled())</code>? · follow-up</summary>
+<div class="sol-body">
+<p>"Not with parameterised messages. <code>log.debug("cart {}", cart)</code> already checks the level before it
+formats anything, so the only cost of a disabled call is the call itself and the small array for the arguments.
+The guard is worth it when computing an <em>argument</em> is expensive, for example serialising a whole cart. Then
+either guard it or pass a supplier, which runs only if the level is on."</p>
+<p>"String concatenation is the real mistake: <code>"cart " + cart</code> is built before <code>debug</code> is even
+called, so the level check comes too late."</p>
+</div></details>
+
+<details class="sol" id="q-crash"><summary><span class="badge medium">medium</span> The process is killed. Which log lines are lost, and how do you limit it? · follow-up</summary>
+<div class="sol-body">
+<p>"With async logging, whatever is in the queue and in the file's buffer. A normal shutdown runs the hook, which
+stops each async appender: it writes everything up to the poison pill, then closes the file. <code>kill -9</code> or
+a power cut runs nothing, so the queue is gone."</p>
+<p>"To limit it: keep the queue small, flush the file after each line or after each batch, write ERROR lines
+synchronously or through a blocking appender so they are on disk before the code continues, and make the shutdown
+hook stop appenders before anything else closes. If the business needs a durable record of an event, that is an
+audit table or a message to a queue with acknowledgements, not a log line."</p>
+</div></details>
+
+<details class="sol" id="q-async-context"><summary><span class="badge medium">medium</span> Your request id disappears in code that uses CompletableFuture. Why, and what fixes it? · follow-up</summary>
+<div class="sol-body">
+<p>"The MDC is a <code>ThreadLocal</code>, and <code>CompletableFuture.supplyAsync</code> runs the work on a pool
+thread whose MDC is empty, or worse, holds another request's id. The fix is to capture the map on the submitting
+thread and install it around the task, then restore the worker's own map in <code>finally</code>; that is my
+<code>MDC.wrap</code>. In Spring a <code>TaskDecorator</code> on the executor does it for every task, and
+Micrometer's context-propagation library generalises it to tracing context too."</p>
+<p>"The deeper fix is to pass important values as arguments. Reactive code that hops threads at every step needs
+its framework's own context mechanism, because a <code>ThreadLocal</code> describes a thread, not a request."</p>
+</div></details>
+
+<details class="sol" id="q-log4shell"><summary><span class="badge medium">medium</span> What was Log4Shell, and what does it teach about this design? · follow-up</summary>
+<div class="sol-body">
+<p>"In December 2021 it turned out that Log4j 2 evaluated lookups written as <code>${…}</code> inside logged text,
+including a JNDI lookup that could load code from a remote server. Logging a user-controlled string such as a
+User-Agent header was enough for remote code execution. It was tracked as CVE-2021-44228 and fixed in a series of
+2.x releases that turned this behaviour off and then removed it; the exact affected versions are in Apache's
+advisory."</p>
+<p>"The lesson for my design: the message is data. A layout may insert the message into the output, but it must
+never interpret it. Patterns come from the configuration, written by the team, never from the values being
+logged."</p>
+</div></details>
+
+<details class="sol" id="q-test"><summary><span class="badge medium">medium</span> How do you test a logging library? · follow-up</summary>
+<div class="sol-body">
+<p>"Behaviour first, with a fake clock and an in-memory <code>ListAppender</code>: effective levels after each
+change, additivity, filters per appender, both layouts, the lazy message never calling <code>toString</code>, and
+rotation in a temporary directory, checking that every file stays under the size and the newest lines are kept in
+order."</p>
+<p>"Then threads, asserting invariants: many threads log numbered lines through one appender, and every line must
+match the full pattern, the count must be exact, and each thread's numbers must be in order. For the drop policy I
+hold the worker on a latch so the queue fills on purpose; then the number dropped is exact, not a timing accident.
+And one test that proves the check can fail: two writes per line without a lock, forced to interleave with a
+barrier."</p>
+</div></details>
+
+<!-- ============================================================ -->
+<h2 id="check">Check yourself</h2>
+
+<details class="check"><summary>The root is INFO, <code>com.shop</code> is DEBUG, <code>com.shop.orders</code> has no level. What is the effective level of <code>com.shop.orders</code>, and what happens to a DEBUG line logged there?</summary>
+<p>DEBUG, from <code>com.shop</code>, the nearest ancestor with a level. The line passes the check and goes to the
+appenders of <code>com.shop.orders</code>, <code>com.shop</code>, <code>com</code> and the root (if additivity is on
+all the way). The root's INFO level is not checked again, so the root's console prints it unless that appender has
+a threshold filter.</p></details>
+
+<details class="check"><summary>Why is <code>log.debug("cart " + cart)</code> slower than <code>log.debug("cart {}", cart)</code> when DEBUG is off?</summary>
+<p>Java evaluates the argument before calling the method, so the first builds the string and calls
+<code>cart.toString()</code> every time. The second passes the object; the library checks the level first and
+returns without formatting.</p></details>
+
+<details class="check"><summary>Why does each appender format the line outside its lock but write it inside?</summary>
+<p>Formatting touches only the immutable event, so threads can do it in parallel. Writing touches the shared file,
+its buffer and its byte count, so only one thread may do it at a time, and it must write the whole line in that one
+turn so lines never mix.</p></details>
+
+<details class="check"><summary>The async queue is full. What does each policy do with an INFO line, and with an ERROR line?</summary>
+<p>Block: both wait. Drop newest: both are dropped and counted. Drop low levels: the INFO is dropped (the free room
+is below a fifth), the ERROR waits for a free slot.</p></details>
+
+<details class="check"><summary>Why must the event's message be formatted before it is put on the async queue?</summary>
+<p>The worker writes it later, on another thread. An argument the caller changes in between would print its new
+value, and the MDC read on the worker thread would belong to the worker, not the request.</p></details>
+
+<details class="check"><summary>A task on a thread pool logs another request's id. What happened?</summary>
+<p>An earlier task on the same pool thread put a value in the MDC and never removed it. The MDC is a
+<code>ThreadLocal</code>, so it stays on the thread for the next task. Remove values in <code>finally</code>, and
+carry the right context with a wrapper such as <code>MDC.wrap</code>.</p></details>
+
+<details class="check"><summary>Why do the drop-policy tests hold the worker on a latch?</summary>
+<p>So the queue fills at a known moment. With the worker stopped, a 16-slot queue takes exactly 16 events and every
+later <code>offer</code> fails, so the dropped count is exact on every run instead of depending on timing.</p></details>
+
+<!-- ============================================================ -->
+<h2 id="glossary">Words used on this page</h2>
+<dl class="gloss">
+  <dt>Logger</dt><dd>A named object that code logs through; names with dots make a tree.</dd>
+  <dt>Level</dt><dd>How important a message is: TRACE, DEBUG, INFO, WARN, ERROR. A logger drops messages below its level.</dd>
+  <dt>Root logger</dt><dd>The logger at the top of the tree. It always has a level.</dd>
+  <dt>Effective level</dt><dd>A logger's own level, or the nearest ancestor's when it has none.</dd>
+  <dt>Additivity</dt><dd>Whether an event, after this logger's appenders, also goes to its parent's. <code>propagate</code> in Python.</dd>
+  <dt>Appender</dt><dd>One destination for events: console, file, rolling file, network. A <code>Handler</code> in Python and <code>java.util.logging</code>.</dd>
+  <dt>Layout</dt><dd>How an event becomes one line of text: a pattern or JSON. A <code>Formatter</code> in Python.</dd>
+  <dt>Filter</dt><dd>A yes/no rule an appender applies to each event.</dd>
+  <dt>Log event</dt><dd>One immutable record of one log call: time, level, logger, thread, message, context, error.</dd>
+  <dt>Parameterised message</dt><dd>A pattern with <code>{}</code> holes and separate values, filled only if the level is on.</dd>
+  <dt>MDC</dt><dd>Mapped diagnostic context: per-thread values, such as a request id, copied into every event.</dd>
+  <dt>ThreadLocal</dt><dd>A variable with a separate value for each thread.</dd>
+  <dt>Async appender</dt><dd>An appender that queues events for a worker thread to write, so callers do not wait for the disk.</dd>
+  <dt>Bounded queue</dt><dd>A queue with a fixed size; when it is full, a producer must wait or give up.</dd>
+  <dt>Poison pill</dt><dd>A special item on a queue that tells the consumer to stop after everything before it.</dd>
+  <dt>Daemon thread</dt><dd>A thread that does not keep the JVM running.</dd>
+  <dt>Flush</dt><dd>Writing out everything that is buffered or queued.</dd>
+  <dt>Rotation</dt><dd>Closing the current log file, renaming it, and starting a new one, so files stay small.</dd>
+  <dt>Log shipper</dt><dd>A separate program that reads log files or stdout and sends the lines to a central store.</dd>
+  <dt>Structured log</dt><dd>A log line made of named fields, usually JSON, instead of free text.</dd>
+  <dt>Facade</dt><dd>One small interface in front of a larger system: SLF4J in front of Logback or Log4j 2.</dd>
+  <dt>Binding, bridge</dt><dd>The implementation behind a facade; an adapter that routes another logging API into it.</dd>
+  <dt>Chain of responsibility</dt><dd>A line of handlers that each may act on a request and pass it on.</dd>
+  <dt>Strategy</dt><dd>An interface for one decision, so the way it is made can be swapped: here, layouts and filters.</dd>
+  <dt>Template method</dt><dd>A base-class method that fixes the steps and leaves one step for subclasses.</dd>
+  <dt>Null object</dt><dd>A real object that does nothing, used in place of null.</dd>
+  <dt>Actor, use case</dt><dd>Someone or something outside the software that uses it; one thing an actor wants done.</dd>
+  <dt>Pipeline</dt><dd>A fixed series of steps that each item goes through, where any step may stop it.</dd>
+  <dt>Sequence diagram</dt><dd>A picture of who calls whom, in time order, top to bottom.</dd>
+</dl>
+
+<div class="pager">
+  <a class="prev" href="27-rate-limiter.html"><div class="dir">← Previous</div><div class="name">27 · Design a rate limiter library</div></a>
+  <a class="next" href="29-pub-sub.html"><div class="dir">Next →</div><div class="name">29 · Pub-sub message broker</div></a>
+</div>
+
+</div>
+</body>
+</html>

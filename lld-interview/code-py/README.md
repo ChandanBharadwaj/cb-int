@@ -37,3 +37,4 @@ ROOT=lld-interview ./dsa-interview/tools/verify_python.sh
 | 25 Design a hotel or meeting-room booking system | `room_booking.py` |
 | 26 Design an LRU/LFU cache with expiry | `local_cache.py` |
 | 27 Design a rate limiter library | `rate_limiter.py` |
+| 28 Design a logging framework | `logging_framework.py` |
