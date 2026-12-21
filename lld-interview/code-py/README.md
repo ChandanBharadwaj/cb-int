@@ -32,3 +32,4 @@ ROOT=lld-interview ./dsa-interview/tools/verify_python.sh
 | 20 Design a vending machine | `vending_machine.py` |
 | 21 Design an ATM | `atm.py` |
 | 22 Design an elevator system | `elevator_system.py` |
+| 23 Design a parking lot | `parking_lot.py` |

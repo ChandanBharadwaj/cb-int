@@ -1,0 +1,1015 @@
+<!DOCTYPE html>
+<html lang="en" data-track="lld">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>23 · Design a parking lot — LLD Runbook</title>
+<link rel="stylesheet" href="../../dsa-interview/assets/style.css">
+<script src="../../dsa-interview/assets/app.js"></script>
+<script src="../../dsa-interview/assets/viz.js"></script>
+<script src="../assets/viz/23-parking-lot.js"></script>
+</head>
+<body>
+<header class="site">
+  <div class="wrap">
+    <a class="brand" href="../index.html">⟵ LLD Runbook</a>
+    <nav>
+      <a href="../index.html#curriculum">All topics</a>
+      <a href="../index.html#problems">Problems</a>
+    </nav>
+  </div>
+</header>
+<div class="wrap">
+
+<h1>Design a parking lot</h1>
+<p class="subtitle">A building with floors of spots of different sizes, entry gates that hand out tickets and exit
+gates that take payment. It tests three things: a clear rule for which vehicle fits which spot, swappable rules for
+choosing a spot and for pricing, and gates that run at the same moment without ever giving one spot to two cars.</p>
+<p>
+  <span class="badge phase">Part 2 · Problem</span>
+  <span class="badge medium">medium</span>
+  <span class="badge prod">Mall, airport and office car parks · parking apps that show free spots · the same shape for lockers, desks and EV chargers</span>
+</p>
+
+<!-- ============================================================ -->
+<h2 id="the-task">The task</h2>
+<section id="task" data-mock-page="Design a parking lot">
+<p><strong>The problem.</strong> Design the software for a multi-storey car park. A driver arrives at an entry gate,
+gets a ticket that names a free spot that fits the vehicle, parks, and later pays at an exit gate and leaves. The
+software decides which spot each vehicle gets, works out the fee, and keeps count of the free spots for the signs at
+the entrance.</p>
+<p><strong>Requirements.</strong> What the system must do:</p>
+<ul>
+  <li>The lot has several levels. Each level has numbered spots of five types: small, regular, large, EV (with a charging point) and accessible.</li>
+  <li>Vehicles are bikes, cars and trucks (vans count as trucks). A vehicle may be electric, and a driver may hold a disabled permit.</li>
+  <li>At an entry gate the driver gets a ticket with a spot that fits the vehicle, or is told the lot is full for that vehicle.</li>
+  <li>At an exit gate the driver scans the ticket, pays the fee, and the barrier opens. A driver who has lost the ticket can still pay and leave.</li>
+  <li>The fee depends on the vehicle type and the time parked: a first-hour rate, a rate for each later hour, every started hour counts, and a daily maximum.</li>
+  <li>Signs show how many spots of each type are free.</li>
+  <li>An admin sets the prices and the rule for choosing a spot (nearest to the gate, lowest level first, smallest spot that fits).</li>
+</ul>
+<p><strong>Requirements, non-functional.</strong> How well it must do it:</p>
+<ul>
+  <li>Several entry and exit gates work at the same time, each on its own thread. Two gates must never give out the same spot, and the free counts must stay correct.</li>
+  <li>Money is exact. Time can be faked in tests.</li>
+  <li>New spot rules, new prices and new features (reservations, monthly passes) can be added without rewriting the core.</li>
+</ul>
+<p><strong>Out of scope.</strong> Number-plate cameras, the payment provider (assume it says "paid" or "declined"),
+the barrier motors and sensors, and navigation inside the building. One lot in memory for the code; storage and an
+API in brief. You have about 45 minutes: questions, classes, the main flows, then code.</p>
+</section>
+
+<div class="tldr">
+  <div class="k">The design in one breath</div>
+  <p><b>ParkingLot</b> is the one entry point. It owns <b>Floors</b> of <b>Spots</b>; each spot has a
+  <b>SpotType</b>, and <code>SpotType.fits(vehicle)</code> is the whole fit rule in one place. At an entry gate the
+  lot keeps the spots that fit and sorts them with a <b>SpotFinder</b> strategy (nearest, lowest level, best fit).
+  It claims the first one it can win with an atomic <b>compare-and-set</b> on the spot, so two gates can never win
+  the same spot, and no gate waits for another. The claim gives a <b>Ticket</b> whose status moves active → paid →
+  exited (or active → lost → paid). At the exit a <b>FeePolicy</b> strategy prices the stay from integers: minutes,
+  started hours, rates in paise, a daily cap. Free counts per type are atomic counters that the signs read. One global
+  lock is the simple, correct first answer; the per-spot claim is what you say when the interviewer asks for more
+  gates.</p>
+  <div class="facts">
+    <div class="fact"><b>1 fit rule</b><span><code>SpotType.fits(v)</code>: big enough, and EV or accessible bays only for vehicles that may use them.</span></div>
+    <div class="fact"><b>2 strategies</b><span>which spot (<code>SpotFinder</code>) and what price (<code>FeePolicy</code>).</span></div>
+    <div class="fact"><b>1 CAS per claim</b><span>"if the spot is empty, it is mine" in one atomic step: one winner per spot.</span></div>
+    <div class="fact"><b>4 ticket states</b><span>active, paid, lost, exited; a table refuses every other move.</span></div>
+  </div>
+</div>
+<p class="small">
+  <b>What you need first.</b> This page uses earlier pages and does not teach them again; each link has a one-line
+  reminder where it is used. The round itself, told on a small parking lot: <a href="02-lld-round.html#running-example">page
+  02's running example</a>. The short card for this problem: <a href="01-topic-guide.html#t-23">parking lot</a> (page
+  01). Patterns: <a href="08-behavioural-patterns.html#strategy">strategy</a> and
+  <a href="08-behavioural-patterns.html#observer">observer</a> (page 08), <a href="07-structural-patterns.html#decorator">decorator</a>
+  (page 07). Lifecycles: <a href="10-state-lifecycles.html#sm-words">states, events and guards</a> (page 10).
+  Threads: <a href="11-concurrency.html#race-kinds">check-then-act races</a>,
+  <a href="11-concurrency.html#tool-atomic">compare-and-set</a> and <a href="11-concurrency.html#gran-levels">lock
+  granularity</a> (page 11). Money as integers: <a href="20-vending-machine.html#money">page 20</a>.
+</p>
+
+<!-- ============================================================ -->
+<h2 id="questions">Questions to ask the interviewer</h2>
+<p>
+  "Design a parking lot" is short on purpose: it could be ten spaces in a field or ten floors with cameras. Spend the
+  first minutes on questions, because each answer changes a class or a rule (<a href="02-lld-round.html#step-clarify">page
+  02</a> explains why the round starts this way). Write the answers down, and say which one you assume when the
+  interviewer says "your call".
+</p>
+<div class="tablewrap">
+<table>
+  <tr><th>Question</th><th>Why it matters</th><th>What this page assumes</th></tr>
+  <tr><td>One lot or many? How many levels and spots?</td><td>Many lots bring a directory and a lot id everywhere. Thousands of spots change how you find a free one.</td><td>One lot, 3 levels of 8 spots in the examples; the design does not depend on the size. Many lots is an <a href="#extensions">extension</a>.</td></tr>
+  <tr><td>Which vehicle types and spot types? May a small vehicle use a bigger spot?</td><td>Decides the enums and the fit rule.</td><td>Bike, car, truck. Spots: small, regular, large, EV, accessible. A vehicle may use any spot big enough, except EV and accessible bays, which are kept for vehicles that may use them.</td></tr>
+  <tr><td>Does the ticket name a spot, or does the driver pick any free one?</td><td>Naming a spot means the software assigns it, and the race between gates is real.</td><td>The ticket names a spot.</td></tr>
+  <tr><td>How many gates? Do they run at the same time?</td><td>Several gates means shared state and a race.</td><td>Two or more entry gates and exit gates, each on its own thread.</td></tr>
+  <tr><td>How is the fee worked out? Is there a daily maximum? A grace period after paying?</td><td>Decides the pricing class and the ticket's states.</td><td>First hour, later hours, every started hour counts, a cap per 24 hours. 15 minutes to leave after paying.</td></tr>
+  <tr><td>What if the ticket is lost?</td><td>Adds a state and a fee rule.</td><td>The attendant finds the ticket by number plate; the driver pays the larger of the fee so far and a fixed lost-ticket fee.</td></tr>
+  <tr><td>Reservations, monthly passes, EV charging?</td><td>Each adds classes; you want to know which to leave room for.</td><td>None in the core; all three as <a href="#extensions">extensions</a>.</td></tr>
+  <tr><td>What must survive a restart?</td><td>Decides whether tickets go to a database.</td><td>In memory for the code; tables in <a href="#storage">brief</a>.</td></tr>
+</table>
+</div>
+<p>
+  <a href="02-lld-round.html#step-clarify">Page 02's version</a> of this problem assumed each vehicle parks only in its
+  own size. This page asks the question again and gets a different answer ("any spot big enough"), which is the
+  common one and makes the choice of spot more interesting. That is the point of asking: the same prompt can mean two
+  designs.
+</p>
+
+<!-- ============================================================ -->
+<h2 id="actors">Use cases and actors</h2>
+<p>
+  An <dfn>actor</dfn> is anyone or anything outside the software that uses it. A <dfn>use case</dfn> is one thing an
+  actor wants done, start to finish. Listing them first keeps you from designing classes that nobody calls.
+</p>
+<div class="grid2">
+  <div class="card"><h4>Driver</h4>
+    <ul><li>Arrive, get a ticket with a spot, park.</li><li>Pay at the exit (or a pay station) and leave.</li><li>Report a lost ticket and still leave.</li><li>See the free spots on the sign before driving in.</li></ul></div>
+  <div class="card"><h4>Entry and exit gate system</h4>
+    <ul><li>Entry: ask for a spot, print the ticket, lift the barrier, or show "full".</li><li>Exit: scan, show the amount, take the payment, lift the barrier.</li><li>Each gate runs on its own and does not wait for the others.</li></ul></div>
+  <div class="card"><h4>Attendant</h4>
+    <ul><li>Handle a lost ticket: check the vehicle papers, look the ticket up by plate.</li><li>Open a barrier by hand for a paid ticket.</li><li>Close a spot for cleaning or repair.</li></ul></div>
+  <div class="card"><h4>Admin</h4>
+    <ul><li>Set the prices per vehicle type, and the daily cap.</li><li>Choose the spot rule (nearest, lowest level, best fit).</li><li>Add a level or change spot types; read occupancy and revenue reports.</li></ul></div>
+</div>
+<p>
+  The <b>display boards</b> are actors too: a screen at the entrance that asks the software "how many regular spots
+  are free?". So is the <b>clock</b>: the fee depends on it, which is why the design passes the clock in instead of
+  reading the system time (<a href="12-contracts-testing.html#deterministic">page 12</a> shows why tests need this).
+</p>
+
+<!-- ============================================================ -->
+<h2 id="classes">Entities and the class diagram</h2>
+<p>
+  Underline the nouns in the requirements (lot, level, spot, spot type, vehicle, vehicle type, ticket, gate, fee,
+  payment, board) and keep the ones that hold data or rules (<a href="04-modelling-a-domain.html#nouns-verbs">page
+  04</a> shows the method). The driver, attendant and admin are actors, not classes: the lot does not need to know
+  who they are, only what they ask for.
+</p>
+<div class="tablewrap">
+<table>
+  <tr><th>Class</th><th>What it holds</th><th>What it is responsible for</th></tr>
+  <tr><td><code>ParkingLot</code></td><td>floors, active tickets, a map from plate to ticket, free counts per spot type</td><td>the one entry point: <code>enter</code>, <code>quote</code>, <code>pay</code>, <code>exit</code>, <code>reportLost</code></td></tr>
+  <tr><td><code>Floor</code>, <code>Spot</code></td><td>a level number; a spot's id, level, position, type and the ticket parked in it</td><td>a spot claims and releases itself, atomically</td></tr>
+  <tr><td><code>SpotType</code>, <code>VehicleType</code> (enums)</td><td>the size each holds or needs</td><td><code>SpotType.fits(vehicle)</code>: the fit rule</td></tr>
+  <tr><td><code>Vehicle</code> (record)</td><td>plate, type, electric, permit</td><td>a value with no behaviour of its own</td></tr>
+  <tr><td><code>Ticket</code></td><td>id, vehicle, spot, gate, entry time, status, amount paid</td><td>its own status changes, checked against a table</td></tr>
+  <tr><td><code>EntryGate</code>, <code>ExitGate</code></td><td>an id and a position</td><td>what each gate's thread does; no rules of their own</td></tr>
+  <tr><td><code>SpotFinder</code>, <code>FeePolicy</code> (interfaces)</td><td>nothing, or a rate table</td><td>which spot to try first; what a stay costs</td></tr>
+  <tr><td><code>Payment</code> (record)</td><td>ticket, amount, method, time</td><td>a value: the receipt</td></tr>
+</table>
+</div>
+<figure class="viz" data-viz="p23-classes" data-title="The classes of the parking lot"
+        data-hint="Tap a class to see its job and its closest partners."></figure>
+<p>
+  Read the diagram from the top: both kinds of gate call <code>ParkingLot</code>. The lot owns its floors and spots (a
+  filled diamond means the parts live and die with their owner), keeps its active tickets, and holds two strategies.
+  A ticket points to one spot, one vehicle and its payments. Notice what is <em>not</em> there: no <code>Car</code>,
+  <code>Bike</code> and <code>Truck</code> subclasses, and no <code>CompactSpot</code> or <code>LargeSpot</code>. The
+  kinds differ only in data (a size and two flags), so enums and one record carry them; subclasses would add classes
+  without adding behaviour.
+</p>
+
+<h3 id="fits">Where the fit rule lives</h3>
+<p>
+  "Can this vehicle use this spot?" has to be answered somewhere, and the choice is a classic interview question.
+  Give each type a size: a bike needs 1, a car 2, a truck 3; a small spot holds 1, regular 2, large 3, and EV and
+  accessible bays are regular-sized. The rule is "the spot is big enough, and if it is an EV bay the car is electric,
+  and if it is an accessible bay the driver has a permit".
+</p>
+<div class="versus">
+  <div><h4>On <code>SpotType</code> (this page)</h4>
+    <ul><li>The spot type knows its own size and its own restriction, so the rule sits with its data.</li>
+    <li>A new spot type is one enum constant and, if it is restricted, one <code>case</code>. A new vehicle type is one constant with a size.</li>
+    <li>The strategy never repeats the rule: the lot filters with <code>fits</code> first, then the strategy only orders.</li></ul></div>
+  <div><h4>Rejected</h4>
+    <ul><li><b>On each <code>Vehicle</code> subclass</b> (<code>car.canPark(spot)</code>): every vehicle class must know every spot type; a new spot type edits all of them.</li>
+    <li><b>A <code>switch</code> over both types inside <code>ParkingLot</code></b>: the lot becomes the place every rule change lands.</li>
+    <li><b>Inside the strategy</b>: each strategy repeats it, and one day they disagree.</li></ul></div>
+</div>
+<p class="code-title">The fit rule (Java, from ParkingLot.java)</p>
+<pre class="code"><code>enum SpotType {
+    SMALL(1), REGULAR(2), LARGE(3), EV(2), ACCESSIBLE(2);
+    final int size;                            // what it holds
+    SpotType(int size) { this.size = size; }
+
+    /** The fit rule, in one place: big enough, and allowed to use this kind of spot. */
+    boolean fits(Vehicle v) {
+        if (v.type().size &gt; size) return false;
+        return switch (this) {
+            case EV -&gt; v.electric();           // EV bays are kept for cars that charge
+            case ACCESSIBLE -&gt; v.permit();     // accessible bays need a permit
+            default -&gt; true;
+        };
+    }
+    boolean special() { return this == EV || this == ACCESSIBLE; }
+}</code></pre>
+<p>
+  If the interviewer's lot lets anyone use an EV bay, the change is one line here and nothing else moves. If the rule
+  grows (height limits, a "compact cars only" row), it can move to its own <code>FitRule</code> class behind an
+  interface; with three conditions, an enum method is enough.
+</p>
+
+<h3 id="money">Money and time as integers</h3>
+<p>
+  Fees are whole <dfn>paise</dfn> (hundredths of a rupee) in a <code>long</code>, never a <code>double</code>, so every
+  sum is exact (<a href="20-vending-machine.html#money">page 20</a> shows what goes wrong with floats). Time is "minutes
+  since the lot opened", read from a clock that is passed in: a <code>LongSupplier</code> in Java, a callable in
+  Python. A test sets the clock to 11:15 instead of waiting two hours, and every run gives the same fee. In
+  production the clock reads the real time.
+</p>
+
+<!-- ============================================================ -->
+<h2 id="flows">Key flows</h2>
+<p>
+  A <dfn>sequence diagram</dfn> shows who calls whom, in time order, top to bottom. Four flows cover the requirements:
+  entering, paying and leaving, a full lot, and a lost ticket.
+</p>
+<figure class="viz" data-viz="p23-flows" data-title="Four flows through the lot"
+        data-hint="Pick a flow, then play it or step with the arrows."></figure>
+<ol class="steps">
+  <li><b>Enter.</b> Filter the spots with the fit rule, let the strategy order them, claim the first one the gate can win, then create the ticket and lower the free count.</li>
+  <li><b>Pay and exit.</b> Quote (read only), pay exactly the amount quoted (active → paid), exit (paid → exited), release the spot and raise the count.</li>
+  <li><b>Lot full.</b> Every claim fails, so no ticket is made and nothing needs undoing. "Full" means full <em>for this vehicle</em>: a truck can be refused while regular spots are free.</li>
+  <li><b>Lost ticket.</b> Look the ticket up by plate, mark it lost, charge the larger of the fee so far and the lost-ticket fee, then exit as usual.</li>
+</ol>
+<p>
+  The order inside <code>enter</code> matters. The ticket is created only <em>after</em> the spot is won. If the lot
+  made the ticket first and then found no spot, it would have to cancel a ticket; if it lowered the count first, a
+  board could show a spot as taken that nobody got.
+</p>
+
+<!-- ============================================================ -->
+<h2 id="patterns">Patterns used and why</h2>
+
+<h3 id="spot-strategy">Strategy, for which spot to give</h3>
+<p>
+  What goes wrong without it: <code>enter</code> starts with <code>if (mode == NEAREST) … else if (mode ==
+  LOWEST_LEVEL) …</code>, the admin's setting reaches into the lot's busiest method, and a new rule edits it again.
+  The <a href="08-behavioural-patterns.html#strategy">strategy pattern</a> (page 08) puts one decision behind an
+  interface, so the way it is made can be swapped. Here the decision is "in which order do I try the spots?", so the
+  interface returns a <code>Comparator&lt;Spot&gt;</code>: an object that says which of two spots comes first.
+</p>
+<ul>
+  <li><b>Nearest to the gate</b>: the shortest walk, counting each level up as ten spots of walking. Drivers like it. It can waste big spots: from gate B, the nearest spot is a large one.</li>
+  <li><b>Lowest level first</b>: fill the ground floor, then the next. Fewer cars on the ramps, at night only one floor needs lights. It also ignores size.</li>
+  <li><b>Best fit</b>: the smallest spot that fits, and a special bay first for a vehicle that may use it (an electric car gets the EV bay). Large spots stay free for trucks. This is the default on this page.</li>
+  <li><b>Fill by type</b>, the strictest form: a vehicle may use only its own size. That is page 02's rule, and here it is a change to the fit rule, not a new strategy.</li>
+</ul>
+<p>
+  Try them. The lot below has the same layout and the same three strategies as the code. Watch where a bike goes
+  under each, and when a truck is refused.
+</p>
+<figure class="viz" data-viz="p23-sim" data-title="A lot with three levels and two entry gates"
+        data-hint="Send cars and a truck in with best fit. Then switch to Nearest to gate, pick gate B and send a bike: it takes the large spot."></figure>
+<p class="code-title">The strategy and the claim loop (Java)</p>
+<pre class="code"><code>interface SpotFinder {
+    /** The order in which to try spots for this vehicle at this gate. Earlier = better. */
+    Comparator&lt;Spot&gt; order(Vehicle v, EntryGate gate);
+    String name();
+}
+
+/** The smallest spot that fits, and a special spot first if the vehicle may use it,
+    so big spots stay free for big vehicles. */
+static final class BestFit implements SpotFinder {
+    public Comparator&lt;Spot&gt; order(Vehicle v, EntryGate g) {
+        return Comparator.comparingInt((Spot s) -&gt; s.type.size - v.type().size)
+                .thenComparingInt(s -&gt; s.type.special() ? 0 : 1)
+                .thenComparing(BY_PLACE);
+    }
+    public String name() { return "best fit"; }
+}
+
+/** A vehicle at an entry gate: pick spots in the finder's order and claim the first one we win. */
+Ticket enter(Vehicle v, EntryGate gate) {
+    String id = "T" + ids.incrementAndGet();
+    if (plates.putIfAbsent(v.plate(), id) != null) throw new IllegalStateException(v.plate() + " is already inside");
+    List&lt;Spot&gt; order = spots.stream().filter(s -&gt; s.type.fits(v)).sorted(finder.order(v, gate)).toList();
+    for (Spot s : order) {
+        if (s.tryOccupy(id)) {                 // compare-and-set: if another gate won it, try the next
+            free.get(s.type).decrementAndGet();
+            Ticket t = new Ticket(id, v, s, gate.id(), clock.getAsLong());
+            active.put(id, t);
+            return t;
+        }
+    }
+    plates.remove(v.plate(), id);
+    throw new LotFullException(v);
+}</code></pre>
+<p>
+  Sorting every fitting spot on every entry costs O(n log n) for n spots, because a sort compares about n log n
+  pairs. For a few hundred spots that is microseconds. For tens of thousands, keep the free spots already sorted
+  instead; the <a href="#q-scale">follow-up on scale</a> shows how. When not to use a strategy here: if the
+  interviewer fixes one rule and says it will never change, a private method is enough
+  (<a href="08-behavioural-patterns.html#strategy-not">page 08</a> lists when the pattern is overkill).
+</p>
+
+<h3 id="fee-strategy">Strategy again, for the price</h3>
+<p>
+  Prices are the rule most likely to change: weekend rates, a free first fifteen minutes, an airport's "₹500 per
+  day". So the fee sits behind its own interface, <code>FeePolicy.fee(ticket, exitMinute)</code>, and the lot is
+  built with one. Three rules on this page:
+</p>
+<ul>
+  <li><b>Per started hour</b> (page 02's rule): every started hour costs the same, by vehicle type.</li>
+  <li><b>First hour plus a daily cap</b> (the default here): the first hour costs more, later hours less, and no 24-hour block costs more than the cap.</li>
+  <li><b>Peak hours</b>: an hour that starts between 08:00 and 20:00 costs double. The simplest form of <dfn>dynamic pricing</dfn> (a price that changes with time or demand).</li>
+</ul>
+<p>
+  A <dfn>started hour</dfn> counts in full: 61 minutes is 2 hours. In integer arithmetic that is
+  <code>(minutes + 59) / 60</code>: add 59, divide, and drop the remainder. <code>Math.max(1, …)</code> makes a
+  5-minute stay pay one hour.
+</p>
+<figure class="viz" data-viz="p23-fee" data-title="What does a stay cost?"
+        data-hint="Drag the stay past 9 hours with the tariff rule to reach the cap, then try Peak hours and move the entry time."></figure>
+<p class="code-title">The fee rules (Java)</p>
+<pre class="code"><code>interface FeePolicy {
+    long fee(Ticket t, long exitMinute);       // paise
+}
+
+/** Every started hour counts, and even a short stay pays one hour. 61 minutes = 2 hours. */
+static long startedHours(long minutes) { return Math.max(1, (minutes + 59) / 60); }
+
+/** First hour at one rate, later hours at another, never more than the cap per 24 hours. */
+record TariffFee(Map&lt;VehicleType, Tariff&gt; tariffs) implements FeePolicy {
+    public long fee(Ticket t, long exit) {
+        Tariff r = tariffs.get(t.vehicle.type());
+        long hours = startedHours(exit - t.entryMinute);
+        long days = hours / 24, rest = hours % 24;
+        long fee = 0;
+        for (long d = 0; d &lt; days; d++) fee += day(r, 24, d == 0);
+        return fee + day(r, rest, days == 0);
+    }
+    static long day(Tariff r, long hours, boolean firstDay) {
+        if (hours == 0) return 0;
+        long raw = firstDay ? r.firstHour() + (hours - 1) * r.laterHour() : hours * r.laterHour();
+        return Math.min(r.dailyCap(), raw);
+    }
+}</code></pre>
+<p>
+  Read <code>day</code> out once: "on the first day, the first hour at its rate and the rest at the later rate; on
+  other days every hour at the later rate; either way, never more than the cap". A car staying 26 hours pays ₹300 for
+  the first day and 2 × ₹30 for the next two hours: ₹360. Saying that example aloud is how the interviewer hears that
+  you checked the day boundary.
+</p>
+
+<h3 id="other-patterns">Other choices, and alternatives rejected</h3>
+<div class="tablewrap">
+<table>
+  <tr><th>Choice</th><th>Why</th><th>Rejected alternative, and why</th></tr>
+  <tr><td><code>ParkingLot</code> as the one entry point</td><td>Gates, the attendant and the boards see a small set of methods; the rules and the thread safety live in one place.</td><td>Gates that pick spots and edit counts themselves: every gate would need the rules, and the race moves into every gate.</td></tr>
+  <tr><td>Enums and one <code>Vehicle</code> record</td><td>Types differ only in a size and two flags.</td><td>A class per vehicle and per spot type: many classes, no behaviour in them, and the fit rule spread across them.</td></tr>
+  <tr><td>A plain object, built with its floors, strategies and clock</td><td>Tests build as many lots as they like; many lots is a directory of objects.</td><td>A <a href="06-creational-patterns.html#singleton-not">singleton</a> "because there is one lot": it blocks tests and the many-lots extension.</td></tr>
+  <tr><td>Ticket statuses as an enum plus a table of allowed moves</td><td>The statuses differ only in which moves they allow; the table is easy to draw, test and store in a column.</td><td>One class per state (<a href="08-behavioural-patterns.html#state">state pattern</a>): right for the vending machine, whose states behave very differently; here it would be four nearly empty classes.</td></tr>
+  <tr><td>"Lot full" as an exception that the gate turns into an empty result</td><td>Matches page 02's API; the gate, the only caller that must handle it, gets <code>Optional.empty()</code>.</td><td>Returning <code>null</code>: a gate that forgets the check prints a ticket for nothing. A result type (<a href="12-contracts-testing.html#errors-result">page 12</a>) is equally good.</td></tr>
+  <tr><td>The energy price as a <a href="07-structural-patterns.html#decorator">decorator</a> around any <code>FeePolicy</code></td><td>Charging adds to whichever parking price is in use.</td><td>A <code>TariffFeeWithCharging</code> subclass: one more class for every pricing rule.</td></tr>
+</table>
+</div>
+
+<!-- ============================================================ -->
+<h2 id="states">The state machine</h2>
+<p>
+  A <dfn>state machine</dfn> is a fixed list of states and the events that move between them; each arrow is a
+  <dfn>transition</dfn>, and a <dfn>guard</dfn> is a condition in square brackets that must be true for the arrow to
+  be taken (<a href="10-state-lifecycles.html#sm-words">page 10</a> has the full vocabulary). The ticket is the object
+  with a lifecycle here. Try the illegal move first: exit before paying.
+</p>
+<figure class="viz" data-viz="p23-states" data-title="A ticket's life"
+        data-hint="Press Exit first (refused). Then Pay, Wait 20 min, and watch the grace period run out."></figure>
+<div class="tablewrap">
+<table>
+  <tr><th>Status \ event</th><th>pay</th><th>report lost</th><th>exit</th><th>20 minutes pass</th></tr>
+  <tr><td><b>Active</b></td><td>→ Paid, the fee so far</td><td>→ Lost</td><td>refused: pay first</td><td>stay, the fee grows</td></tr>
+  <tr><td><b>Lost</b></td><td>→ Paid, max(fee, lost fee)</td><td>refused</td><td>refused: pay first</td><td>stay, the fee grows</td></tr>
+  <tr><td><b>Paid</b></td><td>refused: nothing due</td><td>refused</td><td>→ Exited [within 15 min]</td><td>→ Active [over 15 min], owes the difference</td></tr>
+  <tr><td><b>Exited</b></td><td>refused</td><td>refused</td><td>refused</td><td>nothing</td></tr>
+</table>
+</div>
+<ul>
+  <li><b>One table, checked in one place.</b> <code>Ticket.move(to)</code> looks the move up in a map from status to
+  allowed next statuses and throws for anything else, so a double tap on "pay" or a second exit gate scanning the
+  same ticket is refused (<a href="10-state-lifecycles.html#illegal-refuse">page 10</a>).</li>
+  <li><b>The grace period is checked lazily.</b> Nothing runs a timer for each ticket. Whenever a ticket is used
+  (quote, pay, exit), the lot checks "paid more than 15 minutes ago?" first and moves it back to Active if so. This
+  is <a href="10-state-lifecycles.html#expiry-lazy">lazy expiry</a> (page 10).</li>
+  <li><b>The spot has a lifecycle too</b>, a smaller one: free → occupied → free, and with reservations free →
+  reserved → occupied, or reserved → free for a no-show. The spot does not need a status field for it: "holds a
+  ticket id or not" is the state, and the compare-and-set below is the free → occupied transition.</li>
+</ul>
+
+<!-- ============================================================ -->
+<h2 id="concurrency">Concurrency</h2>
+<p>
+  Picture the morning rush: a car at gate A and a car at gate B in the same second, and someone paying at the exit.
+  Each gate runs on its own thread. What do they share?
+</p>
+<ul>
+  <li><b>Every spot's "who is parked here".</b> Both entry gates read it to choose and write it to claim; exits clear it.</li>
+  <li><b>The free counts per type.</b> Entries lower them, exits raise them, the boards read them.</li>
+  <li><b>The ticket map and the plate map.</b> Entries add, exits remove, the attendant reads.</li>
+  <li><b>Each ticket's status.</b> Two exit gates could scan the same ticket (a copied barcode, a double scan).</li>
+</ul>
+
+<h3 id="race">The race: two gates, one spot</h3>
+<p>
+  The natural code is "if the spot is free, take it": a check and then a write. Two gates can both pass the check
+  before either writes, and both print a ticket for the same spot. That is a
+  <a href="11-concurrency.html#race-kinds">check-then-act race</a> (page 11), the same shape as two people booking one
+  cinema seat (<a href="11-concurrency.html#race-seat">page 11</a> plays that one). Step through it, then the two fixes.
+</p>
+<figure class="viz" data-viz="p23-race" data-title="Two gates want L0-4 at the same moment"
+        data-hint="Play No lock and watch two tickets name L0-4. Then Per-spot CAS and One lock."></figure>
+<p>
+  This is not only a drawing. We replaced the compare-and-set in <code>ParkingLot.java</code> with a separate check and
+  write. Every one of six runs of the thread test below then gave some spot to two tickets within its first few
+  thousand tickets (the spot's <code>release</code> check caught it: "L0-5 is not held by T1073 but by T1072").
+  With the compare-and-set, none did.
+</p>
+
+<h3 id="fix-lock">The baseline: one global lock</h3>
+<p>
+  Put <code>synchronized</code> on <code>enter</code> and <code>exit</code> (a <code>threading.Lock</code> in Python),
+  as <a href="02-lld-round.html#key-code">page 02</a> does. Only one gate works at a time, so "check, then write" can
+  no longer be split. Say this first in the interview, and say why it is a good answer:
+</p>
+<ul>
+  <li>It is correct, and easy to see that it is correct: every rule, count and map changes inside one lock.</li>
+  <li>It is fast enough for a real lot. An entry takes microseconds; a car takes several seconds to pass a barrier.
+  Ten gates could share one lock and nobody would notice the wait.</li>
+  <li>There is no deadlock risk, because there is only one lock.</li>
+</ul>
+<p>
+  Its cost is that gates wait for each other even when they want spots on different floors. That matters when one
+  process serves many lots, or when the "entry" includes slow work such as calling a payment service. Then you split
+  the lock, which is what the interviewer is usually steering towards (<a href="11-concurrency.html#gran-levels">page
+  11</a> compares one lock, a lock per key and lock striping).
+</p>
+
+<h3 id="fix-cas">The fix this page uses: claim each spot with compare-and-set</h3>
+<p>
+  <dfn>Compare-and-set</dfn> (CAS) is one atomic step that the processor guarantees: "if the value is still what I
+  expect, replace it, and tell me whether that worked" (<a href="11-concurrency.html#tool-atomic">page 11</a>). Each
+  spot keeps the id of its ticket in an <code>AtomicReference</code>, empty when free. Claiming is
+  <code>compareAndSet(null, ticketId)</code>: of two gates, exactly one sees <code>true</code>; the other gets
+  <code>false</code> and tries its next spot. Nobody waits, and gates on different spots never touch each other.
+</p>
+<p class="code-title">The spot claims itself (Java)</p>
+<pre class="code"><code>static final class Spot {
+    final String id;
+    final int level, pos;
+    final SpotType type;
+    final Charger charger;                     // extension: null when the spot has no charger
+    private final AtomicReference&lt;String&gt; ticket = new AtomicReference&lt;&gt;();   // null = free
+
+    boolean isFree() { return ticket.get() == null; }
+
+    /** Claim the spot for a ticket: one atomic compare-and-set. Only one caller can win. */
+    boolean tryOccupy(String ticketId) { return ticket.compareAndSet(null, ticketId); }
+
+    void release(String ticketId) {
+        if (!ticket.compareAndSet(ticketId, null))
+            throw new IllegalStateException(id + " is not held by " + ticketId + " but by " + ticket.get());
+    }
+}</code></pre>
+<p>
+  <code>release</code> is a compare-and-set too: it frees the spot only if it still holds <em>this</em> ticket. A bug
+  that releases twice, or releases someone else's spot, fails loudly instead of creating a free spot that is not free.
+  The rest of the lot follows the same idea. The ticket map and the plate map are <code>ConcurrentHashMap</code>s;
+  <code>plates.putIfAbsent</code> stops one plate entering twice at two gates. Each ticket's status changes inside
+  <code>synchronized (ticket)</code>, a lock per ticket, so of two exit gates scanning one paid ticket, one moves it
+  to Exited and the other is refused. That is a <dfn>lock per key</dfn>: tickets never wait for each other.
+</p>
+
+<h3 id="fix-queue">The other fix: a concurrent queue of free spots per type</h3>
+<p>
+  Instead of every gate scanning all spots, keep the free spots of each type in a thread-safe queue.
+  <code>ConcurrentLinkedQueue.poll()</code> removes the head atomically, so two threads never receive the same spot,
+  and a gate finds a spot without looking at the others. A release puts the spot back with <code>offer</code>.
+</p>
+<p class="code-title">Free-spot queues (Java)</p>
+<pre class="code"><code>/** poll() removes the head atomically: two threads never get the same spot. */
+Optional&lt;Spot&gt; take(Vehicle v) {
+    for (SpotType t : typesFor(v)) {
+        Spot s = free.get(t).poll();
+        if (s != null) return Optional.of(s);
+    }
+    return Optional.empty();
+}
+void give(Spot s) { free.get(s.type).offer(s); }</code></pre>
+<div class="versus">
+  <div><h4>Per-spot CAS</h4>
+    <ul><li>Any order you like: nearest to <em>this</em> gate, by level, best fit.</li>
+    <li>Costs a scan and a sort per entry; fine for hundreds of spots.</li>
+    <li>The spot itself is the truth; nothing can drift.</li></ul></div>
+  <div><h4>Queue per type</h4>
+    <ul><li>O(1) per entry: take the head.</li>
+    <li>One fixed order per queue; "nearest to gate B" needs a queue per gate, or a sorted set (<code>ConcurrentSkipListSet</code>).</li>
+    <li>The queue and the spot are two records of one fact; a bug that forgets <code>give</code> loses a spot for good.</li></ul></div>
+</div>
+<p>
+  A <code>Semaphore</code> with one permit per spot is a third way to say "full or not"
+  (<a href="11-concurrency.html#tool-sem">page 11</a> builds that parking lot), but it only counts: you still need one
+  of the two structures above to know <em>which</em> spot. The Atlas page on
+  <a href="../../docs/java/concurrent-collections.html">concurrent collections</a> covers the queue and set classes.
+</p>
+
+<h3 id="counts">Keeping the free counts right</h3>
+<p>
+  The boards read one <code>AtomicInteger</code> per spot type. A plain <code>int</code> with <code>free--</code> on
+  two threads is a read-modify-write race and loses updates; an atomic decrement cannot. The count is changed
+  <em>after</em> the spot is won and <em>after</em> it is released, so for a moment the board may show one more or one
+  fewer than the spots. That is fine for a sign: it is never wrong for long, and the spot claim, not the count,
+  decides who parks. If a report needs every count to agree at one instant, read them under the global lock, or
+  count the spots themselves. The thread test checks the end state: each count equals the number of free spots of
+  its type.
+</p>
+<p>
+  <b>In Python</b> there is no compare-and-set on an attribute. The code gives each spot a small
+  <code>threading.Lock</code> and does the check and the write inside it: the same "one winner" with a lock per spot.
+  The GIL does not make the check and the write one step: a thread can be switched out between them
+  (<a href="11-concurrency.html#py-gil">page 11</a> explains what the GIL does and does not protect). Counters and maps
+  sit behind one small lock, and <code>collections.deque</code>, whose <code>append</code> and <code>popleft</code> the
+  Python documentation describes as thread-safe, plays the free-spot queue.
+</p>
+
+<!-- ============================================================ -->
+<h2 id="extensions">Extensions the interviewer asks for</h2>
+<p>
+  The last part of most rounds is "now add …". A good answer names the classes that change and the ones that do not,
+  before writing code (<a href="02-lld-round.html#step-extend">page 02</a>). The diagram does that for six common
+  extensions.
+</p>
+<figure class="viz" data-viz="p23-ext" data-title="What changes for each extension?"
+        data-hint="Pick an extension. Purple changes, green is new, faded is untouched."></figure>
+<ul>
+  <li><b>EV charging.</b> New <code>Charger</code> and <code>ChargingFee</code>; <code>Spot</code> and <code>Ticket</code> gain a field each. Shown in code below.</li>
+  <li><b>Reservations in advance.</b> A <code>Reservation</code> holds a spot type for a plate and a time window.
+  The spot gets a reserved state: the same compare-and-set claims it, with the reservation id instead of a ticket id,
+  a little before the window starts. At the gate the reserved plate turns the reservation into a ticket; a no-show's
+  spot is released after a grace time. Reserving a <em>type</em> ("a regular spot from 9 to 11") and picking the
+  spot at arrival keeps more spots usable than reserving spot L1-4 all day.</li>
+  <li><b>Monthly passes.</b> A <code>PassFee</code> policy returns ₹0 for a plate with a valid pass and asks the normal
+  policy otherwise. The lot does not change at all; only the line that builds it.</li>
+  <li><b>Many lots.</b> A <code>LotDirectory</code> holds lots by id; a ticket carries its lot id. Because the lot was
+  never a singleton, nothing inside it changes.</li>
+  <li><b>Dynamic pricing.</b> A <code>DemandFee</code> raises the rate when the lot is nearly full. Store the rate on
+  the ticket at entry, so a driver pays the price shown at the gate, not a price that changed while they shopped.</li>
+  <li><b>Display boards.</b> A <code>LotListener</code> interface, the <a href="08-behavioural-patterns.html#observer">observer
+  pattern</a>: the lot tells each board the new free count after every enter and exit. Call listeners outside any
+  lock, or hand the event to a queue, so a slow board never holds up a gate.</li>
+</ul>
+
+<h3 id="ext-ev">EV charging, concretely</h3>
+<p>
+  The interviewer says: "EV bays get chargers, and drivers pay for the energy." In the class diagram, two classes are
+  new and two get a field; <code>ParkingLot</code>, <code>SpotFinder</code> and <code>SpotType</code> do not change,
+  because EV bays and their fit rule are already in the core. In the code:
+</p>
+<p class="code-title">What the EV extension adds and changes (Java)</p>
+<pre class="code"><code>/* new: a charger on a spot. Energy is counted in watt-hours (an integer), like money in paise. */
+static final class Charger {
+    final int watts;
+    private Ticket pluggedIn;
+    private long since;
+
+    synchronized void plugIn(Ticket t, long minute) {
+        if (t.spot.charger != this) throw new IllegalStateException(t.id + " is not parked at this charger");
+        if (pluggedIn != null) throw new IllegalStateException("charger busy");
+        pluggedIn = t; since = minute;
+    }
+    synchronized void unplug(long minute) {
+        if (pluggedIn == null) return;
+        pluggedIn.addEnergy(watts * (minute - since) / 60);
+        pluggedIn = null;
+    }
+}
+
+/* new: a decorator, the parking fee from any other policy plus the energy */
+record ChargingFee(FeePolicy parking, long paisePerKwh) implements FeePolicy {
+    public long fee(Ticket t, long exit) {
+        return parking.fee(t, exit) + (t.wattHours() * paisePerKwh + 999) / 1000;   // round up to a paisa
+    }
+}
+
+/* changed: one field on Spot, one on Ticket, one line in exit() */
+final Charger charger;                     // Spot: null when the spot has no charger
+private long wattHours;                    // Ticket: energy charged during this stay
+if (t.spot.charger != null) t.spot.charger.unplug(clock.getAsLong());   // exit(): stop charging</code></pre>
+<p>
+  The lot is then built with <code>new ChargingFee(new TariffFee(TARIFFS), 1500)</code> (₹15 per kWh). A car on a 7.2
+  kW charger for 100 minutes takes 12 kWh, ₹180, on top of ₹70 for two hours of parking: ₹250, which the demo checks.
+  The pattern to say out loud: the feature lands in new classes and in fields, not in the methods every gate calls.
+</p>
+
+<!-- ============================================================ -->
+<h2 id="code">The code</h2>
+<p>
+  The full design is one Java file, <code>lld-interview/code/23-parking-lot/ParkingLot.java</code>, and one Python
+  file, <code>lld-interview/code-py/23-parking-lot/parking_lot.py</code>. Run them with
+  <code>java -ea ParkingLot.java</code> and <code>python3 parking_lot.py</code>. The fit rule, the strategies, the
+  claim, the fee and the EV extension are above; these are the remaining parts worth showing.
+</p>
+<p class="code-title">Pay and exit: a lock per ticket, the table, and the release (Java)</p>
+<pre class="code"><code>Payment pay(String id, long amount, Method m) {
+    Ticket t = ticket(id);
+    synchronized (t) {
+        long now = clock.getAsLong();
+        expireGrace(t, now);
+        if (t.status != Status.ACTIVE &amp;&amp; t.status != Status.LOST) throw new IllegalStateException("nothing to pay: " + id + " is " + t.status);
+        long due = due(t, now);
+        if (amount != due) throw new IllegalArgumentException(id + ": due " + rs(due) + ", offered " + rs(amount));
+        t.paid += amount;
+        t.paidAt = now;
+        t.move(Status.PAID);
+        return new Payment(id, amount, m, now);
+    }
+}
+
+/** The barrier opens only for a paid ticket inside its grace period. Frees the spot. */
+void exit(String id) {
+    Ticket t = ticket(id);
+    synchronized (t) {
+        expireGrace(t, clock.getAsLong());
+        if (t.status != Status.PAID) throw new IllegalStateException("barrier stays shut: " + id + " is " + t.status + ", pay first");
+        t.move(Status.EXITED);                 // a second exit gate with the same ticket now fails here
+    }
+    if (t.spot.charger != null) t.spot.charger.unplug(clock.getAsLong());
+    active.remove(id);
+    plates.remove(t.vehicle.plate(), id);
+    t.spot.release(id);
+    free.get(t.spot.type).incrementAndGet();
+}
+
+private long due(Ticket t, long now) {
+    long fee = feePolicy.fee(t, now);
+    if (t.status == Status.LOST) fee = Math.max(fee, lostTicketFee.get(t.vehicle.type()));
+    return Math.max(0, fee - t.paid);
+}
+private void expireGrace(Ticket t, long now) {          // lazy: checked whenever the ticket is used
+    if (t.status == Status.PAID &amp;&amp; now - t.paidAt &gt; GRACE_MINUTES) t.move(Status.ACTIVE);
+}</code></pre>
+<p class="code-title">The ticket's table of allowed moves (Java)</p>
+<pre class="code"><code>static final Map&lt;Status, Set&lt;Status&gt;&gt; NEXT = Map.of(
+        Status.ACTIVE, Set.of(Status.PAID, Status.LOST),
+        Status.LOST, Set.of(Status.PAID),
+        Status.PAID, Set.of(Status.EXITED, Status.ACTIVE),   // ACTIVE again: stayed past the grace period
+        Status.EXITED, Set.of());
+
+/** Every status change goes through the table, so an illegal move is refused in one place. */
+synchronized void move(Status to) {
+    if (!NEXT.get(status).contains(to)) throw new IllegalStateException("ticket " + id + ": no " + status + " -&gt; " + to);
+    status = to;
+}</code></pre>
+<details>
+<summary>The same spot, claim and fee in Python</summary>
+<pre class="code"><code>class SpotType(Enum):
+    SMALL = (1, "S")
+    REGULAR = (2, "R")
+    LARGE = (3, "L")
+    EV = (2, "E")
+    ACCESSIBLE = (2, "A")
+
+    def fits(self, v: Vehicle) -&gt; bool:
+        """The fit rule, in one place: big enough, and allowed to use this kind of spot."""
+        if v.type.size &gt; self.size:
+            return False
+        if self is SpotType.EV:
+            return v.electric       # EV bays are kept for cars that charge
+        if self is SpotType.ACCESSIBLE:
+            return v.permit         # accessible bays need a permit
+        return True
+
+
+class Spot:
+    def try_occupy(self, ticket_id: str) -&gt; bool:
+        """Claim the spot for a ticket. The check and the set happen under one lock: one winner."""
+        with self._lock:
+            if self._ticket is not None:
+                return False
+            self._ticket = ticket_id
+            return True
+
+
+class BestFit:
+    """The smallest spot that fits, and a special spot first if the vehicle may use it."""
+    name = "best fit"
+
+    def key(self, s: Spot, v: Vehicle, gate: EntryGate) -&gt; tuple:
+        return (s.type.size - v.type.size, 0 if s.type.special else 1, s.level, s.pos)
+
+
+class ParkingLot:
+    def enter(self, v: Vehicle, gate: EntryGate) -&gt; Ticket:
+        """A vehicle at an entry gate: try spots in the finder's order and claim the first one we win."""
+        with self._books:
+            tid = f"T{next(self._ids)}"
+            if v.plate in self._plates:
+                raise RuntimeError(f"{v.plate} is already inside")
+            self._plates[v.plate] = tid
+        order = sorted((s for s in self.spots if s.type.fits(v)), key=lambda s: self._finder.key(s, v, gate))
+        for s in order:
+            if s.try_occupy(tid):                      # one winner per spot; if another gate won, try the next
+                t = Ticket(tid, v, s, gate.id, self._clock())
+                with self._books:
+                    self._free[s.type] -= 1
+                    self._active[tid] = t
+                return t
+        with self._books:
+            del self._plates[v.plate]
+        raise LotFullError(f"no free spot fits {v.plate} ({v.type.name})")
+
+
+def started_hours(minutes: int) -&gt; int:
+    """Every started hour counts, and even a short stay pays one hour. 61 minutes = 2 hours."""
+    return max(1, (minutes + 59) // 60)</code></pre>
+<p>In Python the strategy returns a sort key (a tuple) instead of a <code>Comparator</code>: tuples compare item by
+item, which reads the same as <code>thenComparing</code>. <code>SpotFinder</code> and <code>FeePolicy</code> are
+<code>typing.Protocol</code>s, so any class with the right method fits.</p>
+</details>
+<p>
+  The demo <code>main</code> runs every flow on this page and checks each result with <code>assert</code>. A car
+  enters at 09:00 and gets L0-4, exit is refused before paying, 2 h 15 min costs ₹100, and pay and exit free the
+  spot. It checks the fit rule for every pair, and where each strategy sends a bike, car, truck, EV car and permit
+  car from gate B. Four trucks fill the large spots and the fifth is refused with 12 regular spots free; then the
+  whole lot fills to 24 of 24. A lost ticket costs ₹300, and a driver who stays 20 minutes after paying owes ₹30
+  more. The three fee rules are checked at their edges (60 and 61 minutes, the cap, the day boundary, peak hours),
+  and so is the EV extension.
+</p>
+<p class="code-title">What ParkingLot.java prints</p>
+<pre class="code"><code>flows: enter L0-4, no exit unpaid, 2 h 15 min = ₹100, pay, exit, spot free: OK
+fit rule and strategies: best fit L0-2 L0-4 L0-8 L0-7 L0-1 | nearest to B L0-8 L0-6 L1-8 L0-7 L0-5: OK
+full lot: 4 trucks then refused with 12 regular spots free; 24 of 24 filled: OK
+lost ticket: max(₹70, ₹300) = ₹300; paid, stayed 20 min, owes ₹30 more: OK
+fees: per started hour, first hour + daily cap, peak hours: OK
+EV extension: ₹70 parking + 12 kWh x ₹15 = ₹250: OK
+threads: 8 gates, 14235 tickets, 9765 refused when full, 14213 exits; no spot given twice, counts match the spots: OK
+threads: two exit gates, one ticket, 200 rounds: one barrier opens, spot freed once: OK
+threads: free-spot queues, 65020 takes by 8 threads, none twice: OK
+ParkingLot: OK</code></pre>
+<p>
+  The main thread test starts eight gate threads together (a <code>CountDownLatch</code> releases them at once), half
+  standing at gate A's position and half at gate B's. Each makes 3,000 arrivals of random vehicles into the
+  24-spot lot and, about two times in three, sends one of its parked vehicles out through the full pay-and-exit flow.
+  The lot is full most of the time, so gates fight over the few spots that free up. The test keeps its own map of
+  "spot → ticket" and counts any spot handed to a second live ticket. It asserts that this count is zero and that
+  the lot was full at least once. It also asserts that tickets issued minus exits equals the active tickets, that
+  every board count equals the free spots of its type, and that every occupied spot holds the ticket the test
+  expects. The numbers change
+  from run to run. The Python file runs the same test with 1,500 arrivals per gate.
+</p>
+
+<!-- ============================================================ -->
+<h2 id="storage">Database tables and REST endpoints</h2>
+<p>
+  One lot in one process keeps everything in memory. A company with many lots, pay stations and an app needs a
+  server, and the gates call it. The rule that "one spot has one car" then has to hold in the database, because two
+  gates may now talk to two different server processes, and no Java lock spans them. (<a href="13-classes-to-tables.html">Page 13</a>
+  covers the mapping rules used here.)
+</p>
+<pre class="code"><code>-- PostgreSQL sketch
+CREATE TABLE lots (id uuid PRIMARY KEY, name text NOT NULL);
+CREATE TABLE tickets (
+  id          bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  lot_id      uuid   NOT NULL REFERENCES lots,
+  plate       text   NOT NULL,
+  vehicle     text   NOT NULL CHECK (vehicle IN ('BIKE', 'CAR', 'TRUCK')),
+  spot_id     text   NOT NULL,
+  status      text   NOT NULL CHECK (status IN ('ACTIVE', 'PAID', 'LOST', 'EXITED')),
+  entry_at    timestamptz NOT NULL,
+  paid_paise  bigint NOT NULL DEFAULT 0 CHECK (paid_paise &gt;= 0),   -- whole paise, never a float
+  paid_at     timestamptz,
+  exit_at     timestamptz
+);
+CREATE TABLE spots (
+  lot_id    uuid   NOT NULL REFERENCES lots,
+  id        text   NOT NULL,                                   -- 'L0-4'
+  level     int    NOT NULL,
+  type      text   NOT NULL CHECK (type IN ('SMALL', 'REGULAR', 'LARGE', 'EV', 'ACCESSIBLE')),
+  ticket_id bigint UNIQUE REFERENCES tickets,                  -- NULL = free
+  PRIMARY KEY (lot_id, id)
+);
+-- at most one live ticket per spot, and per plate, in a lot
+CREATE UNIQUE INDEX one_car_per_spot    ON tickets (lot_id, spot_id) WHERE status &lt;&gt; 'EXITED';
+CREATE UNIQUE INDEX one_visit_per_plate ON tickets (lot_id, plate)   WHERE status &lt;&gt; 'EXITED';
+CREATE TABLE payments (
+  id              bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  ticket_id       bigint NOT NULL REFERENCES tickets,
+  amount_paise    bigint NOT NULL CHECK (amount_paise &gt; 0),
+  method          text   NOT NULL,
+  idempotency_key text   NOT NULL UNIQUE,                       -- a retried payment is stored once
+  paid_at         timestamptz NOT NULL
+);
+
+-- the claim: the same compare-and-set, in SQL. 1 row updated = this gate won the spot.
+UPDATE spots SET ticket_id = $ticket
+ WHERE lot_id = $lot AND id = $spot AND ticket_id IS NULL;</code></pre>
+<p>
+  The conditional <code>UPDATE</code> is the idea to say out loud: "set it only if it is still empty" is a
+  compare-and-set that the database runs atomically on one row, and the row count tells the gate whether it won. In
+  one transaction the service inserts the ticket, runs the update, and on 0 rows tries the next spot (or rolls back
+  and reports full). The two partial unique indexes are the last line of defence
+  (<a href="13-classes-to-tables.html#lock-constraints">page 13</a>): if a bug skipped the condition, the database
+  would still refuse a second live ticket for the same spot or the same plate. To pick a candidate without gates
+  queueing on the same row, <code>SELECT … FOR UPDATE SKIP LOCKED</code> (PostgreSQL 9.5 and later) lets each gate
+  skip spots another transaction is claiming (<a href="13-classes-to-tables.html#lock-for-update">page 13</a> explains
+  <code>FOR UPDATE</code>).
+</p>
+<div class="tablewrap">
+<table>
+  <tr><th>Endpoint</th><th>Who calls it</th><th>What it does</th></tr>
+  <tr><td><code>POST /lots/{lotId}/tickets</code></td><td>entry gate</td><td>Body: plate, vehicle type, gate id. 201 with the ticket and its spot; 409 with "full for TRUCK" when nothing fits (<a href="13-classes-to-tables.html#rest-status">page 13</a>).</td></tr>
+  <tr><td><code>GET /lots/{lotId}/tickets/{id}/quote</code></td><td>exit gate, pay station, app</td><td>The amount due now and until when that amount holds. Read only.</td></tr>
+  <tr><td><code>POST /lots/{lotId}/tickets/{id}/payments</code></td><td>exit gate, pay station</td><td>With an <code>Idempotency-Key</code> header: a retry after a lost reply returns the same payment instead of charging twice (<a href="13-classes-to-tables.html#rest-idem">page 13</a>). 409 if the amount no longer matches the quote.</td></tr>
+  <tr><td><code>POST /lots/{lotId}/tickets/{id}/exit</code></td><td>exit gate</td><td>200 opens the barrier; 409 "pay first" for an unpaid or expired ticket. A second call for an exited ticket answers 409.</td></tr>
+  <tr><td><code>POST /lots/{lotId}/lost-tickets</code></td><td>attendant</td><td>Body: plate. Marks the visit lost and returns its ticket id and the amount due.</td></tr>
+  <tr><td><code>GET /lots/{lotId}/availability</code></td><td>display boards, app</td><td>Free spots per type and per level. Cached for a few seconds; boards do not need it exact.</td></tr>
+  <tr><td><code>PUT /lots/{lotId}/tariff</code></td><td>admin</td><td>New prices with <code>If-Match</code> on the tariff version; tickets keep the version they entered under if the lot promises the price shown at the gate.</td></tr>
+</table>
+</div>
+
+<!-- ============================================================ -->
+<h2 id="mistakes">Common mistakes</h2>
+<ul>
+  <li><strong>A subclass per vehicle and per spot type</strong> (<code>Car</code>, <code>Bike</code>, <code>CompactSpot</code>) that differ only in a number, with the fit rule spread across them.</li>
+  <li><strong>The fit rule written twice</strong>, once in the lot and once in a strategy, until they disagree.</li>
+  <li><strong>"Check if free, then take it" in two steps</strong> with several gates and no lock: two tickets for one spot.</li>
+  <li><strong>A plain <code>int</code> free count</strong> with <code>free--</code> on two threads, so the board drifts from the spots.</li>
+  <li><strong>Creating the ticket or lowering the count before the spot is won</strong>, then having to undo it when the claim fails.</li>
+  <li><strong>Returning <code>null</code> for a full lot</strong>, so a gate that forgets the check prints a ticket for nothing.</li>
+  <li><strong>Saying "full" when the lot has free spots</strong> without saying "full for this vehicle": a truck can be refused while cars still fit.</li>
+  <li><strong>Money in a <code>double</code></strong>, or hours worked out with floating-point division and <code>Math.ceil</code>.</li>
+  <li><strong>Off-by-one on the hour</strong>: 60 minutes must be 1 hour and 61 minutes 2; a 0-minute stay still pays one hour.</li>
+  <li><strong>A daily cap applied to the whole stay</strong> instead of to each 24 hours, so a week costs one day.</li>
+  <li><strong>Reading the system clock inside the fee code</strong>, so a test of "2 hours 15 minutes" must wait two hours.</li>
+  <li><strong>No lost-ticket path</strong>, or one that is cheaper than a long stay, so "I lost it" becomes the discount.</li>
+  <li><strong>One global lock never mentioned</strong>, or a fine-grained design offered with no word on why the simple one is not enough.</li>
+  <li><strong>A singleton <code>ParkingLot</code></strong> that tests cannot build twice and the many-lots extension cannot use.</li>
+</ul>
+
+<!-- ============================================================ -->
+<h2 id="follow-ups">Follow-up questions</h2>
+<p>
+  These come after the main design, often in the last ten minutes. Each answer below is the length you would say out
+  loud.
+</p>
+
+<details class="sol" id="q-scale"><summary><span class="badge medium">medium</span> The lot has 20,000 spots and 30 gates. Is sorting every spot on every entry still fine? · follow-up</summary>
+<div class="sol-body">
+<p>"No. Sorting 20,000 spots per car is wasted work, and most of them are taken anyway. I'd keep the free spots
+already in order: one sorted set per spot type, ordered by the strategy's key, as a
+<code>ConcurrentSkipListSet</code>. Taking a spot is <code>pollFirst()</code>, which removes the first element
+atomically, so it gives a spot to exactly one gate, in O(log n) because a skip list is a sorted structure with
+express lanes. A release adds it back."</p>
+<p>"Nearest-to-gate depends on the gate, so that becomes one sorted set per gate per type, and a spot taken through
+one gate's set must be removed from the others. Or I keep the per-spot compare-and-set as the real claim and use the
+sets only as a list of candidates, skipping any I fail to claim. With 30 gates I'd also split the lot by level: a gate
+asks its nearest level first, so most claims never meet."</p>
+</div></details>
+
+<details class="sol" id="q-servers"><summary><span class="badge hard">hard</span> The gates call a cluster of servers, not one process. How do you stop two gates getting the same spot? · follow-up</summary>
+<div class="sol-body">
+<p>"An <code>AtomicReference</code> only works inside one process. The same idea moves into the database: a
+conditional update, <code>UPDATE spots SET ticket_id = ? WHERE id = ? AND ticket_id IS NULL</code>. The database runs
+it atomically on the row, and the row count says whether this gate won. That is compare-and-set in SQL."</p>
+<p>"Behind it I'd put a unique constraint, so even a buggy path cannot store two live tickets for a spot or a plate.
+To stop every gate trying the same 'best' spot first, each picks candidates with <code>FOR UPDATE SKIP LOCKED</code>,
+or starts at a different place in the list. A distributed lock service would also work, but the database already
+gives one winner per row, so I wouldn't add one."</p>
+</div></details>
+
+<details class="sol" id="q-board"><summary><span class="badge easy">easy</span> The board says 3 regular spots free, but the gate just refused a car. Is that a bug? · follow-up</summary>
+<div class="sol-body">
+<p>"Probably not. The count changes just after a spot is claimed or released, so for a moment it can be one off; three
+cars may have been claiming those spots at that instant. Also check what the board counts: if it showed EV and
+accessible bays as 'free', a normal car cannot use them, which is why my boards show a count per spot type."</p>
+<p>"The gate's answer comes from the claim on the spot itself, so it is the true one. If the board must never
+disagree, I'd show 'full' a little early (below two free spots, say) or update the board from the same events that
+change the spots, which is the observer extension."</p>
+</div></details>
+
+<details class="sol" id="q-fits-where"><summary><span class="badge easy">easy</span> Why is <code>fits</code> on the spot type and not on the vehicle? · follow-up</summary>
+<div class="sol-body">
+<p>"The rule is about the spot: its size and whether it is reserved for electric cars or permit holders. The vehicle
+only offers facts: a size and two flags. If each vehicle decided where it may park, every vehicle class would need to
+know every spot type, and a new spot type would edit all of them. With the rule on <code>SpotType</code>, a new spot
+type is one constant, and a new vehicle type is one constant with a size."</p>
+<p>"If the rules grew a lot, height limits, a 'staff only' level, I'd move them into a <code>FitRule</code> interface
+and compose them, like a specification (<a href="09-modern-patterns.html#specification">page 09</a>). Not before."</p>
+</div></details>
+
+<details class="sol" id="q-lost"><summary><span class="badge medium">medium</span> How do you price a lost ticket fairly, and stop people abusing it? · follow-up</summary>
+<div class="sol-body">
+<p>"If we can prove when the car came in, from the plate lookup or a camera, the fair price is the real fee. The risk
+is a driver who swaps tickets with a friend who came in later. So the rule here is the larger of the real fee and a
+fixed lost-ticket fee: losing the ticket never makes a stay cheaper. Many lots charge a fixed lost-ticket fee, often
+the full daily rate, because without cameras they cannot know the entry time."</p>
+<p>"In the design it is a <code>LOST</code> status and one <code>max</code> in <code>due()</code>. The attendant's
+lookup by plate goes through the same lot method as everything else, and it is logged, since it is the step people
+would try to abuse."</p>
+</div></details>
+
+<details class="sol" id="q-cameras"><summary><span class="badge medium">medium</span> Replace paper tickets with number-plate cameras. What changes? · follow-up</summary>
+<div class="sol-body">
+<p>"Less than it sounds. The entry gate passes the plate the camera read; the lot already keeps a map from plate to
+ticket, so the exit gate looks the ticket up by plate instead of scanning a barcode. Ticket, fees, statuses and the
+spot claim stay the same."</p>
+<p>"The new part is failure: a misread plate. At entry, a low-confidence read prints a paper ticket as before. At exit,
+a plate with no active ticket goes to the attendant flow, the same path as a lost ticket. And the one-visit-per-plate
+check now matters more, since a cloned plate would show up as a second entry."</p>
+</div></details>
+
+<details class="sol" id="q-reserve-race"><summary><span class="badge hard">hard</span> A reservation and a walk-in car want the last EV bay at the same moment. Who gets it? · follow-up</summary>
+<div class="sol-body">
+<p>"Whoever claims it first, and only one of them, because both go through the same compare-and-set on the spot: the
+reservation claims it with its reservation id shortly before its window starts, the walk-in claims it with a ticket
+id. The loser moves on to its next spot."</p>
+<p>"The better answer is to avoid the fight: reserve a <em>type</em>, not a spot. The lot keeps 'EV spots promised
+for 9 to 11' as a count, and a walk-in may take an EV bay only if free EV bays minus promised ones is above zero.
+That check and the claim must be one step, so I'd do both under a small lock per spot type, or in one database
+transaction."</p>
+</div></details>
+
+<details class="sol" id="q-test"><summary><span class="badge medium">medium</span> How would you show that two gates can never get the same spot? · follow-up</summary>
+<div class="sol-body">
+<p>"A test with real threads, not a mock. Start eight gate threads at the same instant with a latch, and let each
+park and remove thousands of vehicles in a small lot so they collide often. Keep an independent map in the test:
+every time a gate gets a ticket, put its spot in the map, and fail if the spot was already there. At the end, every
+board count must equal the free spots of its type."</p>
+<p>"Then break it on purpose: replace the compare-and-set with 'if free, then set' and run the test again. If it
+still passes, the test is too gentle. Ours fails within a few thousand tickets every time, which is what makes its
+green result mean something (<a href="12-contracts-testing.html#testing">page 12</a> has more on testing)."</p>
+</div></details>
+
+<!-- ============================================================ -->
+<h2 id="check">Check yourself</h2>
+
+<details class="check"><summary>A truck arrives. Twelve regular spots are free, all four large spots are taken. What happens, and why is it not a bug?</summary>
+<p>The truck is refused. The fit rule removes every spot smaller than large before the strategy sees the list, and
+all four large spots fail their claim. The lot is full <em>for trucks</em>; the sign for large spots shows 0.</p></details>
+
+<details class="check"><summary>With "nearest to gate", why can a bike end up in a large spot, and which strategy prevents it?</summary>
+<p>Nearest only measures the walk. From gate B the closest spot is the large one at L0-8, and a bike fits any spot.
+Best fit orders by wasted size first, so the bike takes a small spot and the large one stays free for a truck.</p></details>
+
+<details class="check"><summary>Two gates call <code>tryOccupy</code> on the same free spot in the same instant. What does each get?</summary>
+<p>One gets <code>true</code> and the spot holds its ticket id. The other gets <code>false</code>, because the spot no
+longer holds null, and nothing is written; that gate tries its next spot. Compare-and-set is one atomic step.</p></details>
+
+<details class="check"><summary>Why is one global lock a good first answer, and when would you move past it?</summary>
+<p>It is correct and easy to prove correct, it cannot deadlock, and an entry takes microseconds while a car takes
+seconds, so gates barely wait. Move past it when one process serves many gates or lots, or when the locked work
+includes slow calls; then claim per spot, or use per-type free queues.</p></details>
+
+<details class="check"><summary>A car stays 26 hours on the tariff (₹40 first hour, ₹30 later, ₹300 cap per 24 hours). What does it pay?</summary>
+<p>₹360. The first 24 hours would be ₹40 + 23 × ₹30 = ₹730, capped at ₹300. The next 2 hours are a new day at the
+later rate: 2 × ₹30 = ₹60.</p></details>
+
+<details class="check"><summary>A driver pays, then chats for 20 minutes before driving to the exit. What happens at the barrier?</summary>
+<p>The grace period is 15 minutes, so when the exit gate uses the ticket the lot moves it from Paid back to Active.
+The barrier stays shut and the driver owes the fee for the extra time minus what was paid.</p></details>
+
+<details class="check"><summary>Which classes change when the interviewer adds EV charging?</summary>
+<p>New: <code>Charger</code> and <code>ChargingFee</code> (a decorator around any fee policy). Changed: <code>Spot</code>
+gains an optional charger, <code>Ticket</code> records the energy, and <code>exit</code> unplugs. Untouched:
+<code>ParkingLot.enter</code>, <code>SpotFinder</code>, <code>SpotType</code>, because EV bays already exist.</p></details>
+
+<!-- ============================================================ -->
+<h2 id="glossary">Words used on this page</h2>
+<dl class="gloss">
+  <dt>Actor</dt><dd>Anyone or anything outside the software that uses it: a driver, a gate, a display board.</dd>
+  <dt>Use case</dt><dd>One thing an actor wants done, start to finish, such as "park and get a ticket".</dd>
+  <dt>Fit rule</dt><dd>The rule for which vehicle may use which spot; here <code>SpotType.fits(vehicle)</code>.</dd>
+  <dt>Best fit</dt><dd>Choosing the smallest spot that fits, so big spots stay free for big vehicles.</dd>
+  <dt>Strategy</dt><dd>An interface for one decision, so the way it is made can be swapped: here <code>SpotFinder</code> and <code>FeePolicy</code>.</dd>
+  <dt>Comparator</dt><dd>An object that says which of two items comes first; a sort uses it.</dd>
+  <dt>Started hour</dt><dd>An hour that has begun counts in full: 61 minutes is 2 hours.</dd>
+  <dt>Daily cap</dt><dd>The most a stay can cost per 24 hours.</dd>
+  <dt>Dynamic pricing</dt><dd>A price that changes with the time of day or with demand.</dd>
+  <dt>Paise</dt><dd>Hundredths of a rupee. Money as whole paise in an integer keeps every sum exact.</dd>
+  <dt>Grace period</dt><dd>The minutes a driver has after paying to drive out before owing more.</dd>
+  <dt>Sequence diagram</dt><dd>A picture of who calls whom, in time order, top to bottom.</dd>
+  <dt>State machine</dt><dd>A fixed set of states and the events that move between them.</dd>
+  <dt>Transition</dt><dd>One arrow of a state machine: from a state, on an event, to a state.</dd>
+  <dt>Guard</dt><dd>A condition in square brackets that must be true for a transition to happen.</dd>
+  <dt>Lazy expiry</dt><dd>Checking whether something has run out only when it is next used, instead of with a timer.</dd>
+  <dt>Check-then-act race</dt><dd>Deciding on a value and acting on it in two steps, while another thread changes it in between.</dd>
+  <dt>Compare-and-set (CAS)</dt><dd>One atomic step: "if the value is still what I expect, replace it, and tell me whether it worked".</dd>
+  <dt>Atomic</dt><dd>Done as one indivisible step: other threads see it either not started or finished.</dd>
+  <dt>Global lock</dt><dd>One lock around every operation on the whole object, so only one thread works at a time.</dd>
+  <dt>Lock per key</dt><dd>A separate lock for each spot, ticket or account, so work on different keys runs in parallel.</dd>
+  <dt>Concurrent queue</dt><dd>A queue that many threads can add to and take from safely, each item taken by one thread.</dd>
+  <dt>Observer</dt><dd>A pattern where objects register to be told when something happens, such as a free count changing.</dd>
+  <dt>Decorator</dt><dd>An object that wraps another of the same interface and adds to what it does, such as the energy price on top of a parking fee.</dd>
+  <dt>Idempotency key</dt><dd>A value that marks a request as "the same one again", so repeating it has no extra effect.</dd>
+  <dt>Partial unique index</dt><dd>A database rule "no two rows may share this value", applied only to rows that match a condition, such as live visits.</dd>
+</dl>
+
+<div class="pager">
+  <a class="prev" href="22-elevator.html"><div class="dir">← Previous</div><div class="name">22 · Design an elevator system</div></a>
+  <a class="next" href="24-movie-booking.html"><div class="dir">Next →</div><div class="name">24 · Design a movie ticket booking system</div></a>
+</div>
+
+</div>
+</body>
+</html>
