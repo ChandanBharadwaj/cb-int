@@ -157,14 +157,77 @@ async function buildIndex() {
   console.log('Indexed ' + pages.length + ' pages');
 }
 
+// ---- The shared frame: one header, footer, palette and theme on every page ----
+const ATLAS_NAMES = { sql: 'SQL & Postgres', java: 'Java & JVM', spring: 'Spring', python: 'Python', nodejs: 'Node.js', kubernetes: 'Kubernetes',
+  azure: 'Azure', spark: 'Spark', typescript: 'TypeScript', vue: 'Vue.js', frontend: 'Frontend', databricks: 'Databricks', kafka: 'Kafka' };
+// Which track a page belongs to: [palette key for frame.css, name in the header, track home, where "Topics" goes]
+function frameFor(rel) {
+  const p = rel.split('/');
+  const one = (key, name, home, topics) => ({ key, name, home, topics: topics || home });
+  if (rel === 'index.html') return one('home', '', 'index.html');
+  if (p[0] === 'atlas') return p.length > 2 && ATLAS_NAMES[p[1]] ? one('atlas', ATLAS_NAMES[p[1]], 'atlas/' + p[1] + '/index.html') : one('atlas', 'Interview Atlas', 'atlas/index.html');
+  if (p[0] === 'cb-sys-design') {
+    if (p[1] === 'architecture') return one('sd', 'Architecture', 'cb-sys-design/architecture/index.html');
+    if (p[1] === 'system-design') return one('sd', 'System Design', 'cb-sys-design/system-design/index.html');
+    return one('sd', 'Design Atlas', 'cb-sys-design/index.html');
+  }
+  if (p[0] === 'cb-ml') return one('cbml', 'AI/ML & GenAI', 'cb-ml/index.html');
+  if (p[0] === 'cb-ml-transformers') return one('tf', 'Transformers', 'cb-ml-transformers/index.html');
+  if (p[0] === 'cb-nlp') return one('nlp', 'Applied NLP', 'cb-nlp/index.html');
+  if (p[0] === 'dsa-interview') return one('dsa', 'DSA Runbook', 'dsa-interview/index.html', 'dsa-interview/index.html#curriculum');
+  if (p[0] === 'lld-interview') return one('lld', 'LLD Runbook', 'lld-interview/index.html', 'lld-interview/index.html#curriculum');
+  return null;
+}
+const escH = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/"/g, '&quot;');
+// Runs first in <head>: picks the theme before anything paints, and tells each track's own scripts the same answer.
+function bootScript(key) {
+  return '<script data-cb-boot>(function(){var d=document.documentElement,t=null;try{t=localStorage.getItem("cb-theme")}catch(e){}' +
+    'if(t!=="light"&&t!=="dark")t=matchMedia("(prefers-color-scheme: dark)").matches?"dark":"light";' +
+    'd.setAttribute("data-theme",t);d.setAttribute("data-cb-track",' + JSON.stringify(key) + ');' +
+    'try{localStorage.setItem("dsa-theme",t);localStorage.setItem("cbml-theme",t);localStorage.setItem("ia-theme",JSON.stringify(t));localStorage.setItem("sd-theme",JSON.stringify(t))}catch(e){}})();</script>';
+}
+function frameHeader(fr, up) {
+  return '<header class="cbf" data-cb-frame><div class="cbf-in">' +
+    '<a class="cbf-home" href="' + (up || './') + '" title="All tracks"><span class="cbf-mark" aria-hidden="true">CB</span><span class="cbf-hl">Interview Prep</span></a>' +
+    (fr.name ? '<span class="cbf-sep" aria-hidden="true">/</span><a class="cbf-track" href="' + up + fr.home + '">' + escH(fr.name) + '</a>' : '') +
+    '<span class="cbf-sp"></span>' +
+    (fr.name && fr.topics !== fr.rel ? '<a class="cbf-btn cbf-topics" href="' + up + fr.topics + '"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg><span class="lbl">Topics</span></a>' : '') +
+    '<button type="button" class="cbf-btn cbf-search" aria-label="Search all tracks"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="m16 16 4.5 4.5"/></svg><span class="lbl">Search</span><kbd>Ctrl K</kbd></button>' +
+    '<button type="button" class="cbf-btn cbf-theme" aria-label="Switch theme"></button>' +
+    '</div></header>';
+}
+function frameFooter(fr, up) {
+  return '<footer class="cbf-foot" data-cb-frame>CB Interview Prep · <a href="' + (up || './') + '">All tracks</a>' +
+    (fr.name ? ' · <a href="' + up + fr.home + '">' + escH(fr.name) + ' contents</a>' : '') + '</footer>';
+}
+function addFrame(html, rel) {
+  const fr = frameFor(rel);
+  if (fr) fr.rel = rel;
+  if (!fr || html.includes('data-cb-boot')) return html;
+  const depth = rel.split('/').length - 1;
+  const up = '../'.repeat(depth);
+  const boot = bootScript(fr.key);
+  const cs = html.match(/<meta[^>]*charset[^>]*>/i);
+  if (cs) html = html.replace(cs[0], cs[0] + boot);
+  else html = html.replace(/<head[^>]*>/i, (m) => m + boot);
+  const i = html.toLowerCase().lastIndexOf('</head>');
+  html = html.slice(0, i) + '<link rel="stylesheet" href="' + up + 'site/frame.css" data-cb-frame>\n' + html.slice(i);
+  html = html.replace(/<body[^>]*>/i, (m) => m + frameHeader(fr, up));
+  const j = html.toLowerCase().lastIndexOf('</body>');
+  html = html.slice(0, j) + frameFooter(fr, up) + '\n' + html.slice(j);
+  return html;
+}
+
 function inject() {
   const nav = path.join(OUT, 'site', 'nav.js');
   let n = 0;
   for (const f of htmlFiles(OUT)) {
     const rel = path.relative(OUT, f).split(path.sep).join('/');
-    if (rel === 'index.html' || rel.endsWith('404.html')) continue;   // landing loads it itself; 404s are standalone
+    if (rel.endsWith('404.html')) continue;   // 404s are standalone
     let html = fs.readFileSync(f, 'utf8');
-    if (html.includes('data-cb-global') || html.includes('data-cb-redirect')) continue;
+    if (html.includes('data-cb-redirect') || /http-equiv=["']refresh["']/i.test(html.slice(0, 3000))) continue;
+    html = addFrame(html, rel);
+    if (rel === 'index.html' || html.includes('data-cb-global')) { fs.writeFileSync(f, html); continue; }   // the landing page loads nav.js itself
     // Runbook pages link to the atlases by repo path (checked locally); point them at the deployed folders.
     if (/^(dsa|lld)-interview\//.test(rel)) html = html.replace(/(href="(?:\.\.\/)+)docs\//g, '$1atlas/').replace(/(href="(?:\.\.\/)+)cb-sys-design\/docs\//g, '$1cb-sys-design/');
     const src = path.relative(path.dirname(f), nav).split(path.sep).join('/');
@@ -202,7 +265,7 @@ function pwa() {
     const up = path.relative(path.dirname(f), OUT).split(path.sep).join('/');
     const r = up ? up + '/' : '';
     const tags = '<link rel="manifest" href="' + r + 'manifest.webmanifest" data-cb-pwa>' +
-      '<meta name="theme-color" content="#f6f1e7" media="(prefers-color-scheme: light)"><meta name="theme-color" content="#1c1916" media="(prefers-color-scheme: dark)"><meta name="mobile-web-app-capable" content="yes">' +
+      '<meta name="theme-color" content="#f6f7f9" media="(prefers-color-scheme: light)"><meta name="theme-color" content="#0d0f14" media="(prefers-color-scheme: dark)"><meta name="mobile-web-app-capable" content="yes">' +
       '<meta name="apple-mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-title" content="CB Prep">' +
       '<link rel="apple-touch-icon" href="' + r + 'site/icons/apple-touch-icon.png">';
     const i = html.toLowerCase().indexOf('</head>');

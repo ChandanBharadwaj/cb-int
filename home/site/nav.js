@@ -32,23 +32,18 @@
   var CSS = '\
 :host{all:initial}\
 *{box-sizing:border-box;font-family:system-ui,-apple-system,"Segoe UI",Roboto,Inter,sans-serif}\
-.wrap{--bg:#fffbf3;--ink:#2b2520;--mute:#6f6456;--line:#e3d9c6;--hi:#f2ebdd;--accent:#0f766e;--onacc:#fff;--mark:#f6d98f;--markink:#2b2520;--shadow:0 6px 24px rgba(60,45,30,.16)}\
-.wrap.dark{--bg:#28231f;--ink:#ede5d8;--mute:#a09282;--line:#3e3731;--hi:#312b26;--accent:#e9a948;--onacc:#1c1916;--mark:#5c4518;--markink:#fbe9c4;--shadow:0 6px 24px rgba(0,0,0,.5)}\
-.pill{position:fixed;right:16px;bottom:16px;z-index:2147483000;display:flex;background:var(--bg);color:var(--ink);border:1px solid var(--line);border-radius:999px;box-shadow:var(--shadow);overflow:hidden}\
-.pill a,.pill button{all:unset;cursor:pointer;display:flex;align-items:center;gap:6px;padding:9px 14px;font-size:13px;font-weight:600;color:var(--ink)}\
-.pill a:hover,.pill button:hover,.pill a:focus-visible,.pill button:focus-visible{background:var(--hi)}\
-.pill .sep{width:1px;background:var(--line)}\
+.wrap{--bg:#ffffff;--ink:#171a21;--mute:#5b6372;--line:#dfe3ea;--hi:#eef0f4;--accent:#4f46e5;--onacc:#fff;--mark:#fde68a;--markink:#171a21;--shadow:0 10px 34px rgba(20,24,40,.16)}\
+.wrap.dark{--bg:#161a22;--ink:#e8ebf2;--mute:#98a1b3;--line:#272d3a;--hi:#1e232e;--accent:#8b8cf8;--onacc:#0b0c1e;--mark:#4a3a0c;--markink:#fde68a;--shadow:0 10px 34px rgba(0,0,0,.5)}\
 .kbd{font:600 11px ui-monospace,SFMono-Regular,Menlo,monospace;color:var(--mute);border:1px solid var(--line);border-radius:5px;padding:1px 5px}\
-@media (max-width:640px){.pill .lbl,.pill .kbd{display:none}.pill a,.pill button{padding:11px 14px;font-size:16px}}\
-.back{position:fixed;inset:0;z-index:2147483001;background:rgba(20,15,10,.5);display:flex;justify-content:center;align-items:flex-start;padding:8vh 16px 16px}\
+.back{position:fixed;inset:0;z-index:2147483001;background:rgba(10,12,20,.5);display:flex;justify-content:center;align-items:flex-start;padding:8vh 16px 16px}\
 .back[hidden]{display:none}\
 .dlg{width:min(720px,100%);max-height:84vh;display:flex;flex-direction:column;background:var(--bg);color:var(--ink);border:1px solid var(--line);border-radius:14px;box-shadow:var(--shadow);overflow:hidden}\
 .top{display:flex;align-items:center;gap:10px;padding:12px 14px;border-bottom:1px solid var(--line)}\
 .top input{all:unset;flex:1;font-size:17px;color:var(--ink);min-width:0}\
 .top input::placeholder{color:var(--mute)}\
 .top button{all:unset;cursor:pointer;color:var(--mute);font-size:13px;padding:4px 8px;border:1px solid var(--line);border-radius:6px}\
-.chips{display:flex;gap:6px;flex-wrap:wrap;padding:10px 14px;border-bottom:1px solid var(--line)}\
-.chip{all:unset;cursor:pointer;font-size:12px;padding:3px 10px;border-radius:999px;border:1px solid var(--line);color:var(--mute)}\
+.chips{display:flex;gap:6px;flex-wrap:nowrap;overflow-x:auto;scrollbar-width:thin;padding:10px 14px;border-bottom:1px solid var(--line)}\
+.chip{all:unset;flex:none;cursor:pointer;font-size:12px;padding:3px 10px;border-radius:999px;border:1px solid var(--line);color:var(--mute)}\
 .chip.on{background:var(--accent);border-color:var(--accent);color:var(--onacc)}\
 .res{overflow:auto;padding:6px}\
 .r{display:block;text-decoration:none;color:var(--ink);padding:10px 12px;border-radius:10px}\
@@ -60,9 +55,9 @@
 .sn{font-size:13px;color:var(--mute);margin-top:4px;line-height:1.45}\
 mark{background:var(--mark);color:var(--markink);border-radius:3px;padding:0 1px}\
 .msg{padding:22px 14px;color:var(--mute);font-size:14px;text-align:center}\
-.st{display:flex;align-items:center;padding:0 12px;font-size:12px;font-weight:600;color:var(--mute);white-space:nowrap}\
+.st{font-weight:600;white-space:nowrap}.hard{all:unset;cursor:pointer;margin-left:auto;color:var(--mute);text-decoration:underline;text-underline-offset:2px}.hard:hover{color:var(--accent)}\
 .st[hidden]{display:none}\
-.toast{position:fixed;left:50%;bottom:72px;transform:translateX(-50%);z-index:2147483002;background:var(--bg);color:var(--ink);border:1px solid var(--line);border-radius:10px;box-shadow:var(--shadow);padding:10px 16px;font-size:14px;max-width:calc(100vw - 32px)}\
+.toast{position:fixed;left:50%;bottom:24px;transform:translateX(-50%);z-index:2147483002;background:var(--bg);color:var(--ink);border:1px solid var(--line);border-radius:10px;box-shadow:var(--shadow);padding:10px 16px;font-size:14px;max-width:calc(100vw - 32px)}\
 .toast[hidden]{display:none}\
 .foot{padding:8px 14px;border-top:1px solid var(--line);font-size:12px;color:var(--mute);display:flex;gap:14px;flex-wrap:wrap}';
 
@@ -71,16 +66,11 @@ mark{background:var(--mark);color:var(--markink);border-radius:3px;padding:0 1px
   var shadow = host.attachShadow({ mode: 'open' });
   var hint = (isMac ? '⌘' : 'Ctrl ') + 'K';
   shadow.innerHTML = '<style>' + CSS + '</style><div class="wrap">' +
-    '<div class="pill" role="navigation" aria-label="All tracks">' +
-      (onHome ? '' : '<a href="' + ROOT + '" title="All tracks"><span aria-hidden="true">⌂</span><span class="lbl">All tracks</span></a><span class="sep"></span>') +
-      '<button type="button" class="open" title="Search all tracks"><span aria-hidden="true">⌕</span><span class="lbl">Search</span>' + (ownsK ? '<span class="kbd">' + hint + '</span>' : '') + '</button>' +
-      '<span class="sep"></span><span class="st" hidden></span>' +
-      '<button type="button" class="hard" title="Hard refresh: download the latest version of the whole site" aria-label="Hard refresh"><span aria-hidden="true">⟳</span><span class="lbl">Refresh</span></button>' +
-    '</div><div class="toast" hidden role="status"></div>' +
+    '<div class="toast" hidden role="status"></div>' +
     '<div class="back" hidden><div class="dlg" role="dialog" aria-modal="true" aria-label="Search all tracks">' +
       '<div class="top"><span aria-hidden="true">⌕</span><input type="search" placeholder="Search every track…" autocomplete="off" spellcheck="false" aria-label="Search all tracks"><button type="button" class="x">Esc</button></div>' +
       '<div class="chips"></div><div class="res" role="listbox"></div>' +
-      '<div class="foot"><span>↑ ↓ to move</span><span>Enter to open</span><span>Esc to close</span></div>' +
+      '<div class="foot"><span>↑ ↓ to move</span><span>Enter to open</span><span>Esc to close</span><span class="st" hidden></span><button type="button" class="hard" title="Delete the saved offline copy and download the latest version of the whole site">⟳ Refresh site</button></div>' +
     '</div></div></div>';
 
   var $ = function (s) { return shadow.querySelector(s); };
@@ -214,7 +204,50 @@ mark{background:var(--mark);color:var(--markink);border-radius:3px;padding:0 1px
   back.addEventListener('click', function (e) { if (e.target === back) close(); });
   res.addEventListener('click', function () { close(); });   // same-page #anchors still need the dialog closed
   $('.x').addEventListener('click', close);
-  $('.open').addEventListener('click', open);
+  // The shared header (written into every page by tools/site/build.cjs): search, topics and theme.
+  Array.prototype.forEach.call(document.querySelectorAll('.cbf-search'), function (b) {
+    b.addEventListener('click', open);
+    var k = b.querySelector('kbd'); if (k) { if (ownsK) k.textContent = hint; else k.remove(); }
+  });
+  // "Topics" opens the track's own menu where it has one; otherwise the link goes to the track's contents.
+  var MENU = '.tn-btn, .nav-btn, #menuBtn, .menu-btn';
+  Array.prototype.forEach.call(document.querySelectorAll('.cbf-topics'), function (a) {
+    a.addEventListener('click', function (e) {
+      var m = document.querySelector(MENU);
+      if (m) { e.preventDefault(); m.click(); }
+    });
+  });
+  var themeBtns = document.querySelectorAll('.cbf-theme');
+  var SUN = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2.5v2M12 19.5v2M4.6 4.6l1.4 1.4M18 18l1.4 1.4M2.5 12h2M19.5 12h2M4.6 19.4 6 18M18 6l1.4-1.4"/></svg>';
+  var MOON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z"/></svg>';
+  function resolved() { return document.documentElement.getAttribute('data-theme') === 'dark' ? 'dark' : 'light'; }
+  function paintThemeBtns() {
+    var d = resolved() === 'dark';
+    Array.prototype.forEach.call(themeBtns, function (b) {
+      b.innerHTML = d ? SUN : MOON;
+      b.setAttribute('aria-label', d ? 'Switch to light theme' : 'Switch to dark theme');
+      b.title = d ? 'Light theme' : 'Dark theme';
+    });
+  }
+  function applyTheme(t) {
+    document.documentElement.setAttribute('data-theme', t);
+    // keep each track's own remembered setting in step, so its scripts agree with the shared one
+    try { localStorage.setItem('dsa-theme', t); localStorage.setItem('cbml-theme', t); localStorage.setItem('ia-theme', JSON.stringify(t)); localStorage.setItem('sd-theme', JSON.stringify(t)); } catch (e) {}
+    ['ia-theme', 'sd-theme', 'cb-theme'].forEach(function (n) { document.dispatchEvent(new CustomEvent(n)); });
+    paintThemeBtns();
+  }
+  Array.prototype.forEach.call(themeBtns, function (b) {
+    b.addEventListener('click', function () {
+      var t = resolved() === 'dark' ? 'light' : 'dark';
+      try { localStorage.setItem('cb-theme', t); } catch (e) {}
+      applyTheme(t);
+    });
+  });
+  paintThemeBtns();
+  matchMedia('(prefers-color-scheme: dark)').addEventListener('change', function (e) {
+    var pref = null; try { pref = localStorage.getItem('cb-theme'); } catch (x) {}
+    if (!pref || pref === 'auto') applyTheme(e.matches ? 'dark' : 'light');
+  });
   document.addEventListener('keydown', function (e) {
     if (ownsK && (e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && (e.key === 'k' || e.key === 'K')) {
       e.preventDefault(); back.hidden ? open() : close();
