@@ -1,6 +1,6 @@
-# cb-int: all interview-prep tracks in one repo
+# CB Field Guide (cb-int): every track in one repo
 
-One repo and one GitHub Pages site for every track. Each track keeps its original folder structure, content and design. The tracks used to be separate repos.
+One repo and one GitHub Pages site for every track. Visual, interactive guides for learning a topic properly, using it at work, and preparing for interviews. Each track keeps its own folder and content; the site build gives every page the same header, palette and theme. The tracks used to be separate repos.
 
 **Live site:** https://chandanbharadwaj.github.io/cb-int/
 

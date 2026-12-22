@@ -188,7 +188,7 @@ function bootScript(key) {
 }
 function frameHeader(fr, up) {
   return '<header class="cbf" data-cb-frame><div class="cbf-in">' +
-    '<a class="cbf-home" href="' + (up || './') + '" title="All tracks"><span class="cbf-mark" aria-hidden="true">CB</span><span class="cbf-hl">Interview Prep</span></a>' +
+    '<a class="cbf-home" href="' + (up || './') + '" title="All tracks"><span class="cbf-mark" aria-hidden="true">CB</span><span class="cbf-hl">Field Guide</span></a>' +
     (fr.name ? '<span class="cbf-sep" aria-hidden="true">/</span><a class="cbf-track" href="' + up + fr.home + '">' + escH(fr.name) + '</a>' : '') +
     '<span class="cbf-sp"></span>' +
     (fr.name && fr.topics !== fr.rel ? '<a class="cbf-btn cbf-topics" href="' + up + fr.topics + '"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg><span class="lbl">Topics</span></a>' : '') +
@@ -197,7 +197,7 @@ function frameHeader(fr, up) {
     '</div></header>';
 }
 function frameFooter(fr, up) {
-  return '<footer class="cbf-foot" data-cb-frame>CB Interview Prep · <a href="' + (up || './') + '">All tracks</a>' +
+  return '<footer class="cbf-foot" data-cb-frame>CB Field Guide · <a href="' + (up || './') + '">All tracks</a>' +
     (fr.name ? ' · <a href="' + up + fr.home + '">' + escH(fr.name) + ' contents</a>' : '') + '</footer>';
 }
 function addFrame(html, rel) {
@@ -266,7 +266,7 @@ function pwa() {
     const r = up ? up + '/' : '';
     const tags = '<link rel="manifest" href="' + r + 'manifest.webmanifest" data-cb-pwa>' +
       '<meta name="theme-color" content="#f6f7f9" media="(prefers-color-scheme: light)"><meta name="theme-color" content="#0d0f14" media="(prefers-color-scheme: dark)"><meta name="mobile-web-app-capable" content="yes">' +
-      '<meta name="apple-mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-title" content="CB Prep">' +
+      '<meta name="apple-mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-title" content="Field Guide">' +
       '<link rel="apple-touch-icon" href="' + r + 'site/icons/apple-touch-icon.png">';
     const i = html.toLowerCase().indexOf('</head>');
     if (i === -1) continue;
