@@ -1,0 +1,1078 @@
+<!DOCTYPE html>
+<html lang="en" data-track="lld">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>38 · Design an online auction — LLD Runbook</title>
+<link rel="stylesheet" href="../../dsa-interview/assets/style.css">
+<script src="../../dsa-interview/assets/app.js"></script>
+<script src="../../dsa-interview/assets/viz.js"></script>
+<script src="../assets/viz/38-online-auction.js"></script>
+</head>
+<body>
+<header class="site">
+  <div class="wrap">
+    <a class="brand" href="../index.html">⟵ LLD Runbook</a>
+    <nav>
+      <a href="../index.html#curriculum">All topics</a>
+      <a href="../index.html#problems">Problems</a>
+    </nav>
+  </div>
+</header>
+<div class="wrap">
+
+<h1>Design an online auction</h1>
+<p class="subtitle">Sara lists an old camera for auction until 12:00 noon. In the last minute, Asha and Ben bid at
+the same moment, a third bid arrives half a second after noon, and the timer that should close the auction wakes up
+a second late. The system must still keep the true highest bid, refuse the late one, close exactly once, and tell
+each person what happened. This problem tests whether you can protect one hot value from many writers, close on a
+deadline, and keep the rules easy to change.</p>
+<p>
+  <span class="badge phase">Part 2 · Problem</span>
+  <span class="badge hard">hard</span>
+  <span class="badge prod">Auction sites · online marketplaces with bidding · ad auctions · procurement and tender portals · any "many people race for one thing before a deadline" feature</span>
+</p>
+
+<!-- ============================================================ -->
+<h2 id="the-task">The task</h2>
+<section id="task" data-mock-page="Design an online auction">
+<p><strong>The problem.</strong> Design the back end of an online auction site. Sellers list items for auction
+with a start time, an end time and a starting price. Buyers bid while the auction is open, and when it ends, the
+highest bidder wins if their bid is high enough for the seller. People can follow an auction and are told when
+something happens to it.</p>
+<p><strong>Requirements.</strong> What the system must do:</p>
+<ul>
+  <li>A seller creates an auction for an item: starting price, an optional secret minimum price (the reserve),
+  start time and end time. The auction opens and closes by itself at those times.</li>
+  <li>While the auction is open, a bidder places a bid. Each bid must beat the current highest bid by at least a
+  minimum step that depends on the price. Sellers cannot bid on their own items, and banned users cannot bid.</li>
+  <li>Bidders can also give a maximum and let the system bid for them, as little as needed to stay in front.</li>
+  <li>At the end time the auction closes. If the highest bid meets the reserve, that bidder wins and must pay
+  within a time limit; otherwise the item is unsold.</li>
+  <li>Bidders are told when they are outbid and when they win. Anyone can add an auction to a watchlist and is told
+  when it is ending soon and when it ends.</li>
+  <li>A seller can cancel an auction before anyone has bid. An admin can cancel any open auction.</li>
+  <li>If the winner does not pay, the site may offer the item to the next bidder.</li>
+</ul>
+<p><strong>Requirements, non-functional.</strong> How well it must do it:</p>
+<ul>
+  <li>A popular auction gets many bids in its last seconds, from many servers and threads at once. The highest bid
+  must always be the true highest, and two bidders must never both be told they won.</li>
+  <li>No bid is accepted after the auction ends, even if the timer that closes it runs late.</li>
+  <li>A slow email or push message must not slow down bidding.</li>
+  <li>Bid history is never changed or lost; it may be needed to settle a dispute.</li>
+  <li>New auction types and rules will be added later.</li>
+</ul>
+<p><strong>Out of scope.</strong> Payments in detail, shipping, search and browsing, seller ratings, fraud
+detection beyond a banned list, and running across many data centres beyond a sketch of tables and endpoints. You
+have about 45 minutes: questions, classes, the main flows, the threads, then code.</p>
+</section>
+
+<div class="tldr">
+  <div class="k">The design in one breath</div>
+  <p>An <b>Auction</b> holds its <b>Item</b>, times, starting price, reserve, a <b>Status</b>, the current price and
+  leader, and an append-only list of immutable <b>Bid</b>s. Its lifecycle is a table: Draft, Scheduled, Open,
+  Closed, then Sold or Unsold, then Paid; Cancelled from Scheduled or Open. Every change to one auction happens under
+  <b>that auction's lock</b>. A bid runs a list of <b>BidRule</b>s (open and before the end, not the seller, not
+  banned, at least price + increment, funds). Then a <b>BiddingStrategy</b> (plain or <b>proxy</b>) records it with
+  a <b>server sequence number</b>, and a late bid can push the end time back (<b>soft close</b>). The timer closes the
+  auction under the same lock, so a bid either comes before the close or is refused. Only after the lock is
+  released do <b>observers</b> send "you were outbid", "ending soon" and "you won".</p>
+  <div class="facts">
+    <div class="fact"><b>1 lock</b><span>per auction: read, check and write the highest bid as one step.</span></div>
+    <div class="fact"><b>1 sequence</b><span>number per bid, from the server: it orders bids and breaks ties.</span></div>
+    <div class="fact"><b>5 rules</b><span>before a bid counts; the first one that fails stops it.</span></div>
+    <div class="fact"><b>8 states</b><span>for an auction; 3 of them are final.</span></div>
+  </div>
+</div>
+<p class="small">
+  <b>What you need first.</b> The short card for this problem: <a href="01-topic-guide.html#t-38">online auction</a>
+  (page 01). It leans on four earlier pages, and this page reminds you of each idea where it is used:
+  <a href="11-concurrency.html#race-kinds">kinds of race</a>, <a href="11-concurrency.html#tool-lock">locks</a> and
+  <a href="11-concurrency.html#tool-atomic">atomic variables</a> (page 11);
+  <a href="10-state-lifecycles.html#sm-words">states, events and guards</a> (page 10); the
+  <a href="08-behavioural-patterns.html#strategy">strategy</a>, <a href="08-behavioural-patterns.html#chain">chain
+  of responsibility</a> and <a href="08-behavioural-patterns.html#observer">observer</a> patterns (page 08); and
+  conditional updates in a database (<a href="13-classes-to-tables.html#lock-version">page 13</a>). The closest
+  earlier problem is <a href="24-movie-booking.html">movie booking</a> (page 24): many people race for one seat. Here
+  they race for one value, the highest bid, and against a clock.
+</p>
+
+<!-- ============================================================ -->
+<h2 id="questions">Questions to ask the interviewer</h2>
+<p>
+  "Design eBay" can mean a whole company. Narrow it to auctions and bids, then ask how each part behaves. Each answer
+  below changes a class or a rule (<a href="02-lld-round.html#step-clarify">page 02</a> explains why the round starts
+  with questions).
+</p>
+<div class="tablewrap">
+<table>
+  <tr><th>Question</th><th>Why it matters</th><th>What this page assumes</th></tr>
+  <tr><td>What kind of auction: highest bid wins, price going up?</td><td>Other kinds (price going down, lowest bid wins, sealed bids) change the rules.</td><td>An ordinary rising-price auction, one item. Other kinds are <a href="#extensions">extensions</a>.</td></tr>
+  <tr><td>How much higher must a new bid be?</td><td>Decides the minimum rule.</td><td>A step that grows with the price, from a table (example values: ₹50 below ₹1,000, ₹100 up to ₹4,999, ₹250 up to ₹19,999, ₹500 above).</td></tr>
+  <tr><td>Is there a reserve price?</td><td>The highest bid may not be enough to sell.</td><td>Yes, optional and secret. Below it, the item is unsold.</td></tr>
+  <tr><td>Can bidders set a maximum and let the system bid?</td><td>Adds proxy bidding: hidden maximums and automatic bids.</td><td>Yes, per auction: a plain auction or a proxy auction.</td></tr>
+  <tr><td>Does the end time ever move?</td><td>A fixed end invites bids in the last second ("sniping").</td><td>Configurable: hard close, or soft close that extends the end by 2 minutes after a late bid (example).</td></tr>
+  <tr><td>Two equal bids: who wins?</td><td>Needs a fair, unfakeable order.</td><td>The one the server received first, by server sequence number.</td></tr>
+  <tr><td>Who may cancel, and when?</td><td>A seller cancelling after a high bid is unfair to bidders.</td><td>Seller only before the first bid (example rule); admin any time before the close.</td></tr>
+  <tr><td>What if the winner does not pay?</td><td>Adds a deadline and a fallback.</td><td>2 days to pay (example), then the item may be offered to the runner-up.</td></tr>
+  <tr><td>Who is told what?</td><td>Decides the events.</td><td>Outbid, ending soon (10 minutes before, to watchers and bidders), extended, won, sold, unsold, cancelled.</td></tr>
+</table>
+</div>
+<p>
+  The questions that show experience: "what if two bids arrive in the same millisecond?", "what if a bid arrives as
+  the auction closes?" and "who decides the time, the phone or the server?". Every number on this page is an example
+  for the interview, not any site's real value.
+</p>
+
+<!-- ============================================================ -->
+<h2 id="actors">Use cases and actors</h2>
+<p>
+  An <dfn>actor</dfn> is anyone or anything outside the software that uses it. A <dfn>use case</dfn> is one thing an
+  actor wants done, start to finish.
+</p>
+<div class="grid3">
+  <div class="card"><h4>Seller</h4>
+    <ul><li>Create a draft auction for an item.</li><li>Publish it.</li><li>Cancel it before the first bid.</li><li>See the result.</li></ul></div>
+  <div class="card"><h4>Bidder</h4>
+    <ul><li>Place a bid, or set a maximum.</li><li>See the price and history.</li><li>Get "outbid" and "won".</li><li>Pay after winning.</li></ul></div>
+  <div class="card"><h4>Watcher</h4>
+    <ul><li>Add an auction to a watchlist.</li><li>Get "ending soon" and "ended".</li><li>(Any user; a bidder is also a watcher.)</li></ul></div>
+  <div class="card"><h4>System timer</h4>
+    <ul><li>Open at the start time.</li><li>Send "ending soon".</li><li>Close at the end time and decide the result.</li><li>Notice a missed payment.</li></ul></div>
+  <div class="card"><h4>Admin</h4>
+    <ul><li>Ban a user.</li><li>Cancel any open auction (for example, a listing that breaks the rules).</li></ul></div>
+</div>
+<p>
+  Treat the timer as an actor with its own rights. Only the timer may open or close an auction; a seller cannot
+  "close early" to sell to a friend. Then every change has a clear "who", and the auction can refuse a change from
+  the wrong one.
+</p>
+
+<!-- ============================================================ -->
+<h2 id="classes">Entities and the class diagram</h2>
+<p>
+  Underline the nouns in the task: seller, item, auction, start time, end time, starting price, reserve, bid,
+  bidder, maximum, step, watchlist, winner, payment (<a href="04-modelling-a-domain.html#nouns-verbs">page 04</a>
+  shows the method). Users become ids: the design needs a user's id and whether they are banned, nothing more. The
+  rest split into the auction itself, the rules that check a bid, and the parts that change between auction types.
+</p>
+<div class="tablewrap">
+<table>
+  <tr><th>Class</th><th>What it holds</th><th>What it is responsible for</th></tr>
+  <tr><td><code>Item</code> (record)</td><td>id, title, seller id</td><td>what is sold; it can be listed again if unsold</td></tr>
+  <tr><td><code>Auction</code></td><td>item, start and end time, starting price, reserve, status, price, leader, bids, watchers, a lock</td><td>one auction's state; every change happens under its lock</td></tr>
+  <tr><td><code>Bid</code> (record)</td><td>sequence number, bidder, amount, hidden maximum, time, placed by the system or not</td><td>one accepted bid; never changed</td></tr>
+  <tr><td><code>Status</code> (enum) and <code>NEXT</code></td><td>the 8 statuses and the legal moves between them</td><td>refusing illegal moves</td></tr>
+  <tr><td><code>BidRule</code> (interface)</td><td>nothing; one implementation per rule</td><td>saying "yes" or "no, because …" to one bid</td></tr>
+  <tr><td><code>IncrementRule</code> (interface)</td><td>the step table</td><td>the minimum step at a given price</td></tr>
+  <tr><td><code>BiddingStrategy</code> (interface): <code>Manual</code>, <code>Proxy</code></td><td>nothing of its own; reads and changes the auction</td><td>the minimum for a bidder, and which bids to record</td></tr>
+  <tr><td><code>AuctionListener</code> (interface)</td><td>nothing; implemented by a notification service</td><td>being told about events</td></tr>
+  <tr><td><code>AuctionService</code></td><td>auctions, banned users, rules, listeners, the sequence counter</td><td>the front door: publish, bid, cancel, tick, pay</td></tr>
+</table>
+</div>
+<p>
+  The <dfn>watchlist</dfn> (the auctions a user follows) is stored as a set of watcher ids on each auction, because
+  the only question asked of it is "whom do I tell about this auction?". A real site also keeps it per user, to show
+  "my watchlist"; that is a table, shown <a href="#storage">below</a>.
+</p>
+<figure class="viz" data-viz="p38-classes" data-title="The classes of an online auction"
+        data-hint="Tap a class to see its job and its closest partners."></figure>
+<p>
+  Read it top to bottom. At the top, the service with the two lists it runs: rules before a bid, listeners after
+  it. In the middle, the auction <b>composes</b> its bids (a filled diamond: bids do not exist without their
+  auction) and points at its item and status. At the bottom, the parts that differ between auction types: a bidding
+  strategy and the increment rule it reads.
+</p>
+
+<h3 id="bid-record">A bid is an immutable record with a server sequence number</h3>
+<p>
+  A bid says "Ben offered ₹1,100 at 11:42:07". That is a fact about the past, so the <code>Bid</code> class has no
+  setters: it is a Java <code>record</code> (a Python frozen dataclass). A higher bid is a new <code>Bid</code>, and
+  the auction keeps every accepted bid in an append-only list. This gives an <dfn>audit trail</dfn> (a history that
+  is never edited) for disputes, and it is safe to share between threads, because nobody can change it.
+</p>
+<p>
+  Each bid gets a <dfn>sequence number</dfn>: a counter that the server increases by one for every accepted bid,
+  under the auction's lock. It answers "which came first?" without trusting anyone's clock. A time sent by the phone
+  can be wrong by seconds or changed on purpose, so it is never used to order bids. Amounts are whole rupees in a
+  <code>long</code>; money is never a <code>double</code> (<a href="20-vending-machine.html#money">page 20</a> says
+  why).
+</p>
+
+<!-- ============================================================ -->
+<h2 id="flows">Key flows</h2>
+<p>
+  A <dfn>sequence diagram</dfn> shows who calls whom, in time order, top to bottom. A solid arrow with a filled head
+  is a call that waits for an answer; an arrow with an open head is a message that is sent and not waited for.
+</p>
+<figure class="viz" data-viz="p38-flows" data-title="Three flows through one auction"
+        data-hint="Pick a flow, then play it or step with the arrows."></figure>
+<ol class="steps">
+  <li><b>Bid and outbid.</b> Lock, run the rules, record the bid with a sequence number, unlock, and only then tell
+  the old leader.</li>
+  <li><b>Proxy bid.</b> The new bid and the automatic answer from the leader's hidden maximum go in under one
+  lock.</li>
+  <li><b>Close and pay.</b> The timer takes the same lock, re-checks the end time, closes, decides Sold or Unsold,
+  unlocks, and then the notices go out.</li>
+</ol>
+
+<!-- ============================================================ -->
+<h2 id="patterns">Patterns used and why</h2>
+<p>
+  Three patterns carry the design: a list of rules for "may this bid count?", a strategy for "how does a bid change
+  the price?", and observers for "who must hear about it?".
+</p>
+
+<h3 id="pattern-rules">The bid rules: a chain of small checks</h3>
+<p>
+  The obvious way: one <code>placeBid</code> method with five <code>if</code>s in a row. It works on day one. Then
+  the business adds "new accounts may not bid above ₹50,000", "the wallet must be able to hold the amount", and more.
+  Every rule edits the same method, which is also the method that holds the lock.
+</p>
+<p>
+  The idea: each rule is a small object with one method, <code>check(request)</code>, that returns nothing when the
+  bid passes and a reason when it fails. The service keeps a list of rules and runs them in order; the first failure
+  stops the bid. This is the <dfn>chain of responsibility</dfn> pattern in its simplest form
+  (<a href="08-behavioural-patterns.html#chain">page 08</a>): like the checks at an airport, where any one desk can
+  turn you back and the next desk never sees you.
+</p>
+<figure class="viz" data-viz="p38-chain" data-title="The rules a bid must pass, in order"
+        data-hint="Change the bidder, the amount and the time. The first rule that fails stops the bid."></figure>
+<p class="code-title">The rules, and the example increment table (Java, from OnlineAuction.java)</p>
+<pre class="code"><code>interface IncrementRule { long step(long price); }
+
+/** EXAMPLE increment table: below Rs 1,000 the next bid must be Rs 50 more; up to Rs 4,999, Rs 100; up to
+    Rs 19,999, Rs 250; above that, Rs 500. Real sites publish their own tables. */
+static final IncrementRule TIERED = p -&gt; p &lt; 1_000 ? 50 : p &lt; 5_000 ? 100 : p &lt; 20_000 ? 250 : 500;
+
+record BidRequest(Auction a, String bidderId, long amount, long now) {}
+
+interface BidRule { String check(BidRequest r); }        // null = passes, else the reason
+
+interface Funds { boolean canHold(String userId, long amount); }
+
+static List&lt;BidRule&gt; rules(Set&lt;String&gt; banned, Funds funds) {
+    return List.of(
+            r -&gt; r.a().status != Status.OPEN ? "the auction is " + r.a().status
+                    : r.now() &gt;= r.a().endAt ? "the auction has ended" : null,
+            r -&gt; r.bidderId().equals(r.a().item.sellerId()) ? "a seller cannot bid on their own item" : null,
+            r -&gt; banned.contains(r.bidderId()) ? r.bidderId() + " is banned from bidding" : null,
+            r -&gt; {
+                long min = r.a().bidding.minimum(r.a(), r.bidderId());
+                return r.amount() &lt; min ? "the bid must be at least " + rs(min) : null;
+            },
+            r -&gt; funds.canHold(r.bidderId(), r.amount()) ? null : "not enough funds to hold " + rs(r.amount()));
+}</code></pre>
+<p>
+  <b>The order matters.</b> Cheap rules that never change during an auction go first: is it the seller, is the user
+  banned. They do not read the price, so a real service can run them <b>before</b> taking the lock and keep the lock
+  short. The minimum rule reads the current price, so it must run <b>under</b> the lock, together with the write;
+  otherwise it checks a price that may already be out of date (that is the race in the
+  <a href="#concurrency">concurrency section</a>). The code runs all five under the lock, which is simpler and
+  correct. The funds rule is last because it may call another service (a wallet <dfn>hold</dfn>, money set aside
+  but not yet taken, see <a href="35-digital-wallet.html#balance">page 35</a>).
+</p>
+<p>
+  The <dfn>increment</dfn> (the minimum step between bids) is its own small interface, <code>IncrementRule</code>,
+  so a site can use a table, a percentage, or a fixed step per category without touching the rules. Steps that grow
+  with the price stop people from raising a ₹50,000 bid by ₹1. Auction sites publish their own tables; the one here
+  is an example.
+</p>
+
+<h3 id="pattern-strategy">How a bid changes the price: a strategy</h3>
+<p>
+  In a <b>plain</b> auction the bid is the new price. In a <dfn>proxy</dfn> auction (also called automatic bidding)
+  each bidder enters the most they will pay, their <dfn>maximum</dfn>; it stays hidden, and the system bids for them,
+  only as much as needed to stay in front. eBay, for example, calls this automatic bidding; the exact rules differ
+  from site to site. The two behaviours are two implementations of one interface, a
+  <dfn>strategy</dfn> (<a href="08-behavioural-patterns.html#strategy">page 08</a>), so the service, the lock, the
+  rules and the lifecycle do not change between them.
+</p>
+<p>
+  The proxy rule, in words: when a new maximum arrives, compare it with the leader's maximum. The higher one leads.
+  The price becomes one step above the lower of the two maximums, but never more than the leader's own maximum. If
+  the two maximums are equal, the one that arrived first (the smaller sequence number) keeps the lead.
+</p>
+<figure class="viz" data-viz="p38-proxy" data-title="Proxy bidding, worked step by step"
+        data-hint="Play it. Then move the two sliders: Ben above Asha, Ben equal to Asha, Asha above ₹1,700. Chen always bids ₹1,700."></figure>
+<p>
+  With the default values: Asha's maximum ₹1,500 opens the auction at the starting price, ₹1,000. Ben's ₹1,250 is
+  covered by Asha's maximum, so the system answers for her at ₹1,250 + ₹100 = ₹1,350, and Ben is outbid the moment he
+  bids. Chen's ₹1,700 beats Asha's maximum: the system first bids Asha up to her full ₹1,500, then Chen leads at
+  ₹1,600, one step above it, not at his full ₹1,700. The winner pays about the second-highest maximum plus one step.
+  Economists call an auction where the winner pays the second-highest bid a <dfn>second-price auction</dfn>; proxy
+  bidding behaves much like one, without anyone watching the clock.
+</p>
+<p class="code-title">Proxy bidding (Java)</p>
+<pre class="code"><code>/** Automatic (proxy) bidding: each bidder gives a hidden maximum; the system bids for the leader only as much
+    as needed to stay in front: one increment above the best rival's maximum, never above the leader's own.
+    A tie on the maximum goes to the bidder who reached it first. */
+static final class Proxy implements BiddingStrategy {
+    public long minimum(Auction a, String bidderId) {
+        if (a.leader == null) return a.startPrice;
+        if (a.leader.equals(bidderId)) return a.maxOf.get(bidderId) + 1;   // the leader may only raise the max
+        return a.price + a.inc.step(a.price);
+    }
+    public List&lt;Bid&gt; place(Auction a, String x, long max, long now, LongSupplier seq) {
+        List&lt;Bid&gt; out = new ArrayList&lt;&gt;();
+        if (a.leader == null) {                                    // the first bid opens at the starting price
+            a.leader = x;
+            a.maxOf.put(x, max);
+            a.price = a.startPrice;
+            out.add(new Bid(seq.getAsLong(), x, a.price, max, now, false));
+        } else if (a.leader.equals(x)) {                           // the leader raises the hidden max: no public bid
+            a.maxOf.put(x, max);
+        } else {
+            long lm = a.maxOf.get(a.leader);
+            a.maxOf.merge(x, max, Math::max);
+            if (max &gt; lm) {                                        // x takes the lead
+                if (lm &gt; a.price) out.add(new Bid(seq.getAsLong(), a.leader, lm, lm, now, true));
+                a.price = Math.min(max, lm + a.inc.step(lm));
+                a.leader = x;
+                out.add(new Bid(seq.getAsLong(), x, a.price, max, now, true));
+            } else {                                               // the leader's max covers it
+                out.add(new Bid(seq.getAsLong(), x, max, max, now, false));
+                long p = Math.min(lm, max + a.inc.step(max));
+                if (p &gt; max) out.add(new Bid(seq.getAsLong(), a.leader, p, lm, now, true));
+                a.price = p;                                       // p == max is a tie: the earlier max keeps the lead
+            }
+        }
+        long lead = a.maxOf.get(a.leader);
+        if (lead &gt;= a.reserve &amp;&amp; a.price &lt; a.reserve) {            // a max that meets the reserve lifts the price to it
+            a.price = a.reserve;
+            out.add(new Bid(seq.getAsLong(), a.leader, a.price, lead, now, true));
+        }
+        return out;
+    }
+}</code></pre>
+<p>
+  Two details. First, raising your own maximum while you lead creates no public bid: the price does not move, so
+  nobody is told anything. Second, a maximum that meets the reserve lifts the price to the reserve straight away;
+  without that, a lone bidder with a ₹2,000 maximum would lose a ₹1,400 reserve at a price of ₹1,000. The leader's
+  maximum is never shown to anyone: the bid history shows amounts, and the maximum stays in a column that the API
+  never returns.
+</p>
+
+<h3 id="pattern-observer">Telling people: observers, after the commit</h3>
+<p>
+  Five kinds of people care about one auction: the bidder who was just outbid, everyone on the watchlist before the
+  end, the winner, the seller, and every bidder if it is cancelled. Putting email and push calls inside
+  <code>placeBid</code> ties bidding to every channel and makes a bid as slow as the slowest mail server. An
+  <dfn>observer</dfn> is an object that registers to be told when something happens
+  (<a href="08-behavioural-patterns.html#observer">page 08</a>). Here it is <code>AuctionListener</code> with one
+  method, <code>on(event)</code>; a notification service (<a href="32-notification-service.html">page 32</a>) or a
+  message broker (<a href="29-pub-sub.html">page 29</a>) implements it.
+</p>
+<p>
+  <b>When</b> to call it matters as much as how. The service collects the events in a local list while it holds the
+  lock, and calls the listeners only <b>after</b> the lock is released. Two reasons: a slow listener must never
+  hold up the next bid, and a listener must never announce a change that might still fail. In a system with a
+  database the same rule becomes "send after the transaction commits": write the event to an outbox table in the
+  same transaction, and let a separate process send it (<a href="09-modern-patterns.html#q-outbox">page 09</a>
+  explains the outbox).
+</p>
+<p>
+  The "ending soon" message is sent by the timer, once per auction, 10 minutes before the end (example), to the
+  watchers and the bidders. A flag on the auction makes sure it goes out once, even if the timer runs every second.
+</p>
+
+<h3 id="other-choices">Other choices, and alternatives rejected</h3>
+<div class="tablewrap">
+<table>
+  <tr><th>Choice</th><th>Why</th><th>Rejected alternative, and why</th></tr>
+  <tr><td>One lock per auction</td><td>Read, check and write the highest bid as one step; bids on different auctions never wait for each other.</td><td>One global lock: correct, but every bid on the site waits for every other.</td></tr>
+  <tr><td>Bids as immutable records, appended</td><td>A full history for disputes; safe to share between threads.</td><td>Only a "current highest" field: no history, and no way to find a runner-up.</td></tr>
+  <tr><td>Server sequence numbers</td><td>A fair order and tie-break nobody can fake.</td><td>The client's timestamp: wrong clocks, and easy to forge.</td></tr>
+  <tr><td>A list of rules</td><td>A new rule is a new class; the order is visible in one place.</td><td>One long <code>if</code> chain inside the locked method.</td></tr>
+  <tr><td>Strategy for plain and proxy bidding</td><td>Auction types differ only in how a bid changes the price.</td><td>A subclass per auction type: the lifecycle and the lock would be copied into each.</td></tr>
+  <tr><td>Listeners called after unlock</td><td>Bidding speed does not depend on email or push.</td><td>Sending inside the lock: one slow provider stalls the auction's last seconds.</td></tr>
+  <tr><td>Status as an enum with a table</td><td>Each status only allows or refuses moves; data is enough.</td><td>One class per state: no state has behaviour of its own here (<a href="20-vending-machine.html#enum-or-state">page 20</a> compares).</td></tr>
+</table>
+</div>
+
+<!-- ============================================================ -->
+<h2 id="states">The state machine</h2>
+<p>
+  A <dfn>state machine</dfn> is a fixed list of states and the events that move between them; each arrow is a
+  <dfn>transition</dfn>, and a <dfn>guard</dfn> is a condition that must be true for the arrow to be taken
+  (<a href="10-state-lifecycles.html#sm-words">page 10</a>). A <dfn>final</dfn> state has no arrows out. Here the
+  guard is often "who is asking", and sometimes "is the reserve met?" or "has anyone bid?". Drive the auction below.
+</p>
+<figure class="viz" data-viz="p38-states" data-title="The life of an auction: who may do what"
+        data-hint="As Seller, publish. As System, start. As Bidder, place two or three bids. As System, close and settle. Then try cancel as the seller, and pay fails."></figure>
+<div class="tablewrap">
+<table>
+  <tr><th>From</th><th>Event</th><th>To</th><th>Who may send it, and the guard</th></tr>
+  <tr><td>Draft</td><td>publish</td><td>Scheduled</td><td>the seller; the end must be after the start</td></tr>
+  <tr><td>Scheduled</td><td>start</td><td>Open</td><td>the timer, at the start time</td></tr>
+  <tr><td>Scheduled</td><td>cancel</td><td>Cancelled</td><td>the seller or an admin</td></tr>
+  <tr><td>Open</td><td>cancel</td><td>Cancelled</td><td>the seller if nobody has bid yet (example rule); an admin at any time</td></tr>
+  <tr><td>Open</td><td>close</td><td>Closed</td><td>the timer, once the (possibly extended) end time has passed</td></tr>
+  <tr><td>Closed</td><td>settle</td><td>Sold</td><td>the timer, in the same step; the highest bid meets the reserve</td></tr>
+  <tr><td>Closed</td><td>settle</td><td>Unsold</td><td>the timer; no bids, or the highest is below the reserve</td></tr>
+  <tr><td>Sold</td><td>pay</td><td>Paid</td><td>the winner, before the deadline</td></tr>
+  <tr><td>Sold</td><td>payment failed</td><td>Sold (new winner) or Unsold</td><td>the timer at the deadline, or the payment service; example second-chance policy below</td></tr>
+</table>
+</div>
+<p class="code-title">The legal moves, as a table (Java)</p>
+<pre class="code"><code>enum Status { DRAFT, SCHEDULED, OPEN, CLOSED, SOLD, UNSOLD, PAID, CANCELLED }
+
+static final Map&lt;Status, Set&lt;Status&gt;&gt; NEXT = Map.of(
+        Status.DRAFT, EnumSet.of(Status.SCHEDULED),
+        Status.SCHEDULED, EnumSet.of(Status.OPEN, Status.CANCELLED),
+        Status.OPEN, EnumSet.of(Status.CLOSED, Status.CANCELLED),
+        Status.CLOSED, EnumSet.of(Status.SOLD, Status.UNSOLD),
+        Status.SOLD, EnumSet.of(Status.PAID, Status.UNSOLD),
+        Status.UNSOLD, EnumSet.noneOf(Status.class),
+        Status.PAID, EnumSet.noneOf(Status.class),
+        Status.CANCELLED, EnumSet.noneOf(Status.class));
+
+static boolean legal(Status from, Status to) { return NEXT.get(from).contains(to); }</code></pre>
+<p>
+  Every other (from, to) pair is refused: 55 of the 64 pairs, and the code tests all of them
+  (<a href="10-state-lifecycles.html#illegal-test">page 10</a> shows the technique). Four details matter:
+</p>
+<ul>
+  <li><b>Bidding is not a state change.</b> A bid changes the price and the leader; the auction stays Open. The
+  widget's "Place a bid" button shows it: accepted in Open, refused everywhere else.</li>
+  <li><b>Closed is a short state.</b> "Bidding is over" and "who won" are different facts. Closing first, then
+  settling, keeps them apart; a site that reviews suspicious winning bids before confirming them would wait in
+  Closed.</li>
+  <li><b>A draft is not cancelled, it is deleted.</b> Nobody outside the seller has seen it.</li>
+  <li><b>Payment failure is a policy.</b> The example: the winner has 2 days; if they do not pay, the item is
+  offered to the runner-up at their own highest bid, if it meets the reserve; if nobody is left, Unsold. Some sites
+  let the seller make such an offer (eBay calls it a "second chance offer"); others relist the item. Say which one
+  you chose.</li>
+</ul>
+<p class="code-title">The example second-chance policy (Java)</p>
+<pre class="code"><code>/** EXAMPLE second-chance policy: offer the item to the best other bidder at their own highest bid, if it
+    meets the reserve; otherwise the auction ends UNSOLD. The status stays SOLD while the winner changes. */
+private void failPaymentLocked(Auction a, long now, List&lt;Event&gt; events) {
+    a.failedPayers.add(a.winner);
+    Bid next = null;
+    if (secondChance)
+        for (Bid b : a.bids)
+            if (!a.failedPayers.contains(b.bidderId()) &amp;&amp; b.amount() &gt;= a.reserve
+                    &amp;&amp; (next == null || b.amount() &gt; next.amount())) next = b;   // strictly greater: earlier wins a tie
+    if (next == null) {
+        a.move(Status.UNSOLD);
+        events.add(new Event("UNSOLD", a.id, a.item.sellerId(), "the winner did not pay"));
+    } else {
+        a.winner = next.bidderId();
+        a.salePrice = next.amount();
+        a.payBy = now + PAY_WITHIN;
+        events.add(new Event("SECOND_CHANCE", a.id, a.winner, "offered at your bid of " + rs(a.salePrice)));
+    }
+}</code></pre>
+
+<!-- ============================================================ -->
+<h2 id="concurrency">Concurrency: many bids, one highest bid, one deadline</h2>
+<p>
+  The shared state is small: each auction's status, end time, price, leader and bid list. But it is <b>hot</b>: a
+  popular auction gets most of its bids in the last seconds, on many threads at once. Three races matter.
+</p>
+
+<h3 id="race-bids">Two bids read the same highest bid</h3>
+<p>
+  Chen leads at ₹1,000, so the next bid must be at least ₹1,100. Asha bids ₹1,100 and Ben bids ₹1,200 in the same
+  millisecond, on two threads. Each thread reads the highest bid (₹1,000), checks its own bid against it (both
+  pass), and writes. If Ben writes first and Asha second, Asha's ₹1,100 overwrites Ben's ₹1,200. This is a
+  <dfn>lost update</dfn>: two threads read the same value, and the second write wipes out the first. It is a kind of
+  <dfn>check-then-act race</dfn>: acting on a check that another thread has made out of date
+  (<a href="11-concurrency.html#race-kinds">page 11</a>). Both bidders were told "you lead", and the smaller bid
+  would win.
+</p>
+<p>
+  The fix is to make "read the highest, check, write" one step that no other bid on the same auction can enter.
+  There are four common ways; the widget runs each.
+</p>
+<figure class="viz" data-viz="p38-race" data-title="Two bids at the same moment: the bug and four fixes"
+        data-hint="Play 'No lock' first. Then each fix, and 'Same amount' for the tie rule."></figure>
+<div class="tablewrap">
+<table>
+  <tr><th>Fix</th><th>How it works</th><th>Fits when</th></tr>
+  <tr><td><b>A lock per auction</b> (the code)</td><td>A bid takes the auction's lock, then reads, checks and writes. Other bids on that auction wait a few microseconds.</td><td>One server owns the auction in memory. The change touches several fields at once (price, leader, proxy maximums, end time, status). The simplest to explain.</td></tr>
+  <tr><td><b>Compare-and-set</b></td><td>The highest bid is one immutable record behind an atomic reference. A bid builds the next record and swaps it in only if the reference still points at the record it read; otherwise it reads again.</td><td>The whole change fits in one value. No waiting, but busy auctions retry. Closing swaps in a "closed" record, so it uses the same mechanism.</td></tr>
+  <tr><td><b>A single writer</b></td><td>Every bid for an auction goes into that auction's queue; one thread applies them in turn and answers each caller.</td><td>Many auctions spread over many threads or servers, each auction owned by one of them (the "actor" style). It also gives a natural order for an event log.</td></tr>
+  <tr><td><b>A conditional UPDATE</b></td><td>The highest bid lives in a row. <code>UPDATE … WHERE id = :a AND status = 'OPEN' AND min_next &lt;= :amount</code>; 0 rows updated means "refused".</td><td>Many app servers, the database as the single source of truth. The row lock lasts one statement.</td></tr>
+</table>
+</div>
+<p class="code-title">The bid: rules, record, sequence number and extension in one locked step (Java)</p>
+<pre class="code"><code>/** Rules, the new bid, its sequence number and the soft-close extension: one step under the auction's lock. */
+Result placeBid(String auctionId, String bidderId, long amount, long now) {
+    Auction a = auctions.get(auctionId);
+    if (a == null) return Result.no("no such auction");
+    List&lt;Event&gt; events = new ArrayList&lt;&gt;();
+    Result r;
+    a.lock.lock();
+    try {
+        BidRequest req = new BidRequest(a, bidderId, amount, now);
+        for (BidRule rule : rules) {
+            String why = rule.check(req);
+            if (why != null) return Result.no(why);
+        }
+        String before = a.leader;
+        long first = seq.incrementAndGet();
+        boolean[] used = { false };
+        List&lt;Bid&gt; placed = a.bidding.place(a, bidderId, amount, now,
+                () -&gt; { if (!used[0]) { used[0] = true; return first; } return seq.incrementAndGet(); });
+        a.bids.addAll(placed);
+        if (a.softClose &amp;&amp; a.endAt - now &lt; SNIPE_WINDOW) {      // anti-sniping: a late bid moves the end
+            a.endAt = now + SNIPE_WINDOW;
+            events.add(new Event("EXTENDED", a.id, null, "now ends at t=" + a.endAt));
+        }
+        if (before != null &amp;&amp; !before.equals(a.leader))
+            events.add(new Event("OUTBID", a.id, before, "you were outbid: " + rs(a.price)));
+        if (!bidderId.equals(a.leader))                          // proxy: the leader's max beat this bid at once
+            events.add(new Event("OUTBID", a.id, bidderId, "outbid at once by an automatic bid: " + rs(a.price)));
+        r = Result.yes(bidderId.equals(a.leader) ? "you are the highest bidder at " + rs(a.price)
+                : "accepted, but another bidder's maximum is higher", first);
+    } finally { a.lock.unlock(); }
+    publish(events);                                             // after the change is committed
+    return r;
+}</code></pre>
+<p>
+  The lock is a <code>ReentrantLock</code> held by the auction (<a href="11-concurrency.html#tool-lock">page 11</a>);
+  <code>synchronized (auction)</code> would do the same job. A lock <b>per auction</b> is the right size: bids on two
+  different auctions never wait for each other, so a site with a million open auctions is not slowed down by one hot
+  one.
+</p>
+<details>
+<summary>The compare-and-set version (Java)</summary>
+<pre class="code"><code>/** Fix 2: compare-and-set. The highest bid is one immutable record behind an AtomicReference; a bid builds the
+    next record and swaps it in only if nobody changed it since it was read. Closing swaps in a CLOSED record,
+    so a bid after the close finds it and is refused. Manual bidding only. */
+static final class CasAuction {
+    record Top(long amount, String bidderId, long seq, boolean closed) {}
+    final AtomicReference&lt;Top&gt; top = new AtomicReference&lt;&gt;(new Top(0, null, 0, false));
+    final AtomicLong seq;
+    final long start;
+    CasAuction(long start, AtomicLong seq) { this.start = start; this.seq = seq; }
+
+    Result bid(String bidderId, long amount) {
+        while (true) {
+            Top cur = top.get();
+            if (cur.closed()) return Result.no("the auction has ended");
+            long min = cur.bidderId() == null ? start : cur.amount() + TIERED.step(cur.amount());
+            if (amount &lt; min) return Result.no("the bid must be at least " + rs(min));
+            Top next = new Top(amount, bidderId, seq.incrementAndGet(), false);
+            if (top.compareAndSet(cur, next)) return Result.yes("highest", next.seq());
+            // someone else changed the top since we read it: read again and re-check
+        }
+    }
+
+    long close() {
+        while (true) {
+            Top cur = top.get();
+            if (cur.closed()) return cur.seq();
+            Top done = new Top(cur.amount(), cur.bidderId(), seq.incrementAndGet(), true);
+            if (top.compareAndSet(cur, done)) return done.seq();
+        }
+    }
+}</code></pre>
+<p>A compare-and-set (CAS) is one atomic step, "change the value only if it still equals what I expect"
+(<a href="11-concurrency.html#tool-atomic">page 11</a>; <a href="../../dsa-interview/pages/40-concurrent-structures.html#cas">DSA
+page 40</a> shows how the hardware does it). Because each <code>Top</code> is a new object, the swap fails if anyone
+changed the top since it was read, even to the same amount.</p>
+</details>
+<p>
+  <b>Ties.</b> With an increment, two plain bids can never be equal and both count: the second must be a step
+  higher. Ties happen with proxy maximums (both ₹1,500), and in auction types without steps, such as sealed bids. The
+  rule: <b>the bid with the smaller server sequence number wins</b>. The sequence number is given under the lock, so
+  it follows the real order in which the server accepted the bids. Never order by a time sent from the phone.
+</p>
+
+<h3 id="race-close">A bid at the last moment, and the close</h3>
+<p>
+  The auction ends at 12:00:00. A bid arrives at 12:00:00.5. The timer that closes auctions is a scheduler
+  (<a href="31-task-scheduler.html">page 31</a>), and it wakes up at 12:00:01.5, a little late, as timers do. When
+  the bid arrives, the status is still OPEN. If the bid rule checked only the status, the late bid would get in.
+</p>
+<p>
+  Two rules close the gap. First, the bid rule checks <b>the time</b> as well as the status: a bid counts only if
+  the server received it before the end time. Second, the close takes <b>the same lock</b> as a bid, gives itself a
+  sequence number, and sets the status to CLOSED. So every bid is either before the close (it got the lock first,
+  and its sequence number is smaller) or after it (it finds CLOSED and is refused). There is no third case.
+</p>
+<figure class="viz" data-viz="p38-close" data-title="The end of an auction: a late bid, a late timer, and soft close"
+        data-hint="Try a bid 0.5 s after the end with the timer 1.5 s late. Then switch to Soft close and move the bid to 30 s before the end."></figure>
+<p>
+  <b>Sniping, and the soft close.</b> <dfn>Sniping</dfn> is bidding in the last second so that nobody has time to
+  answer. With a <dfn>hard close</dfn> the end time never moves, and sniping works; some sites accept that, and
+  proxy bidding takes much of the sting out of it, because a sniper still has to beat everyone's hidden maximum.
+  Other sites use a <dfn>soft close</dfn> (anti-sniping): an accepted bid in the last few minutes pushes the end
+  back, so rivals always get time to answer. The example here: a bid in the last 2 minutes moves the end to the bid
+  time + 2 minutes. The extension happens inside the bid's locked step, so the timer that fires at the old end
+  re-checks the end time under the lock, finds it later, and re-arms itself.
+</p>
+<p class="code-title">Close and settle, under the same lock (Java)</p>
+<pre class="code"><code>/** Close and settle in one locked step: a bid either got the lock first (and has a smaller sequence
+    number than the close) or finds the auction CLOSED. */
+private void closeLocked(Auction a, long now, List&lt;Event&gt; events) {
+    a.closeSeq = seq.incrementAndGet();
+    a.move(Status.CLOSED);
+    if (a.leader != null &amp;&amp; a.price &gt;= a.reserve) {
+        a.move(Status.SOLD);
+        a.winner = a.leader;
+        a.salePrice = a.price;
+        a.payBy = now + PAY_WITHIN;
+        events.add(new Event("WON", a.id, a.winner, "you won at " + rs(a.price)));
+        events.add(new Event("SOLD", a.id, a.item.sellerId(), "sold to " + a.winner + " at " + rs(a.price)));
+    } else {
+        a.move(Status.UNSOLD);
+        events.add(new Event("UNSOLD", a.id, a.item.sellerId(), a.leader == null ? "no bids" : "reserve not met"));
+    }
+    Set&lt;String&gt; to = new HashSet&lt;&gt;(a.watchers);
+    to.addAll(a.maxOf.keySet());
+    to.remove(a.winner);
+    for (String u : to) events.add(new Event("ENDED", a.id, u, "the auction ended"));
+}</code></pre>
+<p>
+  The timer's <code>tick</code> runs this for every auction whose end has passed. In a real system the timer is a
+  delay queue keyed by end time, or a timing wheel (<a href="../../dsa-interview/pages/32-rate-limiting-scheduling.html#timers">DSA
+  page 32</a>), and it must survive a restart: on start-up, it closes every auction whose end time has passed and
+  whose status is still OPEN. Because the bid rule checks the time, a timer that is late, or even down for a
+  minute, never lets a late bid in; it only delays the "you won" message.
+</p>
+
+<h3 id="race-notify">Notifications outside the lock</h3>
+<p>
+  The third race is a slow one: a bid that holds the lock while it sends an email. Every other bid on the auction
+  waits behind the email server, in the last seconds, which is when bidding is busiest. The rule from the
+  <a href="#pattern-observer">observer section</a> fixes it: collect events under the lock, send them after. A test
+  checks that no listener is ever called while the auction's lock is held.
+</p>
+
+<h3 id="thread-tests">The real-thread tests</h3>
+<p>
+  The tests start real threads, released together by a barrier, and assert invariants, not timings
+  (<a href="12-contracts-testing.html#testing">page 12</a>). <b>Many bidders, one auction:</b> 16 threads place 400
+  bids each, some of them stale on purpose; sorted by sequence number, the accepted amounts rise strictly, and the
+  final price is the largest accepted bid. <b>Bids racing the close:</b> 200 rounds of 4 bidding threads and the
+  timer; every accepted bid has a smaller sequence number than the close, and no bid is accepted once the close has
+  returned. <b>Proxy bids:</b> 50 rounds of 8 threads with random maximums; the leader has the highest maximum
+  (earliest on a tie), and the price is at least the best rival's maximum and at most one step above it.
+  <b>Compare-and-set</b> and <b>single writer:</b> the same invariants. <b>Observers:</b> no listener runs while the
+  auction's lock is held.
+</p>
+<p>
+  For comparison, the file also runs the bug on purpose: two bids with no lock, both checked against ₹1,000, the
+  higher written first. The final price is ₹1,100, though ₹1,200 was accepted. The Python file runs the same tests
+  with smaller numbers. Python's global interpreter lock does not make "read, check, write" one step
+  (<a href="11-concurrency.html#py-gil">page 11</a>), so it needs the same lock.
+</p>
+
+<!-- ============================================================ -->
+<h2 id="extensions">Extensions the interviewer asks for</h2>
+<p>
+  The last part of the round is "now add …". Name the classes that change and the ones that do not, before writing
+  code (<a href="02-lld-round.html#step-extend">page 02</a>).
+</p>
+<figure class="viz" data-viz="p38-ext" data-title="What changes for each extension?"
+        data-hint="Pick an extension. Purple changes, green is new, faded is untouched."></figure>
+<ul>
+  <li><b>Buy it now.</b> A fixed price that ends the auction at once. <code>buyNow()</code> must take the same lock
+  as a bid, or a buy and a bid can both win. A common rule (some sites use it) is that the option disappears after
+  the first bid; it is one more <code>BidRule</code>-style check.</li>
+  <li><b>Dutch auction (price going down).</b> The price starts high and the timer lowers it on a schedule; the
+  first bidder to accept wins. Flower auctions in the Netherlands are the classic example, which is where the name
+  comes from. The race is now "two people accept the same price", solved by the same lock and sequence number.</li>
+  <li><b>Reverse auction.</b> A buyer asks for something and sellers bid down; the lowest wins. Used for buying by
+  companies and governments. The rules and the strategy compare the other way; the lock and lifecycle stay.</li>
+  <li><b>Sealed bids.</b> Bids are hidden until the close, so there is no "you were outbid", and each bidder bids
+  once. At the close the strategy ranks them; first-price (the winner pays their bid) or second-price (the winner
+  pays the second bid) is a policy. Ties need the sequence rule most here.</li>
+  <li><b>Several identical items.</b> Ten tickets; each bid asks for a quantity. At the close, an allocation step
+  gives the best bids their units, by price, then by sequence number. Whether a partly filled bid is allowed, and
+  whether everyone pays their own bid or one common price, are policies.</li>
+</ul>
+
+<!-- ============================================================ -->
+<h2 id="code">The code</h2>
+<p>
+  The full design is one Java file, <code>lld-interview/code/38-online-auction/OnlineAuction.java</code>, and one
+  Python file, <code>lld-interview/code-py/38-online-auction/online_auction.py</code>. Run them with
+  <code>java -ea OnlineAuction.java</code> and <code>python3 online_auction.py</code>. The rules, the proxy
+  strategy, <code>placeBid</code>, the close, the transition table and the second-chance policy are shown above. The
+  rest is plumbing: <code>publishListing</code>, <code>cancel</code>, <code>pay</code>, <code>tick</code> and a
+  <code>SingleWriter</code> wrapper, each a few lines under the auction's lock.
+</p>
+<details>
+<summary>The bid and the compare-and-set in Python</summary>
+<pre class="code"><code>def place_bid(self, auction_id: str, bidder_id: str, amount: int, now: int) -&gt; Result:
+    """Rules, the new bid, its sequence number and the soft-close extension: one step under the lock."""
+    a = self.auctions.get(auction_id)
+    if a is None:
+        return Result(False, "no such auction")
+    events: list[Event] = []
+    with a.lock:
+        req = BidRequest(a, bidder_id, amount, now)
+        for rule in self.rules:
+            why = rule(req)
+            if why is not None:
+                return Result(False, why)
+        before = a.leader
+        first = self.seq.next()
+        used = [False]
+
+        def seq() -&gt; int:
+            if not used[0]:
+                used[0] = True
+                return first
+            return self.seq.next()
+        a.bids.extend(a.bidding.place(a, bidder_id, amount, now, seq))
+        if a.soft_close and a.end_at - now &lt; SNIPE_WINDOW:     # anti-sniping: a late bid moves the end
+            a.end_at = now + SNIPE_WINDOW
+            events.append(Event("EXTENDED", a.id, None, f"now ends at t={a.end_at}"))
+        if before is not None and before != a.leader:
+            events.append(Event("OUTBID", a.id, before, f"you were outbid: {rs(a.price)}"))
+        if bidder_id != a.leader:
+            events.append(Event("OUTBID", a.id, bidder_id, f"outbid at once by an automatic bid: {rs(a.price)}"))
+        r = Result(True, f"you are the highest bidder at {rs(a.price)}" if bidder_id == a.leader
+                   else "accepted, but another bidder's maximum is higher", first)
+    self.publish(events)                                    # after the change is committed
+    return r
+
+class CasAuction:
+    """Fix 2: compare-and-set on one immutable Top. Closing swaps in a closed Top. Manual bidding only."""
+
+    def __init__(self, start: int, seq: Seq) -&gt; None:
+        self.start, self.seq = start, seq
+        self._top = Top(0, None, 0)
+        self._swap = threading.Lock()                  # stands in for the hardware compare-and-set
+
+    def top(self) -&gt; Top:
+        return self._top
+
+    def compare_and_set(self, expect: Top, new: Top) -&gt; bool:
+        with self._swap:
+            if self._top is not expect:
+                return False
+            self._top = new
+            return True
+
+    def bid(self, bidder_id: str, amount: int) -&gt; Result:
+        while True:
+            cur = self._top
+            if cur.closed:
+                return Result(False, "the auction has ended")
+            m = self.start if cur.bidder_id is None else cur.amount + tiered(cur.amount)
+            if amount &lt; m:
+                return Result(False, f"the bid must be at least {rs(m)}")
+            nxt = Top(amount, bidder_id, self.seq.next())
+            if self.compare_and_set(cur, nxt):
+                return Result(True, "highest", nxt.seq)
+            # someone changed the top since we read it: read again and re-check
+
+    def close(self) -&gt; int:
+        while True:
+            cur = self._top
+            if cur.closed:
+                return cur.seq
+            done = Top(cur.amount, cur.bidder_id, self.seq.next(), True)
+            if self.compare_and_set(cur, done):
+                return done.seq</code></pre>
+<p>Python has no <code>AtomicReference</code>, so <code>compare_and_set</code> is a tiny method that compares and
+swaps under a private lock: the same contract, one caller wins. The rules are plain functions in a list, the
+strategies match a <code>typing.Protocol</code>, and the single writer is one thread reading a
+<code>queue.Queue</code>.</p>
+</details>
+<p class="code-title">What OnlineAuction.java prints (the counts vary from run to run)</p>
+<pre class="code"><code>happy path: [asha Rs 1,000, ben Rs 1,100, asha Rs 1,200], ben's Rs 1,050 refused (minimum Rs 1,100), seller and banned bidder refused, late bid refused before the timer ran, DRAFT -&gt; SCHEDULED -&gt; OPEN -&gt; CLOSED -&gt; SOLD -&gt; PAID: OK
+reserve: highest Rs 1,500 under a Rs 2,000 reserve -&gt; UNSOLD; no bids -&gt; UNSOLD: OK
+cancel: seller refused after the first bid, admin allowed; seller allowed before any bid: OK
+soft close: bids at t=970 and t=1080 move the end 1000 -&gt; 1090 -&gt; 1200, the tick at 1000 does not close; hard close: a bid at the end time is refused: OK
+payment: chen fails -&gt; offered to ben at Rs 1,100; ben misses the deadline -&gt; asha at Rs 1,000; asha fails -&gt; UNSOLD: OK
+funds: a bid the wallet cannot hold is refused: OK
+proxy: [asha Rs 1,000, ben Rs 1,250, asha Rs 1,350 (auto), asha Rs 1,500 (auto), ben Rs 1,600 (auto)]: OK
+proxy tie: both max Rs 1,500 -&gt; asha keeps the lead at Rs 1,500 (her max came first): OK
+proxy reserve: a lone max of Rs 2,000 with a Rs 1,400 reserve -&gt; price Rs 1,400, sold: OK
+rules: 55 illegal (from, to) pairs refused; increments 999 -&gt; +50, 1000 -&gt; +100, 5000 -&gt; +250, 20000 -&gt; +500: OK
+threads: 16 x 400 bids on one auction with a lock: 5247 accepted, rising in sequence order, final price Rs 2,837,700 = the largest accepted: OK
+threads: 200 rounds of 4 bidders racing the close: 3055 bids accepted, every one with a sequence number before the close: OK
+threads: 50 rounds x 8 proxy bidders: leader = highest max (earliest on a tie), best rival's max &lt;= price &lt;= min(top max, rival's max + increment): OK
+threads: compare-and-set, 8 x 2,000 bids and a close: 4799 accepted, rising, all before the close: OK
+threads: single writer, 8 x 300 bids through one queue: 200 accepted, rising: OK
+threads: 12 outbid notices, none sent while holding the auction's lock: OK
+for comparison: no lock, both bids checked against Rs 1,000, both accepted, final price Rs 1,100 though Rs 1,200 was bid
+OnlineAuction: OK</code></pre>
+<p>
+  Refusals come back as a <code>Result</code> with a reason, not as exceptions, because "your bid is too low" is a
+  normal answer in this domain (<a href="12-contracts-testing.html#errors-result">page 12</a>). The API layer turns
+  it into a 409 with the reason and the new minimum.
+</p>
+
+<!-- ============================================================ -->
+<h2 id="storage">Database tables and REST endpoints</h2>
+<p>
+  Auctions, bids and watchlists are rows (<a href="13-classes-to-tables.html#mapping">page 13</a> shows how classes
+  become tables). The auction row keeps the current price and leader, so reading an auction page does not scan its
+  bids, and the bids table keeps the full history.
+</p>
+<pre class="code"><code>-- PostgreSQL sketch
+CREATE TABLE items (
+  id         bigint PRIMARY KEY,
+  seller_id  bigint NOT NULL,
+  title      text   NOT NULL
+);
+CREATE TABLE auctions (
+  id          bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  item_id     bigint NOT NULL REFERENCES items,
+  status      text   NOT NULL DEFAULT 'DRAFT',     -- DRAFT, SCHEDULED, OPEN, CLOSED, SOLD, UNSOLD, PAID, CANCELLED
+  kind        text   NOT NULL DEFAULT 'MANUAL',    -- MANUAL or PROXY
+  start_price bigint NOT NULL CHECK (start_price &gt; 0),
+  reserve     bigint NOT NULL DEFAULT 0,           -- never sent to bidders
+  start_at    timestamptz NOT NULL,
+  end_at      timestamptz NOT NULL,                -- moves on a soft close
+  soft_close  boolean NOT NULL DEFAULT false,
+  price       bigint,                              -- current price, null before the first bid
+  leader_id   bigint,
+  min_next    bigint NOT NULL,                     -- the least the next bid may be
+  winner_id   bigint, sale_price bigint, pay_by timestamptz,
+  CHECK (end_at &gt; start_at)
+);
+CREATE INDEX open_by_end ON auctions (end_at) WHERE status = 'OPEN';   -- what the timer reads
+CREATE TABLE bids (
+  seq        bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,         -- the server's order
+  auction_id bigint NOT NULL REFERENCES auctions,
+  bidder_id  bigint NOT NULL,
+  amount     bigint NOT NULL,
+  max_amount bigint NOT NULL,                      -- proxy maximum; never returned by the API
+  auto       boolean NOT NULL DEFAULT false,
+  placed_at  timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX bids_by_auction ON bids (auction_id, seq);
+CREATE TABLE watchlist (
+  user_id    bigint NOT NULL,
+  auction_id bigint NOT NULL REFERENCES auctions,
+  PRIMARY KEY (user_id, auction_id)
+);</code></pre>
+<p class="code-title">A plain bid as one conditional UPDATE, then the history row, in one transaction</p>
+<pre class="code"><code>BEGIN;
+UPDATE auctions
+   SET price = :amount, leader_id = :me, min_next = :amount + :step_at_amount,
+       end_at = CASE WHEN soft_close AND end_at - now() &lt; interval '2 minutes'
+                     THEN now() + interval '2 minutes' ELSE end_at END
+ WHERE id = :auction AND status = 'OPEN' AND now() &lt; end_at
+   AND min_next &lt;= :amount;                              -- 0 rows: refused (too low, ended or closed)
+INSERT INTO bids (auction_id, bidder_id, amount, max_amount) VALUES (:auction, :me, :amount, :amount);
+INSERT INTO outbox (topic, payload) VALUES ('outbid', :old_leader);   -- sent after COMMIT
+COMMIT;</code></pre>
+<p>
+  The <code>WHERE</code> clause is the whole rule set that depends on the price and the time, checked by the
+  database at the moment of writing: it is a compare-and-set (<a href="13-classes-to-tables.html#lock-version">page
+  13</a>). In PostgreSQL's default isolation level, a second UPDATE on the same row waits for the first to commit,
+  then checks its <code>WHERE</code> again against the new row, so the lower of two racing bids gets 0 rows. The
+  application checks "not the seller" and "not banned" before it starts. A proxy bid needs to read the leader's
+  maximum too, so it uses <code>SELECT … FOR UPDATE</code> on the auction row first
+  (<a href="13-classes-to-tables.html#lock-for-update">page 13</a>), and then the same updates.
+</p>
+<div class="tablewrap">
+<table>
+  <tr><th>Endpoint</th><th>Who calls it</th><th>What it does</th></tr>
+  <tr><td><code>POST /auctions</code></td><td>seller</td><td>Body: item, starting price, reserve, start and end time, kind, soft close. 201 with a draft.</td></tr>
+  <tr><td><code>POST /auctions/{id}/publish</code></td><td>seller</td><td>Draft → Scheduled. 409 if it is not a draft.</td></tr>
+  <tr><td><code>GET /auctions/{id}</code></td><td>anyone</td><td>Status, price, leader, minimum next bid, end time, whether the reserve is met (yes or no, never the amount).</td></tr>
+  <tr><td><code>POST /auctions/{id}/bids</code></td><td>bidder</td><td>Body: amount (or maximum). Header <code>Idempotency-Key</code>, so a retried tap places one bid. 201 with the sequence number and "leading" or "outbid"; 409 with the reason and the new minimum. The bidder comes from the login, never from the body.</td></tr>
+  <tr><td><code>GET /auctions/{id}/bids</code></td><td>anyone</td><td>History by sequence number, paged. Amounts only; maximums never.</td></tr>
+  <tr><td><code>POST /auctions/{id}/cancel</code></td><td>seller, admin</td><td>409 if bids exist and the caller is the seller.</td></tr>
+  <tr><td><code>PUT</code> / <code>DELETE /users/me/watchlist/{auctionId}</code></td><td>any user</td><td>Follow or stop following. Both are idempotent.</td></tr>
+  <tr><td><code>POST /auctions/{id}/payment</code></td><td>winner</td><td>Starts the payment (page 35). 409 if the caller is not the current winner.</td></tr>
+</table>
+</div>
+<p>
+  The status codes are this page's choice; be consistent and document them. Live price updates on an open auction
+  page usually go over a long-lived connection (WebSocket or server-sent events) fed by the same events as the
+  notifications. For how an auction that a whole country watches is split across servers, the Design Atlas pieces
+  on <a href="../../cb-sys-design/docs/system-design/systems/stock-exchange.html">a stock exchange</a> (a sequencer and one thread per order
+  book, the same idea as one writer per auction), <a href="../../cb-sys-design/docs/system-design/systems/job-scheduler.html">a
+  job scheduler</a> and <a href="../../cb-sys-design/docs/system-design/systems/notifications.html">notifications</a>
+  are the closest.
+</p>
+
+<!-- ============================================================ -->
+<h2 id="mistakes">Common mistakes</h2>
+<ul>
+  <li><strong>Reading the highest bid, checking, and writing in three unprotected steps</strong>, so a lower bid can
+  overwrite a higher one.</li>
+  <li><strong>One lock for the whole site</strong>, so every auction waits for every other.</li>
+  <li><strong>Checking only the status to accept a bid</strong>, so a bid after the end gets in while the timer is
+  late.</li>
+  <li><strong>Closing without the bid's lock</strong>, so a bid and the close interleave and a bid lands after the
+  winner was chosen.</li>
+  <li><strong>Ordering or breaking ties by the client's timestamp.</strong></li>
+  <li><strong>Updating a bid in place</strong> instead of appending a new one, and losing the history and the
+  runner-up.</li>
+  <li><strong>Sending emails and push messages inside the lock</strong>, or before the change is committed.</li>
+  <li><strong>Letting the seller cancel or close early</strong> after bids came in, with no rule.</li>
+  <li><strong>Forgetting the reserve</strong>, or showing it to bidders.</li>
+  <li><strong>Returning proxy maximums in the API</strong>, which tells rivals exactly what to bid.</li>
+  <li><strong>A timer that does not re-check the end time</strong>, so a soft-close extension is ignored.</li>
+  <li><strong>No deadline for payment</strong>, so an unpaid item is stuck in Sold for ever.</li>
+  <li><strong>Money in a <code>double</code></strong>.</li>
+  <li><strong>Stating a real site's increments, windows or policies as facts</strong>; say they are examples.</li>
+</ul>
+
+<!-- ============================================================ -->
+<h2 id="follow-ups">Follow-up questions</h2>
+<p>
+  These come after the main design, often in the last ten minutes. Each answer is the length you would say out loud.
+</p>
+
+<details class="sol" id="q-hot-auction"><summary><span class="badge hard">hard</span> One auction gets thousands of bids a second in its last minute. Does one lock per auction hold up? · follow-up</summary>
+<div class="sol-body">
+<p>"The locked step is short: a few comparisons, an append, a counter. In memory that is microseconds, so one lock
+can take a very large number of bids a second; the lock is not the first thing to break. The things that break are
+around it: sending notifications inside the step, writing to a database row that every request waits on, and
+rejected bids that still cost a full round trip."</p>
+<p>"So: keep the step in memory, on the one server that owns the auction (a single writer per auction, routed by
+auction id). Refuse bids that are already too low before the lock, using a cached minimum. Append accepted bids to
+a log and write them to the database in batches, and send notifications from the log, after the fact. Most bids in a hot minute
+are refused because they are already too low, and those never need the lock at all."</p>
+</div></details>
+
+<details class="sol" id="q-many-servers"><summary><span class="badge hard">hard</span> You run 20 app servers. Where does the per-auction lock live now? · follow-up</summary>
+<div class="sol-body">
+<p>"An in-memory lock only protects one process. Three options. One: the database is the referee: the conditional
+<code>UPDATE … WHERE min_next &lt;= :amount</code>, or <code>SELECT … FOR UPDATE</code> on the auction row for proxy
+bids. Simple and correct, and the row lock lasts one short transaction. Two: route every request for an auction to
+the server that owns it, by hashing the auction id; that server uses an ordinary lock or a single writer, and
+writes through to the database. Three: a distributed lock service; I would avoid it for this, because a lock that
+can expire under a slow server needs a fencing token, which brings us back to a version check in the database
+anyway."</p>
+<p>"For an interview I'd pick the database UPDATE, and mention ownership routing for the hottest auctions."</p>
+</div></details>
+
+<details class="sol" id="q-timer-down"><summary><span class="badge medium">medium</span> The timer service is down for five minutes at the end of an auction. What goes wrong? · follow-up</summary>
+<div class="sol-body">
+<p>"Nothing that matters for fairness. Bids after the end time are refused by the bid rule, because it compares
+the server's time with the end time; it does not wait for the status to change. What is delayed is the close
+itself: the winner and the seller hear five minutes late, and the payment deadline starts late."</p>
+<p>"When the timer comes back, it queries for auctions with status OPEN and an end time in the past, using an
+index on end time, and closes each one under its lock. Close is idempotent: closing an auction that is already
+closed does nothing. And the close uses the stored end time, not the time the timer ran, for anything that
+depends on it."</p>
+</div></details>
+
+<details class="sol" id="q-retry-bid"><summary><span class="badge medium">medium</span> A bidder's phone retries a bid after a timeout. Can they end up with two bids? · follow-up</summary>
+<div class="sol-body">
+<p>"Without care, yes: the first request was accepted, the answer was lost, and the retry places a second bid one
+step higher, against the bidder's own. Two fixes, and I'd use both. The client sends an <code>Idempotency-Key</code>
+per tap; the server stores the key with the result, and a retry with the same key gets the stored answer instead of
+a new bid (<a href="10-state-lifecycles.html#idem-keys">page 10</a>). A rule can also refuse a plain bid from the bidder
+who already leads (the code does not have it; it is one more rule in the list), so even a retry without a key
+cannot make them outbid themselves."</p>
+</div></details>
+
+<details class="sol" id="q-snipe-policy"><summary><span class="badge medium">medium</span> Should you use a soft close? What are the trade-offs? · follow-up</summary>
+<div class="sol-body">
+<p>"A soft close gives every bidder time to answer a late bid, so the price reflects what people are willing to
+pay, and bots that bid in the last second lose their edge. The costs: the end time is no longer known in advance,
+which confuses people who planned to be there at noon. An auction can run on for a while if two bidders keep
+answering, and the timer must re-check the end time every time it fires."</p>
+<p>"Proxy bidding already removes much of the reason to snipe, because a sniper must beat everyone's hidden
+maximum, not the visible price. So some sites use a hard close with proxy bidding, others a soft close. I'd make it
+a per-auction setting, cap the total extension if the business wants a latest end, and say so."</p>
+</div></details>
+
+<details class="sol" id="q-shill"><summary><span class="badge medium">medium</span> The seller's friend bids to push the price up. Can the design help? · follow-up</summary>
+<div class="sol-body">
+<p>"This is called shill bidding. The design cannot prove friendship, but it can make it harder and visible. The
+rule list already blocks the seller's own account; another rule can block accounts linked to the seller (same
+payment method, same address, same device), and a rule can cap how much a new account may bid. Because bids are an
+append-only history with sequence numbers, a fraud job can look for patterns later: a bidder who often bids on one
+seller's items and never wins. An admin can then cancel the auction, which is in the state machine already."</p>
+</div></details>
+
+<details class="sol" id="q-reserve-visible"><summary><span class="badge easy">easy</span> Why keep the reserve secret, and what do bidders see instead? · follow-up</summary>
+<div class="sol-body">
+<p>"If bidders knew the reserve, they would treat it as the starting price, and the seller might as well set it so.
+Hidden, it lets the auction start low to attract bidders while protecting the seller from selling too cheaply.
+Bidders see one bit: 'reserve met' or 'reserve not met'. The API never returns the amount, and neither does any
+error message: 'your bid is below the reserve' would leak it."</p>
+</div></details>
+
+<details class="sol" id="q-test"><summary><span class="badge easy">easy</span> How do you test this? · follow-up</summary>
+<div class="sol-body">
+<p>"Time is a number passed in, so opening, closing, ending soon, the soft-close extension and the payment deadline
+are tests that run in microseconds. I'd test each rule and the order they run in, the increment table at its
+edges, the proxy strategy on a worked example and on a tie, every (from, to) pair against the table, and the
+second-chance policy."</p>
+<p>"Then real-thread tests that assert invariants. With many threads bidding, the accepted bids sorted by sequence
+number rise strictly and the final price is the largest of them. With bids racing the close, every accepted bid has
+a smaller sequence number than the close. And no listener runs while the lock is held. A deliberately broken
+version, with no lock, shows the test would catch the bug."</p>
+</div></details>
+
+<!-- ============================================================ -->
+<h2 id="check">Check yourself</h2>
+
+<details class="check"><summary>Asha bids ₹1,100 and Ben ₹1,200 at the same moment with no lock. How can ₹1,100 end up the highest?</summary>
+<p>Both threads read ₹1,000 and both pass the check. Ben writes ₹1,200, then Asha writes ₹1,100 over it. A lost
+update. The fix makes read, check and write one step: a lock, a compare-and-set, a single writer or a conditional
+UPDATE.</p></details>
+
+<details class="check"><summary>A bid arrives 0.5 s after the end. The timer has not run yet, so the status is OPEN. Is the bid accepted?</summary>
+<p>No. The open rule compares the server's time with the end time as well as the status. The timer only delays the
+announcement; it does not decide which bids count.</p></details>
+
+<details class="check"><summary>Why must the close take the same lock as a bid?</summary>
+<p>So that each bid is either fully before the close (its sequence number is smaller) or finds the auction CLOSED.
+Without it, a bid could be recorded after the winner was chosen.</p></details>
+
+<details class="check"><summary>Two proxy maximums of ₹1,500. Who leads, and how is "first" decided?</summary>
+<p>The one with the smaller server sequence number, given under the lock when the server accepted it. The phone's
+clock is never used: it can be wrong or faked.</p></details>
+
+<details class="check"><summary>Asha's maximum is ₹1,500 and Ben enters ₹1,250. What is the price, and who is told what?</summary>
+<p>₹1,350 (₹1,250 + the ₹100 step), Asha leads. Ben is told at once that he was outbid; Asha is told nothing,
+because she is still in front.</p></details>
+
+<details class="check"><summary>Why are notifications sent after the lock is released?</summary>
+<p>A slow email or push would otherwise hold up every other bid on that auction, in its busiest seconds; and a
+notice sent too early could announce a change that then fails.</p></details>
+
+<details class="check"><summary>With a soft close, a bid at 11:59:30 is accepted. When does the auction end, and what does the timer do at 12:00:00?</summary>
+<p>At 12:01:30 (bid time + 2 minutes, in the example). At 12:00:00 the timer takes the lock, sees the end has moved,
+does not close, and re-arms for 12:01:30.</p></details>
+
+<!-- ============================================================ -->
+<h2 id="glossary">Words used on this page</h2>
+<dl class="gloss">
+  <dt>Actor</dt><dd>Anyone or anything outside the software that uses it: a seller, a bidder, the timer.</dd>
+  <dt>Use case</dt><dd>One thing an actor wants done, start to finish, such as "place a bid".</dd>
+  <dt>Reserve</dt><dd>A secret minimum price; below it, the item is not sold.</dd>
+  <dt>Increment</dt><dd>The minimum step by which a new bid must beat the current price; here it grows with the price.</dd>
+  <dt>Watchlist</dt><dd>The auctions a user follows, to be told when they end.</dd>
+  <dt>Audit trail</dt><dd>A history that is only added to, never edited.</dd>
+  <dt>Sequence number</dt><dd>A counter the server increases for every accepted bid; it orders bids and breaks ties.</dd>
+  <dt>Proxy (automatic) bidding</dt><dd>A bidder gives a hidden maximum and the system bids for them, as little as needed.</dd>
+  <dt>Maximum</dt><dd>The most a proxy bidder will pay; never shown to others.</dd>
+  <dt>Second-price auction</dt><dd>An auction where the winner pays the second-highest bid.</dd>
+  <dt>Chain of responsibility</dt><dd>A list of handlers tried in order; here, rules where the first failure stops the bid.</dd>
+  <dt>Hold</dt><dd>Money set aside in a wallet for a possible payment, not yet taken.</dd>
+  <dt>Strategy</dt><dd>An interface for one decision, with swappable implementations: here, how a bid changes the price.</dd>
+  <dt>Observer</dt><dd>An object registered to be told when something happens.</dd>
+  <dt>Sequence diagram</dt><dd>A picture of who calls whom, in time order, top to bottom.</dd>
+  <dt>State machine</dt><dd>A fixed set of states and the events that move between them.</dd>
+  <dt>Transition</dt><dd>One arrow of a state machine: from a state, on an event, to a state.</dd>
+  <dt>Guard</dt><dd>A condition that must be true for a transition to happen.</dd>
+  <dt>Final state</dt><dd>A state with no arrows out.</dd>
+  <dt>Lost update</dt><dd>Two threads read the same value; the second write wipes out the first.</dd>
+  <dt>Check-then-act race</dt><dd>Acting on a check after another thread has made it out of date.</dd>
+  <dt>Compare-and-set (CAS)</dt><dd>Change a value only if it still equals what you expect, in one atomic step.</dd>
+  <dt>Single writer</dt><dd>One thread owns a piece of state and applies every change to it in turn, from a queue.</dd>
+  <dt>Sniping</dt><dd>Bidding in the last second so that nobody has time to answer.</dd>
+  <dt>Hard close</dt><dd>The auction ends at its end time, whatever happens.</dd>
+  <dt>Soft close</dt><dd>A late bid pushes the end time back, so rivals can answer.</dd>
+</dl>
+
+<div class="pager">
+  <a class="prev" href="37-ride-matching.html"><div class="dir">← Previous</div><div class="name">37 · Design ride matching (ride hailing)</div></a>
+  <a class="next" href="39-library.html"><div class="dir">Next →</div><div class="name">39 · Library management</div></a>
+</div>
+
+</div>
+</body>
+</html>

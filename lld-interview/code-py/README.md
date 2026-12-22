@@ -47,3 +47,4 @@ ROOT=lld-interview ./dsa-interview/tools/verify_python.sh
 | 35 Design a digital wallet and payments | `digital_wallet.py` |
 | 36 Design a food delivery order lifecycle | `food_delivery.py` |
 | 37 Design ride matching (ride hailing) | `ride_matching.py` |
+| 38 Design an online auction | `online_auction.py` |
