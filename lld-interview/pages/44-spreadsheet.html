@@ -1,0 +1,1070 @@
+<!DOCTYPE html>
+<html lang="en" data-track="lld">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>44 · Design a spreadsheet — LLD Runbook</title>
+<link rel="stylesheet" href="../../dsa-interview/assets/style.css">
+<script src="../../dsa-interview/assets/app.js"></script>
+<script src="../../dsa-interview/assets/viz.js"></script>
+<script src="../assets/viz/44-spreadsheet.js"></script>
+</head>
+<body>
+<header class="site">
+  <div class="wrap">
+    <a class="brand" href="../index.html">⟵ LLD Runbook</a>
+    <nav>
+      <a href="../index.html#curriculum">All topics</a>
+      <a href="../index.html#problems">Problems</a>
+    </nav>
+  </div>
+</header>
+<div class="wrap">
+
+<h1>Design a spreadsheet</h1>
+<p class="subtitle">A grid of cells where a cell can hold a number, some text, or a formula such as
+<code>=SUM(A1:A3)*2</code>. When you change one cell, every cell that depends on it updates, each exactly once and in
+the right order. The problem tests whether you can turn text into a tree, keep a graph of who reads whom, recompute in
+dependency order, and stop a formula that would read itself.</p>
+<p>
+  <span class="badge phase">Part 2 · Problem</span>
+  <span class="badge hard">hard</span>
+  <span class="badge prod">Spreadsheet apps · build tools that rebuild only what changed · reactive UI frameworks · pricing and finance models</span>
+</p>
+
+<!-- ============================================================ -->
+<h2 id="the-task">The task</h2>
+<section id="task" data-mock-page="Design a spreadsheet">
+<p><strong>The problem.</strong> Design the core of a spreadsheet: one sheet of cells named by column letter and row
+number (A1, B7, AA10). A user types into a cell. The input is a number, plain text, or a formula that starts with
+<code>=</code>. A formula can use numbers, other cells, the operators <code>+ - * /</code>, brackets, ranges such as
+<code>A1:A3</code>, and the functions SUM, AVG, MIN and MAX. The sheet shows each cell's current value and keeps it
+correct as the user edits.</p>
+<p><strong>Requirements.</strong> What the sheet must do:</p>
+<ul>
+  <li>Set any cell to a number, text, a formula, or nothing (clear it). Read any cell's value and its raw input.</li>
+  <li>Evaluate formulas with the usual precedence: <code>1+2*3</code> is 7, and <code>10-4-3</code> is 3.</li>
+  <li>When a cell changes, update every cell that depends on it, directly or through other cells. Each formula
+  should run at most once per edit, and never with an out-of-date input.</li>
+  <li>Detect a formula that would make a loop, such as A1 = B1+1 and B1 = A1+1, and handle it without hanging.</li>
+  <li>Show errors as values: dividing by zero, text in arithmetic, an unknown function, a reference to a deleted
+  cell. An error in one cell shows up in the cells that use it.</li>
+  <li>Let a screen or a chart subscribe to a cell and be told when its value changes.</li>
+  <li>Undo and redo edits.</li>
+  <li>Adding a new function must not mean editing the parser.</li>
+</ul>
+<p><strong>Requirements, non-functional.</strong> How well it must do it:</p>
+<ul>
+  <li>An edit should cost time in proportion to the cells it affects, not to the size of the sheet.</li>
+  <li>The sheet is mostly empty; memory should follow the filled cells, not the size of the grid.</li>
+  <li>Several users may edit the same sheet at once, and everyone must end up seeing the same values.</li>
+</ul>
+<p><strong>Out of scope.</strong> Formatting, charts themselves, sorting and filtering, a full formula language
+(text functions, lookups, dates), and the screen. You have about 45 minutes: questions, classes, the main flows,
+then code.</p>
+</section>
+
+<div class="tldr">
+  <div class="k">The design in one breath</div>
+  <p>A <b>Sheet</b> keeps a map from <b>Addr</b> (row and column, a value object) to <b>Cell</b>, so empty cells cost
+  nothing. A cell stores its <b>raw input</b>, and for a formula, the <b>tree</b> that a small recursive-descent
+  <b>Parser</b> built from it (the interpreter pattern: Number, Ref, Range, Binary, Call nodes, each able to evaluate
+  itself). Functions come from a <b>registry</b> of strategies. A <b>DependencyGraph</b> keeps, for every cell, the
+  cells it reads (<b>precedents</b>) and the cells that read it (<b>dependents</b>). An edit parses the input,
+  <b>checks for a loop before changing anything</b>, swaps the cell's edges, then finds every cell downstream and
+  recomputes them in <b>topological order</b> (Kahn's algorithm), so each runs once, after its inputs. A cell whose
+  inputs did not change is skipped. <b>Observers</b> hear about each changed value once, after the whole update.
+  Edits are <b>commands</b> for undo. Many users edit through <b>one writer</b> per sheet.</p>
+  <div class="facts">
+    <div class="fact"><b>2 maps</b><span>Precedents and dependents: "what do I read?" and "who reads me?" are both one lookup.</span></div>
+    <div class="fact"><b>1 check first</b><span>A loop is found before any edge or value changes, so a refused edit leaves no trace.</span></div>
+    <div class="fact"><b>O(V + E)</b><span>per edit, over only the cells and edges downstream of it.</span></div>
+    <div class="fact"><b>1 run each</b><span>Topological order: every formula runs once, after all its inputs.</span></div>
+  </div>
+</div>
+<p class="small">
+  <b>What you need first.</b> This page uses earlier pages and gives a one-line reminder where each is used. Patterns:
+  <a href="07-structural-patterns.html#composite">composite</a> and <a href="07-structural-patterns.html#facade">facade</a>
+  (page 07); <a href="08-behavioural-patterns.html#strategy">strategy</a>,
+  <a href="08-behavioural-patterns.html#strategy-registry">a registry of strategies</a>,
+  <a href="08-behavioural-patterns.html#observer">observer</a> and <a href="08-behavioural-patterns.html#command">command</a>
+  (page 08). Undo with two stacks: <a href="43-text-editor.html#undo-redo">page 43</a>. Threads:
+  <a href="11-concurrency.html#race-kinds">kinds of race</a> (page 11). On the DSA track:
+  <a href="../../dsa-interview/pages/16-graphs-advanced.html#topo">topological sort</a> and
+  <a href="../../dsa-interview/pages/16-graphs-advanced.html#dfs-topo">cycle detection with DFS</a> (page 16), and
+  <a href="../../dsa-interview/pages/49-builds-dependencies.html#incremental">incremental builds</a> (page 49), which is
+  the same problem in a build tool. The short card is <a href="01-topic-guide.html#t-44">spreadsheet</a> on page 01.
+</p>
+
+<!-- ============================================================ -->
+<h2 id="questions">Questions to ask the interviewer</h2>
+<p>
+  "Design a spreadsheet" can mean a weekend project or Excel. The questions set the size
+  (<a href="02-lld-round.html#step-clarify">page 02</a> explains why the round starts with questions).
+</p>
+<div class="tablewrap">
+<table>
+  <tr><th>Question</th><th>Why it matters</th><th>What this page assumes</th></tr>
+  <tr><td>Which formulas? Just <code>+</code> and cell references, or functions and ranges?</td><td>Functions and ranges need a real parser and a function registry.</td><td><code>+ - * /</code>, brackets, unary minus, references, ranges, SUM, AVG, MIN, MAX.</td></tr>
+  <tr><td>How big can a sheet be?</td><td>A 2D array of a million rows is mostly empty memory.</td><td>Large but sparse: a map of filled cells.</td></tr>
+  <tr><td>What happens on a circular reference?</td><td>Refuse the edit, or keep it and show an error.</td><td>Refuse by default; the code also supports marking the cells <code>#CYCLE!</code>.</td></tr>
+  <tr><td>How do empty cells and text behave in arithmetic?</td><td>Every spreadsheet needs a rule; tests depend on it.</td><td>An example rule, the same as common spreadsheet apps: empty counts as 0, text gives <code>#VALUE!</code>, SUM skips text.</td></tr>
+  <tr><td>Recalculate at once, or only when a cell is shown?</td><td>Eager and lazy designs differ.</td><td>Eager, in dependency order. Lazy is shown as the alternative.</td></tr>
+  <tr><td>Undo? Several users at once? Saving?</td><td>Each adds a part to the design.</td><td>Undo yes (brief). Several users: one writer per sheet. Saving: an extension.</td></tr>
+</table>
+</div>
+
+<!-- ============================================================ -->
+<h2 id="actors">Use cases and actors</h2>
+<p>
+  An <dfn>actor</dfn> is anyone or anything outside the software that uses it. A <dfn>use case</dfn> is one thing an
+  actor wants done, start to finish.
+</p>
+<div class="grid3">
+  <div class="card"><h4>The user</h4>
+    <ul><li>Type a value or a formula into a cell; clear a cell.</li><li>Read a cell's value, or its formula to edit it.</li><li>Undo and redo; be told clearly when a formula would make a loop.</li></ul></div>
+  <div class="card"><h4>Screens and charts</h4>
+    <ul><li>Subscribe to cells and redraw when a value changes.</li><li>Must never see a half-updated sheet.</li></ul></div>
+  <div class="card"><h4>Other users and the server</h4>
+    <ul><li>Send edits to the same sheet at the same time.</li><li>Need every copy to agree on the final values.</li></ul></div>
+</div>
+
+<!-- ============================================================ -->
+<h2 id="classes">Entities and the class diagram</h2>
+<p>
+  Start from a small sheet. A1, A2 and A3 hold prices: 10, 20 and 5. B1 to B3 hold quantities. C1 holds
+  <code>=A1*B1</code>, C2 and C3 the same for their rows. C4 holds <code>=SUM(C1:C3)</code>, the subtotal. D4 holds
+  <code>=C4/10</code>, a 10% tax, and D5 holds <code>=C4+D4</code>, the total. When the user changes A1 from 10 to 12,
+  C1, C4, D4 and D5 must change, and in that order: D5 cannot be worked out before C4 and D4 are.
+</p>
+<p>
+  The nouns: sheet, cell, address, value, formula, function, and the "reads" relation between cells. Three ideas
+  shape the design: <b>a formula is a tree</b>, not a string; <b>the "reads" relation is a graph</b> kept in both
+  directions; and <b>recalculation follows the graph</b>, in dependency order.
+</p>
+<figure class="viz" data-viz="p44-classes" data-title="The classes of the spreadsheet"
+        data-hint="Tap Sheet, then DependencyGraph, then Expr."></figure>
+
+<h3 id="model">Cells, addresses and values</h3>
+<ul>
+  <li><b>Addr</b> is a <dfn>value object</dfn> (an object defined only by its data, so two with the same data are
+  equal): a row and a column, counted from 0. <code>Addr.of("B3")</code> is row 2, column 1. Because it is a Java
+  <code>record</code> (a frozen dataclass in Python), it can be a map key.</li>
+  <li><b>Cell</b> keeps the <dfn>raw input</dfn> (exactly what the user typed, <code>=A1*B1</code>), the parsed
+  formula if there is one, and the current value. The raw text is the truth: values and edges are worked out from
+  it. A formula that does not parse keeps its text, so the user can fix it.</li>
+  <li><b>Value</b> is one of four kinds: a number, text, empty, or an <dfn>error value</dfn> (an error shown in the
+  cell like any other value, instead of an exception). The errors: <code>#DIV/0!</code> (divide by zero),
+  <code>#VALUE!</code> (text in arithmetic), <code>#NAME?</code> (unknown function), <code>#REF!</code> (a deleted
+  cell), and two names this page picks: <code>#CYCLE!</code> (on a loop) and <code>#ERROR!</code> (the formula does
+  not parse). In Java, Value is a <dfn>sealed interface</dfn> (one whose list of implementations is fixed), so a
+  <code>switch</code> over it can check that every kind is handled.</li>
+  <li><b>Sheet</b> holds a <code>Map&lt;Addr, Cell&gt;</code>, not a 2D array. Excel's grid has 1,048,576 rows and
+  16,384 columns; an array of that size would be almost all empty slots. A map holds only the cells that have
+  something in them.</li>
+</ul>
+
+<h3 id="formula-tree">A formula is a tree: the interpreter pattern</h3>
+<p>
+  What goes wrong with keeping the formula as a string: every time the cell is computed, the text must be read again
+  from the start. Worse, the sheet cannot easily answer "which cells does this formula read?", and that question
+  drives the whole design.
+</p>
+<p>
+  The idea: turn the text into a tree once, when the user types it. Each node is a small object that knows how to
+  work out its own value. A number node returns itself. A <b>Ref</b> node asks the sheet for one cell. A <b>Range</b>
+  node stands for a rectangle of cells. A <b>Binary</b> node holds an operator and two children; it evaluates both
+  children, then combines them. A <b>Call</b> node holds a function and its arguments. This is the
+  <dfn>interpreter pattern</dfn> (one class per kind of piece in a small language, and each object evaluates itself),
+  and the tree of nodes holding nodes is a <a href="07-structural-patterns.html#composite">composite</a>.
+</p>
+<p>
+  To compute a node, compute its children first. So evaluation walks the tree <dfn>post-order</dfn> (children before
+  their parent): the leaves first, the root last. The root's value is the cell's value.
+</p>
+<figure class="viz" data-viz="p44-parse" data-title="A formula as a tree, evaluated bottom-up"
+        data-hint="Press Play on 1+2*3. Then pick (1+2)*3 and compare the shapes. Then type your own."></figure>
+<p>
+  The same tree answers the other questions too. <code>reads()</code> walks it and collects every Ref and every
+  cell of every Range: that list becomes the cell's edges in the graph. <code>show()</code> prints the tree back as
+  text, adding brackets only where precedence needs them, which is how a formula is rewritten after a row is deleted.
+</p>
+<p class="code-title">Two of the node classes (Java, from Spreadsheet.java)</p>
+<pre class="code"><code>sealed interface Expr permits NumLit, Ref, Range, Neg, Binary, Call, RefError {
+    Value eval(Cells cells);
+    void reads(Consumer&lt;Addr&gt; out);          // every cell this formula reads
+    String show();                           // the formula as text again
+    Expr deleteRow(int row);                 // the same formula after a row is deleted
+}
+
+record Ref(Addr at) implements Expr {
+    public Value eval(Cells cells) { return cells.valueOf(at); }
+    public void reads(Consumer&lt;Addr&gt; out) { out.accept(at); }
+    ...
+}
+
+record Binary(char op, Expr l, Expr r) implements Expr {
+    public Value eval(Cells cells) {
+        Value a = l.eval(cells), b = r.eval(cells);
+        if (a instanceof Err) return a;                // errors flow upwards
+        if (b instanceof Err) return b;
+        Double x = number(a), y = number(b);           // empty counts as 0
+        if (x == null || y == null) return Err.VALUE;  // text in arithmetic
+        return switch (op) {
+            case '+' -&gt; new Num(x + y);
+            case '-' -&gt; new Num(x - y);
+            case '*' -&gt; new Num(x * y);
+            default  -&gt; y == 0 ? Err.DIV0 : new Num(x / y);
+        };
+    }
+    public void reads(Consumer&lt;Addr&gt; out) { l.reads(out); r.reads(out); }
+    ...
+}</code></pre>
+
+<h3 id="parser">Building the tree: a recursive-descent parser</h3>
+<p>
+  A <dfn>parser</dfn> reads text and builds the tree. The rule it must get right is <dfn>precedence</dfn> (which
+  operator binds more tightly): in <code>1+2*3</code>, the <code>*</code> is done first, so <code>2*3</code> must sit
+  lower in the tree than <code>+</code>. And <code>10-4-3</code> means <code>(10-4)-3</code>: operators of the same
+  level group from the left.
+</p>
+<p>
+  A <dfn>recursive-descent parser</dfn> writes one method per precedence level, and each method calls the next,
+  tighter level for its parts. Read the three rules as: an <b>expression</b> is terms joined by + or −; a
+  <b>term</b> is factors joined by * or /; a <b>factor</b> is a number, a cell, a range, a function call, a bracketed
+  expression, or a minus sign in front of a factor.
+</p>
+<pre class="code"><code>expr   := term   (('+' | '-') term)*
+term   := factor (('*' | '/') factor)*
+factor := number | cell | cell ':' cell | NAME '(' args ')' | '(' expr ')' | '-' factor</code></pre>
+<p>
+  Why it works: <code>expr</code> can only combine whole terms, and a term has already swallowed every
+  <code>*</code> and <code>/</code> next to it. So in <code>1+2*3</code>, <code>term()</code> returns the whole
+  <code>2*3</code> as one child of <code>+</code>. The loop in each method builds the tree leaning left, which gives
+  left-to-right grouping. Brackets restart the whole thing at the loosest level, which is why they can override
+  precedence. The parser reads each character once, so it costs O(length of the formula).
+</p>
+<p class="code-title">The parser's three levels (Java)</p>
+<pre class="code"><code>private Expr expr() {
+    Expr e = term();
+    while (peek() == '+' || peek() == '-') { char op = s.charAt(i++); e = new Binary(op, e, term()); }
+    return e;
+}
+private Expr term() {
+    Expr e = factor();
+    while (peek() == '*' || peek() == '/') { char op = s.charAt(i++); e = new Binary(op, e, factor()); }
+    return e;
+}
+private Expr factor() {
+    char c = peek();
+    if (c == '(') { i++; Expr e = expr(); expect(')'); return e; }
+    if (c == '-') { i++; return new Neg(factor()); }
+    if (Character.isDigit(c) || c == '.') return number();
+    if (Character.isLetter(c)) {
+        ...                                       // read letters
+        if (peek() == '(') { i++; return call(word); }   // SUM(...)
+        Addr a = cell(start);
+        if (peek() == ':') { i++; peek(); return new Range(a, cell(i)); }
+        return new Ref(a);
+    }
+    throw new ParseError("unexpected '" + c + "' at " + i);
+}</code></pre>
+<p>
+  DSA page 09 evaluates the same kind of arithmetic with two stacks instead
+  (<a href="../../dsa-interview/pages/09-stacks-queues.html#expressions">evaluating arithmetic with stacks</a>). For a
+  spreadsheet the tree is the better fit, because it is kept and asked questions (which cells? print yourself), not
+  only evaluated once.
+</p>
+
+<h3 id="functions">Functions: a registry of strategies</h3>
+<p>
+  What goes wrong without it: a <code>switch (name)</code> inside the parser or the Call node. Adding ROUND means
+  editing that switch, and every test of the parser runs again.
+</p>
+<p>
+  The idea: each function is a <a href="08-behavioural-patterns.html#strategy">strategy</a> behind one interface,
+  <code>SheetFunction.apply(values)</code>, and a <dfn>registry</dfn> (a map from a name to an object) finds it by
+  name (<a href="08-behavioural-patterns.html#strategy-registry">page 08</a>). The parser looks the name up when it
+  builds a Call node; an unknown name gives <code>#NAME?</code>. Adding a function is one class and one register
+  line.
+</p>
+<pre class="code"><code>interface SheetFunction { Value apply(List&lt;Value&gt; args); }
+
+static final class Avg implements SheetFunction {      // one new function = one class like this
+    public Value apply(List&lt;Value&gt; args) {
+        return numbers(args, xs -&gt; xs.isEmpty() ? Err.DIV0
+                : new Num(xs.stream().mapToDouble(Double::doubleValue).sum() / xs.size()));
+    }
+}
+
+static Functions standard() {
+    return new Functions()
+        .register("SUM", a -&gt; numbers(a, xs -&gt; new Num(xs.stream().mapToDouble(Double::doubleValue).sum())))
+        .register("MIN", ...).register("MAX", ...)
+        .register("AVG", new Avg())
+        .register("AVERAGE", new Avg());               // the name spreadsheet apps use
+}</code></pre>
+<p>
+  All four share one example rule, written once in <code>numbers()</code>: an error among the arguments wins, numbers
+  count, empty cells and text are skipped. So <code>SUM</code> of an empty range is 0, and <code>AVG</code> of an
+  empty range is <code>#DIV/0!</code>, because it divides by a count of 0. Excel gives the same results for those
+  two cases.
+</p>
+
+<h3 id="graph">Who reads whom: the dependency graph</h3>
+<p>
+  A <dfn>dependency graph</dfn> has one node per cell and an arrow for every "reads" relation. This page draws arrows
+  in the direction values flow: from a cell to the cells that read it. Two words name the two directions. The
+  <dfn>precedents</dfn> of C4 are the cells C4 reads: C1, C2 and C3. The <dfn>dependents</dfn> of C4 are the cells
+  that read C4: D4 and D5. (Excel uses the same two words for its Trace Precedents and Trace Dependents tools.)
+</p>
+<p>
+  Each direction answers a question the sheet asks all the time:
+</p>
+<ul>
+  <li><b>Dependents</b>: "A1 changed. Who must be recomputed?" Walk the dependents.</li>
+  <li><b>Precedents</b>: "C4's formula changed. Which old edges must go?" Read C4's precedents. And during
+  recalculation: "Are all of D5's inputs ready?"</li>
+</ul>
+<p>
+  Keeping only one direction makes one of those questions a scan of every formula in the sheet. So the graph keeps
+  <b>both</b> maps, and keeps them in step. When a cell's formula changes, its edges are swapped: remove the cell
+  from the dependents list of every old precedent, then add it to every new one. The precedents come from the
+  tree's <code>reads()</code>; a range adds one edge per cell in it (see <a href="#ext-large">huge sheets</a> for
+  the fix when ranges are large).
+</p>
+<p class="code-title">Swapping a cell's edges (Java)</p>
+<pre class="code"><code>/** Replace the edges of `at`: remove the old "reads" edges in both maps, add the new ones. */
+void setPrecedents(Addr at, Set&lt;Addr&gt; reads) {
+    for (Addr p : precedentsOf(at)) {                   // the old edges
+        Set&lt;Addr&gt; ds = dependents.get(p);
+        ds.remove(at);
+        if (ds.isEmpty()) dependents.remove(p);
+    }
+    if (reads.isEmpty()) precedents.remove(at); else precedents.put(at, new LinkedHashSet&lt;&gt;(reads));
+    for (Addr p : reads) dependents.computeIfAbsent(p, x -&gt; new LinkedHashSet&lt;&gt;()).add(at);
+}</code></pre>
+<p>
+  The sets are <code>LinkedHashSet</code>s (insertion order), so the recalculation order is the same on every run, and
+  tests can assert it.
+</p>
+
+<!-- ============================================================ -->
+<h2 id="flows">Key flows</h2>
+<p>
+  Every change goes through one method, <code>Sheet.edit(addr, raw)</code>, in four steps: <b>parse</b> the input,
+  <b>check for a loop</b>, <b>swap the edges</b>, <b>recalculate downstream</b>. Undo runs the same four steps with
+  the old input.
+</p>
+
+<h3 id="edit-flow">One edit, live</h3>
+<p>
+  The sheet below is the example from above, running the same rules as the Java code. Tap a cell to see its arrows,
+  then change a value and watch the recalculation order.
+</p>
+<figure class="viz" data-viz="p44-sheet" data-title="A live sheet: edit a cell, watch the order"
+        data-hint="Tap A1, type 12, press Enter. Then try A2, then C4 = SUM(C1:C2), then C1 = D5."></figure>
+<p>
+  Things to try. Change A1 to 12: six cells take part, numbered in the order they run, and A5 (the highest price)
+  keeps its value 20. Change C4 to <code>=SUM(C1:C2)</code>, then tap C3: C3 has no blue arrow any more, because the
+  edge moved with the formula. Type <code>=D5</code> into C1: the edit is refused, and the loop is drawn in red.
+  Switch to All arrows to see the whole graph.
+</p>
+<figure class="viz" data-viz="p44-flows" data-title="Three flows as sequence diagrams"
+        data-hint="Play Type a formula, then Edit makes a loop, then Undo."></figure>
+
+<h3 id="recalc">Recalculation: why the order matters</h3>
+<p>
+  Here is a small sheet where the order is easy to get wrong. B2 is an input, 5. A2 = B2+1, B1 = A2×2, and
+  A1 = B1+A2. The user changes B2 to 10, so the right answers are A2 = 11, B1 = 22, A1 = 33. Notice that A1 reads
+  B1 and A2 <b>by two paths</b>: A2 feeds A1 directly and through B1. Four ways to update the sheet:
+</p>
+<ul>
+  <li><b>Sheet order.</b> Recompute every formula, row by row (A1, B1, then A2). A1 goes first and reads the old B1
+  and A2: wrong. Repeat the pass until nothing changes, and the answer comes right, after 12 evaluations for 3
+  formulas. It also recomputes cells the edit never touched.</li>
+  <li><b>Push at once.</b> The obvious observer: when a cell changes, it tells each cell that reads it, and that cell
+  recomputes on the spot. A2 tells A1 first, and A1 computes 12 + 11 = 23 with B1 still old. A chart shows 23,
+  a number that was never right. Then B1 updates and A1 runs again. That wrong flash is called a
+  <dfn>glitch</dfn>; reactive programming frameworks have the same problem and the same fix.</li>
+  <li><b>Topological order.</b> Find the cells downstream, then run each one only after every cell it reads is done:
+  A2, B1, A1. Three evaluations, no wrong value ever shown.</li>
+  <li><b>Lazy.</b> Mark the cells downstream as dirty and compute nothing. When a cell is read, compute it, asking
+  its inputs first. Three evaluations, and none at all for cells nobody looks at.</li>
+</ul>
+<figure class="viz" data-viz="p44-order" data-title="Four ways to recalculate after B2 changes"
+        data-hint="Play Sheet order, then Push at once (watch A1 show 23), then Topological, then Lazy."></figure>
+<p>
+  A <dfn>topological order</dfn> of a graph with no loops is a list of its nodes where every arrow points forward:
+  each cell comes after all the cells it reads. DSA page 16 teaches it in full
+  (<a href="../../dsa-interview/pages/16-graphs-advanced.html#topo">topological sort</a>); here is the reminder and
+  how a spreadsheet uses it.
+</p>
+
+<h3 id="kahn">Topological recalculation with Kahn's algorithm</h3>
+<ol class="steps">
+  <li><b>Find what is affected.</b> Start at the edited cell and walk the dependents, breadth first. The cells you
+  reach are the only ones that can change. Nothing else in the sheet is looked at.</li>
+  <li><b>Count what each cell waits for.</b> For every affected cell, count its precedents that are also affected.
+  A1 waits for 2 (B1 and A2); B1 waits for 1 (A2).</li>
+  <li><b>Run the cells whose count is 0.</b> Put them in a queue. Take one, compute it, then lower the count of each
+  of its dependents by one. A dependent whose count reaches 0 joins the queue.</li>
+  <li><b>Anything left over sits on a loop.</b> A cell on a loop waits for itself, so its count never reaches 0.
+  With the reject policy this cannot happen; with the mark policy these cells get <code>#CYCLE!</code>.</li>
+</ol>
+<p>
+  This is <dfn>Kahn's algorithm</dfn>. Each affected cell enters the queue once and each affected edge lowers one
+  count once, so an edit costs O(V + E), where V is the number of affected cells and E the edges among them. An edit
+  to a cell nobody reads costs O(1), however big the sheet. The other classic way, a depth-first search that lists
+  each cell after everything downstream of it and then reverses the list, gives a valid order too
+  (<a href="../../dsa-interview/pages/16-graphs-advanced.html#dfs-topo">DFS order</a>); Kahn's version finds the
+  leftover loop cells for free.
+</p>
+<p class="code-title">Sheet.recalc (Java)</p>
+<pre class="code"><code>private List&lt;Addr&gt; recalc(Set&lt;Addr&gt; edited) {
+    Set&lt;Addr&gt; affected = graph.downstream(edited);                     // 1. breadth-first over dependents
+    Map&lt;Addr, Integer&gt; waiting = new HashMap&lt;&gt;();
+    Deque&lt;Addr&gt; ready = new ArrayDeque&lt;&gt;();
+    for (Addr a : affected) {                                          // 2. count what each one waits for
+        int n = 0;
+        for (Addr p : graph.precedentsOf(a)) if (affected.contains(p)) n++;
+        waiting.put(a, n);
+        if (n == 0) ready.add(a);
+    }
+    List&lt;Addr&gt; order = new ArrayList&lt;&gt;();
+    Map&lt;Addr, Value&gt; before = new LinkedHashMap&lt;&gt;();                   // changed cells: their old value
+    while (!ready.isEmpty()) {                                         // 3. Kahn's algorithm
+        Addr a = ready.poll();
+        order.add(a);
+        boolean inputsMoved = edited.contains(a)
+                || graph.precedentsOf(a).stream().anyMatch(before::containsKey);
+        if (inputsMoved) store(a, evaluate(a), before);                // else: same inputs, same value
+        for (Addr d : graph.dependentsOf(a)) if (waiting.merge(d, -1, Integer::sum) == 0) ready.add(d);
+    }
+    for (Addr a : affected) if (waiting.get(a) &gt; 0) store(a, Err.CYCLE, before);   // 4. on a loop
+    before.forEach((a, old) -&gt; notify(a, old, valueOf(a)));            // 5. observers, once each
+    return order;
+}</code></pre>
+
+<h3 id="cutoff">Skipping cells whose inputs did not change</h3>
+<p>
+  The line <code>inputsMoved</code> is the <dfn>early cut-off</dfn>: if none of the cells a formula reads actually
+  changed value, the formula would give the same answer, so it is not run. Example: B1 = <code>MAX(A1, 100)</code>
+  and C1 = B1+1. Change A1 from 5 to 6: B1 runs and is still 100, so C1 is skipped. In the live sheet above, the same
+  happens when a change does not move a subtotal; a skipped cell shows a grey number. Build tools call this idea
+  early cut-off too: if a rebuilt file is byte-for-byte the same, the steps after it do not rerun
+  (<a href="../../dsa-interview/pages/49-builds-dependencies.html#incremental">DSA page 49</a>). The paper "Build
+  Systems à la Carte" (2018) treats Excel and build tools as the same kind of system for this reason.
+</p>
+
+<h3 id="lazy">The other way: dirty marks and lazy evaluation</h3>
+<p>
+  Instead of computing on every edit, mark each downstream cell <dfn>dirty</dfn> (its stored value is out of date)
+  and compute it only when something reads it. Reading a dirty cell computes its formula, which reads its inputs,
+  which compute themselves first if they are dirty: a depth-first walk that ends at clean cells. The result is
+  correct in any order, because a cell never answers while dirty.
+</p>
+<div class="versus">
+  <div class="card"><h4>Eager, in topological order (this page's code)</h4>
+    <p>Every value is ready the moment the edit returns, so reads are instant and listeners can be told at once
+    exactly what changed. The cost: cells nobody is looking at are computed too.</p></div>
+  <div class="card"><h4>Lazy, with dirty marks</h4>
+    <p>An edit only marks cells, and a cell off the screen costs nothing until it is shown. The costs: the first
+    read waits for the work, a loop is found only when it is read, and "tell me when my value changes" needs a
+    computation anyway.</p></div>
+</div>
+<p>
+  The two mix well. Microsoft's documentation describes Excel this way: it keeps a dependency tree and a
+  <dfn>calculation chain</dfn> (the formula cells in the order to compute them), marks every direct and indirect
+  dependent of a change as dirty, then recalculates only the dirty cells in chain order, straight away when
+  calculation is automatic. Lazy evaluation gives each cell a small life
+  cycle, shown in the <a href="#states">states section</a>.
+</p>
+
+<h3 id="cycles">Circular references: find the loop before changing anything</h3>
+<p>
+  A <dfn>circular reference</dfn> is a formula that reads itself, directly (A1 = A1+1) or through other cells
+  (A1 = B1+1 and B1 = A1+1). There is no order that can compute it: each cell would have to go first. Without a check,
+  recursive evaluation never ends, and Kahn's algorithm silently leaves the cells uncomputed.
+</p>
+<p>
+  The check is cheap if you ask the right question. The new formula for cell X reads some cells R. It closes a loop
+  exactly when one of the cells in R <b>already depends on X</b>. So walk from X along the dependents (depth first),
+  and stop if you meet a cell in R. The walk only visits cells downstream of X. Remembering where each visited cell
+  was reached from gives the loop itself, for the error message: C1 → C4 → D5 → C1.
+</p>
+<figure class="viz" data-viz="p44-cycle" data-title="Finding a loop before the edit"
+        data-hint="Play C1 = A1+1. Then B1 = B1*2. Then C1 = D1*2, which is safe. Switch Reject / Mark for the last step."></figure>
+<p class="code-title">DependencyGraph.findCycle (Java)</p>
+<pre class="code"><code>List&lt;Addr&gt; findCycle(Addr at, Set&lt;Addr&gt; reads) {
+    if (reads.isEmpty()) return null;
+    Map&lt;Addr, Addr&gt; cameFrom = new HashMap&lt;&gt;();
+    cameFrom.put(at, null);
+    Deque&lt;Addr&gt; stack = new ArrayDeque&lt;&gt;(List.of(at));
+    while (!stack.isEmpty()) {
+        Addr a = stack.pop();
+        if (reads.contains(a)) {                       // a depends on at, and at would read a
+            LinkedList&lt;Addr&gt; path = new LinkedList&lt;&gt;();
+            for (Addr x = a; x != null; x = cameFrom.get(x)) path.addFirst(x);
+            path.addLast(at);
+            return path;
+        }
+        for (Addr d : dependentsOf(a)) if (!cameFrom.containsKey(d)) { cameFrom.put(d, a); stack.push(d); }
+    }
+    return null;
+}</code></pre>
+<p>
+  The check runs <b>before</b> the cell, its edges or any value changes. So a refused edit leaves nothing to undo:
+  no half-swapped edges, no undo step. Then there are two policies:
+</p>
+<ul>
+  <li><b>Reject</b> (this page's default): throw a <code>CycleException</code> carrying the path. The graph never
+  has a loop, so recalculation never has to handle one.</li>
+  <li><b>Mark</b>: keep the user's text, add the edges, and show <code>#CYCLE!</code> in every cell on the loop and
+  every cell that reads one. Kahn's leftover cells are exactly those. When the user breaks the loop, the cells
+  compute again. This is friendlier for a user in the middle of typing several formulas. Excel goes one step further
+  with an "iterative calculation" option, which allows a loop and repeats the calculation up to a set number of
+  times.</li>
+</ul>
+
+<h3 id="errors">Errors, empty cells and text</h3>
+<p>
+  An error is a value, not an exception. <code>=A1/B1</code> with B1 = 0 gives <code>#DIV/0!</code>, and
+  <code>=C1+1</code> then gives <code>#DIV/0!</code> too, because every node passes an error in a child straight up.
+  When B1 changes to 3, the recalculation clears both. An exception would stop the whole recalculation at the first
+  bad cell.
+</p>
+<div class="tablewrap">
+<table>
+  <tr><th>Input</th><th>Value</th><th>The rule (an example rule; state it in the interview)</th></tr>
+  <tr><td><code>=Z99+1</code>, Z99 empty</td><td>1</td><td>An empty cell counts as 0 in arithmetic.</td></tr>
+  <tr><td><code>=A2+1</code>, A2 = "hello"</td><td><code>#VALUE!</code></td><td>Text is not a number.</td></tr>
+  <tr><td><code>=SUM(A1:A2, 4)</code>, A1 = 6, A2 = "hello"</td><td>10</td><td>Functions over ranges skip text and empty cells.</td></tr>
+  <tr><td><code>=AVG(G1:G5)</code>, all empty</td><td><code>#DIV/0!</code></td><td>The average of no numbers divides by 0.</td></tr>
+  <tr><td><code>=FOO(1)</code></td><td><code>#NAME?</code></td><td>Unknown function name.</td></tr>
+  <tr><td><code>=1+*2</code></td><td><code>#ERROR!</code></td><td>Does not parse. The raw text is kept for fixing.</td></tr>
+  <tr><td><code>=A1:A3</code></td><td><code>#VALUE!</code></td><td>A range alone is not one number.</td></tr>
+  <tr><td>Clear A1, which C1 reads</td><td>C1 recomputes with 0</td><td>Clearing is an edit to empty, not a deletion.</td></tr>
+</table>
+</div>
+
+<h3 id="delete-row">Deleting a row: #REF!</h3>
+<p>
+  Deleting row 2 is different from clearing it: the cells below move up. Every formula must be rewritten, and the
+  tree makes it mechanical: each node returns a rewritten copy of itself. A reference into the deleted row becomes a
+  <code>RefError</code> node (shown as <code>#REF!</code>), a reference below it moves up one row, and a range that
+  spans it shrinks. Then each cell's raw text is printed again from its tree, so B1 = <code>=A2*10</code> becomes
+  <code>=#REF!*10</code>, and <code>=SUM(A1:A3)</code> becomes <code>=SUM(A1:A2)</code>. The code keeps this small:
+  it rebuilds the graph, recalculates the sheet once, and clears the undo history. Inserting a row is the same
+  rewrite in the other direction (see <a href="#ext-insert">extensions</a>).
+</p>
+
+<h3 id="undo">Undo and redo</h3>
+<p>
+  Each edit is a <a href="08-behavioural-patterns.html#command">command</a> holding three things: the cell, its raw
+  input before, and its raw input after. Undo pops it and sets the cell back to the "before" text through the same
+  four steps (parse, check, swap edges, recalculate), then pushes it on the redo stack. A new edit clears redo. This
+  is the two-stack design from <a href="43-text-editor.html#undo-redo">page 43</a>; the spreadsheet version is
+  simpler, because restoring one cell's input restores everything derived from it. A refused edit is never pushed.
+</p>
+
+<!-- ============================================================ -->
+<h2 id="patterns">Patterns used and why</h2>
+
+<h3 id="pattern-interpreter">Interpreter and composite: the formula tree</h3>
+<p>
+  Without them, the formula is a string read again on every computation, and "which cells does it read?" needs a
+  second, separate scan of the text. With one class per node kind, a new operator (<code>^</code> for power) is one
+  new node and one line in the parser. Where it is used: every expression evaluator, from spreadsheet formulas to
+  query engines; Java's <code>java.util.regex.Pattern</code> compiles a regular expression into linked node objects, one
+  subclass per kind of piece (a character class, a repeat, a branch). When not
+  to use it: a language with dozens of node kinds and many operations over them grows unwieldy; then a
+  <a href="08-behavioural-patterns.html#visitor">visitor</a> or a <code>switch</code> over a sealed interface keeps
+  each operation in one place.
+</p>
+
+<h3 id="pattern-strategy">Strategy in a registry: functions</h3>
+<p>
+  Covered <a href="#functions">above</a>. The reason it matters in an interview: "add a function" is the most common
+  follow-up, and the answer "one class and one register line, nothing else changes" shows the design is
+  open for extension.
+</p>
+
+<h3 id="pattern-observer">Observer: screens and charts</h3>
+<p>
+  A screen cell or a chart implements <code>CellListener.changed(addr, old, now)</code> and subscribes to one cell or
+  to all of them (the <a href="08-behavioural-patterns.html#observer">observer pattern</a>, page 08). Two rules make
+  it correct:
+</p>
+<ul>
+  <li><b>Notify after the whole recalculation</b>, not during it. A listener that reads other cells while being
+  notified would otherwise see some cells updated and others not: the glitch from the
+  <a href="#recalc">order section</a>, one level up.</li>
+  <li><b>Notify only for values that changed</b>, once each. In the code, <code>before</code> holds the old value of
+  every cell whose value really moved. A new formula with the same result tells nobody.</li>
+</ul>
+<p>
+  Note what the observer is <b>not</b> used for: cells do not observe each other. That was the "push at once" design,
+  which recomputes cells several times and shows glitches. Between cells, the graph and the topological order do the
+  work; the observer is only the way out to the screen. Java's <code>java.beans.PropertyChangeSupport</code> is the
+  JDK's general version of this listener list.
+</p>
+
+<h3 id="other-choices">Other choices, and alternatives rejected</h3>
+<div class="tablewrap">
+<table>
+  <tr><th>Choice</th><th>Why</th><th>Rejected alternative, and why</th></tr>
+  <tr><td>Sheet is a facade: one <code>edit</code> method</td><td>Parse, check, relink and recalculate always happen together, in that order.</td><td>Callers that update the graph themselves: a forgotten step leaves stale edges.</td></tr>
+  <tr><td>A map of cells</td><td>Memory follows the filled cells.</td><td>A 2D array: a million rows of empty slots.</td></tr>
+  <tr><td>The raw input is stored; values and edges are derived</td><td>Saving, undo and row deletion only need the text.</td><td>Storing only the parsed tree: a formula that does not parse would be lost.</td></tr>
+  <tr><td>Edges in both directions</td><td>"Who reads me?" and "what do I read?" are both one lookup.</td><td>Only dependents: swapping a formula's edges means scanning every cell.</td></tr>
+  <tr><td>Check for a loop before committing</td><td>A refused edit leaves nothing behind.</td><td>Detect it during recalculation: the graph is already changed and must be rolled back.</td></tr>
+  <tr><td>Eager topological recalculation</td><td>Every read is instant; listeners get exact changes.</td><td>Recompute the whole sheet: wrong order, and slow. Lazy: a fine alternative (see <a href="#lazy">above</a>).</td></tr>
+  <tr><td>Errors as values</td><td>One bad cell does not stop the rest of the sheet.</td><td>Exceptions: the first <code>#DIV/0!</code> aborts the recalculation.</td></tr>
+</table>
+</div>
+
+<!-- ============================================================ -->
+<h2 id="states">States of one cell, under lazy evaluation</h2>
+<p>
+  The eager design in the code needs no states: after every edit, every value is final. The lazy design does, and an
+  interviewer may ask for it. Each cell is <b>Clean</b> (its value is right), <b>Dirty</b> (an input changed), or
+  <b>Computing</b> (its formula is running right now). The third state is how a lazy sheet finds loops: if a formula
+  asks for a cell that is still Computing, that cell is waiting for this one, so the two are on a loop.
+</p>
+<figure class="viz" data-viz="p44-states" data-title="One cell under lazy evaluation"
+        data-hint="Press Input changed, Read, Done. Then try Done while Clean: it is refused."></figure>
+<p>
+  Without the Computing state, a lazy evaluator that meets a loop recurses until the stack overflows. With it, the
+  loop is a normal outcome: the cell shows <code>#CYCLE!</code> and stays there until an edit makes it dirty again.
+  DFS cycle detection on <a href="../../dsa-interview/pages/16-graphs-advanced.html#dfs-topo">DSA page 16</a> uses the
+  same three colours: not visited, on the current path, finished.
+</p>
+
+<!-- ============================================================ -->
+<h2 id="concurrency">Concurrency</h2>
+<p>
+  Be honest about the threads first. <b>One user editing one sheet is single-threaded</b>: the UI delivers edits one
+  at a time, and the recalculation runs to the end before the next edit. Nothing races, and the Sheet class has no
+  locks.
+</p>
+<ul>
+  <li><b>Shared:</b> with several users, the cells, both maps of the graph, the undo stack and the listener
+  list.</li>
+  <li><b>The race:</b> two edits recalculating at the same time. User 1 sets A1 while user 2 sets C1 =
+  <code>=A1*2</code>. One thread swaps C1's edges while the other walks the dependents of A1: the walk may miss C1, so
+  C1 keeps a value computed from the old A1, and nothing will ever fix it. Worse, two threads writing the same
+  <code>HashMap</code> can corrupt it. A reader can also see a half-finished recalculation: C4 new, D5 old.</li>
+  <li><b>The fix:</b> <b>one writer per sheet</b>. Every edit goes into a queue and one thread applies them in
+  arrival order, each one whole: parse, check, relink, recalculate. That order is the order everyone sees. Reads go
+  through the same thread (or read a snapshot made at the end of an edit), so no one sees half an update. A lock
+  around <code>edit</code> works too; the single writer is the same idea with a queue in front, and it gives the
+  server a log of edits in order for free (<a href="11-concurrency.html#tool-exec">page 11</a> on executors).</li>
+</ul>
+<p class="code-title">One writer thread for a sheet (Java)</p>
+<pre class="code"><code>static final class SheetService implements AutoCloseable {
+    private final Sheet sheet;
+    private final ExecutorService writer = Executors.newSingleThreadExecutor();
+    private final List&lt;Edit&gt; log = new ArrayList&lt;&gt;();      // touched only by the writer thread
+
+    CompletableFuture&lt;Value&gt; edit(Addr at, String raw) {
+        return CompletableFuture.supplyAsync(() -&gt; {
+            String before = sheet.raw(at);
+            sheet.edit(at, raw);                          // a cycle fails the future; nothing changes
+            log.add(new Edit(at, before, raw));
+            return sheet.valueOf(at);
+        }, writer);
+    }
+    &lt;T&gt; T query(Function&lt;Sheet, T&gt; q) {               // reads run on the same thread
+        return CompletableFuture.supplyAsync(() -&gt; q.apply(sheet), writer).join();
+    }
+}</code></pre>
+<p>
+  <b>The real-thread test</b> in the code: 8 threads each send 400 random edits (numbers, sums, products, divisions,
+  clears) to the same 5 × 4 area, all at once. Some edits would close loops and are rejected. At the end the test
+  checks that every accepted edit appears in the log exactly once, that every value equals a from-scratch
+  recomputation of the whole sheet, and that a fresh sheet replaying the log one edit at a time ends with exactly the
+  same values. In Python the GIL (the lock that lets one thread run Python code at a time) does not make a
+  recalculation one step, so the Python version uses the same single writer, built from a
+  <code>queue.Queue</code> and one thread (<a href="11-concurrency.html#py-gil">page 11</a>).
+</p>
+<p>
+  <b>Many users on many machines</b> is the same idea, one level up. The server holds the sheet and its single
+  writer, puts every edit in one order, and sends the ordered edits back to every client, which applies them the same
+  way. Two edits to the same cell: the later one in that order wins. Each client shows its own edit at once and
+  corrects it if the server's order differs. DSA page 51 covers how editors keep copies in step
+  (<a href="../../dsa-interview/pages/51-collaborative-editing.html#server">a server that orders edits</a>); a
+  spreadsheet is easier than text, because an edit replaces one whole cell, so there are no positions to
+  transform.
+</p>
+<p id="ext-parallel">
+  <b>Recalculating in parallel</b> is an extension. Kahn's queue often holds several cells at once, and cells that
+  are ready together do not read each other, so they can run on different threads. A <dfn>work queue</dfn> of ready
+  cells and a thread-safe counter per cell (it hits 0 when its last input finishes) is enough. Microsoft's
+  documentation says Excel has done this since Excel 2007: parts of the calculation chain that do not depend on each
+  other are calculated on several threads at the same time. It pays only when one edit touches many slow
+  formulas; for a few cells, handing work to threads costs more than it saves. DSA page 48 schedules a dependency
+  graph on several workers (<a href="../../dsa-interview/pages/48-scheduling-allocation.html#dag">critical path and
+  list scheduling</a>).
+</p>
+
+<!-- ============================================================ -->
+<h2 id="extensions">Extensions the interviewer asks for</h2>
+<p>
+  A good answer names the classes that change and the ones that do not, before writing code
+  (<a href="02-lld-round.html#step-extend">page 02</a>).
+</p>
+<figure class="viz" data-viz="p44-ext" data-title="What changes for each extension?"
+        data-hint="Pick an extension. Purple changes, green is new, faded is untouched."></figure>
+<ul>
+  <li id="ext-functions"><b>New functions (ROUND, IF, COUNT).</b> One class each, one register line. IF is the
+  interesting one: it should evaluate only the branch it picks, so its arguments are passed as unevaluated trees,
+  not values. The interface grows a second form, <code>apply(List&lt;Expr&gt;, Cells)</code>, for such functions. Its
+  edges still include both branches, because which one runs can change.</li>
+  <li id="ext-sheets"><b>References to other sheets</b> (<code>=Prices!B2*2</code>). A Workbook holds the sheets.
+  An address gains a sheet name, the parser learns the <code>Name!</code> prefix, and the graph's nodes become
+  (sheet, cell) pairs, so one graph spans the workbook and a loop through two sheets is still found. A deleted or
+  renamed sheet turns its references into <code>#REF!</code>, with the same tree rewrite as a deleted row.</li>
+  <li id="ext-insert"><b>Inserting rows and columns.</b> Every formula pointing at or below the new row shifts
+  down: references move by one, a range that spans the row grows. The tree is rewritten and the raw text printed
+  again, as in <a href="#delete-row">delete-row</a>. Cells move to new addresses, so the graph's keys change: rebuild
+  the edges of the moved cells. Real apps also keep <dfn>absolute references</dfn> (<code>$A$1</code>) that copy and
+  paste do not shift; insertion shifts both kinds.</li>
+  <li id="ext-volatile"><b>Volatile functions</b> such as <code>NOW()</code> and <code>RAND()</code>. Their value
+  changes although no input changed, so no edge can trigger them. The graph keeps a set of
+  <dfn>volatile</dfn> cells, and every recalculation starts from the edited cells <b>plus</b> that set (and
+  everything downstream of them). Microsoft's list of volatile Excel functions includes NOW, TODAY, RANDBETWEEN,
+  OFFSET and INDIRECT; Excel recalculates them, and everything that depends on them, on every recalculation. Time comes from
+  an injected clock so tests can fix it (<a href="12-contracts-testing.html#deterministic">page 12</a>).</li>
+  <li id="ext-large"><b>Huge, sparse sheets.</b> Cells already live in a map. The weak spot is ranges:
+  <code>=SUM(A1:A100000)</code> adds 100,000 edges, and a sheet with many such sums has billions. The fix is to store
+  a range once as its own node, with an index that answers "which ranges contain cell A500?" (for example a sorted
+  list of ranges per column, or an interval tree). Rows on screen are fetched by range, so the map is ordered by
+  (row, column) or split into blocks.</li>
+  <li id="ext-persist"><b>Saving and loading.</b> Store only each non-empty cell's address and raw input. Values and
+  edges are derived: on load, set every cell, build the graph, and recalculate once in topological order. Saving
+  values too makes opening a large file faster, at the cost of trusting them; volatile cells must recompute anyway.
+  See the tables <a href="#storage">below</a>.</li>
+  <li id="ext-collab"><b>Many users.</b> One ordered log of edits per sheet on a server, applied by one writer (see
+  <a href="#concurrency">concurrency</a>). The log is also the history: undo for one user becomes "add an edit that
+  puts my cell back", checked against later edits by others to the same cell.</li>
+</ul>
+
+<!-- ============================================================ -->
+<h2 id="code">The code</h2>
+<p>
+  The full design is one Java file, <code>lld-interview/code/44-spreadsheet/Spreadsheet.java</code> (about 900
+  lines, a third of them checks), and one Python file,
+  <code>lld-interview/code-py/44-spreadsheet/spreadsheet.py</code>. Run them with <code>java -ea Spreadsheet.java</code>
+  and <code>python3 spreadsheet.py</code>. The key parts are above: the nodes, the parser, the function registry,
+  <code>setPrecedents</code>, <code>findCycle</code>, <code>recalc</code> and the single writer. Here is the edit
+  itself, which ties them together.
+</p>
+<p class="code-title">Sheet.edit and the four steps (Java)</p>
+<pre class="code"><code>List&lt;Addr&gt; edit(Addr at, String raw) {
+    String before = raw(at);
+    List&lt;Addr&gt; order = set(at, raw);                     // throws before any change on a cycle
+    undo.push(new Edit(at, before, raw));
+    redo.clear();
+    return order;
+}
+
+private List&lt;Addr&gt; set(Addr at, String raw) {
+    Cell next = parse(raw);                              // a formula, a number, text, or #ERROR!
+    Set&lt;Addr&gt; reads = new LinkedHashSet&lt;&gt;();
+    if (next.formula != null) next.formula.reads(reads::add);
+    List&lt;Addr&gt; cycle = graph.findCycle(at, reads);       // 1. check before changing anything
+    if (cycle != null &amp;&amp; policy == CyclePolicy.REJECT) throw new CycleException(cycle);
+    next.value = valueOf(at);                            // 2. commit: the old value, for comparing
+    cells.put(at, next);
+    graph.setPrecedents(at, reads);                      // 3. swap the edges
+    List&lt;Addr&gt; order = recalc(Set.of(at));              // 4. recalculate downstream
+    if (raw.isEmpty()) cells.remove(at);                 // a cleared cell takes no memory
+    return order;
+}</code></pre>
+<details>
+<summary>The same parts in Python</summary>
+<pre class="code"><code>class DependencyGraph:
+    def set_precedents(self, at: Addr, reads: dict[Addr, None]) -&gt; None:
+        for p in self.precedents_of(at):                  # the old edges
+            ds = self._dependents[p]
+            del ds[at]
+            if not ds:
+                del self._dependents[p]
+        if reads:
+            self._precedents[at] = dict(reads)
+        else:
+            self._precedents.pop(at, None)
+        for p in reads:
+            self._dependents.setdefault(p, {})[at] = None
+
+
+class Sheet:
+    def _set(self, at: Addr, raw: str) -&gt; list[Addr]:
+        nxt = self._parse(raw)
+        reads = dict.fromkeys(nxt.formula.reads()) if nxt.formula else {}
+        cycle = self.graph.find_cycle(at, reads)          # 1. check before changing anything
+        if cycle is not None and self.policy is CyclePolicy.REJECT:
+            raise CycleError(cycle)
+        nxt.value = self.value_of(at)                     # 2. commit
+        self._cells[at] = nxt
+        self.graph.set_precedents(at, reads)              # 3. swap the edges
+        order = self._recalc([at])                        # 4. recalculate downstream
+        if raw == "":
+            del self._cells[at]
+        return order
+
+    def _recalc(self, edited: list[Addr]) -&gt; list[Addr]:
+        g = self.graph
+        affected = g.downstream(edited)
+        waiting = {a: sum(1 for p in g.precedents_of(a) if p in affected) for a in affected}
+        ready = deque(a for a in affected if waiting[a] == 0)
+        order, before, edited_set = [], {}, set(edited)
+        while ready:
+            a = ready.popleft()
+            order.append(a)
+            if a in edited_set or any(p in before for p in g.precedents_of(a)):
+                self._store(a, self._evaluate(a), before)
+            for d in g.dependents_of(a):
+                waiting[d] -= 1
+                if waiting[d] == 0:
+                    ready.append(d)
+        for a in affected:
+            if waiting[a] &gt; 0:
+                self._store(a, Err.CYCLE, before)
+        for a, old in before.items():
+            self._notify(a, old, self.value_of(a))
+        return order</code></pre>
+<p>The node classes are frozen dataclasses, matched with <code>isinstance</code>. The graph's sets are dicts with
+<code>None</code> values, because a dict keeps insertion order and a <code>set</code> does not. The single writer is
+a <code>queue.Queue</code> and one thread that completes a <code>concurrent.futures.Future</code> per edit. The
+thread test sends fewer edits to keep the run short.</p>
+</details>
+<p class="code-title">What Spreadsheet.java prints</p>
+<pre class="code"><code>parsing: precedence, left-to-right, unary minus, functions, printing back, bad input rejected: OK
+recalculation: edges both ways, topological order, each cell once, edges move with the formula: OK
+errors: #DIV/0! flows downstream and clears, empty = 0, text, #NAME?, #ERROR!, #VALUE!: OK
+cycles: found before any change and rejected with the path, self-reference, or marked #CYCLE! and recovered: OK
+observers: told once per changed value, after recalculation; unchanged values cut the work short: OK
+order: one pass in sheet order leaves A1 = 18 (stale); topological order gives 33 with 3 evaluations: OK
+delete a row: references to it become #REF!, ranges shrink, references below shift: OK
+undo/redo: each edit is a command (cell, input before, input after); redo is cleared by a new edit: OK
+random: 3000 edits (820 cycles rejected), after each one every value equals a from-scratch recompute; all undone: OK
+threads: 8 users sent 3200 edits through one writer; 2283 applied, 917 cycles rejected; values equal a sequential replay and a from-scratch recompute: OK
+Spreadsheet: OK</code></pre>
+<p class="small">The thread line's counts change from run to run, because the threads' edits arrive in a different
+order each time; the other numbers do not. The random test is the strongest check in the file: after every one of
+3,000 edits, the incremental values must equal a slow recomputation of every cell from nothing.</p>
+
+<!-- ============================================================ -->
+<h2 id="storage">Database tables and REST endpoints</h2>
+<p>
+  A shared online sheet stores cells on a server. Store the raw input only; values are derived
+  (<a href="13-classes-to-tables.html#mapping">page 13</a> covers the mapping).
+</p>
+<pre class="code"><code>-- PostgreSQL sketch
+CREATE TABLE workbooks (
+  id          bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  owner_id    bigint NOT NULL,
+  title       text   NOT NULL
+);
+
+CREATE TABLE sheets (
+  id          bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  workbook_id bigint NOT NULL REFERENCES workbooks,
+  name        text   NOT NULL,
+  version     bigint NOT NULL DEFAULT 0,            -- bumped by every applied edit
+  UNIQUE (workbook_id, name)
+);
+
+CREATE TABLE cells (                                -- only non-empty cells: the sparse map on disk
+  sheet_id    bigint NOT NULL REFERENCES sheets,
+  row_no      int    NOT NULL,
+  col_no      int    NOT NULL,
+  raw         text   NOT NULL,                      -- exactly what the user typed
+  PRIMARY KEY (sheet_id, row_no, col_no)            -- also serves "rows 1 to 50" range reads
+);
+
+CREATE TABLE edits (                                -- the ordered log: history, sync, undo
+  sheet_id    bigint NOT NULL REFERENCES sheets,
+  seq         bigint NOT NULL,                      -- the single writer's order
+  row_no      int    NOT NULL,
+  col_no      int    NOT NULL,
+  raw_before  text,
+  raw_after   text,
+  user_id     bigint NOT NULL,
+  at          timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (sheet_id, seq)
+);</code></pre>
+<div class="tablewrap">
+<table>
+  <tr><th>Endpoint</th><th>What it does</th></tr>
+  <tr><td><code>GET /sheets/{id}/cells?range=A1:D50</code></td><td>Raw inputs and computed values for a block of cells, plus the sheet version.</td></tr>
+  <tr><td><code>PUT /sheets/{id}/cells/{addr}</code></td><td>Body <code>{"raw": "=SUM(A1:A3)"}</code>. Returns the version and every cell whose value changed. A loop gives 422 with the path (<a href="13-classes-to-tables.html#rest-status">page 13</a> on status codes).</td></tr>
+  <tr><td><code>GET /sheets/{id}/edits?after={seq}</code></td><td>The edits since a version, in order: how a client catches up.</td></tr>
+  <tr><td><code>POST /sheets/{id}/rows/{n}/delete</code></td><td>Delete a row; formulas are rewritten on the server.</td></tr>
+</table>
+</div>
+<p>
+  The values could be cached in a column too, which makes the first read of a big sheet fast; they must then be
+  rewritten on every recalculation, inside the same transaction as the edit.
+</p>
+
+<!-- ============================================================ -->
+<h2 id="mistakes">Common mistakes</h2>
+<ul>
+  <li><strong>Recomputing the whole sheet on every edit</strong>, in row order, which is slow and gives stale values
+  when a cell reads a cell further down.</li>
+  <li><strong>Cells observing each other directly</strong>, so a cell reached by two paths computes twice and a
+  chart shows a wrong value for a moment.</li>
+  <li><strong>Keeping only one direction of the graph</strong>, so changing a formula means scanning every cell to
+  find its old edges.</li>
+  <li><strong>Adding the new edges without removing the old ones</strong>, so a cell keeps recomputing when a cell
+  it no longer reads changes, and can even report a loop that is not there.</li>
+  <li><strong>Checking for a loop after changing the graph</strong>, then forgetting to roll it back when the check
+  fails.</li>
+  <li><strong>Recursion with no loop check</strong>, which overflows the stack on A1 = B1, B1 = A1.</li>
+  <li><strong>Evaluating with string replacement</strong> (replace "A1" with its value, then evaluate the string),
+  which breaks on "A10" and gives no list of precedents.</li>
+  <li><strong>Getting precedence wrong</strong>: <code>1+2*3</code> as 9, or <code>10-4-3</code> as 9.</li>
+  <li><strong>Throwing on <code>#DIV/0!</code></strong>, so one bad cell stops the rest of the recalculation.</li>
+  <li><strong>A 2D array for the grid</strong>, sized for the largest sheet and almost all empty.</li>
+  <li><strong>Two threads recalculating one sheet</strong> without a single writer or a lock.</li>
+</ul>
+
+<!-- ============================================================ -->
+<h2 id="follow-ups">Follow-up questions</h2>
+<p>
+  These come after the main design. Each answer below is the length you would say out loud.
+</p>
+
+<details class="sol" id="q-cycle-policy"><summary><span class="badge medium">medium</span> Should a circular reference be refused or shown as an error? · follow-up</summary>
+<div class="sol-body">
+<p>"Either is defensible; I pick one and make the other easy. Refusing keeps the graph free of loops, so recalculation
+never handles one, and the user gets the loop path at once: 'C1 → C4 → D5 → C1'. But a user typing several formulas
+may pass through a loop on the way, and losing their text is unfriendly. Marking keeps the text, adds the edges, and
+shows #CYCLE! on every cell on the loop and downstream of it; Kahn's algorithm finds exactly those, because their
+waiting count never reaches zero. Both start with the same check before committing. My code has a policy flag, with
+reject as the default."</p>
+</div></details>
+
+<details class="sol" id="q-why-topo"><summary><span class="badge easy">easy</span> Why not recompute every formula after each edit? · follow-up</summary>
+<div class="sol-body">
+<p>"Two reasons. Order: in reading order, a cell that reads a cell further down gets the old value, so one pass is
+wrong and you need passes until nothing changes. Cost: it touches every formula in the sheet, even ones the edit
+cannot affect. A walk over the dependents finds the affected cells, and Kahn's algorithm runs each of them once, after
+its inputs, in O(V + E) over only those cells. An edit to a cell nobody reads costs almost nothing."</p>
+</div></details>
+
+<details class="sol" id="q-range-edges"><summary><span class="badge hard">hard</span> A sheet has 10,000 cells each holding =SUM(A1:A100000). What breaks? · follow-up</summary>
+<div class="sol-body">
+<p>"The graph: one edge per cell per range is a billion edges, and the walk from A5 visits all 10,000 sums. I would
+store a range as one node: the range A1:A100000 is a node with edges to its readers, and an index answers 'which
+range nodes contain A5?', for example ranges sorted by start row per column, or an interval tree. Identical ranges
+share one node. Then each SUM can also be updated incrementally: when A5 goes from 3 to 7, the sum changes by 4,
+without re-reading 100,000 cells. That only works for functions like SUM and COUNT, not MIN or MAX after the
+minimum is removed."</p>
+</div></details>
+
+<details class="sol" id="q-lazy-or-eager"><summary><span class="badge medium">medium</span> Eager or lazy recalculation? · follow-up</summary>
+<div class="sol-body">
+<p>"Eager in topological order when listeners need exact changes and reads must be instant, which is a typical
+spreadsheet screen. Lazy with dirty marks when most cells are never looked at, like a huge model where the user sees
+one page: an edit marks cells dirty and a read computes on demand. Lazy needs a Computing state per cell to detect
+loops at read time. A mix works well: mark everything dirty, then eagerly compute only the dirty cells that are on
+screen or watched, in topological order."</p>
+</div></details>
+
+<details class="sol" id="q-if-function"><summary><span class="badge medium">medium</span> How would you add IF(cond, a, b)? · follow-up</summary>
+<div class="sol-body">
+<p>"The parser does not change: IF is a function name. But IF must not evaluate both branches, because the branch it
+does not take might be a #DIV/0! that should not matter. So IF receives its arguments as trees and evaluates the
+condition, then one branch. For the graph, IF still reads every cell in both branches, because a change to the
+condition can switch which branch runs. Some engines track the edges that were actually used last time instead,
+which saves work but makes the graph change on every recalculation; I would start with the simple version."</p>
+</div></details>
+
+<details class="sol" id="q-test-recalc"><summary><span class="badge easy">easy</span> How do you test recalculation? · follow-up</summary>
+<div class="sol-body">
+<p>"Three layers. Unit tests for the parser: precedence, grouping, bad input. Scenario tests for the sheet: the
+order of a known edit, each formula run once, errors flowing and clearing, loops rejected with the right path,
+listeners told once per change. And a differential test: thousands of random edits, and after each one, every value
+must equal a slow recomputation of the whole sheet from scratch by plain recursion. That last test catches a stale
+edge or a wrong order that hand-written cases miss. For threads: many writers through the single writer, then a
+fresh sheet replaying the log must end with the same values."</p>
+</div></details>
+
+<details class="sol" id="q-insert-row"><summary><span class="badge medium">medium</span> The user inserts a row above row 3. What happens to =SUM(A1:A5) and to =B7? · follow-up</summary>
+<div class="sol-body">
+<p>"Every reference at or below row 3 moves down one: =B7 becomes =B8, and the range A1:A5 spans the new row, so it
+grows to A1:A6. The formula trees do the rewrite, each node returning a shifted copy, and the raw text is printed
+again from the tree. Cells below the new row move to new addresses, so their edges in the graph are rebuilt. Values do
+not change, because every formula still reads the same cells, so nothing needs recalculating except volatile
+cells."</p>
+</div></details>
+
+<!-- ============================================================ -->
+<h2 id="check">Check yourself</h2>
+
+<details class="check"><summary>Draw the tree for <code>2*(3+4)-1</code>. Which node is evaluated last?</summary>
+<p>The root is <code>-</code>, with left child <code>*</code> (children 2 and <code>+</code>, whose children are 3
+and 4) and right child 1. The root is evaluated last: 2 × 7 − 1 = 13.</p></details>
+
+<details class="check"><summary>C4 = SUM(C1:C3) and D5 = C4+D4. What are the precedents of C4, and the dependents of C4?</summary>
+<p>Precedents (what C4 reads): C1, C2, C3. Dependents (what reads C4): D4 and D5, assuming D4 = C4/10 as in the
+example.</p></details>
+
+<details class="check"><summary>C4's formula changes from SUM(C1:C3) to SUM(C1:C2). Which edges change, in which map?</summary>
+<p>C3 loses C4 from its dependents, and C4's precedents become C1 and C2. The edges from C1 and C2 stay. If the old
+edge were left in place, editing C3 would still recompute C4.</p></details>
+
+<details class="check"><summary>A1 = B1+A2, B1 = A2*2, A2 = B2+1. B2 changes. Give a topological order and the number of formula runs.</summary>
+<p>A2, B1, A1 (after B2). Three runs, one per formula. A1 must come last because it reads both B1 and A2.</p></details>
+
+<details class="check"><summary>B1 = C1+1 and A1 = B1+1. The user types =A1 into C1. What does the check walk, and what does it report?</summary>
+<p>It starts at C1 and walks the dependents: C1 is read by B1, B1 by A1. A1 is a cell the new formula reads, so there
+is a loop: C1 → B1 → A1 → C1. Nothing has been changed yet.</p></details>
+
+<details class="check"><summary>B1 = MAX(A1, 100), C1 = B1+1. A1 goes from 5 to 6. Which formulas run?</summary>
+<p>Only B1. It stays 100, so C1's input did not change and C1 is skipped (the early cut-off). No listener of B1 or C1
+is told anything.</p></details>
+
+<details class="check"><summary>Why must listeners be told after the whole recalculation, not as each cell finishes?</summary>
+<p>A listener may read other cells. In the middle of a recalculation some are new and some old, so it would see a mix
+that never existed (a glitch), and a cell that changes twice would notify twice.</p></details>
+
+<!-- ============================================================ -->
+<h2 id="glossary">Words used on this page</h2>
+<dl class="gloss">
+  <dt>Actor / use case</dt><dd>Anyone outside the software who uses it / one thing they want done, start to finish.</dd>
+  <dt>Value object</dt><dd>An object defined only by its data; two with the same data are equal (Addr).</dd>
+  <dt>Raw input</dt><dd>Exactly what the user typed into a cell; values and edges are derived from it.</dd>
+  <dt>Error value</dt><dd>An error shown in a cell like any other value: #DIV/0!, #VALUE!, #NAME?, #REF!, #CYCLE!, #ERROR!.</dd>
+  <dt>Sealed interface</dt><dd>An interface whose list of implementations is fixed, so the compiler can check every case is handled.</dd>
+  <dt>Interpreter pattern</dt><dd>One class per kind of piece in a small language; each object evaluates itself.</dd>
+  <dt>Composite</dt><dd>Objects that hold objects of the same interface, forming a tree.</dd>
+  <dt>Post-order</dt><dd>Visiting a node's children before the node itself.</dd>
+  <dt>Parser / recursive descent</dt><dd>Code that turns text into a tree / a parser with one method per precedence level, each calling the next.</dd>
+  <dt>Precedence</dt><dd>Which operator binds more tightly: * and / before + and −.</dd>
+  <dt>Registry</dt><dd>A map from a name to an object, used to find a strategy by name.</dd>
+  <dt>Dependency graph</dt><dd>One node per cell and an arrow for every "reads" relation.</dd>
+  <dt>Precedents / dependents</dt><dd>The cells a cell reads / the cells that read it.</dd>
+  <dt>Topological order</dt><dd>An order of a loop-free graph where every cell comes after all the cells it reads.</dd>
+  <dt>Kahn's algorithm</dt><dd>Topological sort by repeatedly taking a node that waits for nothing, then lowering its dependents' counts.</dd>
+  <dt>Glitch</dt><dd>A wrong value seen for a moment because a cell computed before all its inputs were updated.</dd>
+  <dt>Early cut-off</dt><dd>Skipping a formula whose inputs did not change value.</dd>
+  <dt>Dirty</dt><dd>Marked as out of date; computed again when read.</dd>
+  <dt>Circular reference</dt><dd>A formula that reads itself, directly or through other cells.</dd>
+  <dt>Volatile</dt><dd>A function whose value can change with no input changing, such as NOW() or RAND().</dd>
+  <dt>Absolute reference</dt><dd>A reference such as $A$1 that copy and paste do not shift.</dd>
+  <dt>Work queue</dt><dd>A queue of tasks that are ready to run, which several threads take from.</dd>
+</dl>
+
+<div class="pager">
+  <a class="prev" href="43-text-editor.html"><div class="dir">← Previous</div><div class="name">43 · Text editor undo/redo</div></a>
+  <a class="next" href="../index.html"><div class="dir">Next →</div><div class="name">Back to the LLD Runbook index</div></a>
+</div>
+
+</div>
+</body>
+</html>
