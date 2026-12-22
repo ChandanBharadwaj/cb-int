@@ -1,0 +1,991 @@
+<!DOCTYPE html>
+<html lang="en" data-track="lld">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>42 · Design an in-memory file system — LLD Runbook</title>
+<link rel="stylesheet" href="../../dsa-interview/assets/style.css">
+<script src="../../dsa-interview/assets/app.js"></script>
+<script src="../../dsa-interview/assets/viz.js"></script>
+<script src="../assets/viz/42-file-system.js"></script>
+</head>
+<body>
+<header class="site">
+  <div class="wrap">
+    <a class="brand" href="../index.html">⟵ LLD Runbook</a>
+    <nav>
+      <a href="../index.html#curriculum">All topics</a>
+      <a href="../index.html#problems">Problems</a>
+    </nav>
+  </div>
+</header>
+<div class="wrap">
+
+<h1>Design an in-memory file system</h1>
+<p class="subtitle">Folders that hold files and other folders, found by a path such as <code>/home/asha/cv.txt</code>.
+The problem tests whether you can treat a file and a folder the same way where it makes sense, walk a path one step
+at a time with every check in the right place, and stop a folder from being moved inside itself.</p>
+<p>
+  <span class="badge phase">Part 2 · Problem</span>
+  <span class="badge medium">medium</span>
+  <span class="badge prod">Operating system file systems · cloud drive folders · object-store prefixes · IDE project trees</span>
+</p>
+
+<!-- ============================================================ -->
+<h2 id="the-task">The task</h2>
+<section id="task" data-mock-page="Design an in-memory file system">
+<p><strong>The problem.</strong> Design a file system that lives in memory. It holds files and directories (a
+directory is what a desktop calls a folder). A directory can hold files and other directories, so they form a tree
+that starts at one root directory, written <code>/</code>. Users work with it the way they would in a terminal:
+they create, read, move and delete things by their path.</p>
+<p><strong>Requirements.</strong> What the system must do:</p>
+<ul>
+  <li>Create a directory (<code>mkdir</code>), and optionally every missing directory on the way
+  (<code>mkdir -p</code>).</li>
+  <li>Create a file, replace its text, append to it and read it.</li>
+  <li>List a directory's entries in sorted order (<code>ls</code>).</li>
+  <li>Accept absolute paths (from the root, <code>/home/asha/cv.txt</code>) and relative paths (from the user's
+  current directory, <code>../docs/cv.txt</code>), including <code>.</code>, <code>..</code> and repeated
+  slashes.</li>
+  <li>Remove a file or a directory (<code>rm</code>); a directory that is not empty only when the user asks for a
+  recursive remove.</li>
+  <li>Move or rename a file or a directory (<code>mv</code>), and copy one (<code>cp</code>).</li>
+  <li>Report the size of a file, and of a directory (everything inside it).</li>
+  <li>Find files under a directory by name pattern, extension or size.</li>
+  <li>Each file and directory has an owner and simple read, write and execute permissions, checked on every
+  operation.</li>
+  <li>Every refusal names the reason: no such file, not a directory, already exists, not empty, permission
+  denied.</li>
+</ul>
+<p><strong>Requirements, non-functional.</strong> How well it must do it:</p>
+<ul>
+  <li>Many users work at the same time, on many threads. No operation may leave the tree half changed.</li>
+  <li>New kinds of entries (links, for example) and new search conditions can be added without rewriting the
+  core.</li>
+  <li>The rules can be tested without a disk.</li>
+</ul>
+<p><strong>Out of scope.</strong> Disks, blocks, caching and crash recovery: everything is in memory. Groups, access
+control lists and special permission bits. Very large files. You have about 45 minutes: questions, classes, the
+main flows, then code.</p>
+</section>
+
+<div class="tldr">
+  <div class="k">The design in one breath</div>
+  <p>A <b>Node</b> is an abstract class with exactly two kinds: a <b>File</b> holds text, and a <b>Directory</b>
+  holds a sorted map from name to Node. This is the <b>composite pattern</b>: <code>size()</code>,
+  <code>path()</code> and <code>copy()</code> work on any node, while adding children exists only on Directory.
+  A <b>Session</b> is one user plus a working directory. Every operation turns a path into a node by splitting it on
+  <code>/</code> and walking one part at a time: skip empty parts and <code>.</code>, go up on <code>..</code> (the
+  root's parent is the root), and check search permission on every directory passed. <code>mv</code> refuses a
+  directory moved into its own subtree by walking up from the target. Errors carry POSIX-style codes. One
+  read-write lock guards the whole tree.</p>
+  <div class="facts">
+    <div class="fact"><b>2 node kinds</b><span>File and Directory, under one sealed Node. A directory's children are a map keyed by name.</span></div>
+    <div class="fact"><b>1 walk</b><span>Every operation resolves its paths the same way, with the same checks.</span></div>
+    <div class="fact"><b>7 error codes</b><span>ENOENT, ENOTDIR, EISDIR, EEXIST, ENOTEMPTY, EACCES, EINVAL (plus EPERM for chmod).</span></div>
+    <div class="fact"><b>1 lock</b><span>A read-write lock: searches share it, changes take it alone. Per-directory locks are the upgrade.</span></div>
+  </div>
+</div>
+<p class="small">
+  <b>What you need first.</b> This page uses earlier pages and gives a one-line reminder where each is used. The
+  pattern: <a href="07-structural-patterns.html#composite">composite</a> (page 07). Searching:
+  <a href="09-modern-patterns.html#specification">specification</a> (page 09) and
+  <a href="08-behavioural-patterns.html#visitor">visitor</a> (page 08). Refusals and their reasons:
+  <a href="12-contracts-testing.html#errors-kinds">kinds of errors</a> (page 12). Threads:
+  <a href="11-concurrency.html#tool-rw">read-write locks</a> and <a href="11-concurrency.html#gran-order">lock
+  ordering</a> (page 11). Walking a tree: <a href="../../dsa-interview/pages/11-trees.html#traversals">tree
+  traversals</a> and <a href="../../dsa-interview/pages/15-graphs-basics.html#bfs">breadth-first search</a> on the
+  DSA track. The short card is <a href="01-topic-guide.html#t-42">file system</a> on page 01.
+</p>
+
+<!-- ============================================================ -->
+<h2 id="questions">Questions to ask the interviewer</h2>
+<p>
+  Everyone has used a file system, and real ones have decades of special cases. The questions decide which of them
+  you build (<a href="02-lld-round.html#step-clarify">page 02</a> explains why the round starts with questions).
+</p>
+<div class="tablewrap">
+<table>
+  <tr><th>Question</th><th>Why it matters</th><th>What this page assumes</th></tr>
+  <tr><td>What does a file hold: text or bytes?</td><td>Decides the file's data type and what "size" means.</td><td>Text. Size is its length; one character is one byte in the examples.</td></tr>
+  <tr><td>Absolute and relative paths? <code>.</code> and <code>..</code>?</td><td>Decides how much the path walk has to handle.</td><td>All of them, and a working directory per user session.</td></tr>
+  <tr><td>Do moves onto an existing name replace it?</td><td>Linux <code>rename</code> replaces an existing file; many apps refuse.</td><td>Refused with "already exists". Replacing is a flag later.</td></tr>
+  <tr><td>Can <code>rm</code> delete a non-empty directory?</td><td>An accidental recursive delete loses a whole subtree.</td><td>Only with recursive = true, and every check passes before anything is removed.</td></tr>
+  <tr><td>Permissions: how detailed?</td><td>Real systems have groups, access control lists and special bits.</td><td>Owner and "everyone else", each with read, write and execute. A <code>root</code> user passes every check.</td></tr>
+  <tr><td>How often is a directory's size asked for?</td><td>Decides whether size is computed on demand or kept as a running total.</td><td>Both are shown; computing on demand is the default.</td></tr>
+  <tr><td>Links (shortcuts), versions, quotas?</td><td>Each one changes the tree or the size rules.</td><td>Not in the core. They are <a href="#extensions">extensions</a>.</td></tr>
+  <tr><td>Many users at once?</td><td>Brings threads and races.</td><td>Yes. See <a href="#concurrency">concurrency</a>.</td></tr>
+</table>
+</div>
+
+<!-- ============================================================ -->
+<h2 id="actors">Use cases and actors</h2>
+<p>
+  An <dfn>actor</dfn> is anyone or anything outside the software that uses it. A <dfn>use case</dfn> is one thing an
+  actor wants done, start to finish.
+</p>
+<div class="grid3">
+  <div class="card"><h4>User (in a shell or an app)</h4>
+    <ul><li>Move around with <code>cd</code> and <code>pwd</code>.</li><li>Create, read, write, list, move, copy and remove.</li><li>Find files by name or size.</li><li>Be told exactly why something was refused.</li></ul></div>
+  <div class="card"><h4>Administrator (root)</h4>
+    <ul><li>Create home directories and give them to users.</li><li>Change any permission.</li><li>Ask how much space a directory uses.</li></ul></div>
+  <div class="card"><h4>Background jobs and tests</h4>
+    <ul><li>A backup job copies a directory while users keep working.</li><li>An indexer searches the whole tree.</li><li>Tests build a small tree and check every refusal.</li></ul></div>
+</div>
+
+<!-- ============================================================ -->
+<h2 id="classes">Entities and the class diagram</h2>
+<p>
+  Start from a small, concrete tree. Asha has a home directory with three directories inside it. Each name is an
+  <dfn>entry</dfn> in its parent directory: a name that points to a file or a directory.
+</p>
+<pre class="code"><code>/
+├── home/
+│   └── asha/
+│       ├── docs/
+│       │   ├── cv.txt        1200 bytes
+│       │   └── notes.txt      300 bytes
+│       ├── photos/
+│       │   └── cat.jpg       4000 bytes
+│       └── private/          only Asha may enter
+│           └── diary.txt      800 bytes
+└── tmp/                      anyone may create files here</code></pre>
+<p>
+  The nouns are file, directory, path, user, permission and session. Two of them are the same kind of thing: a file
+  and a directory both have a name, an owner, permissions, a parent and a size. They differ in one way: a directory
+  contains other entries and a file contains text.
+</p>
+<figure class="viz" data-viz="p42-classes" data-title="The classes of the file system"
+        data-hint="Tap Node, then Directory. Then switch to the transparent version and tap File."></figure>
+
+<h3 id="composite">The composite: one type for a file and a directory</h3>
+<p>
+  What goes wrong without it: a <code>Directory</code> keeps two lists, <code>files</code> and
+  <code>subdirectories</code>, and every operation handles each list separately. The size of a directory is "add the
+  files, then call yourself on each subdirectory". Deleting, copying, searching and printing each repeat the same
+  two branches. Add a third kind of entry, such as a link, and every one of those methods needs a third branch.
+</p>
+<p>
+  The idea: the <dfn>composite pattern</dfn> lets a group and a single item share one type, so code that walks the
+  tree does not care which it holds (<a href="07-structural-patterns.html#composite">page 07</a> teaches it). Like
+  Russian nesting dolls: a doll may hold more dolls, and "how tall is this?" works for any of them. A
+  <dfn>leaf</dfn> is a node with no children (a file); a <dfn>composite</dfn> is a node that holds children (a
+  directory). Here a directory's children are one map from name to <code>Node</code>, so a name can point to either
+  kind.
+</p>
+<p class="code-title">Node, File and Directory (Java, from FileSystem.java)</p>
+<pre class="code"><code>static abstract sealed class Node permits File, Directory {
+    final long id = IDS.incrementAndGet();
+    String name;
+    Directory parent;                 // null only for the root
+    final User owner;
+    Mode mode;
+
+    abstract long size();
+    abstract Node copy(User newOwner);   // a deep copy, not yet attached anywhere
+
+    String path() {
+        if (parent == null) return "/";
+        String up = parent.path();
+        return (up.equals("/") ? "" : up) + "/" + name;
+    }
+}
+
+static final class File extends Node {
+    private final StringBuilder text = new StringBuilder();
+    long size() { return text.length(); }
+    String read() { return text.toString(); }
+}
+
+static final class Directory extends Node {
+    private final TreeMap&lt;String, Node&gt; children = new TreeMap&lt;&gt;();  // sorted, so ls is sorted for free
+
+    long size() {                     // the composite at work: one loop, any mix of children
+        long s = 0;
+        for (Node c : children.values()) s += c.size();
+        return s;
+    }
+    void attach(Node n) { children.put(n.name, n); n.parent = this; /* and the cached size, below */ }
+    void detach(Node n) { children.remove(n.name); n.parent = null; }
+}</code></pre>
+<p>
+  <code>sealed ... permits File, Directory</code> (Java 17 and later) says these are the only two kinds. The
+  compiler then knows every node is one or the other, which helps in <a href="#search">search</a>. The children map
+  is a <code>TreeMap</code>, a map that keeps its keys sorted, so <code>ls</code> needs no sort. A
+  <code>HashMap</code> would make each lookup a little faster and <code>ls</code> would sort each time; for a
+  directory with millions of entries, see <a href="#q-huge-dir">the follow-up</a>.
+</p>
+<p>
+  Where it is used in real software: the Swing toolkit's <code>JComponent</code> extends <code>Container</code>, so
+  a window, a panel and a button share one type; the browser's DOM treats an element and a text node as one
+  <code>Node</code>; the <code>tree</code> and <code>du</code> commands walk directories this way. When not to use
+  it: if there is no nesting (one flat list of files), a list is enough.
+</p>
+
+<h3 id="safe-vs-transparent">Where do add and remove go? Safe against transparent</h3>
+<p>
+  The composite pattern leaves one choice open: methods that only make sense for a group, such as "add a child" or
+  "list children". There are two answers, and an interviewer often asks which you picked.
+</p>
+<div class="versus">
+  <div class="card"><h4>Transparent: on Node</h4>
+    <p><code>Node</code> declares <code>add</code>, <code>remove</code> and <code>children</code>. Every caller
+    treats every node the same, with no type checks. But a <code>File</code> must refuse them at run time, by
+    throwing or by returning an empty list. <code>java.io.File</code> is close to this: one class for both, and
+    <code>listFiles()</code> on a file returns <code>null</code>.</p></div>
+  <div class="card"><h4>Safe: on Directory only</h4>
+    <p><code>Node</code> has only what works for both. "Add a child to a file" cannot be written, because
+    <code>File</code> has no such method: the compiler refuses it. The price is a type check before adding:
+    <code>if (n instanceof Directory d)</code>. This page uses the safe version.</p></div>
+</div>
+<p>
+  The user can still type "write this text into <code>/home/asha/docs</code>". The safe design does not make that
+  impossible; it makes the refusal happen in one place. The session resolves the path, sees a
+  <code>Directory</code> where it needs a <code>File</code>, and refuses with <code>EISDIR</code> ("is a
+  directory"). The operations that work for both (size, path, copy, walk, print) live on <code>Node</code>; the ones
+  that work for one kind (read, write, list, add) check the kind once, at the edge.
+</p>
+
+<h3 id="other-classes">The other classes</h3>
+<ul>
+  <li><b>User</b> and <b>Mode</b> are records (plain values). A mode is six letters, such as <code>rwxr-x</code>:
+  read, write and execute for the owner, then for everyone else.</li>
+  <li><b>Session</b> is one user and a <dfn>working directory</dfn> (the directory that relative paths start from;
+  <code>pwd</code> prints it, <code>cd</code> changes it). Every operation is a method on Session, so every
+  operation knows who is asking.</li>
+  <li><b>FileSystem</b> holds the root directory and the lock. It hands out sessions.</li>
+  <li><b>Err</b> is an enum of reasons, named after the codes Unix uses (<code>ENOENT</code> and so on), carried by
+  one exception type. A refusal is part of normal use here, but deep inside a path walk an exception is the
+  shortest way out (<a href="12-contracts-testing.html#errors-kinds">page 12</a> compares results and
+  exceptions).</li>
+</ul>
+
+<!-- ============================================================ -->
+<h2 id="flows">Key flows</h2>
+<p>
+  Almost every operation has the same two halves: turn each path into a node, then check and change the tree. The
+  first half is the same code for all of them.
+</p>
+
+<h3 id="paths">Resolving a path, one part at a time</h3>
+<p>
+  A <dfn>path</dfn> is a list of names separated by <code>/</code>. An <dfn>absolute path</dfn> starts with
+  <code>/</code> and is read from the root. A <dfn>relative path</dfn> does not, and is read from the working
+  directory. Two names are special in every directory: <code>.</code> means "this directory" and <code>..</code>
+  means "the parent". Turning a path into a node is called <dfn>resolving</dfn> it. The rules:
+</p>
+<ol class="steps">
+  <li><b>Pick the start.</b> The root if the path starts with <code>/</code>, else the working directory.</li>
+  <li><b>Split on <code>/</code></b> and drop empty parts and <code>.</code>. So <code>//home///asha/./docs/</code>
+  becomes <code>home, asha, docs</code>.</li>
+  <li><b>Walk.</b> For each part, the current node must be a directory (else <code>ENOTDIR</code>) that this user
+  may pass through (else <code>EACCES</code>). Then <code>..</code> moves to the parent, and a name moves to that
+  child (else <code>ENOENT</code>).</li>
+  <li><b>The root's parent is the root.</b> <code>/../../tmp</code> is <code>/tmp</code>. Linux resolves
+  <code>/..</code> to <code>/</code> (POSIX, the standard Unix-like systems follow, allows it), and Java's
+  <code>Path.normalize()</code> turns <code>/..</code> into <code>/</code>.</li>
+</ol>
+<figure class="viz" data-viz="p42-resolve" data-title="Resolve a path, step by step"
+        data-hint="Play Relative, then No access. Then type your own path, for example ../../tmp/x."></figure>
+<p class="code-title">The walk (Java)</p>
+<pre class="code"><code>private static List&lt;String&gt; parts(String path) {
+    List&lt;String&gt; out = new ArrayList&lt;&gt;();
+    for (String p : path.split("/")) if (!p.isEmpty() &amp;&amp; !p.equals(".")) out.add(p);
+    return out;
+}
+
+/** Splits the path and walks it, one part at a time. Every directory passed through needs x. */
+Node resolve(String path) {
+    Node at = start(path);                       // the root, or the working directory
+    for (String part : parts(path)) {
+        if (!(at instanceof Directory d)) throw new FsException(Err.ENOTDIR, at.path());
+        need(d, 'x');
+        if (part.equals("..")) at = d.parent == null ? d : d.parent;   // the root's parent is the root
+        else {
+            at = d.child(part);
+            if (at == null) throw new FsException(Err.ENOENT, (d.parent == null ? "" : d.path()) + "/" + part);
+        }
+    }
+    return at;
+}</code></pre>
+<div class="note"><p>
+  <b>Why walk <code>..</code> instead of deleting "name/.." from the text?</b> In this tree both give the same
+  answer. With symbolic links (an <a href="#ext-symlinks">extension</a>), <code>a/..</code> is not always the
+  directory you started in, because <code>a</code> may point somewhere else. That is why Python's
+  <code>PurePosixPath</code> keeps <code>..</code> as written, while <code>os.path.normpath</code> removes it from
+  the text. Walking the real tree is never wrong.
+</p></div>
+
+<h3 id="operations">The operations, and what each one checks</h3>
+<p>
+  Each operation resolves one or two paths, makes all its checks, and only then changes the tree. Nothing is
+  half done when a check fails.
+</p>
+<div class="tablewrap">
+<table>
+  <tr><th>Operation</th><th>Resolves</th><th>Refuses when</th></tr>
+  <tr><td><code>mkdir path</code></td><td>the parent directory, then looks up the last name</td><td>parent missing (ENOENT), name taken (EEXIST), no write permission on the parent (EACCES)</td></tr>
+  <tr><td><code>mkdir -p path</code></td><td>walks every part, creating missing directories</td><td>a part is a file (ENOTDIR). An existing directory is fine, so running it twice is safe.</td></tr>
+  <tr><td><code>write / append</code></td><td>the parent; creates the file if missing</td><td>the name is a directory (EISDIR), no write permission</td></tr>
+  <tr><td><code>read</code></td><td>the file</td><td>it is a directory (EISDIR), no read permission</td></tr>
+  <tr><td><code>ls</code></td><td>the directory</td><td>no read permission on it. Names come back sorted; directories end in <code>/</code>.</td></tr>
+  <tr><td><code>rm path</code></td><td>the node and its parent</td><td>a non-empty directory without recursive (ENOTEMPTY), the root (EINVAL)</td></tr>
+  <tr><td><code>mv from to</code></td><td>the source, then the target: inside it if it is a directory, else at that name</td><td>a directory moved into its own subtree (EINVAL), the name taken (EEXIST)</td></tr>
+  <tr><td><code>cp from to</code></td><td>as <code>mv</code></td><td>as <code>mv</code>, plus read permission on everything copied</td></tr>
+</table>
+</div>
+<figure class="viz" data-viz="p42-flows" data-title="Three operations as sequence diagrams"
+        data-hint="Play mkdir -p, then Move into itself: the check walks up from the target."></figure>
+
+<h3 id="mv-cycle">The one check people forget: a directory moved inside itself</h3>
+<p>
+  <code>mv /home/asha/docs /home/asha/docs/old</code> asks to put <code>docs</code> inside its own child. If the code
+  only detached <code>docs</code> from <code>asha</code> and attached it to <code>old</code>, <code>docs</code> and
+  everything under it would leave the tree for good: <code>old</code> is now inside <code>docs</code>, which is
+  inside <code>old</code>, and nothing connects that loop to the root. Every file in it is lost, and any walk that
+  starts inside it never ends.
+</p>
+<p>
+  The fix is an ancestor test: walk up from the target directory to the root; if you meet the directory being
+  moved, refuse. It costs one step per level of depth. Linux does the same: its <code>rename</code> system call
+  fails with <code>EINVAL</code> in this case (DSA page 44,
+  <a href="../../dsa-interview/pages/44-advanced-trees.html#realworld">where ancestor tests run</a>, lists it).
+</p>
+<p class="code-title">mv: every check first, then three lines of change (Java)</p>
+<pre class="code"><code>void mv(String from, String to) {
+    rw.writeLock().lock();
+    try {
+        Node n = resolve(from);
+        if (n == root) throw new FsException(Err.EINVAL, "cannot move /");
+        Place p = target(to, n);                     // inside `to` if it is a directory, else at `to`
+        if (p.dir.isInside(n instanceof Directory d ? d : null))
+            throw new FsException(Err.EINVAL, "cannot move " + n.path() + " into itself, " + p.dir.path());
+        Node there = p.dir.child(p.name);
+        if (there == n) return;                       // mv a a: nothing to do
+        if (there != null) throw new FsException(Err.EEXIST, there.path());
+        need(n.parent, 'w');
+        need(p.dir, 'w');
+        n.parent.detach(n);
+        n.name = p.name;
+        p.dir.attach(n);
+    } finally { rw.writeLock().unlock(); }
+}</code></pre>
+<p>
+  <code>isInside</code> is the walk up: <code>for (Node x = this; x != null; x = x.parent) if (x == d) return
+  true;</code>. A rename is a move within the same directory, so it needs no separate method. <code>cp</code> makes
+  the same check, because copying a directory into itself would copy forever: each copied level contains the
+  target again.
+</p>
+
+<h3 id="permissions">Permissions, checked on every step</h3>
+<p>
+  A <dfn>permission bit</dfn> is a yes or no for one kind of access. This page uses a simplified Unix model, and
+  says so: each node has an owner and six bits, read, write and execute for the owner (<code>rwx</code>) and the same
+  three for everyone else. Real Unix adds a group, special bits and access control lists. On a directory the three
+  letters mean something different from a file, and this is the part to get right:
+</p>
+<div class="tablewrap">
+<table>
+  <tr><th>Letter</th><th>On a file</th><th>On a directory</th></tr>
+  <tr><td><code>r</code></td><td>read the text</td><td>list the names inside (<code>ls</code>)</td></tr>
+  <tr><td><code>w</code></td><td>change the text</td><td>add, remove or rename entries inside it</td></tr>
+  <tr><td><code>x</code></td><td>run it as a program (not used here)</td><td><dfn>search</dfn>: pass through it on the way to a name inside</td></tr>
+</table>
+</div>
+<p>
+  Three things follow. First, every directory on a path needs <code>x</code>, which is why <code>need(d, 'x')</code>
+  sits inside the walk, not at the end. Asha's <code>private</code> directory is <code>rwx---</code>, so Ben cannot
+  read <code>/home/asha/private/diary.txt</code> even though the diary itself is <code>rw-r--</code>. Second,
+  deleting a file needs <code>w</code> on its directory, not on the file: deleting changes the directory's list of
+  names. Third, <code>x</code> without <code>r</code> on a directory lets someone open a file whose name they know,
+  but not list the directory. The resolver widget above shows the <code>x</code> check failing on Ben's path.
+</p>
+<p>
+  A <code>root</code> user passes every check, and only the owner (or root) may change a mode, refused with
+  <code>EPERM</code> otherwise. The checks follow the same rule as any precondition: check before you act, and say
+  which rule failed (<a href="12-contracts-testing.html#contracts">page 12</a> on contracts).
+</p>
+
+<!-- ============================================================ -->
+<h2 id="patterns">Patterns used and why</h2>
+<p>
+  The composite is the main pattern, covered <a href="#composite">above</a>. Two more decisions are design choices
+  that interviewers like to push on: how a directory knows its size, and how search is written.
+</p>
+
+<h3 id="size">The size of a directory: compute it, or keep a running total?</h3>
+<p>
+  A file's size is its length. A directory's size is the sum of everything under it. There are two ways to know it.
+</p>
+<div class="versus">
+  <div class="card"><h4>Compute on demand</h4>
+    <p><code>size()</code> walks the subtree and adds up the files. A write costs nothing extra. Asking for the size
+    of <code>/</code> visits every node, so it costs O(n) for n nodes. It is always right, because there is nothing
+    to keep in step. This is what the <code>du</code> command does on a real disk.</p></div>
+  <div class="card"><h4>Cache and update up the chain</h4>
+    <p>Each directory keeps a number. Every change adds its difference to the parent, the grandparent, and so on
+    up to the root. Asking costs O(1); each write costs O(depth). Every operation that changes sizes (write,
+    append, attach, detach, so also mv, rm and cp) must remember to do it, or the number is wrong forever.</p></div>
+</div>
+<figure class="viz" data-viz="p42-size" data-title="Directory size: computed against cached"
+        data-hint="In each mode press Append, then du. Then press mv photos and watch both chains in cached mode."></figure>
+<p class="code-title">The running total: one helper, called from attach, detach and every write (Java)</p>
+<pre class="code"><code>static void grow(Directory from, long delta) {
+    for (Directory d = from; d != null; d = d.parent) d.cachedSize += delta;
+}
+void attach(Node n) { children.put(n.name, n); n.parent = this; grow(this, n.size()); }
+void detach(Node n) { children.remove(n.name); grow(this, -n.size()); n.parent = null; }</code></pre>
+<p>
+  This page's choice: <b>compute on demand</b>, because it cannot go wrong and the task does not say sizes are asked
+  for often. Switch to the running total when the size is read far more often than files change, or when a
+  <a href="#ext-quotas">quota</a> must be checked on every write. The code keeps both so that its checks can prove
+  they always agree: after every operation and after the thread tests, each directory's walk equals its cached
+  number. With threads, the running total also has to be updated under the same lock as the change, or a reader
+  could see a new file with an old total.
+</p>
+
+<h3 id="search">Search: a walk plus a test, depth-first or breadth-first</h3>
+<p>
+  What goes wrong without a plan: <code>findByName</code>, <code>findByExtension</code>,
+  <code>findLargerThan</code>, then <code>findByNameAndLargerThan</code>. Each one repeats the walk, and every new
+  combination is another method.
+</p>
+<p>
+  The idea: separate <b>how to walk</b> from <b>what to keep</b>. The walk is written once. What to keep is a
+  <dfn>predicate</dfn> (a function that answers yes or no for one node), and predicates combine with and, or and
+  not. That is the <dfn>specification pattern</dfn> (<a href="09-modern-patterns.html#specification">page 09</a>):
+  each rule is a small object, and rules are combined instead of written as new methods. In Java,
+  <code>Predicate&lt;Node&gt;</code> already has <code>and</code>, <code>or</code> and <code>negate</code>.
+</p>
+<p class="code-title">One walk, any test (Java)</p>
+<pre class="code"><code>List&lt;String&gt; find(String path, Predicate&lt;Node&gt; test, Order order) {
+    rw.readLock().lock();
+    try {
+        List&lt;String&gt; out = new ArrayList&lt;&gt;();
+        Deque&lt;Node&gt; todo = new ArrayDeque&lt;&gt;();
+        todo.add(resolve(path));
+        while (!todo.isEmpty()) {
+            Node n = order == Order.DFS ? todo.pollLast() : todo.pollFirst();
+            if (test.test(n)) out.add(n.path());
+            if (n instanceof Directory d &amp;&amp; d.mode.allows(user, d.owner, 'r') &amp;&amp; d.mode.allows(user, d.owner, 'x')) {
+                List&lt;Node&gt; kids = d.list();
+                if (order == Order.DFS) Collections.reverse(kids);   // so a-to-z comes off the stack first
+                todo.addAll(kids);
+            }
+        }
+        return out;
+    } finally { rw.readLock().unlock(); }
+}
+
+// usage: .txt files over 1000 bytes
+find("/", Find.extension("txt").and(Find.largerThan(1000)), Order.DFS);</code></pre>
+<p>
+  The same loop does both orders. Taking from the back of the deque makes it a stack, which gives
+  <dfn>depth-first search</dfn> (DFS: go as deep as possible down one branch before the next). Taking from the front
+  makes it a queue, which gives <dfn>breadth-first search</dfn> (BFS: everything one level down, then the next
+  level). DFS keeps about one branch in memory, so it suits deep trees and prints like <code>tree</code>. BFS finds
+  the shallowest match first, so it suits "the nearest <code>README</code>". Both visit every node once, so both
+  cost O(n). DSA pages 11 and 15 teach the two walks in detail
+  (<a href="../../dsa-interview/pages/11-trees.html#traversals">traversals</a>,
+  <a href="../../dsa-interview/pages/15-graphs-basics.html#dfs">DFS</a>). The loop is written without recursion, so
+  a very deep tree cannot overflow the call stack.
+</p>
+<figure class="viz" data-viz="p42-find" data-title="find under /home/asha: the walk and the test"
+        data-hint="Play DFS, then switch to BFS: same matches, different order. Watch the stack become a queue."></figure>
+<p>
+  Directories the user cannot read are skipped rather than fatal, as the Unix <code>find</code> command reports
+  "Permission denied" and carries on. Where the idea runs in real software: Java's <code>Files.walk</code> and
+  <code>Files.find</code> (which takes a test on each path and its attributes), and Python's
+  <code>os.walk</code>, which is top-down by default and does not follow symbolic links unless you pass
+  <code>followlinks=True</code>.
+</p>
+<p>
+  <b>And the visitor?</b> The <a href="08-behavioural-patterns.html#visitor">visitor pattern</a> (page 08) adds an
+  operation to every node type without editing the types: <code>node.accept(visitor)</code> calls
+  <code>visitFile</code> or <code>visitDirectory</code>. It fits when there are many operations over a fixed set of
+  node types (size, print, search, back up). In Java 21, a sealed type and a <code>switch</code> do the same job
+  with less code, and the compiler refuses the switch if a kind is missing:
+</p>
+<pre class="code"><code>static String describe(Node n) {
+    return switch (n) {
+        case File f -&gt; "file " + f.name + ", " + f.size() + " bytes";
+        case Directory d -&gt; "directory " + (d.parent == null ? "/" : d.name) + ", " + d.list().size() + " entries";
+    };
+}</code></pre>
+<p>
+  When not to use a specification: if there is one search ("files named X"), one method is clearer than a set of
+  small rule objects.
+</p>
+
+<h3 id="other-choices">Other choices, and alternatives rejected</h3>
+<div class="tablewrap">
+<table>
+  <tr><th>Choice</th><th>Why</th><th>Rejected alternative, and why</th></tr>
+  <tr><td>The name lives in the directory's map key (and on the node)</td><td>Lookup by name is one map access; a rename is a remove and a put.</td><td>A list of children searched by name: O(children) per path part.</td></tr>
+  <tr><td>Nodes keep a parent reference</td><td><code>..</code>, <code>path()</code>, the running total and the ancestor test all walk up.</td><td>No parent: each of those becomes a search from the root.</td></tr>
+  <tr><td>Paths are resolved on every call</td><td>The tree may have changed since the last call.</td><td>Caching "path to node" in a map: every <code>mv</code> of a directory makes every cached path under it wrong.</td></tr>
+  <tr><td>Errors are codes in one exception type</td><td>A path walk can fail at any depth; the code names the reason; the codes map to HTTP statuses later.</td><td>Returning <code>null</code> for "not found": the caller cannot tell "missing" from "not allowed".</td></tr>
+  <tr><td>The working directory is a node reference</td><td>If someone moves the directory, the session follows it, as a Unix shell does.</td><td>Keeping the working directory as a path string: after a move it points at nothing, or at a different directory.</td></tr>
+  <tr><td>No singleton</td><td>Tests build many file systems; a server may host several.</td><td><code>FileSystem.getInstance()</code> (<a href="09-modern-patterns.html#singleton-abuse">page 09</a>).</td></tr>
+</table>
+</div>
+
+<!-- ============================================================ -->
+<h2 id="states">States</h2>
+<p>
+  The core design has no lifecycle worth a state machine: a node exists in the tree, or it does not. The thing that
+  does have states is an open file, once <a href="#ext-handles">file handles</a> are added: OPEN, then CLOSED, with
+  one twist. On Unix, a file that is deleted while still open stays alive, without a name, until the last handle
+  closes; only then is its space freed. If the interviewer adds handles, that is the state rule to say out loud
+  (<a href="10-state-lifecycles.html#sm-words">page 10</a> has the vocabulary).
+</p>
+
+<!-- ============================================================ -->
+<h2 id="concurrency">Concurrency</h2>
+<p>
+  Many users and background jobs share one tree, each on its own thread.
+</p>
+<ul>
+  <li><b>Shared:</b> every directory's map of children, every file's text, the running totals, and the parent
+  references.</li>
+  <li><b>Race 1, two creates:</b> two threads run <code>mkdir /race</code> at the same moment. Both look up
+  <code>race</code>, both see nothing, both create it. One directory replaces the other in the map, and whatever the
+  loser put inside it is gone. This is a <a href="11-concurrency.html#race-kinds">check-then-act race</a> (page 11):
+  a decision made on a value that another thread changes before the action finishes.</li>
+  <li><b>Race 2, a move during a write:</b> a writer resolves <code>/m/one/logs/app.log</code>, then a mover moves
+  <code>logs</code> to <code>/m/two</code>, then the writer updates running totals along the old chain. Now
+  <code>/m/one</code> counts bytes it no longer holds.</li>
+  <li><b>Race 3, moves in opposite directions:</b> one thread moves <code>/x/a</code> into <code>/y</code> while
+  another moves <code>/y/b</code> into <code>/x</code>. Each needs both directories at once.</li>
+</ul>
+
+<h3 id="locking">Three ways to lock, and the one to choose</h3>
+<div class="tablewrap">
+<table>
+  <tr><th>Option</th><th>How</th><th>Good</th><th>Cost</th></tr>
+  <tr><td><b>One global lock</b></td><td>Every operation, read or write, runs inside one lock.</td><td>Cannot deadlock; every operation sees a whole tree; easy to explain.</td><td>One operation at a time, even two reads of different files.</td></tr>
+  <tr><td><b>One read-write lock</b> (this page)</td><td>Reads (read, ls, find, du) share it; changes take it alone (<a href="11-concurrency.html#tool-rw">page 11</a>).</td><td>Searches and reads run in parallel; still cannot deadlock.</td><td>A long search delays every change until it ends.</td></tr>
+  <tr><td><b>A lock per directory</b></td><td>Lock only the directories an operation touches.</td><td>Work in different directories runs in parallel.</td><td>Two-directory operations can <dfn>deadlock</dfn> (each thread holds one lock and waits forever for the other's), so locks must be taken in a fixed order; and the "not into itself" check needs the tree to stay still while it walks up.</td></tr>
+</table>
+</div>
+<p>
+  The honest default for an interview is the read-write lock, and saying why: it is correct, it is easy to
+  explain, and an in-memory operation takes microseconds, so the lock is held briefly. Name the per-directory
+  version as the upgrade, with its two traps. <dfn>Lock ordering</dfn> is the rule that every thread takes locks in
+  the same global order, here by node id, so no two threads can each hold what the other wants
+  (<a href="11-concurrency.html#gran-order">page 11</a>). Linux uses per-directory locks, and for exactly the second
+  trap its documentation says a rename across directories first takes a lock for the whole file system, then locks
+  the two parents, ancestors first.
+</p>
+<figure class="viz" data-viz="p42-lock" data-title="Two moves in opposite directions, three ways to lock"
+        data-hint="Play Any order: both threads end up waiting. Then play Id order and One lock."></figure>
+<p class="code-title">The per-directory alternative: two locks, always in id order (Java)</p>
+<pre class="code"><code>void withBoth(Directory a, Directory b, Runnable r) {
+    Directory first = a.id &lt;= b.id ? a : b, second = first == a ? b : a;
+    ReentrantLock l1 = of(first), l2 = of(second);
+    l1.lock();
+    try {
+        l2.lock();
+        try { r.run(); } finally { l2.unlock(); }
+    } finally { l1.unlock(); }
+}</code></pre>
+<p>
+  <b>Paths against handles.</b> Race 2 has a second lesson. Under any lock, a writer that uses a path can still find
+  the path gone, if a move ran between two of its calls: the write fails with <code>ENOENT</code>, which is correct.
+  A writer that must not lose its file holds a <b>handle</b>: a reference to the <code>File</code> object itself,
+  which keeps working wherever the file moves. That is what a Unix file descriptor is.
+</p>
+<p>
+  <b>The real-thread tests</b> in the code check each race. (1) 200 rounds of 8 threads released together by a
+  <code>CyclicBarrier</code> run <code>mkdir /race</code>: exactly one succeeds and seven get <code>EEXIST</code>;
+  all of them then run <code>mkdir -p /deep/a/b/c</code> and one chain exists. (2) Three movers (<code>a</code>
+  from <code>/x</code> to <code>/y</code> and back, <code>b</code> the opposite way, and the log's directory back
+  and forth) run 2,000 moves each, while 4 writers append 500 times each through one handle and a reader searches
+  400 times. No thread gets stuck, every search sees <code>a</code> and <code>b</code> exactly once, the log ends
+  with exactly 2,000 characters, and every cached size equals its computed size. (3) Two threads run 20,000
+  opposite two-directory operations with the ordered locks, and both finish. Removing the lock from
+  <code>mkdir</code> makes test 1 fail with two winners. In Python the GIL (the lock that lets one thread run Python
+  code at a time) does not make "look up, then insert" one step (<a href="11-concurrency.html#py-gil">page
+  11</a>), so the Python version holds a <code>threading.Lock</code>; the standard library has no read-write lock,
+  so reads take it too.
+</p>
+
+<!-- ============================================================ -->
+<h2 id="extensions">Extensions the interviewer asks for</h2>
+<p>
+  A good answer names the classes that change and the ones that do not, before writing code
+  (<a href="02-lld-round.html#step-extend">page 02</a>).
+</p>
+<figure class="viz" data-viz="p42-ext" data-title="What changes for each extension?"
+        data-hint="Pick an extension. Purple changes, green is new, faded is untouched."></figure>
+<ul>
+  <li id="ext-symlinks"><b>Symbolic links.</b> A <dfn>symbolic link</dfn> is an entry that holds another path; the
+  system follows it when the path is resolved. Add a third kind, <code>Symlink</code>, to the sealed
+  <code>Node</code> (the compiler then points at every <code>switch</code> that must handle it). The resolver
+  follows a link by resolving its stored path and carrying on. The danger is a loop: <code>a</code> points to
+  <code>b</code> and <code>b</code> points to <code>a</code>, or a link points to its own parent directory. Count
+  the links followed during one resolution and fail with <code>ELOOP</code> past a limit (Linux stops at 40).
+  Walks such as <code>find</code> and recursive <code>rm</code> do not follow links by default; Java's
+  <code>Files.walk</code> follows them only with <code>FOLLOW_LINKS</code>, and then reports a loop with a
+  <code>FileSystemLoopException</code>.</li>
+  <li id="ext-hardlinks"><b>Hard links.</b> A <dfn>hard link</dfn> is a second name for the same file, possibly in
+  another directory. Now one <code>File</code> object has several parents, so the name must live only in the
+  directory's map (it already does) and the file keeps a link count instead of one <code>parent</code>.
+  <code>rm</code> removes one name and frees the file when the count reaches 0. <code>du</code> must count the
+  file once, by remembering ids it has seen, as GNU <code>du</code> does. Hard links to directories are refused
+  (Linux returns <code>EPERM</code>), because they would turn the tree into a graph with cycles.</li>
+  <li id="ext-versions"><b>Versions and snapshots.</b> Each write to a file stores a new immutable
+  <code>Version</code> and keeps the old ones, so "show me yesterday's cv.txt" is a lookup. A snapshot of the whole
+  tree copies nothing at first: unchanged nodes are shared between the old and the new tree, and a change copies
+  only the nodes on its path to the root (path copying). Copy-on-write file systems such as ZFS and Btrfs take
+  snapshots on this idea.</li>
+  <li id="ext-quotas"><b>Quotas.</b> "Asha's home may hold at most 10 MB." A write must know the size of every
+  directory above it before it changes anything, so this is where the running total earns its place: the write
+  walks up the chain, refuses with a quota error if any limit would be passed, and only then applies.</li>
+  <li id="ext-handles"><b>File handles and open files.</b> <code>open(path)</code> returns a <code>Handle</code>
+  holding the <code>File</code> object, a position and a mode (read or write). A table of open handles lets
+  <code>rm</code> of an open file remove the name but keep the data until the last <code>close()</code>. The code
+  already has a minimal <code>Handle</code> for the thread test.</li>
+</ul>
+
+<!-- ============================================================ -->
+<h2 id="code">The code</h2>
+<p>
+  The full design is one Java file, <code>lld-interview/code/42-file-system/FileSystem.java</code> (about 750
+  lines, nearly half of them checks), and one Python file,
+  <code>lld-interview/code-py/42-file-system/file_system.py</code>. Run them with
+  <code>java -ea FileSystem.java</code> and <code>python3 file_system.py</code>. The key parts are above: the three
+  node classes, <code>resolve</code>, <code>mv</code>, the running total, <code>find</code> and the ordered locks.
+  Here is how a file gets written, with the "is it a directory?" refusal that the safe composite leaves to this one
+  place.
+</p>
+<p class="code-title">write and append: create if missing, refuse a directory, keep the total right (Java)</p>
+<pre class="code"><code>private void put(String path, String text, boolean append) {
+    rw.writeLock().lock();
+    try {
+        Place p = place(path);                      // the parent directory, and the last name
+        Node n = p.name.equals(".") ? p.dir : p.dir.child(p.name);
+        if (n instanceof Directory) throw new FsException(Err.EISDIR, n.path());
+        File f = (File) n;
+        if (f == null) {
+            need(p.dir, 'w');
+            f = new File(p.name, user, new Mode("rw-r--"));
+            p.dir.attach(f);
+        } else need(f, 'w');
+        long before = f.size();
+        if (!append) f.text.setLength(0);
+        f.text.append(text);
+        Directory.grow(f.parent, f.size() - before);
+    } finally { rw.writeLock().unlock(); }
+}</code></pre>
+<details>
+<summary>The same parts in Python</summary>
+<pre class="code"><code>class Node(ABC):
+    _ids = itertools.count(1)
+
+    def __init__(self, name: str, owner: User, mode: Mode):
+        self.id = next(Node._ids)
+        self.name = name
+        self.parent: Optional[Directory] = None   # None only for the root
+        self.owner = owner
+        self.mode = mode
+
+    @abstractmethod
+    def size(self) -&gt; int: ...
+
+
+class Directory(Node):
+    def size(self) -&gt; int:
+        """Computed: walk the whole subtree. Always right; one visit per node below."""
+        return sum(c.size() for c in self.children.values())
+
+    def list(self) -&gt; list[Node]:
+        return [self.children[k] for k in sorted(self.children)]
+
+
+class Spec:
+    """A test on a node that combines with &amp; (and), | (or) and ~ (not)."""
+
+    def __init__(self, fn: Callable[[Node], bool]):
+        self.fn = fn
+
+    def __call__(self, n: Node) -&gt; bool:
+        return self.fn(n)
+
+    def __and__(self, o: Spec) -&gt; Spec:
+        return Spec(lambda n: self(n) and o(n))
+
+    def __or__(self, o: Spec) -&gt; Spec:
+        return Spec(lambda n: self(n) or o(n))
+
+    def __invert__(self) -&gt; Spec:
+        return Spec(lambda n: not self(n))
+
+
+class Session:
+    ...
+    def resolve(self, path: str) -&gt; Node:
+        """Split the path and walk it one part at a time. Every directory passed through needs x."""
+        at: Node = self._start(path)
+        for part in _parts(path):
+            if not isinstance(at, Directory):
+                raise FsError(Err.ENOTDIR, at.path())
+            self._need(at, "x")
+            if part == "..":
+                at = at.parent if at.parent is not None else at   # the root's parent is the root
+            else:
+                nxt = at.children.get(part)
+                if nxt is None:
+                    raise FsError(Err.ENOENT, ("" if at.parent is None else at.path()) + "/" + part)
+                at = nxt
+        return at
+
+# usage: .txt files over 1000 bytes, and files that are not .txt
+s.find("/", extension("txt") &amp; larger_than(1000), Order.DFS)
+s.find("/", is_file() &amp; ~extension("txt"), Order.DFS)</code></pre>
+<p>Python has no sealed classes, so <code>Node</code> is an abstract base class and <code>describe</code> uses
+<code>match</code> with class patterns. The children are a plain <code>dict</code>, sorted when listed. The
+specification is a small <code>Spec</code> class that overloads <code>&amp;</code>, <code>|</code> and
+<code>~</code>, where Java uses <code>Predicate.and</code>, <code>or</code> and <code>negate</code>. One
+<code>threading.Lock</code> guards every operation. The thread tests run fewer rounds to keep the run short.</p>
+</details>
+<p class="code-title">What FileSystem.java prints</p>
+<pre class="code"><code>paths: absolute, relative, ".", "..", repeated slashes, the root's parent, ENOENT and ENOTDIR: OK
+operations: mkdir, mkdir -p, write, append, read, sorted ls, rm (-r), mv and rename, cp deep copy; EEXIST, ENOENT, ENOTDIR, EISDIR, ENOTEMPTY, EINVAL (move into own subtree) refused: OK
+permissions: x on every directory passed, r to list or read, w to change; owner and others; find skips unreadable directories: OK
+sizes: computed walk and cached counter agree after every change (/home/asha = 6500); find: DFS and BFS orders, name, extension and size tests combined: OK
+home/ (6500)
+  asha/ (6500)
+    docs/ (1700)
+      cv.txt (1200)
+      notes.txt (500)
+    photos/ (4000)
+      cat.jpg (4000)
+    private/ (800)
+      diary.txt (800)
+threads: 200 rounds of 8 threads doing mkdir /race at once: exactly one created, 7 EEXIST; mkdir -p by all: one chain: OK
+threads: 2000 moves each way across /x and /y, 2000 moves of the log's directory, 4 x 500 appends through a handle, 400 searches during it: no deadlock, nothing lost, sizes agree: OK
+threads: per-directory locks taken in id order, 2 threads x 20000 opposite moves: no deadlock: OK
+FileSystem: OK</code></pre>
+
+<!-- ============================================================ -->
+<h2 id="storage">Database tables and REST endpoints</h2>
+<p>
+  The task keeps everything in memory, but a cloud drive stores the tree in a database and the file contents in an
+  object store (<a href="13-classes-to-tables.html#mapping">page 13</a> covers the mapping). The interesting
+  question is how to store a tree in tables. There are three common answers:
+</p>
+<div class="tablewrap">
+<table>
+  <tr><th>Layout</th><th>What a row holds</th><th>Fast</th><th>Slow</th></tr>
+  <tr><td><b>Adjacency list</b></td><td>each node's <code>parent_id</code></td><td>Create, rename, and move (one row changes). Resolving a path: one indexed lookup per part.</td><td>"Everything under this directory" needs a recursive query (<code>WITH RECURSIVE</code>).</td></tr>
+  <tr><td><b>Closure table</b></td><td>an extra table with one row per (ancestor, descendant) pair</td><td>Subtree queries and the "into itself" check are single indexed queries.</td><td>Moving a directory rewrites a row for every pair of (node inside it, ancestor above it). Storage grows with depth.</td></tr>
+  <tr><td><b>Materialized path</b></td><td>each node's full path, <code>/home/asha/docs</code></td><td>Subtree is a prefix search; path lookup is one query. PostgreSQL's <code>ltree</code> type supports it.</td><td>Moving or renaming a directory rewrites the path of everything below it.</td></tr>
+</table>
+</div>
+<p>
+  For a file system, moves and renames are common and a user mostly looks one directory at a time, so the
+  adjacency list is the usual start. Add a cached size column if sizes are shown everywhere.
+</p>
+<pre class="code"><code>-- PostgreSQL sketch: an adjacency list
+CREATE TABLE nodes (
+  id         bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  parent_id  bigint REFERENCES nodes,            -- NULL only for the root
+  name       text   NOT NULL,
+  kind       text   NOT NULL CHECK (kind IN ('file', 'dir')),
+  owner_id   bigint NOT NULL,
+  mode       char(6) NOT NULL,                   -- 'rwxr-x'
+  size       bigint NOT NULL DEFAULT 0,
+  content_key text,                              -- where the bytes live in the object store; files only
+  version    int    NOT NULL DEFAULT 0,          -- for optimistic locking on writes
+  UNIQUE (parent_id, name)                       -- two creates of the same name: one fails
+);
+
+-- everything under a directory, for du or rm -r
+WITH RECURSIVE sub AS (
+  SELECT id, size FROM nodes WHERE id = :dir
+  UNION ALL
+  SELECT n.id, n.size FROM nodes n JOIN sub ON n.parent_id = sub.id
+)
+SELECT sum(size) FROM sub;</code></pre>
+<p>
+  The <code>UNIQUE (parent_id, name)</code> constraint is the database's answer to race 1: two concurrent creates
+  of the same name, and the second insert fails. A move is one <code>UPDATE nodes SET parent_id = :to</code>, after
+  checking in the same transaction, with a recursive query, that <code>:to</code> is not inside the node being
+  moved.
+</p>
+<div class="tablewrap">
+<table>
+  <tr><th>Endpoint</th><th>What it does</th></tr>
+  <tr><td><code>GET /files/{path}</code></td><td>A file's text, or a directory's sorted entries (paged for large directories). 404 if missing, 403 if not allowed.</td></tr>
+  <tr><td><code>PUT /files/{path}</code></td><td>Create or replace a file. Send <code>If-Match</code> with the version you read, so two editors cannot overwrite each other (412 if it changed). 409 if the path is a directory.</td></tr>
+  <tr><td><code>POST /dirs/{path}?parents=true</code></td><td><code>mkdir</code>, or <code>mkdir -p</code> with the flag. 409 if it exists (without the flag).</td></tr>
+  <tr><td><code>DELETE /files/{path}?recursive=true</code></td><td><code>rm</code>. 409 for a non-empty directory without the flag.</td></tr>
+  <tr><td><code>POST /moves</code>, <code>POST /copies</code></td><td>Body <code>{"from": ..., "to": ...}</code>. 409 for a name taken or a move into itself.</td></tr>
+  <tr><td><code>GET /search?under=/home/asha&amp;name=*.txt&amp;minSize=1000</code></td><td>The predicates as query parameters, combined with "and".</td></tr>
+</table>
+</div>
+<p>
+  The error codes map one to one: <code>ENOENT</code> to 404, <code>EACCES</code> and <code>EPERM</code> to 403,
+  and <code>EEXIST</code>, <code>ENOTEMPTY</code>, <code>EISDIR</code>, <code>ENOTDIR</code> and the move into
+  itself to 409, a conflict with the current state of the tree
+  (<a href="13-classes-to-tables.html#rest-status">page 13</a> lists the status codes).
+</p>
+
+<!-- ============================================================ -->
+<h2 id="mistakes">Common mistakes</h2>
+<ul>
+  <li><strong>Two lists in Directory</strong> (files and subdirectories) instead of one map of nodes, so every
+  operation has two branches.</li>
+  <li><strong>Moving a directory into its own subtree</strong> without the ancestor check, which cuts the subtree
+  off the tree.</li>
+  <li><strong>Treating <code>..</code> at the root as an error</strong>, or letting it step above the root.</li>
+  <li><strong>Splitting the path but forgetting empty parts</strong>, so <code>//a</code> or a trailing slash
+  breaks the lookup.</li>
+  <li><strong>Checking permission only on the last node</strong>, so a private directory leaks the files inside
+  it to anyone who knows their names.</li>
+  <li><strong>Requiring <code>w</code> on the file to delete it</strong>, instead of on its directory.</li>
+  <li><strong>A recursive delete that checks as it goes</strong>, and stops half way at the first refusal.</li>
+  <li><strong>A cached size that some operation forgets to update</strong> (usually <code>mv</code> or
+  <code>cp</code>), so the number drifts. Test that it equals the computed size.</li>
+  <li><strong>A recursive walk on a deep tree</strong> that overflows the call stack. A loop with your own stack or
+  queue does not.</li>
+  <li><strong>Per-directory locks without an order</strong>, so two opposite moves deadlock.</li>
+  <li><strong>Storing the working directory as a string</strong>, which goes wrong after someone moves it.</li>
+</ul>
+
+<!-- ============================================================ -->
+<h2 id="follow-ups">Follow-up questions</h2>
+<p>
+  These come after the main design. Each answer below is the length you would say out loud.
+</p>
+
+<details class="sol" id="q-symlink-loop"><summary><span class="badge medium">medium</span> Add symbolic links. How do you stop a loop? · follow-up</summary>
+<div class="sol-body">
+<p>"A symlink is a third kind of node that stores a path. When the resolver meets one in the middle of a path, it
+resolves the stored path, from the root if it is absolute or from the link's directory if not, and continues with
+the remaining parts. A loop is possible: a link to its own parent, or two links pointing at each other. So I count
+the links followed during one resolution and fail with ELOOP past a limit; Linux uses 40. For walks such as find,
+du and rm -r, I do not follow links by default, so a walk can never loop; if a caller asks to follow them, I keep a
+set of directory ids already visited and skip a repeat."</p>
+</div></details>
+
+<details class="sol" id="q-hard-link-size"><summary><span class="badge medium">medium</span> With hard links, what is the size of a directory? · follow-up</summary>
+<div class="sol-body">
+<p>"A file with two names in the same subtree must be counted once, or du reports more than is used. In the walk
+I keep a set of file ids already counted. With a running total it is harder: adding a second name for a file must
+not add its size again, so the total has to be kept per file, with each directory counting a file only when its
+first name in that subtree appears. That is one reason I would keep sizes computed when hard links exist. I also
+refuse hard links to directories, so the tree stays a tree."</p>
+</div></details>
+
+<details class="sol" id="q-rename-replace"><summary><span class="badge easy">easy</span> mv onto an existing file: why refuse? What does Linux do? · follow-up</summary>
+<div class="sol-body">
+<p>"Linux's rename replaces an existing file in one atomic step, and for a directory it replaces only an empty one.
+Editors rely on that: write the new version to a temporary file, then rename it over the old one, so a reader sees
+either the old file or the new one, never half. I refused by default because it is safer when a user types mv by
+hand. Adding a replace flag means: check both are files, or the target is an empty directory, then detach the old
+node and attach the new one inside the same lock."</p>
+</div></details>
+
+<details class="sol" id="q-huge-dir"><summary><span class="badge medium">medium</span> One directory holds ten million files. What breaks? · follow-up</summary>
+<div class="sol-body">
+<p>"ls returns everything at once, so I page it: return names after a given name, up to a limit, which a sorted map
+does well because it can start from any key. A TreeMap costs O(log n) per lookup; a HashMap is O(1) on average but
+must sort for ls. Computing that directory's size visits ten million nodes, so a running total starts to pay. And
+one lock for the whole tree means a slow listing blocks everyone, which is the point to move to per-directory
+locks or to lock-free snapshots for readers."</p>
+</div></details>
+
+<details class="sol" id="q-cwd-deleted"><summary><span class="badge easy">easy</span> Someone deletes the directory Asha is working in. What happens? · follow-up</summary>
+<div class="sol-body">
+<p>"Her session holds a reference to the directory object, not a path. After the delete that object has no parent
+and is no longer reachable from the root. Before any relative path is resolved, the session checks that its working
+directory is still inside the root, and refuses with ENOENT if not; absolute paths still work, so she can cd
+somewhere else. If the directory had been moved instead, the reference would follow it, and pwd would print the new
+path. Unix shells behave the same way."</p>
+</div></details>
+
+<details class="sol" id="q-trie"><summary><span class="badge easy">easy</span> Is this a trie? · follow-up</summary>
+<div class="sol-body">
+<p>"Yes, in shape: a trie keyed by path parts instead of characters. Each directory maps a name to the next node,
+and resolving a path follows one edge per part, so lookup costs O(number of parts) map lookups, whatever the total
+size of the tree. LeetCode 588, Design In-Memory File System, is this design without permissions. The difference
+from a textbook trie is that nodes carry data and behaviour (files, sizes, permissions), and that move and rename
+re-hang whole subtrees."</p>
+</div></details>
+
+<details class="sol" id="q-undo-rm"><summary><span class="badge medium">medium</span> Users want to undo a delete. How? · follow-up</summary>
+<div class="sol-body">
+<p>"Make rm a move into a per-user trash directory, with the original path and the time stored beside it. Undo is a
+move back, refused with EEXIST if something new took the name in the meantime. A background job empties trash older
+than 30 days, which is the real delete. Because a move is O(1) here, deleting a huge directory becomes instant too.
+The design must also say whether trash counts toward a quota; that is a product decision to ask about."</p>
+</div></details>
+
+<!-- ============================================================ -->
+<h2 id="check">Check yourself</h2>
+
+<details class="check"><summary>Why one map of <code>Node</code>s in a directory, instead of a list of files and a list of directories?</summary>
+<p>So every operation (size, copy, search, print) is one loop that works for any child: the composite pattern. A
+new kind of entry, such as a link, becomes one new class instead of a new branch in every method.</p></details>
+
+<details class="check"><summary>The working directory is <code>/home/asha/docs</code>. What do <code>../../..//tmp/./x</code> and <code>/../home</code> resolve to?</summary>
+<p><code>/tmp/x</code> (docs, up to asha, up to home, up to the root; the empty part and <code>.</code> are
+skipped) and <code>/home</code> (the root's parent is the root).</p></details>
+
+<details class="check"><summary>Ben may read <code>diary.txt</code> (its mode is <code>rw-r--</code>), but its directory is <code>rwx---</code>. Can he read it?</summary>
+<p>No. Every directory on the path needs <code>x</code> (search) for him, and <code>private</code> gives others
+nothing, so the walk stops there with <code>EACCES</code>.</p></details>
+
+<details class="check"><summary><code>mv /a /a/b/c</code>: what must the code check, and how?</summary>
+<p>That the target directory is not <code>/a</code> or inside it. Walk up from the target's directory to the
+root; meeting <code>/a</code> means refuse with <code>EINVAL</code>. Without the check, <code>/a</code> and
+everything in it leaves the tree.</p></details>
+
+<details class="check"><summary>Directory sizes are cached. Which operations must update the totals?</summary>
+<p>Every one that changes how many bytes sit under a directory: write, append, create, rm, mv (two chains: minus
+on the old, plus on the new) and cp. Funnelling them through <code>attach</code>, <code>detach</code> and one
+<code>grow</code> helper keeps that to three places.</p></details>
+
+<details class="check"><summary>Two threads run <code>mv /x/a /y</code> and <code>mv /y/b /x</code> with one lock per directory. What can go wrong, and what fixes it?</summary>
+<p>Each takes its source directory's lock, then waits for the other's: a deadlock. Taking the two locks in a
+fixed order (by node id) fixes it; so does one lock for the whole tree.</p></details>
+
+<!-- ============================================================ -->
+<h2 id="glossary">Words used on this page</h2>
+<dl class="gloss">
+  <dt>Actor</dt><dd>Anyone or anything outside the software that uses it: a user, the administrator, a backup job.</dd>
+  <dt>Use case</dt><dd>One thing an actor wants done, start to finish, such as "move this folder".</dd>
+  <dt>Directory</dt><dd>What a desktop calls a folder: a node that holds other files and directories.</dd>
+  <dt>Entry</dt><dd>A name inside a directory that points to a file or a directory.</dd>
+  <dt>Composite pattern</dt><dd>Giving a group and a single item one shared type, so code that walks a tree treats them alike.</dd>
+  <dt>Leaf / composite</dt><dd>A node with no children (a file) / a node that holds children (a directory).</dd>
+  <dt>Safe / transparent composite</dt><dd>Group-only methods such as add live only on the group (safe), or on the shared type, where a leaf must refuse them (transparent).</dd>
+  <dt>Path</dt><dd>Names separated by <code>/</code> that lead from a start directory to a node.</dd>
+  <dt>Absolute / relative path</dt><dd>Read from the root (starts with <code>/</code>) / read from the working directory.</dd>
+  <dt>Working directory</dt><dd>The directory a session's relative paths start from; <code>cd</code> changes it.</dd>
+  <dt>Resolving a path</dt><dd>Turning a path into the node it names, one part at a time.</dd>
+  <dt>Permission bit</dt><dd>A yes or no for one kind of access (read, write, execute) for the owner or for others.</dd>
+  <dt>Search permission</dt><dd>The <code>x</code> bit on a directory: you may pass through it to a name inside.</dd>
+  <dt>Predicate</dt><dd>A function that answers yes or no for one item.</dd>
+  <dt>Specification pattern</dt><dd>Small rule objects that answer "does this item match?" and combine with and, or and not.</dd>
+  <dt>Visitor pattern</dt><dd>Adding an operation over every node type by passing an object with one method per type.</dd>
+  <dt>DFS / BFS</dt><dd>Depth-first search (one branch to the bottom, then the next; a stack) / breadth-first search (level by level; a queue).</dd>
+  <dt>Deadlock</dt><dd>Two threads each holding a lock the other needs, both waiting forever.</dd>
+  <dt>Lock ordering</dt><dd>The rule that every thread takes locks in the same fixed order, which makes deadlock impossible.</dd>
+  <dt>Check-then-act race</dt><dd>Deciding on a value and acting on it in two steps, while another thread changes it in between.</dd>
+  <dt>Symbolic link</dt><dd>An entry that stores another path and is followed during resolution.</dd>
+  <dt>Hard link</dt><dd>A second name for the same file, possibly in another directory.</dd>
+  <dt>Handle</dt><dd>A reference to an open file itself, which keeps working if the file is moved or renamed.</dd>
+  <dt>Adjacency list / closure table / materialized path</dt><dd>Three ways to store a tree in tables: each row's parent / every ancestor-descendant pair / each row's full path.</dd>
+</dl>
+
+<div class="pager">
+  <a class="prev" href="41-snake-ladder.html"><div class="dir">← Previous</div><div class="name">41 · Snake and ladder</div></a>
+  <a class="next" href="43-text-editor.html"><div class="dir">Next →</div><div class="name">43 · Text editor undo/redo</div></a>
+</div>
+
+</div>
+</body>
+</html>
