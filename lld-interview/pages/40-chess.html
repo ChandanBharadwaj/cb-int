@@ -1,0 +1,1041 @@
+<!DOCTYPE html>
+<html lang="en" data-track="lld">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>40 · Design tic-tac-toe, then chess — LLD Runbook</title>
+<link rel="stylesheet" href="../../dsa-interview/assets/style.css">
+<script src="../../dsa-interview/assets/app.js"></script>
+<script src="../../dsa-interview/assets/viz.js"></script>
+<script src="../assets/viz/40-chess.js"></script>
+</head>
+<body>
+<header class="site">
+  <div class="wrap">
+    <a class="brand" href="../index.html">⟵ LLD Runbook</a>
+    <nav>
+      <a href="../index.html#curriculum">All topics</a>
+      <a href="../index.html#problems">Problems</a>
+    </nav>
+  </div>
+</header>
+<div class="wrap">
+
+<h1>Design tic-tac-toe, then chess</h1>
+<p class="subtitle">Asha and Ben play tic-tac-toe on a 3 × 3 grid. Ten minutes into the interview, the interviewer
+says "now make it chess". The board grows to 64 squares, a square holds a piece that has its own way of moving, a
+move can be refused because it would leave your own king in danger, and some moves depend on what happened earlier in
+the game. The problem tests whether your small first design has a shape that can grow, and whether you can name and
+handle the rules that make chess hard to get right.</p>
+<p>
+  <span class="badge phase">Part 2 · Problem</span>
+  <span class="badge hard">hard</span>
+  <span class="badge prod">Chess and board-game apps · online game servers · any turn-based game with rules to enforce</span>
+</p>
+
+<!-- ============================================================ -->
+<h2 id="the-task">The task</h2>
+<section id="task" data-mock-page="Design tic-tac-toe, then chess">
+<p><strong>The problem.</strong> Design the core of a board-game program. Start with tic-tac-toe: two players take
+turns placing X and O on a grid, and the first to fill a line wins. Then grow the same design into chess with its full
+rules, so that two people can play a complete game on one device or online.</p>
+<p><strong>Requirements.</strong> What the program must do:</p>
+<ul>
+  <li>Tic-tac-toe on an N × N board where N in a row wins (3 × 3 by default). Players take turns. A move on a taken
+  cell, outside the board, out of turn or after the end is refused with a reason. Detect a win and a draw.</li>
+  <li>Chess with the standard pieces and moves, including castling, en passant and promotion.</li>
+  <li>A move that would leave the mover's own king under attack is refused, with the reason.</li>
+  <li>The game knows when a player is in check, checkmated or stalemated. A player can resign, and the players can
+  agree a draw.</li>
+  <li>The game can list the legal moves of any piece, so a screen can highlight them.</li>
+  <li>Moves can be undone and redone, for casual play and analysis.</li>
+</ul>
+<p><strong>Requirements, non-functional.</strong> How well it must do it:</p>
+<ul>
+  <li>The rules can be tested without a screen, and you can show that the move generator is correct.</li>
+  <li>New pieces, board sizes or rule variants should not mean rewriting the core.</li>
+  <li>In online play, two moves that arrive at the same moment for the same game never both count.</li>
+  <li>A move is checked fast enough to feel instant.</li>
+</ul>
+<p><strong>Out of scope.</strong> Graphics, a strong computer opponent, matchmaking, ratings, chat and the network
+protocol. Draws by the 50-move rule and by repetition can come later. You have about 45 to 60 minutes: tic-tac-toe in
+about ten, then chess.</p>
+</section>
+
+<div class="tldr">
+  <div class="k">The design in one breath</div>
+  <p><b>Tic-tac-toe:</b> a <b>TicTacToe</b> game owns a <b>Board</b>, knows two <b>Player</b>s, and keeps a history
+  of <b>Move</b>s. Its <b>LineCounters</b> hold one counter per row, column and diagonal, +1 for X and −1 for O, so a
+  win is spotted in O(1) per move. <b>Chess keeps that shape</b> (a game with a turn, a status, a history, and a
+  <code>play</code> that refuses with a reason) and changes what is inside. A square holds an immutable <b>Piece</b>
+  (type and colour). Each <b>PieceType</b> carries a <b>MoveRule</b> strategy: <b>Slider</b> for rook, bishop and
+  queen, <b>Leaper</b> for knight and king, and <b>PawnRule</b>. Rules produce <em>pseudo-legal</em> moves; the
+  <b>Game</b> keeps only those after which its own king is not attacked (make the move, test, unmake). Castling and en
+  passant need history, so the game keeps castling rights and the en-passant square. After every move the status comes
+  from two questions: in check? any legal move? Every move is pushed with an <b>Undo</b> record (the Command pattern),
+  so undo restores the position exactly. Online, one lock per game plus a version number lets exactly one move per turn
+  through. <b>Perft</b>, counting every legal move sequence to a fixed depth, proves the generator.</p>
+  <div class="facts">
+    <div class="fact"><b>O(1)</b><span>per tic-tac-toe move: 2 to 4 counters change.</span></div>
+    <div class="fact"><b>3 blocks</b><span>build every chess piece's moves: Slider, Leaper, PawnRule.</span></div>
+    <div class="fact"><b>20 · 400 · 8,902</b><span>legal sequences 1, 2, 3 moves deep from the start; the code matches.</span></div>
+    <div class="fact"><b>1 lock + 1 version</b><span>per online game: one move per turn.</span></div>
+  </div>
+</div>
+<p class="small">
+  <b>What you need first.</b> This page uses earlier pages and does not teach them again; each link has a one-line
+  reminder where it is used. The round: <a href="02-lld-round.html#flow">how an LLD round runs</a> (page 02). Modelling:
+  <a href="03-oop-essentials.html#records">records</a>, <a href="03-oop-essentials.html#enums">enums</a> and
+  <a href="03-oop-essentials.html#polymorphism">polymorphism</a> (page 03), and
+  <a href="04-modelling-a-domain.html#kinds">kinds of things: enum, strategy or subclass</a> (page 04). Patterns:
+  <a href="08-behavioural-patterns.html#strategy">strategy</a>, <a href="08-behavioural-patterns.html#command">command</a>,
+  <a href="08-behavioural-patterns.html#memento">memento</a> and <a href="08-behavioural-patterns.html#observer">observer</a>
+  (page 08). Lifecycles: <a href="10-state-lifecycles.html#sm-words">states, events and guards</a> (page 10). Threads:
+  <a href="11-concurrency.html#race-kinds">kinds of race</a> and <a href="11-concurrency.html#tool-queue">one queue,
+  one worker</a> (page 11). The short card is <a href="01-topic-guide.html#t-40">tic-tac-toe to chess</a> on page 01.
+  You do not need to play chess: the rules are explained below in plain words.
+</p>
+
+<!-- ============================================================ -->
+<h2 id="questions">Questions to ask the interviewer</h2>
+<p>
+  "Design tic-tac-toe, then chess" can mean a 15-minute warm-up or a whole round. The first questions fix how far you
+  go, because each answer adds classes (<a href="02-lld-round.html#step-clarify">page 02</a> explains why the round
+  starts this way).
+</p>
+<div class="tablewrap">
+<table>
+  <tr><th>Question</th><th>Why it matters</th><th>What this page assumes</th></tr>
+  <tr><td>How far do we go: tic-tac-toe only, or on to chess?</td><td>Decides whether to build for growth from the start.</td><td>Tic-tac-toe working in about ten minutes, then chess.</td></tr>
+  <tr><td>Tic-tac-toe board size and win length?</td><td>N in a row on N × N allows a counter per line; K in a row on a bigger board does not.</td><td>N × N, N in a row. K in a row is a <a href="#q-gomoku">follow-up</a>.</td></tr>
+  <tr><td>Full chess rules, or piece movement only?</td><td>Check, mate, castling and en passant are most of the work.</td><td>Full rules. Draw by agreement now; 50-move and repetition draws later.</td></tr>
+  <tr><td>One screen, or online?</td><td>Online brings shared state, threads and a server.</td><td>The core is one object per game; online adds a session in front of it.</td></tr>
+  <tr><td>Undo? Unlimited?</td><td>Undo needs each move to remember what it destroyed.</td><td>Undo and redo, unlimited, in casual play. Online, a take-back needs the opponent's consent.</td></tr>
+  <tr><td>A computer opponent?</td><td>A chess engine is a project of its own.</td><td>Only a seat for one: a strategy interface, with a small minimax example.</td></tr>
+  <tr><td>How does a move arrive?</td><td>Fixes the API of <code>play</code>.</td><td>From-square and to-square, "e2e4", plus the promotion piece if any.</td></tr>
+  <tr><td>Clocks?</td><td>Timers and a "lost on time" result.</td><td>Later, as an <a href="#extensions">extension</a>.</td></tr>
+</table>
+</div>
+
+<!-- ============================================================ -->
+<h2 id="actors">Use cases and actors</h2>
+<p>
+  An <dfn>actor</dfn> is anyone or anything outside the software that uses it. A <dfn>use case</dfn> is one thing an
+  actor wants done, start to finish.
+</p>
+<div class="grid3">
+  <div class="card"><h4>Player (two of them)</h4>
+    <ul><li>Make a move; be told why a move is refused.</li><li>See the legal moves of a piece.</li><li>Undo and redo (casual play).</li><li>Resign, offer or accept a draw.</li></ul></div>
+  <div class="card"><h4>Spectator (online)</h4>
+    <ul><li>Watch a game live.</li><li>Download the moves as text (PGN).</li><li>Never moves a piece.</li></ul></div>
+  <div class="card"><h4>Computer player</h4>
+    <ul><li>Is asked for a move when it is its turn.</li><li>Uses the same rules as people, through the same <code>play</code>.</li></ul></div>
+</div>
+<p>
+  There is one <b>system actor</b> too, once clocks arrive: a timer that ends the game when a player's time runs out.
+  It goes through the same front door as a move, so the rules about "who may change the game, and when" stay in one
+  place.
+</p>
+
+<!-- ============================================================ -->
+<h2 id="classes">Entities and the class diagram</h2>
+
+<h3 id="ttt">Tic-tac-toe in ten minutes</h3>
+<p>
+  Underline the nouns in the task: board, cell, mark (X or O), player, move, turn, winner, draw. Keep the ones that
+  hold data or rules (<a href="04-modelling-a-domain.html#nouns-verbs">page 04</a> shows the method). That gives five
+  small classes: a <code>Board</code> of cells, a <code>Player</code> (a name and a mark), a <code>Move</code> (row,
+  column, mark), a status enum, and the <code>TicTacToe</code> game that ties them together and refuses bad moves.
+</p>
+<p>
+  The only real question is how to spot a win. The obvious way is to read the whole board after every move: N rows, N
+  columns and 2 diagonals, N cells each. On 3 × 3 that is 8 lines × 3 cells = 24 reads, which is nothing. A better
+  observation: only the lines <em>through the cell just played</em> can have changed, so check that row, that column
+  and, if the cell is on one, the diagonals. That is O(N).
+</p>
+<p>
+  The neat answer, and the one interviewers like, is O(1): keep <b>one counter per line</b>. X adds 1 to every line
+  its cell belongs to, O subtracts 1. A line reaches +N only when all N cells hold X, and −N only when all hold O. A line
+  with both marks can never reach ±N again. So after a move you update 2 to 4 numbers (row, column, and the diagonals
+  if the cell is on them) and check whether any of them reached ±N. Try it:
+</p>
+<figure class="viz" data-viz="p40-ttt" data-title="Tic-tac-toe with line counters"
+        data-hint="Play X in the middle, then fill a diagonal. Watch only 2 to 4 counters change per move."></figure>
+<p class="code-title">The counters (Java, from Chess.java)</p>
+<pre class="code"><code>static final class LineCounters {
+    private final int n;
+    private final int[] rows, cols;
+    private int diag, anti;
+    LineCounters(int n) { this.n = n; rows = new int[n]; cols = new int[n]; }
+
+    /** Adds (sign +1) or removes (sign -1) a move: changes 2 to 4 numbers, O(1). Returns true if its line is won. */
+    boolean add(Move m, int sign) {
+        int r = m.row(), c = m.col(), s = sign * m.mark().sign();
+        rows[r] += s; cols[c] += s;
+        if (r == c) diag += s;
+        if (r + c == n - 1) anti += s;
+        return Math.abs(rows[r]) == n || Math.abs(cols[c]) == n
+            || (r == c &amp;&amp; Math.abs(diag) == n) || (r + c == n - 1 &amp;&amp; Math.abs(anti) == n);
+    }
+}</code></pre>
+<p class="code-title">The game: refuse first, then place, count, pass the turn (Java)</p>
+<pre class="code"><code>Result play(Player p, int r, int c) {
+    if (status != TTT.TttStatus.IN_PROGRESS) return Result.no("game over: " + status);
+    if (p.mark() != turn) return Result.no("not your turn: " + toMove().name() + " plays " + turn);
+    if (!board.inside(r, c)) return Result.no("(" + r + "," + c + ") is outside the board");
+    if (board.at(r, c) != null) return Result.no("(" + r + "," + c + ") is taken by " + board.at(r, c));
+    Move m = new Move(r, c, turn);
+    board.put(r, c, turn);
+    history.push(m);
+    if (counters.add(m, +1)) status = turn == Mark.X ? TTT.TttStatus.X_WON : TTT.TttStatus.O_WON;
+    else if (history.size() == n * n) status = TTT.TttStatus.DRAW;
+    turn = turn.other();
+    return Result.yes(p.name() + " " + m.mark() + " at (" + r + "," + c + "): " + status);
+}</code></pre>
+<p>
+  Notice the order inside <code>play</code>: every check comes first, and nothing changes until all have passed. So a
+  refused move never needs undoing. <code>undo</code> pops the last <code>Move</code>, clears its cell, and calls
+  <code>add(m, -1)</code>: the same counters, the other way, so undo is O(1) too. The demo plays 3,000 random games on
+  boards from 3 × 3 to 6 × 6 and checks the counters against a full scan after every move.
+</p>
+<div class="note"><p>
+  Counters work because the winning lines are exactly the full rows, columns and two diagonals. For K in a row on a
+  bigger board (gomoku: 5 in a row on 15 × 15), a row can hold several separate runs, so one number per row cannot tell
+  you whether 5 of them are next to each other. There you walk the four directions through the last cell and count equal
+  marks: O(K). See the <a href="#q-gomoku">follow-up</a>.
+</p></div>
+
+<h3 id="carry-over">From tic-tac-toe to chess: what carries over</h3>
+<p>
+  The interviewer now says "chess". Do not start again. Say what stays and what changes, class by class; the diagram
+  below does it for you. The shape stays: a game object with a turn, a status, a board, two players, a history of
+  moves, and a <code>play</code> method that refuses with a reason. What is inside each class grows.
+</p>
+<figure class="viz" data-viz="p40-classes" data-title="Tic-tac-toe, then chess: the classes"
+        data-hint="Start on tic-tac-toe, then switch to chess. Tap a class for its job."></figure>
+<div class="tablewrap">
+<table>
+  <tr><th>Idea</th><th>Tic-tac-toe</th><th>Chess</th><th>Why it changes</th></tr>
+  <tr><td>A cell holds</td><td>a mark or nothing</td><td>a <code>Piece</code> (type, colour) or nothing</td><td>Pieces differ in how they move.</td></tr>
+  <tr><td>A move is</td><td>row, column, mark</td><td>from, to, piece, captured piece, flag, promotion</td><td>Pieces move between squares, capture, and some moves are special.</td></tr>
+  <tr><td>A move is valid when</td><td>the cell is empty and on the board</td><td>the piece's rule allows it, the path is clear, and the own king is not left attacked</td><td>Legality depends on the whole position, not on one cell.</td></tr>
+  <tr><td>The game ends when</td><td>a counter reaches ±N, or the board is full</td><td>the side to move has no legal move (mate or stalemate), a player resigns, or both agree a draw</td><td>"No legal move" needs move generation; no counter can tell.</td></tr>
+  <tr><td>Undo restores</td><td>one cell and 2 to 4 counters</td><td>the piece, a captured piece, the rook after castling, the pawn after promotion, castling rights, the en-passant square, the status</td><td>A chess move changes more than the squares you see.</td></tr>
+  <tr><td>Whose turn</td><td>X or O</td><td>White or Black (<code>Color</code>)</td><td>Only the name changes.</td></tr>
+</table>
+</div>
+
+<h3 id="chess-rules">Chess rules in plain words</h3>
+<p>
+  If you do not play chess, this is all the page needs. The board is 8 × 8. Columns are <dfn>files</dfn> a to h, rows
+  are <dfn>ranks</dfn> 1 to 8, so every square has a name like e4. White starts on ranks 1 and 2, Black on 7 and 8, and
+  White moves first. A piece <dfn>captures</dfn> by moving onto a square held by an enemy piece, which leaves the
+  board. Only the knight may jump over pieces.
+</p>
+<div class="tablewrap">
+<table>
+  <tr><th>Piece</th><th>How it moves</th><th>In the code</th></tr>
+  <tr><td>Rook ♜</td><td>Any number of squares along its rank or file, until blocked.</td><td>Slider, 4 straight directions</td></tr>
+  <tr><td>Bishop ♝</td><td>Any number of squares diagonally, until blocked.</td><td>Slider, 4 diagonal directions</td></tr>
+  <tr><td>Queen ♛</td><td>Like a rook or a bishop.</td><td>Slider, all 8 directions</td></tr>
+  <tr><td>Knight ♞</td><td>An L: two squares one way and one to the side. Jumps over pieces.</td><td>Leaper, 8 jumps</td></tr>
+  <tr><td>King ♚</td><td>One square in any direction. Plus castling, below.</td><td>Leaper, 8 steps; castling in the game</td></tr>
+  <tr><td>Pawn ♟</td><td>One square forward to an empty square; two from its starting rank if both are empty. Captures one square diagonally forward. Plus en passant and promotion.</td><td>PawnRule</td></tr>
+</table>
+</div>
+<ul>
+  <li><b>Check.</b> A king is <dfn>in check</dfn> when an enemy piece attacks its square. You may never make a move
+  that leaves your own king in check. If you are in check, your move must end it.</li>
+  <li><b>Checkmate and stalemate.</b> If the side to move has no legal move: in check, that is
+  <dfn>checkmate</dfn> and it loses; not in check, that is <dfn>stalemate</dfn> and the game is a draw.</li>
+  <li><b>Castling.</b> Once per game, the king moves two squares towards one of its rooks, and that rook jumps to the
+  square the king crossed. Allowed only if neither piece has moved yet, the squares between them are empty, the king
+  is not in check, and the king does not cross or land on an attacked square.</li>
+  <li><b>En passant</b> ("in passing"). When a pawn moves two squares and lands beside an enemy pawn, that enemy pawn
+  may capture it as if it had moved only one square, landing on the square it skipped. Only on the very next move.</li>
+  <li><b>Promotion.</b> A pawn that reaches the last rank becomes a queen, rook, bishop or knight, chosen by the
+  player.</li>
+</ul>
+
+<h3 id="piece-model">Modelling the pieces: inheritance, an enum, or a strategy</h3>
+<p>
+  This is the decision interviewers poke at first. Six piece types move in six ways; where does that knowledge live?
+  There are three common answers, and all three can work.
+</p>
+<div class="tablewrap">
+<table>
+  <tr><th>Design</th><th>What it looks like</th><th>Good</th><th>Hurts</th></tr>
+  <tr><td><b>Inheritance</b></td><td><code>abstract class Piece { abstract List&lt;Move&gt; moves(Board b, Position from); }</code> and <code>Rook</code>, <code>Bishop</code>, <code>Queen</code>… extend it.</td><td>The classic answer; polymorphism instead of a <code>switch</code> (<a href="03-oop-essentials.html#polymorphism">page 03</a>).</td><td>Queen repeats the rook's and the bishop's code, or inherits awkwardly from one. Pieces tend to grow a mutable <code>hasMoved</code> flag that undo must restore. A variant piece is one more subclass.</td></tr>
+  <tr><td><b>Enum with behaviour</b></td><td><code>enum PieceType { ROOK { … moves(…) }, … }</code>, one method body per constant.</td><td>The closed set of six is listed in one place; no <code>switch</code>.</td><td>Adding a piece edits the enum. Shared logic (walking a ray) still needs a helper.</td></tr>
+  <tr><td><b>Strategy, built from blocks</b></td><td>A <code>Piece</code> is a value (type, colour). Each <code>PieceType</code> holds a <code>MoveRule</code>: <code>Slider(directions)</code>, <code>Leaper(jumps)</code> or <code>PawnRule</code>.</td><td>No repeated code: a queen is a slider in 8 directions. A new piece is a new combination of blocks. Pieces are immutable, so undo is simpler.</td><td>One more interface to explain. The pawn and castling still need special code.</td></tr>
+</table>
+</div>
+<p>
+  <b>This page uses the third, held by an enum</b>: <code>enum PieceType</code> lists the six types, and each constant
+  holds its <code>MoveRule</code> (page 04 calls this <a href="04-modelling-a-domain.html#kinds">kinds as data plus a
+  strategy</a>). The reasons to say out loud. First, the moves of chess pieces are made of two patterns, rays and
+  jumps, so two classes cover five pieces. Second, the piece holds no state that changes, so a captured piece can be
+  put back by reference. Third, a variant's new piece (an "archbishop" that moves like a bishop or a knight) is a new
+  combination, not new code. If you start with inheritance in the interview, that is fine too: keep the pieces immutable, keep castling
+  rights in the game, and you lose little.
+</p>
+<p class="code-title">The rule interface and the two building blocks (Java)</p>
+<pre class="code"><code>interface MoveRule {
+    void generate(Board b, Position from, Piece p, Position enPassant, List&lt;Move&gt; out);
+}
+
+record Slider(int[][] dirs) implements MoveRule {
+    public void generate(Board b, Position from, Piece p, Position ep, List&lt;Move&gt; out) {
+        for (int[] d : dirs) {
+            for (Position to = from.plus(d[0], d[1]); to.inside(); to = to.plus(d[0], d[1])) {
+                Piece there = b.get(to);
+                if (there == null) { out.add(Move.of(from, to, p, null)); continue; }
+                if (there.color() != p.color()) out.add(Move.of(from, to, p, there));
+                break;
+            }
+        }
+    }
+}
+
+record Leaper(int[][] jumps) implements MoveRule {
+    public void generate(Board b, Position from, Piece p, Position ep, List&lt;Move&gt; out) {
+        for (int[] d : jumps) {
+            Position to = from.plus(d[0], d[1]);
+            if (!to.inside()) continue;
+            Piece there = b.get(to);
+            if (there == null || there.color() != p.color()) out.add(Move.of(from, to, p, there));
+        }
+    }
+}</code></pre>
+<p class="code-title">Each type holds its rule (Java)</p>
+<pre class="code"><code>enum PieceType {
+    PAWN('p', 1, new PawnRule()),
+    KNIGHT('n', 3, new Leaper(Dirs.KNIGHT)),
+    BISHOP('b', 3, new Slider(Dirs.DIAGONAL)),
+    ROOK('r', 5, new Slider(Dirs.STRAIGHT)),
+    QUEEN('q', 9, new Slider(Dirs.ALL)),
+    KING('k', 0, new Leaper(Dirs.ALL));       // castling is added by Game: it needs history
+
+    …
+}</code></pre>
+<div class="warn"><p>
+  A trap in Java: <code>PawnRule</code> is created while <code>PieceType</code> itself is being built, so a
+  <code>static final</code> array of <code>PieceType.QUEEN</code>, … inside <code>PawnRule</code> would hold
+  <code>null</code>s (the constants do not exist yet). The first version of this page's code had exactly that bug, and
+  perft caught it: promotions were missing. The fix is to read the constants inside the method.
+</p></div>
+
+<h3 id="movegen">Generating moves: rays, jumps and the pawn</h3>
+<p>
+  A <dfn>sliding piece</dfn> (rook, bishop, queen) walks each of its directions one square at a time. An empty square
+  is a move and the walk goes on. An enemy piece is a capture and the walk stops. An own piece stops the walk before
+  it. A <dfn>leaping piece</dfn> (knight, king) tries a fixed list of jumps and keeps those that land on the board on a
+  square that is empty or holds an enemy. The pawn is the odd one: it moves forward but captures diagonally, so it has
+  its own rule.
+</p>
+<p class="code-title">The pawn: one step, two steps, captures, en passant, promotion (Java)</p>
+<pre class="code"><code>static final class PawnRule implements MoveRule {
+    public void generate(Board b, Position from, Piece p, Position ep, List&lt;Move&gt; out) {
+        int dir = p.color() == Color.WHITE ? 1 : -1, startRank = p.color() == Color.WHITE ? 1 : 6;
+        int lastRank = p.color() == Color.WHITE ? 7 : 0;
+        Position one = from.plus(0, dir);
+        if (one.inside() &amp;&amp; b.get(one) == null) {
+            add(from, one, p, null, lastRank, out);
+            Position two = from.plus(0, 2 * dir);
+            if (from.rank() == startRank &amp;&amp; b.get(two) == null)
+                out.add(new Move(from, two, p, null, Flag.DOUBLE_PUSH, null));
+        }
+        for (int df : new int[] {-1, 1}) {
+            Position to = from.plus(df, dir);
+            if (!to.inside()) continue;
+            Piece there = b.get(to);
+            if (there != null &amp;&amp; there.color() != p.color()) add(from, to, p, there, lastRank, out);
+            else if (there == null &amp;&amp; to.equals(ep))
+                out.add(new Move(from, to, p, new Piece(PieceType.PAWN, p.color().opponent()), Flag.EN_PASSANT, null));
+        }
+    }
+    private static void add(Position from, Position to, Piece p, Piece cap, int lastRank, List&lt;Move&gt; out) {
+        if (to.rank() != lastRank) { out.add(Move.of(from, to, p, cap)); return; }
+        // Read the four types here, not in a static field: PieceType is still being built when PawnRule is.
+        for (PieceType t : List.of(PieceType.QUEEN, PieceType.ROOK, PieceType.BISHOP, PieceType.KNIGHT))
+            out.add(new Move(from, to, p, cap, Flag.PROMOTION, t));
+    }
+}</code></pre>
+<p>
+  These rules produce <dfn>pseudo-legal</dfn> moves: moves the piece itself is allowed to make, without asking whether
+  they leave the own king attacked. That question is answered once, for all pieces, in the next step.
+</p>
+
+<h3 id="legal">Legal moves: generate, then ask "is my king safe?"</h3>
+<p>
+  Could each rule check for the king itself? It would have to know about <dfn>pins</dfn>: a piece that stands between
+  its own king and an enemy slider, so moving it off that line exposes the king. It would also have to know about the
+  king walking into an attack, about blocking a check, and about en passant, where two pawns leave the same rank at
+  once. Every rule would
+  repeat that logic, and each copy is a place for a bug.
+</p>
+<p>
+  The simple, reliable method: for each pseudo-legal move, <b>make it</b> on the board, <b>test</b> whether the
+  mover's king is attacked, and <b>unmake it</b>. Keep the move if the king is safe. "Is this square attacked?" is
+  answered by looking outwards from the square: along the 8 rays for a rook, bishop or queen, at the 8 knight jumps,
+  the 8 neighbours for a king, and the 2 diagonals a pawn would attack from. A position has around 30 to 40
+  pseudo-legal moves, so a few dozen make/test/unmake rounds are far below a millisecond.
+</p>
+<p class="code-title">The legality filter and the status (Java)</p>
+<pre class="code"><code>List&lt;Move&gt; legalMoves() {
+    List&lt;Move&gt; out = new ArrayList&lt;&gt;();
+    Color me = turn;
+    for (Move m : pseudoMoves(me)) {
+        make(m);
+        if (!board.attacked(board.kingOf(me), me.opponent())) out.add(m);
+        unmake();
+    }
+    return out;
+}
+
+Status computeStatus() {
+    boolean check = inCheck(turn), none = legalMoves().isEmpty();
+    return none ? (check ? Status.CHECKMATE : Status.STALEMATE) : (check ? Status.CHECK : Status.ACTIVE);
+}</code></pre>
+<p>
+  The board below runs the same rules in JavaScript. Tap a piece: green dots are its legal moves, red crosses are moves
+  its own rule allows but the filter refused. Tap any square to see the exact refusal the code gives.
+</p>
+<figure class="viz" data-viz="p40-board" data-title="A chess board that explains itself"
+        data-hint="Pick &quot;Pinned piece&quot; and tap the knight on d2. Then try &quot;Castling&quot; and tap the king."></figure>
+<p>
+  The refusal text comes from <code>why(from, to)</code>, which runs only when a move is refused, so it can afford to
+  do extra work. It tries the reasons in order: no piece there, not your piece, your own piece on the target, a
+  castling condition that fails, the piece's rule does not allow it. If the move <em>is</em> pseudo-legal, it makes the
+  move, finds who attacks the king, unmakes it, and says "pinned", "you are in check and this does not stop it", or
+  "the king may not move into check". A good reason message is a requirement, not a nicety: it is what a player sees.
+</p>
+
+<h3 id="special">Castling and en passant: rules that need history</h3>
+<p>
+  Look at a board and you cannot tell whether castling is allowed: the king may have walked away and come back. Nor can
+  you tell whether en passant is possible: it depends on the last move. So the <code>Game</code> keeps two extra
+  pieces of state, and the standard way to write a position down,
+  <dfn>FEN</dfn> (Forsyth-Edwards Notation, a one-line text form of a position), carries both of them:
+</p>
+<ul>
+  <li><b>Castling rights</b>, four bits (White short, White long, Black short, Black long). A king move clears both of
+  its side's bits. Any move from or to a corner square clears that corner's bit, which covers both "the rook moved" and
+  "the rook was captured at home".</li>
+  <li><b>The en-passant square</b>: after a pawn's double step, the square it skipped. Every other move clears it, so
+  the chance lasts exactly one move.</li>
+</ul>
+<p class="code-title">Castling: one method gives both the answer and the reason (Java)</p>
+<pre class="code"><code>String castleProblem(Color c, boolean shortSide) {
+    int r = c == Color.WHITE ? 0 : 7;
+    int right = c == Color.WHITE ? (shortSide ? W_SHORT : W_LONG) : (shortSide ? B_SHORT : B_LONG);
+    String side = shortSide ? "short (O-O)" : "long (O-O-O)";
+    if ((castling &amp; right) == 0) return "no " + side + " castling right: the king or that rook has already moved";
+    int[] between = shortSide ? new int[] {5, 6} : new int[] {1, 2, 3};
+    for (int f : between) {
+        Position p = new Position(f, r);
+        if (board.get(p) != null) return side + " castling needs " + p + " empty; the " + board.get(p) + " is there";
+    }
+    Position king = new Position(4, r);
+    Position by = board.attackerOf(king, c.opponent());
+    if (by != null) return "you cannot castle out of check (the " + board.get(by) + " on " + by + " attacks " + king + ")";
+    for (int f : shortSide ? new int[] {5, 6} : new int[] {3, 2}) {
+        Position p = new Position(f, r);
+        by = board.attackerOf(p, c.opponent());
+        if (by != null) return "the king may not cross or land on an attacked square: " + p + " is attacked by the " + board.get(by) + " on " + by;
+    }
+    return null;
+}</code></pre>
+<p>
+  Castling is generated by the <code>Game</code>, not by the king's <code>Leaper</code>: the king's rule knows only
+  geometry, and castling needs the rights and the attack test. The same method answers "may I?" for the move generator
+  and "why not?" for the refusal message, so the two can never disagree. Note that the rook may cross an attacked
+  square (b1 in long castling); only the king's path matters.
+</p>
+
+<h3 id="perft">Proving the move generator: perft</h3>
+<p>
+  Chess rules have many corners, and a generator that is wrong in one of them looks fine in normal play. The standard
+  test is <dfn>perft</dfn> (performance test, move path enumeration): from a position, count every sequence of legal
+  moves to a fixed depth. From the start, White has 20 moves; after each, Black has 20 replies, so depth 2 is 400; depth
+  3 is 8,902. These numbers have been worked out by many independent programs and are published, together with
+  positions chosen to hit castling, en passant, promotion and pins. If your count differs, count per first move (this
+  is called a <dfn>divide</dfn>), compare with a known-good program, and follow the move whose number is wrong.
+</p>
+<div class="tablewrap">
+<table>
+  <tr><th>Position</th><th>What it tests</th><th>Depth 1</th><th>2</th><th>3</th><th>4</th></tr>
+  <tr><td>Start</td><td>ordinary moves</td><td>20</td><td>400</td><td>8,902</td><td>197,281</td></tr>
+  <tr><td>"Kiwipete"</td><td>castling both ways, en passant, promotion, pins</td><td>48</td><td>2,039</td><td>97,862</td><td></td></tr>
+  <tr><td>Position 3</td><td>en passant that would expose the king, checks</td><td>14</td><td>191</td><td>2,812</td><td>43,238</td></tr>
+  <tr><td>Position 4</td><td>promotions with capture, castling rights</td><td>6</td><td>264</td><td>9,467</td><td></td></tr>
+  <tr><td>Position 5</td><td>a promotion that gives check</td><td>44</td><td>1,486</td><td>62,379</td><td></td></tr>
+</table>
+</div>
+<p>
+  Every number in the table is computed by <code>Chess.java</code> on each run and compared with the published value
+  (the positions and values are the commonly used ones listed on the Chess Programming Wiki's perft page). The Python
+  file checks the cheaper ones, depth 2 or 3. The whole Java run, all positions, takes well under a second. Perft is
+  also the reason the promotion bug in the warning above was found in minutes.
+</p>
+
+<!-- ============================================================ -->
+<h2 id="flows">Key flows</h2>
+<p>
+  A <dfn>sequence diagram</dfn> shows who calls whom, in time order, top to bottom. All three flows below are the same
+  call, <code>play(from, to)</code>; they differ in what the board answers.
+</p>
+<figure class="viz" data-viz="p40-flows" data-title="Three runs of play()"
+        data-hint="Play the legal move first, then the pinned one: the difference is one answer from the board."></figure>
+<ol class="steps">
+  <li><b>Legal move.</b> Cheap checks, the piece's rule lists its moves, the filter makes the move and finds the king
+  safe, the move is made for real, the status is worked out for the other side.</li>
+  <li><b>Pinned piece.</b> Same start, but after the test move the board reports an attacker on the king. The move is
+  unmade and refused, and <code>why</code> names the bishop that pins the knight.</li>
+  <li><b>Checkmate.</b> The move is legal. The status check then finds the other king attacked and no legal move for
+  that side: CHECKMATE. Every later <code>play</code> is refused.</li>
+</ol>
+
+<!-- ============================================================ -->
+<h2 id="patterns">Patterns used and why</h2>
+
+<h3 id="pattern-strategy">Strategy: how each piece moves, and how a computer chooses</h3>
+<p>
+  What goes wrong without it: one big <code>switch (type)</code> in the game, with the queen's case repeating the
+  rook's and the bishop's, and a new piece meaning edits in every switch. The
+  <a href="08-behavioural-patterns.html#strategy">strategy pattern</a> (page 08) puts each way of doing one job behind
+  an interface. Here the job is "list the moves of a piece of this type", and the interface is
+  <code>MoveRule</code>. Like a rulebook where each piece has its own page, and two of the pages ("slide" and "jump")
+  are reused.
+</p>
+<p>
+  The same pattern seats a computer player: <code>MoveChooser.choose(game)</code> returns a move. The code has a random
+  chooser (used by the undo test) and a small <dfn>minimax</dfn> chooser: it tries each move, assumes the opponent
+  then picks their best reply, and so on for a few moves, scoring the end positions by material.
+  <a href="../../dsa-interview/pages/42-game-theory.html#minimax">DSA page 42</a> teaches minimax and
+  <a href="../../dsa-interview/pages/42-game-theory.html#alphabeta">alpha-beta pruning</a>. The game does not know
+  whether a person or a chooser sent the move.
+</p>
+
+<h3 id="pattern-command">Command: undo and redo</h3>
+<p>
+  What goes wrong without it: undo by "moving the piece back" forgets the captured piece, the rook that castled, the
+  pawn that became a queen, and the castling rights and en-passant square that changed. The
+  <a href="08-behavioural-patterns.html#command">command pattern</a> (page 08) turns each action into an object that
+  knows how to undo itself. Here the history is a stack of <code>Undo</code> records: the <code>Move</code> (which
+  already holds the piece and the captured piece) plus everything <code>make</code> overwrote. <code>unmake</code>
+  pops one and restores it exactly. Redo is a second stack: undo pushes the move onto it, redo pops it and makes it
+  again, and <b>any new move clears it</b>, because the old future no longer follows from the present
+  (<a href="08-behavioural-patterns.html#undo-redo">page 08</a> shows the two stacks; page 43, the text editor, uses
+  the same idea for typing: <a href="43-text-editor.html">page 43</a>).
+</p>
+<p class="code-title">The Undo record, make and unmake (Java)</p>
+<pre class="code"><code>record Undo(Move move, int castling, Position enPassant, int halfmove, Status status, Color winner) {}
+
+void make(Move m) {
+    history.push(new Undo(m, castling, enPassant, halfmove, status, winner));
+    Color me = m.piece().color();
+    board.set(m.from(), null);
+    if (m.flag() == Flag.EN_PASSANT) board.set(new Position(m.to().file(), m.from().rank()), null);
+    board.set(m.to(), m.promotion() == null ? m.piece() : new Piece(m.promotion(), me));
+    int r = m.from().rank();
+    if (m.flag() == Flag.CASTLE_SHORT) moveRook(new Position(7, r), new Position(5, r));
+    if (m.flag() == Flag.CASTLE_LONG) moveRook(new Position(0, r), new Position(3, r));
+    if (m.piece().type() == PieceType.KING) castling &amp;= me == Color.WHITE ? ~(W_SHORT | W_LONG) : ~(B_SHORT | B_LONG);
+    castling &amp;= ~cornerRight(m.from()) &amp; ~cornerRight(m.to());   // a rook moved, or was captured at home
+    enPassant = m.flag() == Flag.DOUBLE_PUSH ? new Position(m.from().file(), (m.from().rank() + m.to().rank()) / 2) : null;
+    halfmove = m.piece().type() == PieceType.PAWN || m.captured() != null ? 0 : halfmove + 1;
+    if (me == Color.BLACK) fullmove++;
+    turn = me.opponent();
+}
+
+void unmake() {
+    Undo u = history.pop();
+    Move m = u.move();
+    Color me = m.piece().color();
+    turn = me;
+    if (me == Color.BLACK) fullmove--;
+    board.set(m.from(), m.piece());                            // a promoted piece turns back into the pawn
+    if (m.flag() == Flag.EN_PASSANT) {
+        board.set(m.to(), null);
+        board.set(new Position(m.to().file(), m.from().rank()), m.captured());
+    } else board.set(m.to(), m.captured());
+    int r = m.from().rank();
+    if (m.flag() == Flag.CASTLE_SHORT) moveRook(new Position(5, r), new Position(7, r));
+    if (m.flag() == Flag.CASTLE_LONG) moveRook(new Position(3, r), new Position(0, r));
+    castling = u.castling(); enPassant = u.enPassant(); halfmove = u.halfmove(); status = u.status(); winner = u.winner();
+}</code></pre>
+<figure class="viz" data-viz="p40-history" data-title="Undo and redo with a history stack"
+        data-hint="Press &quot;Play a move&quot; five times, then Undo three times, then Redo once, then &quot;Play a move&quot;."></figure>
+<p>
+  The same <code>make</code> and <code>unmake</code> serve three users: <code>play</code>, the legality filter (which
+  makes and unmakes every candidate move), and perft and minimax (which make and unmake millions of moves). That is a
+  good reason to make them fast and exact, and a good reason for the undo test: 40 random games are played, undone to
+  the start and redone to the end, and the position text (FEN) is compared at every step.
+</p>
+<p>
+  The alternative is a <a href="08-behavioural-patterns.html#memento">memento</a>: save a copy of the whole position
+  before each move and restore the copy on undo (<a href="08-behavioural-patterns.html#command-vs-memento">page 08
+  compares the two</a>). A chess position is small (64 squares and a few fields, or one FEN line of under 100
+  characters), so snapshots are a fair, simpler choice for a game's history. They are a poor choice for the legality
+  filter and for search, which would copy the board tens of thousands of times a second. Say both, then pick.
+</p>
+
+<h3 id="other-choices">Other choices, and alternatives rejected</h3>
+<div class="tablewrap">
+<table>
+  <tr><th>Choice</th><th>Why</th><th>Rejected alternative, and why</th></tr>
+  <tr><td><code>Position</code> as a record (file, rank)</td><td>A value: equal when the fields are equal, usable as a map key, prints as e4.</td><td>Two loose <code>int</code>s everywhere (easy to swap) or a <code>String</code> (parsed again and again).</td></tr>
+  <tr><td>Board as <code>Piece[64]</code></td><td>Simple, fast, easy to copy and print.</td><td>A <code>Square</code> object per cell: adds little unless squares carry more data. Bitboards (one 64-bit number per piece type), used by serious engines such as Stockfish: much faster, much harder to read; a <a href="#q-fast">follow-up</a>.</td></tr>
+  <tr><td>Castling rights in the game</td><td>One place, saved in the Undo record, written in FEN.</td><td>A <code>hasMoved</code> flag on each piece: mutable pieces, and undo must restore each flag.</td></tr>
+  <tr><td>Status worked out after each move</td><td>Always consistent with the board.</td><td>Setting "check" from inside the piece rules: scattered, and easy to forget a case.</td></tr>
+  <tr><td>Refusals as a <code>Result</code> with a reason</td><td>An illegal move is a normal outcome (<a href="12-contracts-testing.html#errors-result">page 12</a>).</td><td>Throwing an exception for each bad click.</td></tr>
+  <tr><td>Long algebraic input, "e2e4"</td><td>Unambiguous and easy to parse; engines use it.</td><td>Standard notation ("Nf3") as input: needs the position to decode. The game produces it as output instead.</td></tr>
+  <tr><td>Positions in tests written as FEN</td><td>Any situation in one line: a pin, a mate in one.</td><td>Playing many moves from the start to reach a test position.</td></tr>
+  <tr><td>No singleton, no global board</td><td>A server holds thousands of games; tests build hundreds.</td><td>"There is one game": true on one screen, false everywhere else.</td></tr>
+</table>
+</div>
+
+<!-- ============================================================ -->
+<h2 id="states">The state machine of a game</h2>
+<p>
+  A <dfn>state machine</dfn> is a fixed list of states and the events that move between them; each arrow is a
+  <dfn>transition</dfn> (<a href="10-state-lifecycles.html#sm-words">page 10</a> has the full vocabulary). A chess game
+  has two live states, ACTIVE and CHECK, and four final ones.
+</p>
+<figure class="viz" data-viz="p40-states" data-title="The status of a game"
+        data-hint="Give check, answer it, then mate. Then press any button: a finished game refuses everything."></figure>
+<p>
+  The four move events are not sent by anyone: after each move the code <em>works out</em> the new status from two
+  questions about the side to move. That is why the picture has arrows from both live states to every final state.
+</p>
+<div class="tablewrap">
+<table>
+  <tr><th>After a move, the side to move…</th><th>has a legal move</th><th>has no legal move</th></tr>
+  <tr><td><b>is in check</b></td><td>CHECK</td><td>CHECKMATE (the mover wins)</td></tr>
+  <tr><td><b>is not in check</b></td><td>ACTIVE</td><td>STALEMATE (a draw)</td></tr>
+</table>
+</div>
+<p>
+  RESIGNED and DRAW come from players, not from moves, and are allowed in either live state. Once a final state is
+  reached, <code>play</code>, <code>resign</code> and <code>agreeDraw</code> refuse. Undo is allowed after a checkmate
+  in casual play (to look at the game again) but not after a resignation or an agreed draw, which the players chose.
+  The official rules (FIDE's Laws of Chess) also let a player claim a draw after 50 moves by each side without a
+  capture or a pawn move, and when the same position occurs three times. Since 2014 they also end
+  the game automatically at 75 moves and at five repetitions. Those are extensions here, and the code already tracks
+  the half-move clock they need.
+</p>
+
+<!-- ============================================================ -->
+<h2 id="concurrency">Concurrency</h2>
+<p>
+  Be honest here: a game on one screen has no concurrency. One person moves, then the other; one thread is enough, and
+  a design that adds locks to every method of <code>Game</code> is adding cost for nothing. Concurrency appears in
+  <b>online play</b>, where a server holds many games and requests arrive on many threads.
+</p>
+<ul>
+  <li><b>Shared:</b> one game's board, turn, history and status, reachable from both players' requests (and from the
+  clock timer, once there are clocks).</li>
+  <li><b>The race:</b> a player has the game open in two tabs and clicks a move in each. Two threads both check "is it
+  White's turn?", both see yes, and both play: White moved twice. A pre-move from Black can arrive while White's move
+  is still being applied. Both are <a href="11-concurrency.html#race-kinds">check-then-act races</a> (page 11): a
+  decision based on a value that another thread changes before the action finishes.</li>
+  <li><b>The fix:</b> make check and act one step for each game. Either a lock per game around
+  <code>submit</code> (seat, turn, version, move), or one queue and one worker per game, so requests for a game are
+  applied one at a time (an <dfn>actor</dfn>; <a href="11-concurrency.html#tool-queue">page 11</a>). Different games
+  never wait for each other in either design.</li>
+</ul>
+<p>
+  The request also carries a <dfn>version</dfn>: the number of moves the client had seen. If the game has moved on, the
+  request is stale and refused, even if it happens to be the right colour's turn again. That catches a second tab, a
+  retried request, and a slow network, and it is the same idea as optimistic locking with a version column
+  (<a href="13-classes-to-tables.html#lock-version">page 13</a>).
+</p>
+<figure class="viz" data-viz="p40-race" data-title="Two moves for one turn"
+        data-hint="Play &quot;Two tabs, no lock&quot;, then &quot;Lock + version&quot;."></figure>
+<p class="code-title">The session: seat, turn, version and move under one lock (Java)</p>
+<pre class="code"><code>synchronized Result submit(ChessPlayer who, long seenVersion, String uci) {
+    if (!who.equals(white) &amp;&amp; !who.equals(black)) return Result.no(who.name() + " is not playing in this game");
+    if (game.turn != who.color()) return Result.no("not your turn");
+    if (seenVersion != version) return Result.no("stale: the game is at version " + version + ", you saw " + seenVersion);
+    Result r = game.play(uci);
+    if (r.ok()) version++;
+    return r;
+}</code></pre>
+<p>
+  The real-thread test plays 400 turns. Each turn it starts three threads at the same instant (a barrier releases
+  them together): two "tabs" of the player to move, each sending a different legal move with the same version, and the
+  opponent sending a move out of turn. It asserts that <b>exactly one</b> move is accepted per turn and that the
+  version and history grow by one. For comparison, a version without the lock, with a barrier between the check and
+  the act, lets both tabs through every time. In Python the GIL (the lock that lets one thread run Python code at a
+  time) does not help: a thread can be switched out between the check and the move
+  (<a href="11-concurrency.html#py-gil">page 11</a>).
+</p>
+<p>
+  <b>Clocks</b> bring a second writer: a timer that ends the game when a player's time runs out. Keep the time as
+  "time left when the turn started" plus the turn's start time, and work out the time used when the move arrives, from
+  the server's clock, not the client's. Schedule one timer for the moment the current player would run out; if a move
+  arrives first, cancel it and schedule the next. The timer's "flag fell" event goes through the same lock or queue as
+  moves, so a move and a timeout that arrive together are ordered, and whichever comes first wins.
+  <a href="31-task-scheduler.html#triggers">Page 31</a> builds such timers.
+</p>
+
+<!-- ============================================================ -->
+<h2 id="extensions">Extensions the interviewer asks for</h2>
+<p>
+  A good answer names the classes that change and the ones that do not, before writing code
+  (<a href="02-lld-round.html#step-extend">page 02</a>).
+</p>
+<figure class="viz" data-viz="p40-ext" data-title="What changes for each extension?"
+        data-hint="Pick an extension. Purple changes, green is new, faded is untouched."></figure>
+<ul>
+  <li><b>A variant: a bigger board or a new piece.</b> The piece is a new <code>PieceType</code> whose rule combines
+  existing blocks (a <code>CompoundRule</code> that joins a Slider and a Leaper). The board size, the starting
+  position, the promotion rank and the castling squares become data of the variant. The legality filter, undo and the
+  status logic stay as they are, because none of them knows which pieces exist.</li>
+  <li><b>A computer player.</b> A <code>MoveChooser</code> strategy holds a seat. Minimax with alpha-beta, a better
+  score than material, and a time limit make it stronger; none of that touches the rules.</li>
+  <li><b>Clocks.</b> A <code>ChessClock</code> per game and a timer, as in the <a href="#concurrency">concurrency</a>
+  section; the status gains "lost on time".</li>
+  <li><b>Spectators.</b> A <code>GameListener</code>, the <a href="08-behavioural-patterns.html#observer">observer
+  pattern</a>: after a move is accepted, and after the game's lock is released, the game tells the listeners, and a
+  network listener pushes the move to everyone watching.</li>
+  <li><b>Export as PGN.</b> <dfn>PGN</dfn> (Portable Game Notation) is the usual text format for a whole game: a few
+  tag lines and then the moves in <dfn>SAN</dfn> (standard algebraic notation: Nf3, exd6, O-O, e8=Q+). The game
+  already writes each move's SAN as it plays, so the writer reads the history. The code prints the moves part:
+  <code>1. f3 e5 2. g4 Qh4# 0-1</code>.</li>
+  <li><b>Draw by repetition.</b> Keep a count per position. A position is the board plus turn, castling rights and the
+  en-passant square, so a FEN without its two move counters works as the key. Engines use a 64-bit
+  <dfn>Zobrist hash</dfn> instead (a random number per piece on each square, combined with XOR, updated in O(1) per
+  move). Undo must decrement the count.</li>
+</ul>
+
+<!-- ============================================================ -->
+<h2 id="code">The code</h2>
+<p>
+  The full design is one Java file, <code>lld-interview/code/40-chess/Chess.java</code>, and one Python file,
+  <code>lld-interview/code-py/40-chess/chess.py</code>. Both hold tic-tac-toe and chess, so you can compare them. Run
+  them with <code>java -ea Chess.java</code> and <code>python3 chess.py</code>. The key parts are shown above: the
+  counters, the move rules, the pawn, the legality filter, castling, make and unmake, the session. Here is
+  <code>play</code> for chess.
+</p>
+<p class="code-title">A player's move: find it among the legal moves, or explain why not (Java)</p>
+<pre class="code"><code>Result play(Position from, Position to, PieceType promo) {
+    if (status.over()) return Result.no("the game is over: " + status);
+    for (Move m : legalMovesFrom(from)) {
+        if (!m.to().equals(to)) continue;
+        if (m.flag() == Flag.PROMOTION &amp;&amp; m.promotion() != (promo == null ? PieceType.QUEEN : promo)) continue;
+        String san = san(m);
+        apply(m, san);
+        redo.clear();                     // a new move ends the old future
+        return Result.yes(san + (status == Status.ACTIVE ? "" : ": " + status));
+    }
+    return Result.no(why(from, to));
+}</code></pre>
+<details>
+<summary>The same parts in Python</summary>
+<pre class="code"><code>@dataclass(frozen=True)
+class Slider:
+    """Rook, bishop, queen: walk each ray until the edge, an own piece (stop before) or an enemy (capture, stop)."""
+    dirs: tuple[tuple[int, int], ...]
+
+    def generate(self, b: Board, frm: Position, p: Piece, ep: Optional[Position], out: list[Move]) -&gt; None:
+        for df, dr in self.dirs:
+            to = frm.plus(df, dr)
+            while to.inside():
+                there = b.get(to)
+                if there is None:
+                    out.append(Move(frm, to, p))
+                else:
+                    if there.color is not p.color:
+                        out.append(Move(frm, to, p, there))
+                    break
+                to = to.plus(df, dr)
+
+
+@dataclass(frozen=True)
+class Leaper:
+    """Knight and king: a fixed list of jumps; nothing in between matters."""
+    jumps: tuple[tuple[int, int], ...]
+
+    def generate(self, b: Board, frm: Position, p: Piece, ep: Optional[Position], out: list[Move]) -&gt; None:
+        for df, dr in self.jumps:
+            to = frm.plus(df, dr)
+            if to.inside():
+                there = b.get(to)
+                if there is None or there.color is not p.color:
+                    out.append(Move(frm, to, p, there))
+
+
+def legal_moves(self) -&gt; list[Move]:
+    """Legal = pseudo-legal and the mover's king is not attacked afterwards. Make, test, unmake."""
+    me, out = self.turn, []
+    for m in self.pseudo_moves(me):
+        self.make(m)
+        if not self.board.attacked(self.board.king_of(me), me.opponent()):
+            out.append(m)
+        self.unmake()
+    return out
+
+def make(self, m: Move) -&gt; None:
+    self.history.append(Undo(m, self.castling, self.en_passant, self.halfmove, self.status, self.winner))
+    me, b = m.piece.color, self.board
+    b.set(m.frm, None)
+    if m.flag is Flag.EN_PASSANT:
+        b.set(Position(m.to.file, m.frm.rank), None)
+    b.set(m.to, m.piece if m.promotion is None else Piece(m.promotion, me))
+    r = m.frm.rank
+    if m.flag is Flag.CASTLE_SHORT:
+        b.set(Position(5, r), b.get(Position(7, r)))
+        b.set(Position(7, r), None)
+    if m.flag is Flag.CASTLE_LONG:
+        b.set(Position(3, r), b.get(Position(0, r)))
+        b.set(Position(0, r), None)
+    if m.piece.type is PieceType.KING:
+        self.castling &amp;= ~(W_SHORT | W_LONG) if me is Color.WHITE else ~(B_SHORT | B_LONG)
+    self.castling &amp;= ~corner_right(m.frm) &amp; ~corner_right(m.to)    # a rook moved, or was captured at home
+    self.en_passant = Position(m.frm.file, (m.frm.rank + m.to.rank) // 2) if m.flag is Flag.DOUBLE_PUSH else None
+    self.halfmove = 0 if m.piece.type is PieceType.PAWN or m.captured else self.halfmove + 1
+    if me is Color.BLACK:
+        self.fullmove += 1
+    self.turn = me.opponent()</code></pre>
+<p>Python has no sealed types or enum bodies, so the rules live in a dictionary from <code>PieceType</code> to rule
+object, built after the enum exists (which also avoids the Java trap above). Tic-tac-toe's <code>Board</code> and
+<code>Move</code> are called <code>TttBoard</code> and <code>TttMove</code>, because a module has one namespace; in
+Java they sit in a nested class <code>TTT</code>. The session uses <code>threading.Lock</code> and the test
+<code>threading.Barrier</code>.</p>
+</details>
+<p class="code-title">What Chess.java prints (the time varies from run to run)</p>
+<pre class="code"><code>tic-tac-toe: turn order, taken, outside, game over refused; X wins on a diagonal; draw; undo; 3000 random games (3x3 to 6x6, 67359 moves): counters always match a full scan: OK
+perft: start 20 / 400 / 8,902 / 197,281; Kiwipete 48 / 2,039 / 97,862; position 3 14 / 191 / 2,812 / 43,238; position 4 6 / 264 / 9,467; position 5 44 / 1,486 / 62,379: OK (279 ms)
+rules: fool's mate, mate in one vs stalemate, check must be answered, pins, castling (allowed, through attack, rights lost, blocked, out of check, rook captured), en passant (then expired), promotion, refusal reasons, resign, draw, SAN/PGN, minimax: OK
+undo/redo: 40 random games, 6205 moves undone and redone; the position (FEN) matches at every step; a new move clears redo: OK
+threads: 400 turns, 3 threads each (two tabs of the player to move, and the opponent): exactly one move accepted per turn (400 in all): OK
+for comparison: no lock, both tabs passed the turn and version check, and White moved twice (e4 and d4) in one turn
+Chess: OK</code></pre>
+<p>
+  Refusals come back as a <code>Result</code> with a reason, and the tests assert the exact text for each kind. The
+  kinds are: not your turn, no piece, own piece, the piece cannot move like that, pinned, in check and this does not
+  help, castling through an attacked square, castling right lost, and en passant too late.
+</p>
+
+<!-- ============================================================ -->
+<h2 id="storage">Database tables and REST endpoints</h2>
+<p>
+  One game in memory needs no database. An online server stores games so that a restart, or another server, can pick
+  them up. The moves are the record; the position can always be rebuilt by replaying them, and storing the FEN after
+  each move makes reading fast (<a href="13-classes-to-tables.html#mapping">page 13</a> covers the mapping).
+</p>
+<pre class="code"><code>-- PostgreSQL sketch
+CREATE TABLE games (
+  id          uuid PRIMARY KEY,
+  white_id    bigint NOT NULL REFERENCES players,
+  black_id    bigint NOT NULL REFERENCES players,
+  status      text   NOT NULL CHECK (status IN ('ACTIVE','CHECK','CHECKMATE','STALEMATE','RESIGNED','DRAW')),
+  winner      text   CHECK (winner IN ('WHITE','BLACK')),
+  fen         text   NOT NULL,                    -- the current position
+  version     int    NOT NULL DEFAULT 0,          -- number of moves played
+  created_at  timestamptz NOT NULL DEFAULT now()
+);
+CREATE TABLE moves (
+  game_id     uuid NOT NULL REFERENCES games,
+  ply         int  NOT NULL,                      -- 1, 2, 3 ... (one ply = one player's move)
+  uci         text NOT NULL,                      -- 'e2e4', 'e7e8q'
+  san         text NOT NULL,                      -- 'e4', 'e8=Q+'
+  fen_after   text NOT NULL,
+  played_at   timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (game_id, ply)                      -- two writers for the same ply: one fails
+);</code></pre>
+<p>
+  Saving a move is one transaction: insert the move with <code>ply = version + 1</code>, and
+  <code>UPDATE games SET fen = …, version = version + 1 WHERE id = … AND version = :seen</code>. If the update touches no
+  row, someone else moved first: roll back and refuse as stale. The primary key on <code>(game_id, ply)</code> is a
+  second guard, so even two servers holding the same game cannot store two moves for one turn.
+</p>
+<div class="tablewrap">
+<table>
+  <tr><th>Endpoint</th><th>What it does</th></tr>
+  <tr><td><code>POST /games</code></td><td>Create a game for two players. 201 with the id and the starting FEN.</td></tr>
+  <tr><td><code>GET /games/{id}</code></td><td>FEN, status, version, whose turn, the moves in SAN.</td></tr>
+  <tr><td><code>GET /games/{id}/legal-moves?from=e2</code></td><td>Legal moves of one piece, for highlighting. (A client may also run the rules itself; the server still decides.)</td></tr>
+  <tr><td><code>POST /games/{id}/moves</code></td><td>Body <code>{"move": "e2e4", "version": 7}</code>. 200 with the new state; 422 with the reason for an illegal move; 409 if the version is stale or it is not your turn.</td></tr>
+  <tr><td><code>POST /games/{id}/resign</code>, <code>/draw-offers</code>, <code>/takeback-requests</code></td><td>Actions that are not moves; a draw or a take-back needs the opponent's acceptance.</td></tr>
+  <tr><td><code>GET /games/{id}/pgn</code></td><td>The game as PGN text.</td></tr>
+</table>
+</div>
+<p>
+  Watching uses a push channel (WebSocket or server-sent events) rather than polling: after each accepted move the
+  server publishes it to the game's subscribers.
+</p>
+
+<!-- ============================================================ -->
+<h2 id="mistakes">Common mistakes</h2>
+<ul>
+  <li><strong>Scanning the whole tic-tac-toe board after each move</strong> without saying that only the lines through
+  the last cell can change, or that counters make it O(1).</li>
+  <li><strong>Rewriting everything for chess</strong> instead of saying what carries over and what changes.</li>
+  <li><strong>A <code>switch</code> on piece type in the game</strong>, with the queen's case copied from the rook's
+  and the bishop's.</li>
+  <li><strong>Checking only the piece's own movement</strong>, so pinned pieces move and kings walk into check.</li>
+  <li><strong>Putting "is the king safe?" inside every piece's rule</strong> instead of one make/test/unmake filter.</li>
+  <li><strong>Forgetting the conditions on castling</strong>: the rights, the empty squares, not out of check, not
+  through or into an attacked square.</li>
+  <li><strong>En passant without the last-move state</strong>, or allowed one move too late.</li>
+  <li><strong>Undo that moves the piece back</strong> but forgets the captured piece, the castled rook, the promoted
+  pawn, or the rights and en-passant square.</li>
+  <li><strong>Treating stalemate as a win</strong>, or not detecting it at all.</li>
+  <li><strong>A mutable <code>hasMoved</code> flag on pieces</strong> that undo does not restore.</li>
+  <li><strong>No way to show the move generator is right</strong>; perft counts settle it in seconds.</li>
+  <li><strong>Locks on every method of a single-screen game</strong>, or no thought at all about two requests for one
+  online game.</li>
+</ul>
+
+<!-- ============================================================ -->
+<h2 id="follow-ups">Follow-up questions</h2>
+<p>
+  These come after the main design. Each answer below is the length you would say out loud.
+</p>
+
+<details class="sol" id="q-gomoku"><summary><span class="badge easy">easy</span> Tic-tac-toe on a 15 × 15 board, five in a row wins. Do the counters still work? · follow-up</summary>
+<div class="sol-body">
+<p>"No. A counter per row says how many X are in the row, not whether five of them are next to each other. But only
+lines through the last cell can have become a win, so after each move I walk from that cell in the four directions
+(horizontal, vertical, two diagonals), counting equal marks both ways, and stop at the first different cell. If any
+direction reaches five, it is a win. That is at most 4 × 2 × 4 cells, O(K) per move, and it needs no extra state, so
+undo is only clearing the cell."</p>
+<p>"In the design, the win check becomes a strategy: <code>LineCounters</code> for N in a row on N × N, and a
+<code>RunChecker(k)</code> for K in a row. The game calls whichever it was built with."</p>
+</div></details>
+
+<details class="sol" id="q-why-filter"><summary><span class="badge medium">medium</span> Why not make each piece check for pins and checks itself? It would be faster. · follow-up</summary>
+<div class="sol-body">
+<p>"It can be faster: strong engines work out pins and check-blocking squares up front and generate only legal moves.
+But the logic is subtle. A pinned piece may still move along the pin line. En passant can expose the king along a
+rank, because two pawns leave it at once. A king may not step back along the line of a slider that is checking it.
+Spreading that into six rules repeats it six times."</p>
+<p>"Make, test, unmake is one small method that is right for every piece, including ones a variant adds later. It
+costs a few dozen make/unmake rounds per position, well under a millisecond, which is far more than a game between
+people needs. I'd start there, prove it with perft, and only optimise if a computer player needs millions of positions
+a second; perft then also proves the faster version."</p>
+</div></details>
+
+<details class="sol" id="q-hasmoved"><summary><span class="badge medium">medium</span> Why not give each piece a hasMoved flag for castling? · follow-up</summary>
+<div class="sol-body">
+<p>"It works, but it makes pieces mutable: undo must reset the flag, the legality filter's make and unmake must too,
+and two kings that look the same are no longer equal. Castling rights are really a fact about the game, four bits,
+and they also cover a rook captured on its home square. They fit in the Undo record and in FEN, so tests can set up
+'White may castle long only' in one line."</p>
+</div></details>
+
+<details class="sol" id="q-test"><summary><span class="badge easy">easy</span> How would you test the rules? · follow-up</summary>
+<div class="sol-body">
+<p>"Three layers. First, perft on the standard positions: start 20, 400, 8,902, and the published positions that
+cover castling, en passant and promotions. That catches most generator bugs and tells you which first move is
+wrong. Second, small FEN positions for each rule and each refusal message: a pin, castling through an attacked square,
+en passant one move late, a mate in one next to a stalemate trap. Third, property tests: play random games, undo to
+the start and redo to the end, and compare the position after every step."</p>
+</div></details>
+
+<details class="sol" id="q-takeback"><summary><span class="badge medium">medium</span> In online play a player asks to take back a move. How does that work? · follow-up</summary>
+<div class="sol-body">
+<p>"Undo becomes a request, not an action: <code>POST /takeback-requests</code> records who asked and at which
+version. The opponent accepts or declines. On accept, under the game's lock, the server checks the version is still
+the same (no move in between), unmakes the last move or two, deletes those rows, bumps the version and pushes the new
+position. A move by either side in between cancels the request. The history stack is the same one as offline; only the
+permission around it changes."</p>
+</div></details>
+
+<details class="sol" id="q-fast"><summary><span class="badge hard">hard</span> A computer player needs millions of positions a second. What changes? · follow-up</summary>
+<div class="sol-body">
+<p>"The rules stay; the representation changes. Engines such as Stockfish use bitboards: a 64-bit number per piece
+type and colour, one bit per square, so 'all squares a rook on d4 attacks' is a few table lookups and bit operations
+instead of walking rays. Moves become small integers instead of objects, legal moves are generated with pins worked out
+up front, and the search uses alpha-beta pruning and a hash table of positions already seen (keyed by a Zobrist hash).
+I'd keep the clear object design for the game server and put the fast engine behind the <code>MoveChooser</code>
+interface, with perft run against both to show they agree."</p>
+</div></details>
+
+<details class="sol" id="q-threefold"><summary><span class="badge medium">medium</span> How would you detect a draw by threefold repetition? · follow-up</summary>
+<div class="sol-body">
+<p>"I need a key for 'the same position': the pieces on the squares, whose turn, the castling rights and the
+en-passant square. The first four fields of FEN are exactly that. I keep a map from key to count; <code>make</code>
+increments it and <code>unmake</code> decrements it, so undo stays exact. When a count reaches three, the player to
+move may claim a draw (the official rules make it a claim, not automatic, at three). For speed I'd use a Zobrist hash
+instead of a string. The half-move clock that the 50-move rule needs is already in the code."</p>
+</div></details>
+
+<!-- ============================================================ -->
+<h2 id="check">Check yourself</h2>
+
+<details class="check"><summary>Why can one counter per line detect a tic-tac-toe win, and what does a move cost?</summary>
+<p>X adds 1 and O subtracts 1, so a line reaches ±N only when all N of its cells hold the same mark. A move changes its
+row, its column and, if it is on them, the two diagonals: 2 to 4 numbers, O(1).</p></details>
+
+<details class="check"><summary>What is a pseudo-legal move, and how does it become legal?</summary>
+<p>A move the piece's own rule allows, ignoring the king. The game makes it, checks whether the mover's king is
+attacked, and unmakes it; only moves that leave the king safe are kept.</p></details>
+
+<details class="check"><summary>The knight on d2 has six jumps and none is legal. How is that possible?</summary>
+<p>It is pinned: it stands on the line between its king and an enemy bishop or rook (here the bishop on a5 and the
+king on e1). Any jump opens that line and leaves the king attacked.</p></details>
+
+<details class="check"><summary>Why are castling rights and the en-passant square kept in the game and not worked out from the board?</summary>
+<p>The board cannot show history: a king may have moved and come back, and en passant is only allowed on the move
+right after the double step. So the game keeps both, updates them in <code>make</code>, and saves them in each Undo
+record.</p></details>
+
+<details class="check"><summary>The side to move has no legal move. How do you tell checkmate from stalemate?</summary>
+<p>Ask whether its king is attacked. In check: checkmate, the other side wins. Not in check: stalemate, a draw.</p></details>
+
+<details class="check"><summary>White promotes a pawn by capturing a rook, then undoes. What must come back?</summary>
+<p>A pawn (not a queen) on the starting square, the black rook on the target square, and the castling rights,
+en-passant square, half-move clock and status from before. The Undo record holds the move (with the moving pawn and
+the captured rook) and the old fields.</p></details>
+
+<details class="check"><summary>Two tabs send e4 and d4 with the same version at the same instant. What does the server do?</summary>
+<p>Under the game's lock, the first request passes the turn and version checks and is played; the version goes up.
+The second then sees it is not White's turn and its version is stale, so it is refused. Without the lock both could
+pass the checks before either plays.</p></details>
+
+<!-- ============================================================ -->
+<h2 id="glossary">Words used on this page</h2>
+<dl class="gloss">
+  <dt>Actor</dt><dd>Anyone or anything outside the software that uses it: a player, a spectator, a timer.</dd>
+  <dt>Use case</dt><dd>One thing an actor wants done, start to finish, such as "make a move".</dd>
+  <dt>File, rank</dt><dd>A column (a to h) and a row (1 to 8) of the chess board. A square is named by both: e4.</dd>
+  <dt>Capture</dt><dd>Moving onto a square held by an enemy piece, which leaves the board.</dd>
+  <dt>Check</dt><dd>A king is attacked by an enemy piece. A move may never leave the mover's own king in check.</dd>
+  <dt>Checkmate</dt><dd>The side to move is in check and has no legal move; it loses.</dd>
+  <dt>Stalemate</dt><dd>The side to move is not in check and has no legal move; the game is a draw.</dd>
+  <dt>Castling</dt><dd>A king move of two squares towards a rook, which jumps over the king; allowed only under four conditions.</dd>
+  <dt>En passant</dt><dd>A pawn capturing an enemy pawn that has just moved two squares past it, as if it had moved one.</dd>
+  <dt>Promotion</dt><dd>A pawn reaching the last rank becomes a queen, rook, bishop or knight.</dd>
+  <dt>Pin</dt><dd>A piece that stands between its own king and an enemy slider, so it may not leave that line.</dd>
+  <dt>Sliding piece</dt><dd>Rook, bishop or queen: moves any number of squares along a line until blocked.</dd>
+  <dt>Leaping piece</dt><dd>Knight or king: moves by a fixed list of jumps or steps.</dd>
+  <dt>Pseudo-legal move</dt><dd>A move the piece's own rule allows, before checking whether it leaves the own king attacked.</dd>
+  <dt>Perft</dt><dd>Counting every sequence of legal moves to a fixed depth, to check a move generator against known numbers.</dd>
+  <dt>Divide</dt><dd>A perft count split by first move, used to find which move a generator gets wrong.</dd>
+  <dt>FEN</dt><dd>Forsyth-Edwards Notation: a position in one line of text, including turn, castling rights and en-passant square.</dd>
+  <dt>SAN</dt><dd>Standard algebraic notation, the way printed games write moves: Nf3, exd6, O-O, e8=Q+.</dd>
+  <dt>PGN</dt><dd>Portable Game Notation: a text file holding a whole game in SAN.</dd>
+  <dt>Strategy</dt><dd>An interface for one job, so the way it is done can be swapped: here <code>MoveRule</code> and <code>MoveChooser</code>.</dd>
+  <dt>Command</dt><dd>An action stored as an object that can be undone; here each history entry is an <code>Undo</code> record.</dd>
+  <dt>Memento</dt><dd>A saved copy of an object's state, restored on undo.</dd>
+  <dt>Minimax</dt><dd>Choosing a move by assuming each side picks its best reply, a few moves deep.</dd>
+  <dt>Zobrist hash</dt><dd>A 64-bit fingerprint of a position, updated in O(1) per move with XOR.</dd>
+  <dt>State machine</dt><dd>A fixed set of states and the events that move between them.</dd>
+  <dt>Transition</dt><dd>One arrow of a state machine: from a state, on an event, to a state.</dd>
+  <dt>Check-then-act race</dt><dd>Deciding on a value and acting on it in two steps, while another thread changes it in between.</dd>
+  <dt>Version</dt><dd>A number that grows with every change; a request that carries an old one is stale and refused.</dd>
+  <dt>Actor (concurrency)</dt><dd>An object with its own queue of messages, handled one at a time by one worker.</dd>
+</dl>
+
+<div class="pager">
+  <a class="prev" href="39-library.html"><div class="dir">← Previous</div><div class="name">39 · Library management</div></a>
+  <a class="next" href="41-snake-ladder.html"><div class="dir">Next →</div><div class="name">41 · Snake and ladder</div></a>
+</div>
+
+</div>
+</body>
+</html>
