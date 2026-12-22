@@ -1,0 +1,945 @@
+<!DOCTYPE html>
+<html lang="en" data-track="lld">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>43 · Design a text editor with undo/redo — LLD Runbook</title>
+<link rel="stylesheet" href="../../dsa-interview/assets/style.css">
+<script src="../../dsa-interview/assets/app.js"></script>
+<script src="../../dsa-interview/assets/viz.js"></script>
+<script src="../assets/viz/43-text-editor.js"></script>
+</head>
+<body>
+<header class="site">
+  <div class="wrap">
+    <a class="brand" href="../index.html">⟵ LLD Runbook</a>
+    <nav>
+      <a href="../index.html#curriculum">All topics</a>
+      <a href="../index.html#problems">Problems</a>
+    </nav>
+  </div>
+</header>
+<div class="wrap">
+
+<h1>Design a text editor with undo/redo</h1>
+<p class="subtitle">A small editor where you type, delete, select, copy and paste, and where Ctrl+Z and Ctrl+Y walk
+back and forward through your changes. The problem tests whether every change can reverse itself exactly, whether
+undo feels right to a person (one word per step, not one letter), and whether the editor knows when the text matches
+the saved file.</p>
+<p>
+  <span class="badge phase">Part 2 · Problem</span>
+  <span class="badge medium">medium</span>
+  <span class="badge prod">Code editors and IDEs · word processors · notes apps · drawing and design tools · any form with undo</span>
+</p>
+
+<!-- ============================================================ -->
+<h2 id="the-task">The task</h2>
+<section id="task" data-mock-page="Design a text editor with undo/redo">
+<p><strong>The problem.</strong> Design the core of a plain-text editor, the part behind the window. It holds one
+document, a cursor and possibly a selected range of text. The user types and deletes text, moves the cursor, selects,
+copies, cuts and pastes. Every change can be undone and redone, in order, as many times as the user likes.</p>
+<p><strong>Requirements.</strong> What the editor must do:</p>
+<ul>
+  <li>Insert text at the cursor, and delete with Backspace (before the cursor) and Delete (after it).</li>
+  <li>Move the cursor, and select a range of text in either direction.</li>
+  <li>Copy, cut and paste through a clipboard. Typing or pasting while text is selected replaces the selection.</li>
+  <li>Replace every occurrence of a word with another word.</li>
+  <li>Undo the last change and redo it, any number of times. After an undo, the cursor and selection are back where
+  they were before that change.</li>
+  <li>Typing a word should undo as one step, not one letter at a time.</li>
+  <li>Show whether the document has unsaved changes, and ask before closing if it does.</li>
+  <li>Handle the edges calmly: undo with nothing to undo, Backspace at the start, Delete at the end.</li>
+</ul>
+<p><strong>Requirements, non-functional.</strong> How well it must do it:</p>
+<ul>
+  <li>Typing must feel instant, even in a large file.</li>
+  <li>The undo history must not use unlimited memory.</li>
+  <li>A background thread saves the document every few seconds, without freezing the editor and without ever writing
+  a half-made change to disk.</li>
+  <li>The way text is stored can be changed later without rewriting the rest.</li>
+</ul>
+<p><strong>Out of scope.</strong> Fonts, colours and layout on screen; rich text (bold, images); spell checking;
+editing by several people at once (an extension). You have about 45 minutes: questions, classes, the main flows,
+then code.</p>
+</section>
+
+<div class="tldr">
+  <div class="k">The design in one breath</div>
+  <p>An <b>Editor</b> facade holds a <b>TextBuffer</b> (an interface: a gap buffer by default), a <b>Selection</b>
+  (anchor and head; equal means a plain cursor), a <b>Clipboard</b> and a <b>History</b>. Every change is a
+  <b>Command</b> that stores what it needs to reverse itself: <b>Insert</b> keeps the position and text,
+  <b>Delete</b> keeps the text it removed, and <b>Group</b> runs several commands as one step (paste over a selection,
+  replace-all). History has two stacks: undo pops a command, reverses it, and pushes it on the redo stack. <b>A new
+  edit clears the redo stack.</b> Typed keys merge into the step on top while they follow each other within a second
+  inside one word. Cursor moves are not undo steps. Each step has an id; the document is clean when the id on top is
+  the one that was saved. One small lock lets an autosave thread copy the text between edits.</p>
+  <div class="facts">
+    <div class="fact"><b>2 stacks</b><span>Undo and redo. A new edit empties redo.</span></div>
+    <div class="fact"><b>3 commands</b><span>Insert, Delete, and Group (a macro of commands that undo as one).</span></div>
+    <div class="fact"><b>1 merge rule</b><span>Right after the last key, within 1 s, and not a new word after a space.</span></div>
+    <div class="fact"><b>1 id</b><span>Dirty means "the id on top is not the saved id". Undo back to it: clean.</span></div>
+  </div>
+</div>
+<p class="small">
+  <b>What you need first.</b> This page builds on earlier pages and gives a one-line reminder where each is used. The
+  two patterns: <a href="08-behavioural-patterns.html#command">command</a> and
+  <a href="08-behavioural-patterns.html#memento">memento</a> (page 08), with the basic
+  <a href="08-behavioural-patterns.html#undo-redo">two-stack undo</a> and the
+  <a href="08-behavioural-patterns.html#command-vs-memento">comparison of the two</a>. Page 40 used command undo
+  for <a href="40-chess.html#pattern-command">chess moves</a>. Also used:
+  <a href="07-structural-patterns.html#facade">facade</a> and <a href="07-structural-patterns.html#composite">composite</a>
+  (page 07), <a href="08-behavioural-patterns.html#observer">observer</a> (page 08), and
+  <a href="11-concurrency.html#imm-snapshot">immutable snapshots</a> (page 11). On the DSA track:
+  <a href="../../dsa-interview/pages/14-strings-advanced.html">string algorithms</a> for search, and
+  <a href="../../dsa-interview/pages/51-collaborative-editing.html">collaborative editing</a> for many editors at
+  once. The short card is <a href="01-topic-guide.html#t-43">text editor</a> on page 01.
+</p>
+
+<!-- ============================================================ -->
+<h2 id="questions">Questions to ask the interviewer</h2>
+<p>
+  Everyone has used an editor, so it is easy to assume. The questions decide how big the problem is
+  (<a href="02-lld-round.html#step-clarify">page 02</a> explains why the round starts with questions).
+</p>
+<div class="tablewrap">
+<table>
+  <tr><th>Question</th><th>Why it matters</th><th>What this page assumes</th></tr>
+  <tr><td>Plain text or rich text?</td><td>Rich text adds formatting runs, images and styles to every command.</td><td>Plain text.</td></tr>
+  <tr><td>How large can a file be?</td><td>A few kilobytes fit in a string; hundreds of megabytes need a smarter buffer.</td><td>Up to tens of megabytes. The buffer is behind an interface so it can change.</td></tr>
+  <tr><td>What is one undo step?</td><td>One letter per step makes undo useless; one step per minute loses work.</td><td>A typed word (with the example rule below), or one whole action such as a paste.</td></tr>
+  <tr><td>Is moving the cursor undoable?</td><td>Some editors have a separate "go back to where I was".</td><td>No. Undo changes text back. See <a href="#cursor-undo">why</a>.</td></tr>
+  <tr><td>How far back can undo go?</td><td>Unlimited history grows without bound in a long session.</td><td>A limit (1,000 steps in the code; Swing's <code>UndoManager</code> defaults to 100). The oldest step is dropped.</td></tr>
+  <tr><td>Does undo history survive closing the file?</td><td>Then commands must be stored on disk.</td><td>No. It is an <a href="#ext-persist">extension</a>.</td></tr>
+  <tr><td>Autosave? Several editors at once?</td><td>Brings threads, and for several people, merging.</td><td>Autosave yes (see <a href="#concurrency">concurrency</a>). Several people: an <a href="#ext-collab">extension</a>.</td></tr>
+</table>
+</div>
+
+<!-- ============================================================ -->
+<h2 id="actors">Use cases and actors</h2>
+<p>
+  An <dfn>actor</dfn> is anyone or anything outside the software that uses it. A <dfn>use case</dfn> is one thing an
+  actor wants done, start to finish.
+</p>
+<div class="grid3">
+  <div class="card"><h4>The writer</h4>
+    <ul><li>Type, delete, select, copy, cut, paste, replace all.</li><li>Undo and redo, and land back where they were.</li><li>See whether there are unsaved changes; be asked before losing them.</li></ul></div>
+  <div class="card"><h4>The user interface</h4>
+    <ul><li>Turns key presses and menu clicks into calls on the editor.</li><li>Greys out Undo, Redo and Save when they would do nothing.</li><li>Redraws the text and the cursor after each change.</li></ul></div>
+  <div class="card"><h4>Autosave and other listeners</h4>
+    <ul><li>An autosave thread copies the text every few seconds.</li><li>A syntax highlighter or word counter wants to know what changed.</li></ul></div>
+</div>
+
+<!-- ============================================================ -->
+<h2 id="classes">Entities and the class diagram</h2>
+<p>
+  Start from a small, concrete case. The document holds <code>the cat sat</code>. The cursor sits after
+  <code>sat</code>. The user selects <code>cat</code>, copies it, selects <code>sat</code> and pastes. Then they press
+  Ctrl+Z, and <code>sat</code> must come back, selected, exactly as before.
+</p>
+<p>
+  The nouns are document (the text), cursor, selection, clipboard, change, and history. The two ideas that shape the
+  whole design are: <b>a change is an object</b> (so it can be kept, reversed and done again), and <b>the text is
+  stored behind an interface</b> (so a smarter way to store it can come later).
+</p>
+<figure class="viz" data-viz="p43-classes" data-title="The classes of the text editor"
+        data-hint="Tap Delete, then History, then TextBuffer."></figure>
+<ul>
+  <li><b>Editor</b> is a <dfn>facade</dfn> (one simple front object that hides several others behind it,
+  <a href="07-structural-patterns.html#facade">page 07</a>). The user interface calls only the Editor.</li>
+  <li><b>TextBuffer</b> is where the characters live. Commands call only <code>insert(pos, s)</code> and
+  <code>delete(pos, n)</code>, and <code>delete</code> returns what it removed.</li>
+  <li><b>Selection</b> is a record of two numbers. The <dfn>cursor</dfn> (or caret) is the blinking position where
+  typing goes, a number from 0 to the length of the text. A <dfn>selection</dfn> is a range between two positions:
+  the <dfn>anchor</dfn>, where you started selecting, and the <dfn>head</dfn>, where the cursor is now. When anchor
+  equals head, nothing is selected.</li>
+  <li><b>Clipboard</b> is an interface, so tests use an in-memory one and the app uses the system clipboard.</li>
+  <li><b>Command</b>, <b>Insert</b>, <b>Delete</b>, <b>Group</b> and <b>History</b> make undo work, and are the core
+  of the problem. They are explained step by step <a href="#undo-redo">below</a>.</li>
+</ul>
+
+<h3 id="buffer">How the text is stored: four ways</h3>
+<p>
+  What goes wrong with the obvious choice: keep the text in one <code>StringBuilder</code> and call
+  <code>insert(pos, s)</code>. Inside, a StringBuilder is one array. Inserting a letter at position 10 of a 5 MB file
+  moves the 5 million characters after it one place to the right, on every key press. Typing in the middle of a big
+  file gets slow.
+</p>
+<p>
+  The fix is to choose a structure where an edit touches only a small part. Four are used in real editors:
+</p>
+<div class="tablewrap">
+<table>
+  <tr><th>Structure</th><th>The idea</th><th>Typing at the cursor</th><th>Weak spot</th><th>Used in</th></tr>
+  <tr><td><b>One array</b> (StringBuilder)</td><td>The text in order, nothing else.</td><td>O(n): shifts everything after the cursor.</td><td>Large files.</td><td>Small text fields, tests.</td></tr>
+  <tr><td><b>Gap buffer</b></td><td>One array with an empty <dfn>gap</dfn> (free slots) kept at the cursor. Typing fills the gap.</td><td>O(1) per key, because the free slot is already there.</td><td>Moving the cursor d places copies d characters; edits far apart move the gap back and forth.</td><td>Emacs; Swing's <code>PlainDocument</code> stores text in a <code>GapContent</code>.</td></tr>
+  <tr><td><b>Piece table</b></td><td>The original file stays read-only; typed text is appended to an "add" buffer; the document is a list of <dfn>pieces</dfn>, each pointing at a range of one buffer.</td><td>Split one piece, add one; no text is copied.</td><td>Finding a position walks the pieces, unless they sit in a balanced tree.</td><td>VS Code (a "piece tree": pieces in a balanced tree).</td></tr>
+  <tr><td><b>Rope</b></td><td>A balanced tree whose leaves hold short strings; each node knows the length below it.</td><td>O(log n): walk down to the leaf, edit a short string.</td><td>More code, more memory per character.</td><td>The Xi editor's rope, built on B-trees.</td></tr>
+</table>
+</div>
+<p>
+  This page's choice: a <b>gap buffer</b> by default, because it is short to write, fast for the common case (typing in
+  one place), and easy to explain in an interview. Name the piece table and the rope as the upgrades for very large
+  files or many cursors. Because <code>TextBuffer</code> is an interface, the switch changes one constructor call:
+  this is the <a href="05-design-principles.html#dip">dependency inversion</a> idea in practice. The code also keeps a
+  <code>SimpleBuffer</code> (a StringBuilder), and a test runs 20,000 random edits on both and checks they agree.
+</p>
+<figure class="viz" data-viz="p43-buffer" data-title="Inside the buffer: a gap buffer and a piece table"
+        data-hint="Gap buffer: Type twice, then Home, and watch the characters jump. Then switch to Piece table and do the same."></figure>
+<p class="code-title">The gap buffer (Java, from TextEditor.java)</p>
+<pre class="code"><code>static final class GapBuffer implements TextBuffer {
+    private char[] buf;
+    private int gapStart, gapEnd;            // buf[gapStart..gapEnd) is free
+
+    public int length() { return buf.length - (gapEnd - gapStart); }
+    public char charAt(int i) { return i &lt; gapStart ? buf[i] : buf[i + (gapEnd - gapStart)]; }
+
+    private void moveGap(int pos) {
+        if (pos &lt; gapStart) {               // [pos, gapStart) jumps to the right side of the gap
+            int n = gapStart - pos;
+            System.arraycopy(buf, pos, buf, gapEnd - n, n);
+            gapStart -= n; gapEnd -= n;
+        } else if (pos &gt; gapStart) {        // the text after the gap jumps to the left side
+            int n = pos - gapStart;
+            System.arraycopy(buf, gapEnd, buf, gapStart, n);
+            gapStart += n; gapEnd += n;
+        }
+    }
+    public void insert(int pos, String s) {
+        moveGap(pos);
+        ensureGap(s.length());               // full? allocate a bigger array, copy once
+        s.getChars(0, s.length(), buf, gapStart);
+        gapStart += s.length();
+    }
+    public String delete(int pos, int len) {
+        moveGap(pos);
+        String out = new String(buf, gapEnd, len);
+        gapEnd += len;                       // the deleted characters become part of the gap
+        return out;
+    }
+}</code></pre>
+<p>
+  The test in the code measures the difference: in a 1,000-character text, 100 keys typed in one place copy 500
+  characters (one gap move to get there), while 100 inserts that jump between the two ends copy 114,400.
+</p>
+
+<!-- ============================================================ -->
+<h2 id="flows">Key flows</h2>
+<p>
+  Almost every flow has the same shape: the Editor builds a command, the command changes the buffer, and History
+  records it. Undo runs the same path backwards.
+</p>
+
+<h3 id="undo-redo">Undo and redo: two stacks of commands</h3>
+<p>
+  A <dfn>stack</dfn> is a list where you add and remove only at one end, the top (last in, first out). Page 08 shows
+  the basic idea (<a href="08-behavioural-patterns.html#undo-redo">two-stack undo</a>); here is the full version an
+  editor needs.
+</p>
+<ol class="steps">
+  <li><b>Do.</b> Build a command, apply it to the buffer, push it on the <dfn>undo stack</dfn>.</li>
+  <li><b>Undo.</b> Pop the top command, call its <code>revert</code>, push it on the <dfn>redo stack</dfn>. Put the
+  selection back to what it was before that command.</li>
+  <li><b>Redo.</b> Pop from the redo stack, apply it again, push it back on the undo stack.</li>
+  <li><b>The redo reset.</b> A new edit <b>clears the redo stack</b>. The undone commands were made for a text that no
+  longer exists: "insert at 11" means nothing if you have since typed somewhere else.</li>
+</ol>
+<p>
+  For this to work, each command must store <b>exactly what it needs to reverse itself</b>, and nothing more. An
+  Insert stores the position and the text: undo deletes that many characters there. A Delete cannot know what it will
+  remove until it runs, so it <b>captures the removed text</b> when applied: undo inserts it back. Both also store the
+  selection before and after, which is how undo puts the cursor back.
+</p>
+<figure class="viz" data-viz="p43-editor" data-title="A live mini-editor with both stacks"
+        data-hint="Press Type it. Then Undo twice, and type again: the redo row is cleared. Then try Every key and Mementos."></figure>
+<p>
+  Things to try in the widget: Type it, Undo, Undo, then type <code>!</code>: the redo row is struck out. Select word,
+  Copy, move, Select word, Paste: the paste is one step and Undo brings the old word back selected. Save, type, Undo:
+  "file" goes back to "saved".
+</p>
+
+<h3 id="coalescing">One word per undo step: coalescing</h3>
+<p>
+  What goes wrong without it: typing "hello world" makes 11 commands. Undo removes one letter at a time, and the
+  history limit fills up 11 times faster. People expect one Ctrl+Z to take back roughly what they typed in one go.
+</p>
+<p>
+  The idea: <dfn>coalescing</dfn> (merging several small edits into one undo step). When a new command arrives,
+  History first asks the step on top whether it can <dfn>absorb</dfn> the new one (take it in and grow). There is no
+  single correct rule; this page uses an <b>example rule</b>, close to what many editors do. A typed insert merges
+  into the top step when all of these hold:
+</p>
+<ol class="steps">
+  <li>Both are typed inserts (not a paste).</li>
+  <li>The new one starts exactly where the top one ended: the cursor did not jump.</li>
+  <li>It came within 1 second (1,000 ms) of the last key merged into the top step: no long pause.</li>
+  <li>It does not start a new word: if the top step ends in a space and the new key is not a space, start a new
+  step. So "hello world" becomes "hello␣" and "world".</li>
+  <li>The top step is not <dfn>sealed</dfn> (closed to merging). A cursor move, an undo, a paste or a save seals it.</li>
+</ol>
+<p>
+  Backspaces in a row merge the same way, growing to the left. Swing works the same way:
+  <code>UndoableEdit.addEdit(anEdit)</code> lets the last edit absorb the next one, and Python's
+  <code>tkinter.Text</code> widget groups edits between <dfn>separators</dfn> (markers that end one undo step), which
+  it inserts automatically when <code>autoseparators</code> is on.
+</p>
+<p class="code-title">Insert.absorb: the example rule (Java)</p>
+<pre class="code"><code>@Override public boolean absorb(Command next) {
+    if (!(next instanceof Insert n) || !typed || !n.typed) return false;
+    if (n.pos != pos + text.length()) return false;                       // the cursor jumped
+    if (n.lastAt - lastAt &gt; MERGE_WINDOW_MS) return false;                // the user paused
+    if (isSpace(text.charAt(text.length() - 1)) &amp;&amp; !isSpace(n.text.charAt(0))) return false; // a new word
+    text += n.text; after = n.after; lastAt = n.lastAt;
+    return true;
+}</code></pre>
+<p>
+  The time comes from an injected clock (a <code>LongSupplier</code>), not from <code>System.currentTimeMillis()</code>
+  inside the command, so a test can say "pause three seconds" without sleeping
+  (<a href="12-contracts-testing.html#deterministic">page 12</a> on deterministic tests).
+</p>
+
+<h3 id="groups">Several changes, one step: the group command</h3>
+<p>
+  Some actions are two or more changes. Pasting over a selection deletes the selection, then inserts. Replace-all
+  makes one change per match. If each part were its own step, one Ctrl+Z would leave a half-done result: the selection
+  gone and nothing pasted.
+</p>
+<p>
+  A <dfn>macro command</dfn> (here called <b>Group</b>) holds a list of commands, applies them in order, and reverts
+  them in the <b>reverse</b> order, as one step. It is itself a Command, so History does not know or care that it has
+  parts: that is the <a href="07-structural-patterns.html#composite">composite pattern</a>. Replace-all builds its
+  parts from the <b>rightmost match to the leftmost</b>, so replacing one match never shifts the positions of the
+  matches still to come.
+</p>
+<figure class="viz" data-viz="p43-flows" data-title="Three flows as sequence diagrams"
+        data-hint="Play Typing &quot;hi&quot;, then Paste over a selection, then Undo the paste."></figure>
+<p class="code-title">Paste and replace-all build groups (Java)</p>
+<pre class="code"><code>void paste() {
+    synchronized (lock) {
+        String s = clipboard.get();
+        if (s.isEmpty()) return;
+        long now = clock.getAsLong();
+        if (sel.isEmpty()) run(new Insert(sel.head(), s, sel, false, now));
+        else {
+            int at = sel.start();               // paste over a selection: one step, not two
+            run(new Group("paste", List.of(deleteSelection(now),
+                    new Insert(at, s, Selection.caret(at), false, now))));
+        }
+        history.seal();
+    }
+}
+
+int replaceAll(String find, String with) {
+    ...
+    for (int k = at.size() - 1; k &gt;= 0; k--) {    // from the right: earlier positions stay valid
+        int p = at.get(k);
+        parts.add(new Delete(p, find.length(), ..., false, now));
+        parts.add(new Insert(p, with, Selection.caret(p), false, now));
+    }
+    run(new Group("replace all \"" + find + "\"", parts));
+}</code></pre>
+<p>
+  Typing over a selection is a group too, and the keys after the first one keep merging into the group's last insert,
+  so selecting "sat" and typing "dog" is one step.
+</p>
+
+<h3 id="cursor-undo">The cursor: restored by undo, but not an undo step</h3>
+<p>
+  Two separate decisions. <b>First, undo restores the selection.</b> Each command stores the selection before and
+  after it. Undo sets the selection to "before"; redo sets it to "after". Without this, undoing a paste at the top
+  of a long file leaves the cursor at the bottom, and the user cannot see what changed.
+</p>
+<p>
+  <b>Second, moving the cursor is not an undo step.</b> If it were, a user who typed a word and then clicked around
+  to read would press Ctrl+Z five times before their word came back, and each press would seem to do nothing. Undo
+  means "change the text back". A cursor move does one thing for history: it <b>seals</b> the top step, so typing
+  after the move starts a new step. Some editors add a separate command that walks back through cursor positions;
+  that is a second, independent history, not part of undo.
+</p>
+
+<h3 id="history-limit">How long the history is: the limit</h3>
+<p>
+  Each step holds memory. In a session of many hours it can grow without end. The fix is a <dfn>history limit</dfn>:
+  keep the newest N steps, and when a push makes N + 1, drop the <b>oldest</b> from the bottom of the undo stack. A
+  double-ended queue (<code>ArrayDeque</code>) does both ends in O(1). The dropped step can never be undone again, and
+  the editor must remember that the state below the stack is no longer the file as opened (this matters for the
+  <a href="#states">save point</a>). Swing's <code>UndoManager</code> does the same with a default limit of 100
+  edits. A limit by total characters held, rather than by step count, protects better against one huge paste.
+</p>
+
+<h3 id="edge-cases">Edge cases, each with its answer</h3>
+<div class="tablewrap">
+<table>
+  <tr><th>Case</th><th>What happens</th><th>Why</th></tr>
+  <tr><td>Undo or redo with an empty stack</td><td>Returns false; nothing changes, nothing is thrown.</td><td>It is a normal user action. The UI greys the button out.</td></tr>
+  <tr><td>Backspace at position 0; Delete at the end</td><td>Nothing changes, and <b>no command is recorded</b>.</td><td>A recorded no-op makes the next Ctrl+Z appear to do nothing.</td></tr>
+  <tr><td>Backspace with a selection</td><td>Deletes the selection (from start to end, whatever the direction).</td><td>Every editor does this; one Delete command with the selection's range.</td></tr>
+  <tr><td>Paste or type over a selection</td><td>One Group: delete the range, insert at its start.</td><td>One Ctrl+Z restores the old text, selected.</td></tr>
+  <tr><td>Selection made right to left</td><td>Kept as anchor 11, head 8, not 8 to 11.</td><td>Undo restores the exact direction; Shift+arrow then moves the right end.</td></tr>
+  <tr><td>Replace-all with no match</td><td>Returns 0 and records nothing.</td><td>Same reason as the no-op Backspace.</td></tr>
+  <tr><td>Paste with an empty clipboard</td><td>Nothing.</td><td>Same.</td></tr>
+</table>
+</div>
+
+<h3 id="unicode">What is "one character"? Unicode in brief</h3>
+<p>
+  A Java <code>String</code> is a sequence of <code>char</code> values, and a <code>char</code> is a 16-bit
+  <dfn>UTF-16 code unit</dfn>. Most letters fit in one. An emoji such as 👍 does not: it is one <dfn>code point</dfn>
+  (one Unicode character number) stored as two chars, called a <dfn>surrogate pair</dfn>. Backspace that removes one
+  char leaves half an emoji, which shows as a broken symbol. Worse, what a person sees as one character can be several
+  code points: 👍🏽 is a thumb plus a skin-tone modifier, a flag is two regional letters, and é can be e plus a
+  combining accent. That visible unit is a <dfn>grapheme cluster</dfn>.
+</p>
+<div class="tablewrap">
+<table>
+  <tr><th></th><th>Java</th><th>Python</th></tr>
+  <tr><td>What an index counts</td><td>UTF-16 code units: 👍 has <code>length()</code> 2.</td><td>Code points: <code>len("👍")</code> is 1, so there is no half pair.</td></tr>
+  <tr><td>Grapheme clusters</td><td><code>java.text.BreakIterator.getCharacterInstance()</code>. On Java 21 it treats 👍🏽, a flag and e + accent each as one cluster; the code's tests check this.</td><td>The standard library has no grapheme function (as of Python 3.13). The third-party <code>regex</code> module matches one cluster with <code>\X</code>.</td></tr>
+  <tr><td>What this page's code does</td><td>Backspace and Delete remove a whole cluster.</td><td>Backspace removes one code point; a flag takes two presses. The test records this difference.</td></tr>
+</table>
+</div>
+<p>
+  The design point: the buffer and the commands work in positions; <b>only the Editor decides how far "one
+  character" reaches</b>, in one helper. Cursor movement should use the same helper, so the cursor never lands
+  inside a cluster.
+</p>
+<p class="code-title">Backspace removes the cluster before the cursor (Java)</p>
+<pre class="code"><code>private int previousBoundary(int head) {
+    int from = Math.max(0, head - 64);              // a window is enough: clusters are short
+    String w = buf.substring(from, head);
+    BreakIterator it = BreakIterator.getCharacterInstance();
+    it.setText(w);
+    int b = it.preceding(w.length());
+    return from + (b == BreakIterator.DONE ? 0 : b);
+}</code></pre>
+
+<!-- ============================================================ -->
+<h2 id="patterns">Patterns used and why</h2>
+
+<h3 id="pattern-command">Command: every change is an object</h3>
+<p>
+  Without it, undo needs a big <code>switch</code> over "what was the last action?", plus a separate record of what
+  each action changed, kept in step by hand. Every new action means editing that switch.
+</p>
+<p>
+  With the <a href="08-behavioural-patterns.html#command">command pattern</a> (page 08), a change is an object that
+  knows how to <code>apply</code> and <code>revert</code> itself. History treats them all alike. A new kind of edit,
+  such as "indent these lines", is one new class. Real uses: Swing's <code>UndoableEdit</code> and
+  <code>UndoManager</code>; Python's <code>tkinter.Text</code> undo stack. When not to use it: a form with three fields
+  and no undo does not need commands.
+</p>
+<p class="code-title">Command and History.push (Java)</p>
+<pre class="code"><code>interface Command {
+    void apply(TextBuffer b);
+    void revert(TextBuffer b);
+    Selection before();                    // undo puts this selection back
+    Selection after();                     // redo puts this one back
+    default boolean absorb(Command next) { return false; }
+}
+
+void push(Command c) {
+    redo.clear();                          // the redo reset
+    Step top = undo.peekLast();
+    if (top != null &amp;&amp; !top.sealed &amp;&amp; top.cmd.absorb(c)) { top.id = nextId++; return; }
+    undo.addLast(new Step(c, nextId++));
+    if (undo.size() &gt; limit) baseId = undo.removeFirst().id;   // drop the oldest
+}
+
+Command undo() {
+    Step s = undo.pollLast();
+    if (s == null) return null;            // nothing to undo: not an error
+    s.sealed = true;
+    redo.addLast(s);
+    return s.cmd;                          // the Editor calls revert and restores before()
+}</code></pre>
+
+<h3 id="pattern-memento">Memento: snapshots instead of changes</h3>
+<p>
+  The other way to undo is the <a href="08-behavioural-patterns.html#memento">memento pattern</a> (page 08): before
+  each step, save a copy of the whole state (the text and the selection), and undo restores the copy. It is simpler to
+  get right, because there is no reverse logic to write. The cost is memory: each step holds the whole text.
+</p>
+<div class="versus">
+  <div class="card"><h4>Commands (this page)</h4>
+    <p>Each step holds only the change: an inserted word, a deleted line. Memory grows with the size of the edits.
+    Undo is as fast as the edit. The risk: a <code>revert</code> that is slightly wrong corrupts the text, so every
+    command needs a test that apply then revert gives back the original.</p></div>
+  <div class="card"><h4>Mementos</h4>
+    <p>Each step holds a copy of the text. Memory grows with the size of the document times the number of steps.
+    Undo is a copy. The code measures it: 101 steps on a 1,000-character text hold 1,100 characters as commands and
+    106,050 as mementos.</p></div>
+</div>
+<p>
+  The practical answer is a <dfn>hybrid</dfn>: commands for each step, plus a full snapshot every so often (every
+  100 steps, say). Jumping far back restores the nearest snapshot and replays a few commands, instead of reversing
+  thousands; a saved history on disk starts from a snapshot. A piece table makes snapshots cheap, because a
+  "copy" of the document is a copy of the short list of pieces: the buffers themselves never change. Mementos fit
+  well when the state is small or the change is hard to reverse (a drawing filter, a game checkpoint). Page 08 has the
+  <a href="08-behavioural-patterns.html#command-vs-memento">full comparison</a>.
+</p>
+
+<h3 id="other-choices">Other choices, and alternatives rejected</h3>
+<div class="tablewrap">
+<table>
+  <tr><th>Choice</th><th>Why</th><th>Rejected alternative, and why</th></tr>
+  <tr><td>Editor is a facade over buffer, history, selection and clipboard</td><td>The UI has one object to call; tests drive the same object.</td><td>The UI calls the buffer and pushes commands itself: undo logic leaks into every button handler.</td></tr>
+  <tr><td>TextBuffer is an interface (a strategy for storage)</td><td>Gap buffer now, piece table later, one line changes.</td><td>Commands that touch a <code>StringBuilder</code> directly.</td></tr>
+  <tr><td>Delete captures the removed text when it runs</td><td>It cannot know it earlier; undo needs it.</td><td>Re-reading the text at undo time: by then it is gone.</td></tr>
+  <tr><td>Commands store positions, not references to the text</td><td>Small and easy to save.</td><td>Storing the whole text: that is a memento, with its memory cost.</td></tr>
+  <tr><td>The save point is a step id</td><td>Clean and dirty is one comparison, and undoing back to it is clean.</td><td>A boolean <code>dirty</code> flag set on every edit: undo back to the saved text still shows dirty.</td></tr>
+  <tr><td>An injected clock</td><td>Tests control pauses for coalescing.</td><td><code>System.currentTimeMillis()</code> inside commands: tests must sleep.</td></tr>
+  <tr><td>Linear history (redo cleared)</td><td>What users expect from Ctrl+Z / Ctrl+Y.</td><td>An undo tree that keeps every branch: more powerful, harder to show (see the <a href="#q-undo-tree">follow-up</a>).</td></tr>
+</table>
+</div>
+
+<!-- ============================================================ -->
+<h2 id="states">States: clean, dirty and the save point</h2>
+<p>
+  A document is <dfn>dirty</dfn> when its text differs from the saved file, and <dfn>clean</dfn> when it matches.
+  Editors show this as a dot or star in the title bar, and ask "Save changes?" when you close a dirty file.
+</p>
+<p>
+  What goes wrong with a plain boolean: set <code>dirty = true</code> on every edit and <code>false</code> on save.
+  Now type a letter and undo it. The text equals the file again, but the flag says dirty. The user is asked to save a
+  file that has not changed.
+</p>
+<p>
+  The idea: give every state of the text an id. Each step gets a fresh id when it is pushed, and a <b>new id when
+  typing merges into it</b> (its content changed). The id of "now" is the id of the top step, or of the state below
+  the stack when it is empty. Saving records that id as the <dfn>save point</dfn>. Dirty is then one comparison:
+  <code>stateId() != savedId</code>. Three cases fall out of it with no extra code:
+</p>
+<ul>
+  <li>Undo or redo back to the saved step: the ids match again, so the document is clean.</li>
+  <li>The saved step was on the redo stack and a new edit cleared it: that id can never come back, so the document
+  stays dirty until the next save. That is correct, because the saved text cannot be reached any more.</li>
+  <li>The history limit dropped the oldest step: the state below the stack is now that step's id, not "as opened"
+  (id 0). So undoing everything does not wrongly report a freshly opened file as clean.</li>
+</ul>
+<figure class="viz" data-viz="p43-states" data-title="Clean, dirty and the save point"
+        data-hint="Type, Type, Save, Undo (dirty), Redo (clean). Then Undo, Undo, Type: the saved step is gone. Then Close."></figure>
+<p>
+  Python's <code>tkinter.Text</code> has a built-in version of this flag, <code>edit_modified()</code>, but it is a
+  plain boolean: undoing back to the saved text does not clear it by itself.
+</p>
+
+<!-- ============================================================ -->
+<h2 id="concurrency">Concurrency</h2>
+<p>
+  Be honest about the threads first. A single local editor is <b>single-threaded where it matters</b>: GUI toolkits
+  (Swing, JavaFX, Android, the browser) deliver every key press and click on one <dfn>UI thread</dfn>, one after
+  another, and expect the UI to be changed only on that thread. So two edits never race. Undo and redo need no lock
+  against each other.
+</p>
+<ul>
+  <li><b>Shared:</b> the buffer's array and the history, which the UI thread changes and the autosave thread
+  reads.</li>
+  <li><b>The race:</b> autosave reads the text while a group is half applied. Replace-all on "aaaa" deletes
+  everything, then inserts "bbbb". Read in between, and the saved file is empty: a <dfn>torn read</dfn> (a read that
+  sees part of one change and not the rest). With a gap buffer the reader can even see characters half copied, or hit
+  an index error, because the array moves under it.</li>
+  <li><b>The fix:</b> every edit (a whole group) runs while holding one small lock, and autosave takes an
+  <dfn>immutable snapshot</dfn> (a copy that can never change) while holding the same lock, then writes the copy to
+  disk <b>outside</b> the lock (<a href="11-concurrency.html#imm-snapshot">page 11</a>). The lock is held for as long
+  as copying the text takes, not for the disk write, so typing never waits on the disk.</li>
+</ul>
+<figure class="viz" data-viz="p43-autosave" data-title="Autosave and the editing thread"
+        data-hint="Play No lock, then Snapshot under the lock, then Wrong save point."></figure>
+<p>
+  <b>The second bug is subtler.</b> Autosave copies state 5, the user types while the file is written (state 6), and
+  then autosave marks "now" as saved. The editor shows clean, but state 6 is not on disk. The fix is to mark the id
+  <b>that was written</b>, which the snapshot carries:
+</p>
+<p class="code-title">Snapshot under the lock; mark the id that was written (Java)</p>
+<pre class="code"><code>record Snapshot(String text, long stateId) {}
+
+Snapshot snapshot() {
+    synchronized (lock) { history.seal(); return new Snapshot(buf.text(), history.stateId()); }
+}
+void markSaved(long stateId) { synchronized (lock) { history.markSaved(stateId); } }
+
+// the autosave thread
+Snapshot s = editor.snapshot();          // a whole state, never half of a group
+Files.writeString(path, s.text());       // slow, and outside the lock
+editor.markSaved(s.stateId());           // the state that was WRITTEN, not the state now</code></pre>
+<p>
+  Copying a large text on every autosave costs O(n). That is fine for files of a few megabytes every few seconds. For
+  huge files, a piece table or a rope gives cheap snapshots: the pieces or tree nodes are never changed in place, so
+  the snapshot can share them.
+</p>
+<p>
+  <b>The real-thread test</b> in the code: one thread runs 20,000 whole-text replace-alls ("aaa…" to "bbb…" and
+  back, with undo and redo mixed in), while an autosave thread loops on <code>snapshot()</code> and
+  <code>markSaved()</code>. Every snapshot it takes (about 15,000 in a run) is checked to be all "a" or all "b" with the
+  right length: never empty, never mixed. A second check types "two" between the snapshot and
+  <code>markSaved</code>, and asserts the document is still dirty. In Python the GIL (the lock that lets one thread
+  run Python code at a time) does not make a two-part group one step (<a href="11-concurrency.html#py-gil">page 11</a>),
+  so the Python version holds a <code>threading.Lock</code> in the same places.
+</p>
+<p>
+  <b>Several people editing one document</b> is a different problem: each person's editor applies their own edits
+  at once and receives the others' later, so positions disagree. That needs operational transformation or a CRDT, which
+  DSA page 51 teaches (<a href="../../dsa-interview/pages/51-collaborative-editing.html#ot">operational
+  transformation</a>, <a href="../../dsa-interview/pages/51-collaborative-editing.html#crdt">text CRDTs</a>,
+  and <a href="../../dsa-interview/pages/51-collaborative-editing.html#undo">undo with other editors</a>).
+</p>
+
+<!-- ============================================================ -->
+<h2 id="extensions">Extensions the interviewer asks for</h2>
+<p>
+  A good answer names the classes that change and the ones that do not, before writing code
+  (<a href="02-lld-round.html#step-extend">page 02</a>).
+</p>
+<figure class="viz" data-viz="p43-ext" data-title="What changes for each extension?"
+        data-hint="Pick an extension. Purple changes, green is new, faded is untouched."></figure>
+<ul>
+  <li id="ext-cursors"><b>Multiple cursors.</b> The Editor keeps a list of selections. A key press becomes a Group
+  with one Insert per cursor, applied from the rightmost cursor to the leftmost (as replace-all does), so earlier
+  positions stay valid; undo reverses them as one step and restores every cursor. Overlapping selections are merged
+  first. Coalescing now merges a group of N inserts into the previous group of N.</li>
+  <li id="ext-find"><b>Find and replace.</b> A <code>Finder</code> interface (plain text, whole word, case, regular
+  expression) returns match ranges; each is a strategy. Replace is a Group of Delete and Insert; replace-all is one
+  Group of all of them. For large files, search the buffer in chunks instead of building one big string; DSA page 14
+  has the <a href="../../dsa-interview/pages/14-strings-advanced.html#kmp">fast search algorithms</a>, and page 35
+  warns about <a href="../../dsa-interview/pages/35-text-algorithms-production.html#redos">regular expressions that
+  run for ever</a> on user input.</li>
+  <li id="ext-highlight"><b>Syntax highlighting.</b> The <a href="08-behavioural-patterns.html#observer">observer
+  pattern</a>: the Editor notifies listeners with the changed range after every apply, revert and redo. A highlighter
+  re-colours only the lines that range touches. The common mistake is to notify on edits but not on undo, so colours
+  go stale after Ctrl+Z.</li>
+  <li id="ext-collab"><b>Collaborative editing.</b> Edits from others arrive while you type. Your commands' positions
+  must be transformed against theirs, or replaced by stable character ids (a CRDT). Undo removes only your own edits,
+  transformed against everything that happened since. See
+  <a href="../../dsa-interview/pages/51-collaborative-editing.html">DSA page 51</a>; do not try to re-derive it in
+  the round.</li>
+  <li id="ext-persist"><b>Undo history that survives a restart.</b> Commands become plain data (kind, position,
+  text, selection) that can be written as JSON lines. Store them with a hash of the file's content; on reopen, use
+  the history only if the file still has that hash (another program may have changed it). Periodic snapshots keep
+  the replay short.</li>
+</ul>
+
+<!-- ============================================================ -->
+<h2 id="code">The code</h2>
+<p>
+  The full design is one Java file, <code>lld-interview/code/43-text-editor/TextEditor.java</code> (about 750 lines,
+  half of them checks), and one Python file, <code>lld-interview/code-py/43-text-editor/text_editor.py</code>. Run
+  them with <code>java -ea TextEditor.java</code> and <code>python3 text_editor.py</code>. The key parts are above:
+  the gap buffer, <code>absorb</code>, <code>push</code> and <code>undo</code>, paste and replace-all, the cluster
+  boundary and the snapshot. Here are the two commands and how the Editor runs and undoes them.
+</p>
+<p class="code-title">Insert, Delete and the Editor's run and undo (Java)</p>
+<pre class="code"><code>static final class Insert implements Command {
+    final int pos; String text;
+    final Selection before; Selection after;
+    final boolean typed; long lastAt;
+    public void apply(TextBuffer b)  { b.insert(pos, text); }
+    public void revert(TextBuffer b) { b.delete(pos, text.length()); }
+}
+
+static final class Delete implements Command {
+    int pos, len;
+    String removed = "";                   // captured when it runs
+    public void apply(TextBuffer b)  { removed = b.delete(pos, len); }
+    public void revert(TextBuffer b) { b.insert(pos, removed); }
+}
+
+// in Editor
+private void run(Command c) {              // every edit goes through here
+    c.apply(buf);
+    sel = c.after();
+    history.push(c);
+}
+boolean undo() {
+    synchronized (lock) {
+        Command c = history.undo();
+        if (c == null) return false;        // empty stack: nothing happens
+        c.revert(buf);
+        sel = c.before();                   // the cursor and selection come back too
+        return true;
+    }
+}
+void backspace() {
+    synchronized (lock) {
+        long now = clock.getAsLong();
+        if (!sel.isEmpty()) { run(deleteSelection(now)); history.seal(); return; }
+        int head = sel.head();
+        if (head == 0) return;              // at the start: nothing to delete, nothing recorded
+        int from = previousBoundary(head);  // a whole grapheme cluster
+        run(new Delete(from, head - from, sel, true, now));
+    }
+}</code></pre>
+<details>
+<summary>The same parts in Python</summary>
+<pre class="code"><code>class Delete:
+    def __init__(self, pos: int, n: int, before: Selection, backspace: bool, at: int) -&gt; None:
+        self.pos, self.n, self._before, self.backspace, self.last_at = pos, n, before, backspace, at
+        self.removed = ""                                 # captured when it runs
+        self._after = Selection.caret(pos)
+
+    def apply(self, b: TextBuffer) -&gt; None:
+        self.removed = b.delete(self.pos, self.n)
+
+    def revert(self, b: TextBuffer) -&gt; None:
+        b.insert(self.pos, self.removed)
+
+
+class History:
+    def push(self, c: Command) -&gt; None:
+        self.redo_stack.clear()                           # the redo reset
+        top = self.undo_stack[-1] if self.undo_stack else None
+        if top is not None and not top.sealed and top.cmd.absorb(c):
+            top.id = self._new_id()
+            return
+        self.undo_stack.append(_Step(c, self._new_id()))
+        if len(self.undo_stack) &gt; self.limit:
+            self.base_id = self.undo_stack.pop(0).id      # drop the oldest
+
+    def is_dirty(self) -&gt; bool:
+        return self.state_id() != self.saved_id
+
+
+class Editor:
+    def undo(self) -&gt; bool:
+        with self._lock:
+            c = self.history.undo()
+            if c is None:
+                return False
+            c.revert(self.buf)
+            self.sel = c.before()
+            return True
+
+    def snapshot(self) -&gt; Snapshot:
+        with self._lock:
+            self.history.seal()
+            return Snapshot(self.buf.text(), self.history.state_id())</code></pre>
+<p>The commands share a <code>typing.Protocol</code> instead of a Java interface, and <code>Selection</code> is a
+frozen dataclass. A <code>str</code> is immutable, so both buffers keep a list of one-character strings. Backspace
+removes one code point (see <a href="#unicode">Unicode</a>). The thread test runs fewer edits to keep the run
+short.</p>
+</details>
+<p class="code-title">What TextEditor.java prints</p>
+<pre class="code"><code>typing: 5 keys = 1 step, new word / pause / cursor jump start a new step; undo restores the cursor; a new edit clears redo; edges: OK
+selection: copy, cut, paste over a selection and typing over one are single steps; the selection is restored; replace-all is one step: OK
+save point: clean after save, clean again after undo or redo back to it, dirty after the redo reset; history limit drops the oldest: OK
+unicode: backspace and Delete remove a whole grapheme cluster (surrogate pair, emoji + skin tone, flag, e + accent): OK
+buffers: gap buffer and StringBuilder agree on 20000 random edits; typing in one place copies 500 chars, jumping end to end copies 114400: OK
+memory: 101 steps on a 1000-char text: commands hold 1100 chars, whole-text mementos 106050: OK
+threads: 15266 autosave snapshots during 20000 whole-text replacements: 0 torn; an edit typed during a save stays dirty: OK
+TextEditor: OK</code></pre>
+<p class="small">The number of autosave snapshots changes from run to run; the other numbers do not.</p>
+
+<!-- ============================================================ -->
+<h2 id="storage">Database tables and REST endpoints</h2>
+<p>
+  The task is a local editor, but the same design runs behind a web notes app or a cloud document. Then the server
+  stores documents, their saved <dfn>revisions</dfn> (numbered versions of the text), and optionally the command log
+  between them (<a href="13-classes-to-tables.html#mapping">page 13</a> covers the mapping).
+</p>
+<pre class="code"><code>-- PostgreSQL sketch
+CREATE TABLE documents (
+  id          bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  owner_id    bigint NOT NULL,
+  title       text   NOT NULL,
+  head_rev    int    NOT NULL DEFAULT 0,            -- the latest revision: also the optimistic-lock version
+  updated_at  timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE TABLE revisions (                          -- full snapshots, every save or every N operations
+  doc_id      bigint REFERENCES documents,
+  rev         int    NOT NULL,
+  content     text   NOT NULL,                    -- or a key into an object store for large files
+  content_sha char(64) NOT NULL,
+  created_at  timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (doc_id, rev)
+);
+
+CREATE TABLE operations (                         -- the commands between snapshots (optional)
+  doc_id      bigint REFERENCES documents,
+  seq         bigint NOT NULL,
+  base_rev    int    NOT NULL,                    -- the revision this op was made against
+  kind        text   NOT NULL CHECK (kind IN ('insert', 'delete')),
+  pos         int    NOT NULL,
+  text        text   NOT NULL,                    -- inserted text, or the text a delete removed
+  PRIMARY KEY (doc_id, seq)
+);</code></pre>
+<p>
+  This is the hybrid from the <a href="#pattern-memento">memento section</a> on disk: snapshots plus the commands
+  between them. Opening revision 57 reads the nearest snapshot and replays the operations after it.
+</p>
+<div class="tablewrap">
+<table>
+  <tr><th>Endpoint</th><th>What it does</th></tr>
+  <tr><td><code>GET /documents/{id}</code></td><td>The latest text and its revision number, sent as an <code>ETag</code>.</td></tr>
+  <tr><td><code>PUT /documents/{id}</code></td><td>Save. Send <code>If-Match</code> with the revision you started from; 412 if someone saved in between, so a save never silently overwrites another (<a href="13-classes-to-tables.html#lock-version">page 13</a> on version columns).</td></tr>
+  <tr><td><code>GET /documents/{id}/revisions</code></td><td>The history list, paged.</td></tr>
+  <tr><td><code>GET /documents/{id}/revisions/{rev}</code></td><td>One old version.</td></tr>
+  <tr><td><code>POST /documents/{id}/revisions/{rev}/restore</code></td><td>Make an old version the new head. This adds a revision; it never deletes later ones, so a restore can itself be undone.</td></tr>
+</table>
+</div>
+<p>
+  Undo and redo stay in the client: they are fast, local and private to one session. The server sees saves.
+</p>
+
+<!-- ============================================================ -->
+<h2 id="mistakes">Common mistakes</h2>
+<ul>
+  <li><strong>Forgetting the redo reset</strong>, so redo after a new edit applies a command to a text it was not
+  made for, and corrupts it.</li>
+  <li><strong>A Delete that does not keep the removed text</strong>, so undo has nothing to put back.</li>
+  <li><strong>One step per key</strong>, so undo is useless and the history limit fills at once.</li>
+  <li><strong>Paste over a selection as two steps</strong>, so one Ctrl+Z leaves the selection deleted and nothing
+  pasted.</li>
+  <li><strong>Not restoring the cursor on undo</strong>, so the user cannot see what was undone.</li>
+  <li><strong>Making cursor moves undoable</strong>, so Ctrl+Z seems to do nothing.</li>
+  <li><strong>Recording a command for a no-op</strong> (Backspace at the start), with the same result.</li>
+  <li><strong>A boolean dirty flag</strong>, which stays dirty after undoing back to the saved text.</li>
+  <li><strong>Replace-all from left to right with fixed positions</strong>, so a longer replacement shifts every
+  later match.</li>
+  <li><strong>Backspace by one <code>char</code> in Java</strong>, which splits an emoji in half.</li>
+  <li><strong>Autosave reading the buffer without the lock</strong>, or marking the current state as saved instead
+  of the one written.</li>
+</ul>
+
+<!-- ============================================================ -->
+<h2 id="follow-ups">Follow-up questions</h2>
+<p>
+  These come after the main design. Each answer below is the length you would say out loud.
+</p>
+
+<details class="sol" id="q-undo-tree"><summary><span class="badge medium">medium</span> A user undoes, types, and wants the lost redo branch back. How? · follow-up</summary>
+<div class="sol-body">
+<p>"Then history is a tree, not two stacks. Each state is a node; an edit after an undo adds a new child instead of
+clearing the old branch. Undo moves to the parent, redo moves to the most recent child, and a separate command lists
+the branches. Vim works this way: its undo tree keeps every branch, and it can jump back in time with
+<code>:earlier</code>. The save point is still a node id, so clean and dirty still work. I would keep the two-stack
+version as the default, because that is what most users expect from Ctrl+Z, and add the tree only if asked."</p>
+</div></details>
+
+<details class="sol" id="q-big-file"><summary><span class="badge medium">medium</span> The file is 500 MB. What breaks first? · follow-up</summary>
+<div class="sol-body">
+<p>"Loading: reading 500 MB into one array before showing anything. A piece table helps, because the original file can
+stay on disk or memory-mapped as the read-only buffer, and only typed text goes to the add buffer. Second,
+<code>text()</code> for autosave and for replace-all builds a 500 MB string, so those must work on pieces or in
+chunks, and save writes piece by piece to a temporary file then renames it over the old one. Third, a replace-all
+with a million matches makes a huge group; I would store it as one command holding the list of positions, not two
+million objects. The history limit should count characters, not steps."</p>
+</div></details>
+
+<details class="sol" id="q-why-not-memento"><summary><span class="badge easy">easy</span> Why not snapshot the whole text for each undo step? · follow-up</summary>
+<div class="sol-body">
+<p>"Memory. A snapshot per step costs the size of the document each time: 101 steps on a 1,000-character file is
+about 106,000 characters, against 1,100 for commands, and on a 10 MB file a few hundred steps is gigabytes. Snapshots
+are simpler and cannot be wrong in the way a bad revert can, so I use them where they are cheap: every 100 steps as a
+checkpoint, or with a piece table, where a snapshot is a copy of the small piece list."</p>
+</div></details>
+
+<details class="sol" id="q-coalesce-rule"><summary><span class="badge easy">easy</span> Exactly when do keystrokes merge? Why not merge everything for a few seconds? · follow-up</summary>
+<div class="sol-body">
+<p>"My rule: a typed insert merges into the top step if it starts where that step ended, comes within a second of the
+last key, and does not start a new word after a space; a cursor move, a paste, an undo or a save seals the step.
+Merging everything for a few seconds would put a typed word and a paste, or edits in two different places, into one
+step, and one Ctrl+Z would take away more than the user expects. The rule is a product decision, so it lives in one
+method, <code>absorb</code>, and I would tune it with users. It needs a clock I can inject, so tests can pause without
+sleeping."</p>
+</div></details>
+
+<details class="sol" id="q-test"><summary><span class="badge easy">easy</span> How do you test undo? · follow-up</summary>
+<div class="sol-body">
+<p>"Three kinds of test. First, for each command, apply then revert gives back the original text and selection,
+including at position 0, at the end, and over a selection. Second, a scripted session with a fake clock: type,
+pause, move, paste, undo, redo, and assert the text, the cursor and the stack sizes after each step. Third, a random
+test: run a few thousand random edits, record the text after each, then undo all of them and check each recorded text
+comes back in reverse order, then redo all and check again. The same random edits on the gap buffer and on a plain
+StringBuilder must agree."</p>
+</div></details>
+
+<details class="sol" id="q-autosave-crash"><summary><span class="badge medium">medium</span> The program crashes during an autosave. Is the file safe? · follow-up</summary>
+<div class="sol-body">
+<p>"Only if the write is atomic. Writing straight over the file can leave half of it. So autosave writes the snapshot
+to a temporary file in the same directory, flushes it to disk, then renames it over the real file; on Linux and
+macOS a rename within one file system replaces the name in one step, and Java offers
+<code>Files.move</code> with <code>ATOMIC_MOVE</code>. Many editors also keep a separate recovery file instead of
+touching the user's file at all, and offer to restore it after a crash. Either way, the editor marks the id it wrote
+only after the rename succeeds."</p>
+</div></details>
+
+<details class="sol" id="q-selection-undo"><summary><span class="badge easy">easy</span> Should selecting text be undoable? · follow-up</summary>
+<div class="sol-body">
+<p>"No, for the same reason as cursor moves: undo means 'change the text back', and a selection changes no text. But
+each command stores the selection before and after it, so undoing a paste or a deletion brings back the exact
+selection that was there, direction included. If users want to step back through where they have been, that is a
+separate 'cursor history' with its own keys, not part of undo."</p>
+</div></details>
+
+<!-- ============================================================ -->
+<h2 id="check">Check yourself</h2>
+
+<details class="check"><summary>The text is "ab". You type "c", undo, then type "d". What can redo do now, and why?</summary>
+<p>Nothing: the redo stack was cleared when you typed "d". The undone "insert c at 2" was made for the text "ab"
+followed by nothing else; after "abd" exists, applying it could put "c" in a place that no longer means what it did.</p></details>
+
+<details class="check"><summary>What must a Delete command store so it can be undone, and when does it get it?</summary>
+<p>The position and the text it removed. It gets the text when it runs, from the buffer's <code>delete</code>, which
+returns what it removed. Undo inserts that text back at the position.</p></details>
+
+<details class="check"><summary>You select "sat" and paste "cat". How many undo steps is that, and what does one Ctrl+Z restore?</summary>
+<p>One step: a Group of a Delete and an Insert. One Ctrl+Z reverts the Insert, then the Delete (reverse order), and
+restores the selection over "sat".</p></details>
+
+<details class="check"><summary>With the page's rule, how many undo steps is typing "hi there", then a 3-second pause, then "!"?</summary>
+<p>Three: "hi␣" (the space joins the word before it), "there" (a new word after a space), and "!" (after a pause
+longer than 1 second).</p></details>
+
+<details class="check"><summary>You save, type a word, and undo it. Is the document dirty? What if you had used a boolean flag?</summary>
+<p>Clean: the id on top is the saved id again. A boolean set to true on every edit would still say dirty, because
+nothing sets it back on undo.</p></details>
+
+<details class="check"><summary>Why does replace-all apply its parts from the last match to the first?</summary>
+<p>A replacement of a different length shifts every position after it. Going from the right, each replacement only
+shifts text that has already been handled, so the positions found at the start stay correct.</p></details>
+
+<details class="check"><summary>Autosave copies state 5; the user types (state 6); the write finishes. Which id is marked saved, and why?</summary>
+<p>5, the id in the snapshot. Marking 6 would show the document as clean while the text on disk lacks the last
+typing, and closing would lose it without asking.</p></details>
+
+<!-- ============================================================ -->
+<h2 id="glossary">Words used on this page</h2>
+<dl class="gloss">
+  <dt>Actor / use case</dt><dd>Anyone outside the software who uses it / one thing they want done, start to finish.</dd>
+  <dt>Facade</dt><dd>One simple front object that hides several others behind it; here, the Editor.</dd>
+  <dt>Cursor (caret)</dt><dd>The position where typing goes: a number from 0 to the length of the text.</dd>
+  <dt>Selection, anchor, head</dt><dd>A range of text; the anchor is where selecting started, the head is where the cursor is now.</dd>
+  <dt>Gap buffer</dt><dd>One array with a gap of free slots kept at the cursor, so typing there is O(1).</dd>
+  <dt>Piece table</dt><dd>A read-only original buffer, an append-only add buffer, and a list of pieces that point into them.</dd>
+  <dt>Rope</dt><dd>A balanced tree of short strings, where each node knows the length below it.</dd>
+  <dt>Stack</dt><dd>A list you add to and remove from at one end only (last in, first out).</dd>
+  <dt>Undo stack / redo stack</dt><dd>Commands that can be undone, newest on top / commands that were undone and can be redone.</dd>
+  <dt>Redo reset</dt><dd>The rule that a new edit clears the redo stack.</dd>
+  <dt>Command pattern</dt><dd>Making each change an object that can apply and revert itself.</dd>
+  <dt>Memento pattern</dt><dd>Saving a copy of the state so it can be restored later.</dd>
+  <dt>Hybrid history</dt><dd>Commands for each step plus a full snapshot every so often.</dd>
+  <dt>Macro command (group)</dt><dd>A command made of other commands that is applied and undone as one step.</dd>
+  <dt>Coalescing</dt><dd>Merging several small edits, such as the keys of one word, into one undo step.</dd>
+  <dt>Absorb</dt><dd>What the top step does when it takes in the next edit and grows.</dd>
+  <dt>Sealed step</dt><dd>A step that nothing may merge into any more.</dd>
+  <dt>Separator</dt><dd>In tkinter's text widget, a marker that ends one undo step.</dd>
+  <dt>History limit</dt><dd>The most steps kept; the oldest is dropped beyond it.</dd>
+  <dt>Dirty / clean</dt><dd>The text differs from / matches the saved file.</dd>
+  <dt>Save point</dt><dd>The id of the state that was last written to disk.</dd>
+  <dt>UTF-16 code unit</dt><dd>One 16-bit Java <code>char</code>.</dd>
+  <dt>Code point</dt><dd>One Unicode character number; some take two Java chars.</dd>
+  <dt>Surrogate pair</dt><dd>The two Java chars that together hold one code point above U+FFFF, such as most emoji.</dd>
+  <dt>Grapheme cluster</dt><dd>What a reader sees as one character, possibly several code points (👍🏽, a flag, e + accent).</dd>
+  <dt>UI thread</dt><dd>The one thread a GUI toolkit uses to deliver input and update the screen.</dd>
+  <dt>Torn read</dt><dd>A read that sees part of one change and not the rest.</dd>
+  <dt>Immutable snapshot</dt><dd>A copy of the state that can never change, safe to read on another thread.</dd>
+  <dt>Revision</dt><dd>A numbered saved version of a document.</dd>
+</dl>
+
+<div class="pager">
+  <a class="prev" href="42-file-system.html"><div class="dir">← Previous</div><div class="name">42 · In-memory file system</div></a>
+  <a class="next" href="44-spreadsheet.html"><div class="dir">Next →</div><div class="name">44 · Spreadsheet</div></a>
+</div>
+
+</div>
+</body>
+</html>

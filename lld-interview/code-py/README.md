@@ -52,3 +52,4 @@ ROOT=lld-interview ./dsa-interview/tools/verify_python.sh
 | 40 Design tic-tac-toe, then chess | `chess.py` |
 | 41 Design snake and ladder | `snake_ladder.py` |
 | 42 Design an in-memory file system | `file_system.py` |
+| 43 Design a text editor with undo/redo | `text_editor.py` |
