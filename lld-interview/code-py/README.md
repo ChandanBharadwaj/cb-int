@@ -50,3 +50,4 @@ ROOT=lld-interview ./dsa-interview/tools/verify_python.sh
 | 38 Design an online auction | `online_auction.py` |
 | 39 Design a library management system | `library.py` |
 | 40 Design tic-tac-toe, then chess | `chess.py` |
+| 41 Design snake and ladder | `snake_ladder.py` |
