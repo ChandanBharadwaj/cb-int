@@ -1,0 +1,1145 @@
+<!DOCTYPE html>
+<html lang="en" data-track="lld">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>39 · Design a library management system — LLD Runbook</title>
+<link rel="stylesheet" href="../../dsa-interview/assets/style.css">
+<script src="../../dsa-interview/assets/app.js"></script>
+<script src="../../dsa-interview/assets/viz.js"></script>
+<script src="../assets/viz/39-library.js"></script>
+</head>
+<body>
+<header class="site">
+  <div class="wrap">
+    <a class="brand" href="../index.html">⟵ LLD Runbook</a>
+    <nav>
+      <a href="../index.html#curriculum">All topics</a>
+      <a href="../index.html#problems">Problems</a>
+    </nav>
+  </div>
+</header>
+<div class="wrap">
+
+<h1>Design a library management system</h1>
+<p class="subtitle">The library owns two copies of The Hobbit. Asha has one, Ben has the other, and Chen wants to
+read it. When Ben brings his copy back, it must not go back on the open shelf, where anyone could take it; it must
+wait for Chen, but only for a few days. Asha is five days late, so she owes a fine, and she may not borrow again
+until she pays. The problem looks like plain record keeping. It tests whether you can tell a book from a copy of a
+book, put each rule on the object it belongs to, and keep two desks from lending the same copy twice.</p>
+<p>
+  <span class="badge phase">Part 2 · Problem</span>
+  <span class="badge medium">medium</span>
+  <span class="badge prod">Public, school and university library systems · equipment and tool rental · any catalogue where one listing has many individual, barcoded units</span>
+</p>
+
+<!-- ============================================================ -->
+<h2 id="the-task">The task</h2>
+<section id="task" data-mock-page="Design a library management system">
+<p><strong>The problem.</strong> Design the software for a lending library. The library has a catalogue of books
+and DVDs, and owns one or more physical copies of each. Members borrow copies, return them, renew them, and reserve
+titles that are all out. Librarians add stock, look after damaged and lost copies, and handle fines.</p>
+<p><strong>Requirements.</strong> What the system must do:</p>
+<ul>
+  <li>Search the catalogue by title, author or subject, and see how many copies are on the shelf.</li>
+  <li>A member borrows a copy at the desk or a self-service kiosk. Each member type has a limit on how many copies
+  it may have out at once, and each kind of item has its own loan period.</li>
+  <li>A member may renew a loan a limited number of times, but not if another member is waiting for that
+  book.</li>
+  <li>A member may reserve a book when every copy is out. When a copy comes back, the first member in line gets it,
+  is told, and has a few days to collect it; if they do not, the next member gets it. A member can cancel a
+  reservation.</li>
+  <li>A late return earns a fine per day, up to a maximum. A member who owes too much, or has an overdue copy, may
+  not borrow. Members can pay fines.</li>
+  <li>Members are told when a reserved book is ready, when a loan is due soon, and when it is overdue.</li>
+  <li>Librarians record copies as damaged, repaired, lost, found or withdrawn. Reference books never leave the
+  building.</li>
+</ul>
+<p><strong>Requirements, non-functional.</strong> How well it must do it:</p>
+<ul>
+  <li>Several desks, kiosks and the website act at the same time. One copy is never lent to two members, and a
+  reserved copy never goes to someone who skipped the line.</li>
+  <li>The rules (limits, loan periods, fines) change from year to year without code changes where possible.</li>
+  <li>The design is easy to test, including everything that depends on today's date.</li>
+</ul>
+<p><strong>Out of scope.</strong> Buying books, inter-library loans between different organisations, payments in
+detail, search ranking and recommendations, and user accounts and logins. You have about 45 minutes: questions,
+classes, the main flows, the threads, then code.</p>
+</section>
+
+<div class="tldr">
+  <div class="k">The design in one breath</div>
+  <p>A <b>Title</b> (one ISBN, its authors and subjects) owns its <b>Copy</b> objects (one barcode each) and one
+  <b>reservation queue</b>. A <b>Copy</b> has a status that moves along a table: Available, On loan, On the hold
+  shelf, In repair, Lost, Withdrawn. A <b>Member</b> owns their open <b>Loan</b>s, their <b>Fine</b>s and their
+  payments, and checks their own limits; a <b>Loan</b> checks its own renewal rule. The numbers (limits, loan days,
+  rate per day, cap) are <b>data</b>, and the fine formula is a <b>strategy</b>. Reservations are per title and first
+  come, first served: a returned copy goes to the <b>hold shelf</b> for the first member in line, with a pickup
+  deadline. Every change to a title's copies and queue happens under <b>that title's lock</b>, taken before the
+  member's lock. <b>Observers</b> send "ready", "due soon" and "overdue" after the locks are released, and the date
+  comes from an injected <b>clock</b>.</p>
+  <div class="facts">
+    <div class="fact"><b>Title ≠ Copy</b><span>reserve a title, borrow a copy.</span></div>
+    <div class="fact"><b>6 states</b><span>for a copy; 22 of 36 moves are refused.</span></div>
+    <div class="fact"><b>1 queue</b><span>per title, first come, first served.</span></div>
+    <div class="fact"><b>2 locks</b><span>always title, then member.</span></div>
+  </div>
+</div>
+<p class="small">
+  <b>What you need first.</b> This page finishes the library that <a href="04-modelling-a-domain.html#library">page
+  04</a> used as its running example. Page 04 found the classes (<a href="04-modelling-a-domain.html#nouns-verbs">nouns
+  and verbs</a>), chose an enum for member types and a strategy for fines (<a href="04-modelling-a-domain.html#kinds">kinds
+  of things</a>), put the rules on the objects (<a href="04-modelling-a-domain.html#rich">rich model</a>) and drew the
+  aggregates (<a href="04-modelling-a-domain.html#by-id">Member, Copy, Title</a>). This page keeps those names and
+  rules and adds what page 04 left out: reservations and the hold shelf, fines with a cap and a clock, search,
+  notifications, the copy's lifecycle, and many desks at once. It also leans on
+  <a href="10-state-lifecycles.html#sm-words">states and guards</a> (page 10),
+  <a href="11-concurrency.html#race-kinds">races</a> and <a href="11-concurrency.html#gran-order">lock ordering</a>
+  (page 11), <a href="12-contracts-testing.html#deterministic">testing with a clock</a> (page 12) and
+  <a href="13-classes-to-tables.html#lock-constraints">constraints in the database</a> (page 13). The short card is
+  <a href="01-topic-guide.html#t-39">library management</a> on page 01.
+</p>
+
+<!-- ============================================================ -->
+<h2 id="questions">Questions to ask the interviewer</h2>
+<p>
+  "Design a library" sounds like forms over a database. The questions turn it into rules, and each answer changes a
+  class or a number (<a href="02-lld-round.html#step-clarify">page 02</a> explains why the round starts with
+  questions). Every number below is an example for the interview, not any real library's policy.
+</p>
+<div class="tablewrap">
+<table>
+  <tr><th>Question</th><th>Why it matters</th><th>What this page assumes</th></tr>
+  <tr><td>One branch or several?</td><td>Several branches add a location per copy, transfers, and "pick up where?".</td><td>One branch. Several branches is an <a href="#extensions">extension</a>.</td></tr>
+  <tr><td>What kinds of members, and what limits?</td><td>Decides whether member types are data or classes.</td><td>Student: 3 copies at once. Staff: 5. (Page 04's numbers.)</td></tr>
+  <tr><td>What kinds of items, and how long is a loan?</td><td>The loan period and the fine rate depend on the item.</td><td>Book 14 days, ₹5 a day late. DVD 7 days, ₹20 a day. Reference books never go out.</td></tr>
+  <tr><td>How many renewals? When is renewing refused?</td><td>A renewal rule that ignores the queue lets one member keep a popular book for ever.</td><td>Twice. Refused when the loan is overdue or someone is waiting for the title.</td></tr>
+  <tr><td>Is there a maximum fine? When is a member blocked?</td><td>Without a cap, a lost-and-found book can owe more than it costs.</td><td>₹200 per loan at most. Blocked when owing ₹100 or more, or when any loan is overdue.</td></tr>
+  <tr><td>Do members reserve a book or a particular copy?</td><td>This is the key modelling question of the round.</td><td>A <b>title</b>. Any copy that comes back serves the line.</td></tr>
+  <tr><td>How long does a reserved copy wait?</td><td>Decides the pickup deadline and the daily job that expires holds.</td><td>3 days after the member is told.</td></tr>
+  <tr><td>What happens to a lost copy?</td><td>Adds a state and a different charge.</td><td>The member pays a replacement fee (₹500); if the copy turns up, it goes back into stock.</td></tr>
+  <tr><td>How do members hear about things?</td><td>Decides the events.</td><td>"Ready to collect", "due in 2 days", "overdue", "your hold expired", by email or app message.</td></tr>
+</table>
+</div>
+<p>
+  The question that shows experience: "if two desks scan the same copy, or a copy comes back while someone is
+  reserving it, who wins?". Note it now and answer it in the <a href="#concurrency">concurrency section</a>.
+</p>
+
+<!-- ============================================================ -->
+<h2 id="actors">Use cases and actors</h2>
+<p>
+  An <dfn>actor</dfn> is anyone or anything outside the software that uses it. A <dfn>use case</dfn> is one thing an
+  actor wants done, start to finish.
+</p>
+<div class="grid3">
+  <div class="card"><h4>Member</h4>
+    <ul><li>Search the catalogue.</li><li>Borrow, renew and return copies.</li><li>Reserve a title, cancel a reservation.</li><li>See loans and fines; pay fines.</li></ul></div>
+  <div class="card"><h4>Librarian</h4>
+    <ul><li>Add titles and copies.</li><li>Check copies out and in at the desk.</li><li>Mark a copy damaged, repaired, lost, found or withdrawn.</li><li>Turn on an amnesty (no fines for a week).</li></ul></div>
+  <div class="card"><h4>Daily job (system)</h4>
+    <ul><li>Expire holds not collected in time.</li><li>Send "due soon" and "overdue".</li></ul></div>
+</div>
+<p>
+  The self-service kiosk and the website are not new actors: they are other ways in for the member. That matters
+  later, because the same rule must hold whichever way the member comes in (<a href="#pattern-rich">where the rules
+  live</a>), and because the ways in run at the same time (<a href="#concurrency">concurrency</a>).
+</p>
+
+<!-- ============================================================ -->
+<h2 id="classes">Entities and the class diagram</h2>
+<p>
+  Page 04 sorted the nouns of the library text into four bins and found three <dfn>aggregates</dfn> (clusters of
+  objects that are changed as one unit, through one root object): <b>Member</b> with its loans, <b>Copy</b>, and
+  <b>Title</b> with its waiting list. This page keeps that split. The only change is that a title's copies and its
+  queue are guarded together by the title, because the <a href="#concurrency">concurrency section</a> shows they
+  must change in one step.
+</p>
+<div class="tablewrap">
+<table>
+  <tr><th>Class</th><th>What it holds</th><th>What it is responsible for</th></tr>
+  <tr><td><code>Title</code></td><td>ISBN, name, authors, subjects, media type, its copies, its reservation queue, a lock</td><td>"which copy goes to whom": lending, shelving and holds for its copies</td></tr>
+  <tr><td><code>Copy</code></td><td>barcode, shelf, status, current borrower or hold</td><td>refusing illegal status moves</td></tr>
+  <tr><td><code>Member</code></td><td>id, name, <code>MemberType</code>, open loans, fines, payments, a lock</td><td>its own borrowing rules: limit, money owed, overdue loans</td></tr>
+  <tr><td><code>Loan</code></td><td>copy, member, borrowed on, due date, renewals, returned on</td><td>its own renewal rule and "am I overdue?"</td></tr>
+  <tr><td><code>Reservation</code></td><td>member, title, status, the copy on the hold shelf, pickup deadline</td><td>one place in one title's line</td></tr>
+  <tr><td><code>Fine</code> (record)</td><td>member, loan, amount, reason, date</td><td>a fact that never changes</td></tr>
+  <tr><td><code>FinePolicy</code> (interface)</td><td>its own settings, such as the cap</td><td>the amount for a late return</td></tr>
+  <tr><td><code>Catalogue</code></td><td>the titles, and index maps by word</td><td>search</td></tr>
+  <tr><td><code>LibraryListener</code> (interface)</td><td>nothing; a notification service implements it</td><td>being told about events</td></tr>
+  <tr><td><code>LibraryService</code></td><td>the catalogue, members, copies, rules, fine policy, listeners, the clock</td><td>the front door: borrow, return, renew, reserve, cancel, pay, the daily job</td></tr>
+</table>
+</div>
+<figure class="viz" data-viz="p39-classes" data-title="The classes of a library system"
+        data-hint="Tap a class to see its job and its closest partners."></figure>
+<p>
+  Read it from the top. The service uses the catalogue to find titles and tells listeners what happened. On the
+  left, a <b>Title</b> <b>composes</b> its copies and its reservations (a filled diamond: they do not exist without
+  their title). On the right, a <b>Member</b> composes its loans; a loan points at its copy, and a late loan produces
+  a <b>Fine</b> through the <b>FinePolicy</b>. The arrows from a loan to a copy and from a reservation to a member
+  hold <b>ids</b>, not objects, as page 04 explains in <a href="04-modelling-a-domain.html#by-id">refer by id</a>.
+</p>
+
+<h3 id="title-copy">A title is not a copy</h3>
+<p>
+  This is the modelling point the whole round turns on. A <dfn>title</dfn> is the book as a catalogue entry: "The
+  Hobbit", one <dfn>ISBN</dfn> (International Standard Book Number, the 13-digit number printed on the back of a
+  book, one per edition), its authors and subjects. A <dfn>copy</dfn> is one physical object on a shelf, with its own
+  <dfn>barcode</dfn> sticker. A title is a recipe; the copies are the cakes baked from it. Other designs call them
+  <code>Book</code> and <code>BookItem</code>, or <code>Book</code> and <code>BookCopy</code>; the names matter less
+  than keeping them apart.
+</p>
+<div class="versus">
+  <div><h4>One class <code>Book</code></h4><ul><li>Two copies of The Hobbit are two rows with the same name, authors and ISBN.</li><li>Fixing a typo in the author's name means editing every row.</li><li>"Reserve The Hobbit" must pick a row, so the member waits for that one copy even if the other comes back first.</li><li>Search shows The Hobbit twice.</li></ul></div>
+  <div><h4><code>Title</code> + <code>Copy</code></h4><ul><li>Name, authors and subjects are stored once, on the title.</li><li>Status, shelf and borrower live on each copy.</li><li>A reservation names the title; whichever copy comes back first serves it.</li><li>Search returns titles, with "1 of 2 on the shelf".</li></ul><div class="pick">Search, reserve and describe a title; lend, return, repair and lose a copy.</div></div>
+</div>
+<p>
+  The same split appears wherever one listing has many individual units: a product and the serial-numbered items in
+  a warehouse, a car model and the cars of a rental fleet, a film and the seats of one show
+  (<a href="24-movie-booking.html#seat-vs-showseat">page 24</a> has the same split between a seat and a seat at one
+  show).
+</p>
+
+<h3 id="rules-data">The rules are data; the checks live on the objects</h3>
+<p>
+  The task says each member type has a limit and each kind of item has a loan period. Page 04 asked the question
+  that decides the shape: <b>what differs between the kinds?</b> Here only numbers differ, so the kinds are enums
+  with fields, and the other example numbers sit in one small record (<a href="04-modelling-a-domain.html#enum-data">page
+  04</a> shows the decision). Changing next year's renewal limit is then one number, not a new class.
+</p>
+<p class="code-title">The example rules, as data (Java, from Library.java)</p>
+<pre class="code"><code>/** EXAMPLE rules, as data: change a number, not the code. */
+record Rules(int maxRenewals, long blockAtRupees, int holdDays, int dueSoonDays, long lostFeeRupees) {}
+static final Rules RULES = new Rules(2, 100, 3, 2, 500);
+
+enum MemberType {                                   // only data differs: an enum with fields (page 04)
+    STUDENT(3), STAFF(5);
+    final int maxLoans;
+    MemberType(int maxLoans) { this.maxLoans = maxLoans; }
+}
+
+enum MediaType {                                    // loan days and fine per day: EXAMPLE values from page 04
+    BOOK(14, 5), DVD(7, 20), REFERENCE(0, 0);
+    final int loanDays;
+    final long finePerDay;
+    MediaType(int loanDays, long finePerDay) { this.loanDays = loanDays; this.finePerDay = finePerDay; }
+    boolean lendable() { return this != REFERENCE; }
+}</code></pre>
+<p>
+  If the library later wants to change limits without a release, the same fields move into a table that the service
+  reads at start-up; the code that checks them does not change. A <code>Student extends Member</code> subclass
+  would be the wrong tool here: nothing a student <em>does</em> differs from staff, only a number.
+</p>
+
+<h3 id="search">Searching the catalogue</h3>
+<p>
+  Members search by title words, author or subject. Scanning every title and testing each one works for a few
+  hundred books, but it reads the whole catalogue for every search. The usual fix is an <dfn>index</dfn>: a map from
+  each word to the set of titles that contain it, built once when a title is added. A search for "the hobbit" looks
+  up "the" and "hobbit" and keeps the titles found under both (an intersection). Each lookup is one hash-map read
+  (<a href="../../dsa-interview/pages/01-arrays-hashing.html#concepts">DSA page 01</a>), so the cost grows with the
+  number of matches, not the size of the catalogue.
+</p>
+<figure class="viz" data-viz="p39-search" data-title="Search with index maps: one lookup per word"
+        data-hint="Type a few words, pick the field, and watch which index rows are read and what is kept."></figure>
+<p class="code-title">The catalogue index (Java)</p>
+<pre class="code"><code>synchronized void add(Title t) {
+    byIsbn.put(t.isbn, t);
+    for (String w : words(t.name)) put(Field.TITLE, w, t.isbn);
+    for (String a : t.authors) for (String w : words(a)) put(Field.AUTHOR, w, t.isbn);
+    for (String s : t.subjects) put(Field.SUBJECT, s.toLowerCase(Locale.ROOT), t.isbn);
+}
+
+private void put(Field f, String key, Isbn isbn) { index.get(f).computeIfAbsent(key, x -&gt; new HashSet&lt;&gt;()).add(isbn); }
+
+/** Every word of the query must match (an AND); each word is one map lookup. */
+synchronized List&lt;Title&gt; search(Field f, String query) {
+    List&lt;String&gt; ws = f == Field.SUBJECT ? List.of(query.toLowerCase(Locale.ROOT).trim()) : words(query);
+    if (ws.isEmpty()) return List.of();
+    Set&lt;Isbn&gt; hits = null;
+    for (String w : ws) {
+        Set&lt;Isbn&gt; s = index.get(f).getOrDefault(w, Set.of());
+        if (hits == null) hits = new HashSet&lt;&gt;(s); else hits.retainAll(s);
+    }
+    List&lt;Title&gt; out = new ArrayList&lt;&gt;();
+    for (Isbn i : hits) out.add(byIsbn.get(i));
+    out.sort(Comparator.comparing(t -&gt; t.name));
+    return out;
+}</code></pre>
+<p>
+  This map from words to items is an <dfn>inverted index</dfn>, the structure behind search engines
+  (<a href="../../dsa-interview/pages/33-search-engines.html#index">DSA page 33</a> builds one with ranking). A real
+  library would use its database's text search, or a search engine, for typos and ranking; a prefix tree gives
+  "search as you type" (<a href="../../dsa-interview/pages/13-tries.html#autocomplete">DSA page 13</a>). In the
+  interview, name the maps and move on: the core of this round is lending.
+</p>
+
+<!-- ============================================================ -->
+<h2 id="flows">Key flows</h2>
+<p>
+  A <dfn>sequence diagram</dfn> shows who calls whom, in time order, top to bottom. A solid arrow is a call that
+  waits for an answer; an arrow with an open head is a message that is sent and not waited for.
+</p>
+<figure class="viz" data-viz="p39-flows" data-title="Three flows: borrow, return to the hold shelf, a hold that expires"
+        data-hint="Pick a flow, then play it or step with the arrows."></figure>
+<ol class="steps">
+  <li><b>Borrow.</b> Lock the title, then the member. The copy must be on the shelf, or on the hold shelf for this
+  member; the member must pass their own rules. Then the copy goes On loan and the member gets a new loan.</li>
+  <li><b>Return.</b> Close the loan and record a fine if it is late. Then, in the same locked step, give the copy to
+  the first member in the title's line, or put it back on the open shelf.</li>
+  <li><b>A hold expires.</b> The daily job finds a hold past its pickup deadline and passes the copy to the next
+  member in line.</li>
+</ol>
+
+<h3 id="desk">The whole system at one desk</h3>
+<p>
+  Drive the library yourself. One title, The Hobbit, with two copies; three members. The clock moves only when you
+  press a day button, the same way the tests move a fake clock.
+</p>
+<figure class="viz" data-viz="p39-desk" data-title="A library desk: borrow, return, reserve, renew, pay"
+        data-hint="Try: Asha borrows, Ben borrows, Chen reserves. Ben tries to renew. Move 10 days, Ben returns: the copy waits for Chen. Move 20 days and return Asha's copy late."></figure>
+
+<h3 id="holds">Reservations: a line per title, and the hold shelf</h3>
+<p>
+  A <dfn>reservation</dfn> (libraries also say a <dfn>hold request</dfn>) is a member's place in line for a title.
+  The line is <dfn>FIFO</dfn>, first in, first out: the member who asked first is served first. It belongs to the
+  title, not to a copy, because any copy that comes back can serve it.
+</p>
+<ul>
+  <li><b>Placing one.</b> Refused if the member is already in line, already has a copy waiting, or already has a copy
+  of the title out. If a copy is on the open shelf right now, it goes to the hold shelf for them at once (a member
+  of staff takes it off the shelf).</li>
+  <li><b>A copy comes back.</b> If the line is not empty, the copy goes to the <dfn>hold shelf</dfn> (a shelf behind
+  the desk for copies waiting to be collected) for the first member, who is told, and gets a <dfn>pickup
+  deadline</dfn>: 3 days in the example. Only that member may borrow that copy.</li>
+  <li><b>The deadline passes.</b> The daily job marks the reservation Expired and gives the copy to the next member
+  in line, with a new deadline. If nobody is left, the copy goes back on the open shelf.</li>
+  <li><b>Cancelling.</b> A waiting reservation leaves the line. A ready one releases its copy, which goes to the next
+  member in line or back on the shelf.</li>
+</ul>
+<p class="code-title">Shelving a free copy, and reserving (Java)</p>
+<pre class="code"><code>/** A free copy (returned, repaired, found, or its hold lapsed) goes to the first member waiting for its
+    title, with a pickup deadline; if nobody waits, it goes back on the open shelf. Title lock held. */
+private void shelveLocked(Title t, Copy c, List&lt;Event&gt; events) {
+    Reservation next = t.queue.pollFirst();
+    if (next == null) {
+        if (c.status != CopyStatus.AVAILABLE) c.move(CopyStatus.AVAILABLE);
+        return;
+    }
+    c.move(CopyStatus.ON_HOLD_SHELF);
+    c.hold = next;
+    next.status = ResStatus.READY;
+    next.copy = c.barcode;
+    next.pickupBy = today().plusDays(rules.holdDays());
+    events.add(new Event("HOLD_READY", next.memberId, t.name + " (" + c.barcode + ") is ready; pick up by " + next.pickupBy));
+}
+
+/** Reserve a title (not a copy). If a copy is on the shelf it goes to the hold shelf at once. */
+Result reserve(String memberId, String isbn) {
+    Member m = members.get(memberId);
+    Title t = catalogue.byIsbn.get(new Isbn(isbn));
+    if (m == null || t == null) return Result.no("no such member or title");
+    List&lt;Event&gt; events = new ArrayList&lt;&gt;();
+    Result r;
+    t.lock.lock();
+    try {
+        if (!t.media.lendable()) return Result.no("reference titles cannot be reserved");
+        for (Reservation x : t.queue) if (x.memberId.equals(memberId)) return Result.no("already in the queue");
+        for (Copy c : t.copies)
+            if (c.status == CopyStatus.ON_HOLD_SHELF &amp;&amp; c.hold.memberId.equals(memberId)) return Result.no("a copy is already waiting for you");
+        m.lock.lock();
+        try { if (m.holdsCopyOf(t.isbn)) return Result.no("you already have a copy of this title"); }
+        finally { m.lock.unlock(); }
+        Reservation res = new Reservation(ids.incrementAndGet(), memberId, t.isbn);
+        reservations.put(res.id, res);
+        t.queue.addLast(res);
+        Copy free = t.firstAvailable();
+        if (free != null) shelveLocked(t, free, events);   // takes the first in the queue: FIFO holds
+        r = Result.yes(res.status == ResStatus.READY ? "ready now: " + res.copy : "number " + t.queue.size() + " in the queue");
+    } finally { t.lock.unlock(); }
+    publish(events);
+    return r;
+}</code></pre>
+<p>
+  The same <code>shelveLocked</code> runs after a return, a cancelled or expired hold, a repair and a found copy, so
+  "who gets a free copy" is decided in one place. A reservation is also a small state machine of its own: Waiting,
+  then Ready, then Fulfilled (collected), Expired or Cancelled.
+</p>
+
+<h3 id="fines">Fines: computed from dates, with a clock you can move</h3>
+<p>
+  A late return earns a fine of the item's rate per day late, with a <dfn>cap</dfn> (a maximum) per loan. With the
+  example numbers, a book 5 days late costs 5 × ₹5 = ₹25; a DVD 30 days late would cost 30 × ₹20 = ₹600, but the cap
+  stops it at ₹200. Returning early or on the due date costs nothing.
+</p>
+<figure class="viz" data-viz="p39-fines" data-title="The fine for a late return, and its cap"
+        data-hint="Move the days late. Switch between a book and a DVD, and swap the policy for an amnesty."></figure>
+<p class="code-title">The fine strategy (Java)</p>
+<pre class="code"><code>interface FinePolicy { long fineFor(MediaType media, LocalDate due, LocalDate returned); }
+
+/** EXAMPLE: the media type's rate per day late, capped at `cap` rupees per loan. */
+record CappedDailyFine(long cap) implements FinePolicy {
+    public long fineFor(MediaType media, LocalDate due, LocalDate returned) {
+        long daysLate = Math.max(0, ChronoUnit.DAYS.between(due, returned));
+        return Math.min(daysLate * media.finePerDay, cap);
+    }
+}
+
+/** Amnesty week (page 04): the librarian swaps the policy; nothing else changes. */
+record Amnesty() implements FinePolicy {
+    public long fineFor(MediaType media, LocalDate due, LocalDate returned) { return 0; }
+}</code></pre>
+<p>
+  <b>Where "today" comes from.</b> Every rule here depends on the date: due dates, overdue, fines, pickup
+  deadlines, "due soon". If the code called <code>LocalDate.now()</code>, a test of "5 days late" would have to wait
+  5 days. Instead the service is given a <code>java.time.Clock</code> and asks it for the date; the tests pass in a
+  clock they can move forward (<a href="12-contracts-testing.html#deterministic">page 12</a> calls this a seam for
+  time). In Python, the service takes a function that returns a <code>date</code>.
+</p>
+<p>
+  <b>A fine as a record, or computed on demand?</b> There are two ways to know what a member owes, and the design
+  uses both, each where it fits.
+</p>
+<div class="versus">
+  <div><h4>Computed on demand</h4><ul><li>No stored fine: work it out from the due date and today whenever asked.</li><li>Always matches the current rules.</li><li>But if the rate or the cap changes, every old fine changes too, and a member who paid last month seems to owe a different amount now.</li></ul><div class="pick">Use it for loans still out: "₹25 so far, and growing".</div></div>
+  <div><h4>An immutable record</h4><ul><li>At the moment of return, create a <code>Fine</code>: amount, reason, date. It never changes.</li><li>Payments are separate records; what is owed is fines minus payments.</li><li>A history you can show the member and audit.</li></ul><div class="pick">Use it once the amount is final: at return, and for a lost copy.</div></div>
+</div>
+<p>
+  To <b>waive</b> a fine, add a record that cancels it, rather than editing or deleting the fine, so the history
+  still adds up (an amnesty week instead swaps the <code>FinePolicy</code>, as page 04 showed).
+</p>
+
+<!-- ============================================================ -->
+<h2 id="patterns">Patterns used and why</h2>
+
+<h3 id="pattern-rich">Where the rules live: a rich model, not a service full of ifs</h3>
+<p>
+  Renewing has four rules: the loan is still open, it is not overdue, it has been renewed fewer than 2 times, and
+  nobody is waiting for the title. Page 04 compared the two places a rule can live
+  (<a href="04-modelling-a-domain.html#anaemic">anaemic</a> against <a href="04-modelling-a-domain.html#rich">rich</a>)
+  using "borrow". The same choice comes up for every verb in this problem.
+</p>
+<p>
+  In the <b>anaemic</b> version, <code>Loan</code> is a bag of getters and setters and each way in writes its own
+  checks. Here the desk team wrote all three; the app team copied two of them and forgot the reservation rule.
+</p>
+<p class="code-title">Before: the rules in two services (Java, from Library.java, for comparison)</p>
+<pre class="code"><code>static final class DeskRenewals {                    // the desk team wrote every check
+    String renew(LoanData l, LocalDate today, boolean someoneWaiting) {
+        if (today.isAfter(l.getDue())) return "overdue";
+        if (l.getRenewals() &gt;= 2) return "limit";
+        if (someoneWaiting) return "reserved";
+        l.setDue(l.getDue().plusDays(14));
+        l.setRenewals(l.getRenewals() + 1);
+        return null;
+    }
+}
+
+static final class AppRenewals {                     // the app team copied two of the three
+    String renew(LoanData l, LocalDate today, boolean someoneWaiting) {
+        if (today.isAfter(l.getDue())) return "overdue";
+        if (l.getRenewals() &gt;= 2) return "limit";
+        l.setDue(l.getDue().plusDays(14));
+        l.setRenewals(l.getRenewals() + 1);
+        return null;
+    }
+}</code></pre>
+<p>
+  What hurts: a member who renews in the app keeps a book that three people are waiting for, and nothing complains;
+  <code>main</code> asserts that the app version renews a reserved loan. Every new rule ("no renewals during exam
+  week") must be found and copied into each service. In the <b>rich</b> version the rule lives on the loan, every way
+  in calls the same method, and a caller cannot change the due date without passing the rules.
+</p>
+<p class="code-title">After: the rule lives on the loan (Java)</p>
+<pre class="code"><code>/** Renew: the rule lives on the loan. Returns null when renewed, or the reason it is refused. */
+String renew(LocalDate today, boolean someoneWaiting, Rules rules) {
+    if (returnedOn != null) return "this loan is closed";
+    if (overdue(today)) return "an overdue loan cannot be renewed; return it first";
+    if (renewals &gt;= rules.maxRenewals()) return "already renewed " + renewals + " times (the limit)";
+    if (someoneWaiting) return "another member has reserved this title";
+    due = due.plusDays(media.loanDays);         // EXAMPLE: a renewal adds one loan period to the due date
+    renewals++;
+    return null;
+}</code></pre>
+<p>
+  The service still exists, but it is thin: it finds the loan, takes the locks, asks the title whether anyone is
+  waiting, and calls <code>loan.renew</code>. It holds no business <code>if</code>. The member's own rules live on
+  <code>Member.whyNotBorrow</code> the same way. <a href="09-modern-patterns.html#anaemic-anti">Page 09</a> lists
+  the anaemic model among the anti-patterns, and its follow-up <a href="09-modern-patterns.html#q-where-rule">"where
+  does this rule go?"</a> is the question to ask of every <code>if</code> in a service.
+</p>
+
+<h3 id="pattern-strategy">The fine formula: a strategy</h3>
+<p>
+  The formula changes while the library runs (an amnesty week), and from library to library (a cap, a grace day,
+  no fines for children's books). A <dfn>strategy</dfn> is an object that holds one way of doing a job, behind an
+  interface, so the caller can be given a different one without changing
+  (<a href="08-behavioural-patterns.html#strategy">page 08</a>). <code>FinePolicy</code> has two implementations,
+  <code>CappedDailyFine</code> and <code>Amnesty</code>; the service holds one in a <code>volatile</code> field, so a
+  librarian's switch is seen by every desk at once. The rate per day stays on the media type, as data.
+</p>
+
+<h3 id="pattern-observer">Telling members: observers, after the locks</h3>
+<p>
+  Four things are worth a message: a reserved copy is ready, a hold expired, a loan is due in 2 days, a loan is
+  overdue. Sending email from inside <code>giveBack</code> would tie returning a book to every message channel, and
+  make the desk wait for a slow mail server while it holds the title's lock. An <dfn>observer</dfn> is an object that
+  registers to be told when something happens (<a href="08-behavioural-patterns.html#observer">page 08</a>). Here it
+  is <code>LibraryListener</code>, with one method, <code>on(event)</code>, implemented by a notification service
+  (<a href="32-notification-service.html">page 32</a> designs one: channels, preferences, retries).
+</p>
+<p>
+  The service collects events in a local list while it holds the locks, and calls the listeners only after the locks
+  are released, so a slow listener never holds up the next return, and no message announces a change that might
+  still fail. With a database, the same rule becomes "send after the transaction commits", using an outbox table
+  (<a href="09-modern-patterns.html#q-outbox">page 09</a>). "Due soon" and "overdue" come from the daily job, which
+  reads the clock; a flag on the loan makes sure "overdue" goes out once.
+</p>
+
+<h3 id="other-choices">Other choices, and alternatives rejected</h3>
+<div class="tablewrap">
+<table>
+  <tr><th>Choice</th><th>Why</th><th>Rejected alternative, and why</th></tr>
+  <tr><td>Title and Copy as two classes</td><td>Description once; status per object; reserve a title, lend a copy.</td><td>One <code>Book</code> class with a count: no way to know which copy is late, lost or on the hold shelf.</td></tr>
+  <tr><td>Reservation queue per title</td><td>The first copy back serves the first member in line.</td><td>Queue per copy: a member waits for one copy while another comes back first.</td></tr>
+  <tr><td>Member types and media types as enums with fields</td><td>Only numbers differ between the kinds.</td><td>Subclasses <code>Student</code> and <code>Staff</code>: two classes that differ in one number.</td></tr>
+  <tr><td>Rules on <code>Member</code> and <code>Loan</code></td><td>Every way in (desk, kiosk, app) gets the same rules.</td><td>A <code>LoanService</code> full of <code>if</code>s, copied per entry point.</td></tr>
+  <tr><td>Fine as an immutable record at return</td><td>A history that does not change when the rules do.</td><td>Only a running "fines owed" number: no history, and no way to show what a payment paid for.</td></tr>
+  <tr><td>One lock per title, then one per member</td><td>Each title's copies and queue change together; desks serving different titles do not wait.</td><td>One lock for the whole library: correct, but every desk waits for every other.</td></tr>
+  <tr><td>Copy status as an enum with a table</td><td>Each status only allows or refuses moves; data is enough.</td><td>One class per state: no state has behaviour of its own (<a href="20-vending-machine.html#enum-or-state">page 20</a> compares the two).</td></tr>
+  <tr><td>An injected clock</td><td>Tests of "5 days late" run in microseconds.</td><td><code>LocalDate.now()</code> inside the rules: tests that wait, or that fail at midnight.</td></tr>
+</table>
+</div>
+
+<!-- ============================================================ -->
+<h2 id="states">The state machine of a copy</h2>
+<p>
+  A <dfn>state machine</dfn> is a fixed list of states and the events that move between them; each arrow is a
+  <dfn>transition</dfn>, and a <dfn>guard</dfn> is a condition that must be true for the arrow to be taken
+  (<a href="10-state-lifecycles.html#sm-words">page 10</a>). A <dfn>final</dfn> state has no arrows out. A copy has
+  six states. Two of its arrows depend on whether anyone is waiting for the title: that is how the hold shelf joins
+  the lifecycle.
+</p>
+<figure class="viz" data-viz="p39-states" data-title="The life of one copy: which moves are allowed"
+        data-hint="Lend it, then return it with nobody waiting, and again with someone waiting. Try an illegal move, such as lending a copy that is in repair."></figure>
+<div class="tablewrap">
+<table>
+  <tr><th>From</th><th>Event</th><th>To</th><th>Who, and the guard</th></tr>
+  <tr><td>Available</td><td>lend</td><td>On loan</td><td>desk or kiosk; the member passes their rules</td></tr>
+  <tr><td>Available</td><td>reserve</td><td>On hold shelf</td><td>a member reserves while this copy is on the shelf</td></tr>
+  <tr><td>Available</td><td>damaged</td><td>In repair</td><td>librarian</td></tr>
+  <tr><td>On loan</td><td>return</td><td>Available</td><td>nobody is waiting for the title</td></tr>
+  <tr><td>On loan</td><td>return</td><td>On hold shelf</td><td>someone is waiting: the first in line gets it</td></tr>
+  <tr><td>On loan</td><td>return damaged</td><td>In repair</td><td>librarian, at check-in</td></tr>
+  <tr><td>On loan</td><td>lost</td><td>Lost</td><td>the member reports it; a replacement fee is charged</td></tr>
+  <tr><td>On hold shelf</td><td>lend</td><td>On loan</td><td>only to the member it is held for, by the pickup deadline</td></tr>
+  <tr><td>On hold shelf</td><td>expire or cancel</td><td>On hold shelf</td><td>someone else is waiting: a new holder, a new deadline</td></tr>
+  <tr><td>On hold shelf</td><td>expire or cancel</td><td>Available</td><td>nobody else is waiting</td></tr>
+  <tr><td>In repair</td><td>repaired</td><td>Available</td><td>librarian; then shelved, so a waiting member gets it</td></tr>
+  <tr><td>Lost</td><td>found</td><td>Available</td><td>librarian; then shelved the same way</td></tr>
+  <tr><td>In repair, Lost</td><td>withdraw</td><td>Withdrawn</td><td>librarian; final</td></tr>
+</table>
+</div>
+<p class="code-title">The legal moves, as a table (Java)</p>
+<pre class="code"><code>enum CopyStatus { AVAILABLE, ON_LOAN, ON_HOLD_SHELF, IN_REPAIR, LOST, WITHDRAWN }
+
+static final Map&lt;CopyStatus, Set&lt;CopyStatus&gt;&gt; NEXT = Map.of(
+        CopyStatus.AVAILABLE, EnumSet.of(CopyStatus.ON_LOAN, CopyStatus.ON_HOLD_SHELF, CopyStatus.IN_REPAIR),
+        CopyStatus.ON_LOAN, EnumSet.of(CopyStatus.AVAILABLE, CopyStatus.ON_HOLD_SHELF, CopyStatus.IN_REPAIR, CopyStatus.LOST),
+        CopyStatus.ON_HOLD_SHELF, EnumSet.of(CopyStatus.ON_LOAN, CopyStatus.AVAILABLE, CopyStatus.ON_HOLD_SHELF),
+        CopyStatus.IN_REPAIR, EnumSet.of(CopyStatus.AVAILABLE, CopyStatus.WITHDRAWN),
+        CopyStatus.LOST, EnumSet.of(CopyStatus.AVAILABLE, CopyStatus.WITHDRAWN),
+        CopyStatus.WITHDRAWN, EnumSet.noneOf(CopyStatus.class));
+
+static boolean legal(CopyStatus from, CopyStatus to) { return NEXT.get(from).contains(to); }</code></pre>
+<p>
+  Every other (from, to) pair is refused: 22 of the 36 pairs, and <code>main</code> tests all of them
+  (<a href="10-state-lifecycles.html#illegal-test">page 10</a> shows the technique). <code>Copy.move</code> throws on
+  an illegal move, because reaching one means a bug in the service; the service itself checks first and returns a
+  reason ("C-18 is on the hold shelf for another member"), because that is a normal answer at a desk. Note what is
+  <b>not</b> a state: "overdue" is a fact about a loan and today's date, and "reserved" is a fact about a title's
+  line. A copy can be on loan and overdue at once; making Overdue a copy state would need a job to move copies into
+  it at midnight, and would get it wrong whenever that job was late.
+</p>
+
+<!-- ============================================================ -->
+<h2 id="concurrency">Concurrency: two desks, one copy</h2>
+<p>
+  The shared state is each title's copies and queue, and each member's loans and fines. The desks, the kiosks, the
+  website and the daily job all change it at once. Three races matter.
+</p>
+
+<h3 id="race-last-copy">Two members take the last copy</h3>
+<p>
+  One copy of Dune is on the shelf. Asha and Ben both press "reserve for pickup" on the website in the same
+  second, on two threads. Each thread reads the copy's status (Available), and each puts it on the hold shelf for
+  its own member. Both are told "ready to collect"; one of them walks to the library for nothing. This is a
+  <dfn>check-then-act race</dfn>: acting on a check that another thread has made out of date
+  (<a href="11-concurrency.html#race-kinds">page 11</a>). The same happens when two desks scan one barcode, for
+  example after a kiosk times out and the member tries again at the desk.
+</p>
+
+<h3 id="race-return">A return and a reservation in the same second</h3>
+<p>
+  Chen is waiting for The Hobbit. Ben returns his copy. If "set the copy to Available" and "look at the line and put
+  it on the hold shelf" are two steps, a walk-in member at the next desk can borrow the copy in between, and Chen,
+  who was first in line, is skipped. The opposite order also breaks: the return looks at the line, finds it empty,
+  and shelves the copy; at that moment Chen reserves, sees no copy on the shelf (the return has not finished), and
+  joins the line. Now Chen waits while a copy sits on the open shelf.
+</p>
+<p>
+  The fix for both races is the same: make the read, the check and the write one step that no other change to the
+  same title can enter. The code gives each title a lock. Borrow, return, renew, reserve, cancel and the expiry job
+  all take it before they touch the title's copies or its line. The widget plays each race without the lock and
+  then with it.
+</p>
+<figure class="viz" data-viz="p39-race" data-title="Three races, without a lock and with one"
+        data-hint="Pick a race and play it. Then pick the same race with the lock."></figure>
+<p class="code-title">Borrow: the title's lock, then the member's (Java)</p>
+<pre class="code"><code>/** Borrow one copy. Lock order: the title, then the member. */
+Result borrow(String memberId, String barcode) {
+    Member m = members.get(memberId);
+    Copy c = copies.get(barcode);
+    if (m == null || c == null) return Result.no("no such member or copy");
+    Title t = titleOf(barcode);
+    List&lt;Event&gt; events = new ArrayList&lt;&gt;();
+    Result r;
+    t.lock.lock();
+    try {
+        m.lock.lock();
+        try {
+            LocalDate today = today();
+            if (!t.media.lendable()) return Result.no("reference copies stay in the library");
+            boolean myHold = c.status == CopyStatus.ON_HOLD_SHELF &amp;&amp; c.hold.memberId.equals(memberId);
+            if (c.status == CopyStatus.ON_HOLD_SHELF &amp;&amp; !myHold)
+                return Result.no(barcode + " is on the hold shelf for another member");
+            if (c.status != CopyStatus.AVAILABLE &amp;&amp; !myHold) return Result.no(barcode + " is " + c.status);
+            if (myHold &amp;&amp; today.isAfter(c.hold.pickupBy))           // decided by the date, even if the job is late
+                return Result.no("your hold ended on " + c.hold.pickupBy);
+            String why = m.whyNotBorrow(today, rules);
+            if (why != null) return Result.no(why);
+            if (myHold) { c.hold.status = ResStatus.FULFILLED; c.hold = null; }
+            c.move(CopyStatus.ON_LOAN);
+            c.borrower = memberId;
+            Loan loan = new Loan(ids.incrementAndGet(), barcode, t.isbn, t.media, memberId, today);
+            m.open.put(barcode, loan);
+            events.add(new Event("BORROWED", memberId, barcode + " due " + loan.due));
+            r = Result.yes("due " + loan.due);
+        } finally { m.lock.unlock(); }
+    } finally { t.lock.unlock(); }
+    publish(events);
+    return r;
+}</code></pre>
+
+<h3 id="race-member">One member at two desks, and the lock order</h3>
+<p>
+  The third race is about the member, not the title. Asha, a student with a limit of 3, has 2 books out. She hands a
+  book to the desk while her friend scans another for her at the kiosk. Two threads each see 2 loans, both pass, and
+  she has 4. These are two <b>different</b> titles, so the title locks do not help; the member's own lock does.
+</p>
+<p>
+  Borrowing now needs two locks, and two locks can <dfn>deadlock</dfn>: thread 1 holds the title and waits for the
+  member while thread 2 holds the member and waits for the title, and neither ever moves. The rule that prevents it
+  is a fixed <dfn>lock order</dfn> (<a href="11-concurrency.html#gran-order">page 11</a>): every method takes the
+  title's lock first, then the member's, and never the other way. <code>pay</code> needs only the member's lock;
+  the daily job takes title locks one at a time and member locks one at a time, never one inside the other.
+</p>
+<p>
+  <b>Why one lock per title, and not per copy or for the whole library?</b> Per copy is too small: a return must look
+  at the line and other copies of the same title in one step. The whole library is too big: every desk would wait
+  for every other, though desks serving different titles never touch the same data. Per title is the size of the
+  rule.
+</p>
+
+<h3 id="thread-tests">The real-thread tests</h3>
+<p>
+  The tests start real threads, released together by a barrier, and check <dfn>invariants</dfn> (rules that must
+  hold after every operation), not timings (<a href="12-contracts-testing.html#testing">page 12</a>).
+  <b>Same copy, eight desks:</b> 200 rounds; exactly one loan each time. <b>Twenty members, three copies:</b> 100
+  rounds of 20 members reserving at once; exactly three holds, on three different copies, and the other 17 wait in
+  order. <b>Returns racing reservations and a walk-in:</b> 150 rounds of 4 returns, 6 reservations and a walk-in
+  borrowing as fast as it can; every copy is lent, held or on the shelf, no reservation is lost, and nobody waits
+  while a copy is on the open shelf. <b>One student at eight desks:</b> never more than 3 loans. <b>Observers:</b> no
+  listener runs while a title or member lock is held.
+</p>
+<p>
+  For comparison, the file also runs the bug on purpose: two reservations with no lock, both reading C-17 as
+  Available before either writes. The one copy ends up on the hold shelf for two members. The Python file runs the
+  same tests with smaller numbers; Python's global interpreter lock does not make "check, then act" one step
+  (<a href="11-concurrency.html#py-gil">page 11</a>), so it needs the same locks.
+</p>
+
+<!-- ============================================================ -->
+<h2 id="extensions">Extensions the interviewer asks for</h2>
+<p>
+  The last part of the round is "now add …". Name the classes that change and the ones that do not before writing
+  code (<a href="02-lld-round.html#step-extend">page 02</a>).
+</p>
+<figure class="viz" data-viz="p39-ext" data-title="What changes for each extension?"
+        data-hint="Pick an extension. Purple changes, green is new, faded is untouched."></figure>
+<ul>
+  <li><b>Audiobooks.</b> One more <code>MediaType</code> constant with its own loan days and rate. Nothing else
+  changes. This is the payoff of keeping the kinds as data.</li>
+  <li><b>E-books with licences.</b> Libraries usually license e-books rather than own them, and a common kind of
+  licence lets one reader at a time use each licence; some licences also run out after a period or a number of loans
+  (the terms vary by publisher and platform). Model a <code>Licence</code> per title with a count of seats and an
+  expiry. "Borrow" takes a free seat instead of a physical copy; "return" happens by itself when the loan ends. The
+  reservation queue and the title's lock work unchanged: the race for the last seat is the race for the last copy.</li>
+  <li><b>Several branches.</b> A new <code>Branch</code>; each copy has a home branch and a current branch; a
+  reservation names a pickup branch. Search shows availability per branch. Shelving now prefers a member waiting at
+  this branch, which is a policy to agree on (strict first-come, or nearest first).</li>
+  <li><b>Transfers between branches.</b> A new <code>Transfer</code> (copy, from, to, sent, received) and a new copy
+  state, In transit, between Available (or a return) and On hold shelf at the other branch. The hold's pickup
+  deadline starts when the copy arrives, not when it is assigned.</li>
+  <li><b>Membership expiry.</b> <code>Member</code> gets an expiry date, and <code>whyNotBorrow</code> one more check
+  ("membership expired on …"). Decide what an expired member may still do: return books and pay fines, yes; reserve,
+  no. The daily job can send "your membership ends in 30 days".</li>
+</ul>
+
+<!-- ============================================================ -->
+<h2 id="code">The code</h2>
+<p>
+  The full design is one Java file, <code>lld-interview/code/39-library/Library.java</code>, and one Python file,
+  <code>lld-interview/code-py/39-library/library.py</code>. Run them with <code>java -ea Library.java</code> and
+  <code>python3 library.py</code>. The rules, the fine strategy, the transition table, shelving, reserving,
+  renewing and borrowing are shown above. Here is the return, then the daily job.
+</p>
+<p class="code-title">Return: close the loan, record the fine, shelve the copy, all under the title's lock (Java)</p>
+<pre class="code"><code>/** Return a copy at the desk: close the loan, record any fine, then shelve the copy. */
+Result giveBack(String barcode, boolean damaged) {
+    Copy c = copies.get(barcode);
+    if (c == null) return Result.no("no such copy");
+    Title t = titleOf(barcode);
+    List&lt;Event&gt; events = new ArrayList&lt;&gt;();
+    Result r;
+    t.lock.lock();
+    try {
+        if (c.status != CopyStatus.ON_LOAN) return Result.no(barcode + " is not on loan");
+        Member m = members.get(c.borrower);
+        long fine;
+        m.lock.lock();
+        try {
+            LocalDate today = today();
+            Loan loan = m.open.remove(barcode);
+            loan.returnedOn = today;
+            fine = fines.fineFor(loan.media, loan.due, today);
+            if (fine &gt; 0) m.fines.add(new Fine(ids.incrementAndGet(), m.id, loan.id, fine, "LATE", today));
+        } finally { m.lock.unlock(); }
+        c.borrower = null;
+        if (damaged) c.move(CopyStatus.IN_REPAIR);
+        else shelveLocked(t, c, events);
+        r = Result.yes(fine &gt; 0 ? "late: fine Rs " + fine : "on time");
+    } finally { t.lock.unlock(); }
+    publish(events);
+    return r;
+}</code></pre>
+<p class="code-title">The daily job (Java)</p>
+<pre class="code"><code>/** The daily job: expire holds not picked up, then send "due soon" and "overdue" notices. */
+void tick() {
+    List&lt;Event&gt; events = new ArrayList&lt;&gt;();
+    LocalDate today = today();
+    for (Title t : catalogue.byIsbn.values()) {
+        t.lock.lock();
+        try {
+            for (Copy c : t.copies) {
+                if (c.status == CopyStatus.ON_HOLD_SHELF &amp;&amp; today.isAfter(c.hold.pickupBy)) {
+                    Reservation gone = c.hold;
+                    gone.status = ResStatus.EXPIRED;
+                    c.hold = null;
+                    events.add(new Event("HOLD_EXPIRED", gone.memberId, t.name + " was not picked up"));
+                    shelveLocked(t, c, events);
+                }
+            }
+        } finally { t.lock.unlock(); }
+    }
+    for (Member m : members.values()) {
+        m.lock.lock();
+        try {
+            for (Loan l : m.open.values()) {
+                if (l.due.minusDays(rules.dueSoonDays()).equals(today))
+                    events.add(new Event("DUE_SOON", m.id, l.barcode + " is due " + l.due));
+                if (l.overdue(today) &amp;&amp; !l.overdueSent) {
+                    l.overdueSent = true;
+                    events.add(new Event("OVERDUE", m.id, l.barcode + " was due " + l.due));
+                }
+            }
+        } finally { m.lock.unlock(); }
+    }
+    publish(events);
+}</code></pre>
+<details>
+<summary>Borrow, return and shelving in Python</summary>
+<pre class="code"><code>def borrow(self, member_id: str, barcode: str) -&gt; Result:
+    """Borrow one copy. Lock order: the title, then the member."""
+    m, c = self.members.get(member_id), self.copies.get(barcode)
+    if m is None or c is None:
+        return Result(False, "no such member or copy")
+    t = self.title_of(barcode)
+    events: list[Event] = []
+    with t.lock, m.lock:
+        today = self.today()
+        if not t.media.lendable():
+            return Result(False, "reference copies stay in the library")
+        my_hold = c.status is S.ON_HOLD_SHELF and c.hold is not None and c.hold.member_id == member_id
+        if c.status is S.ON_HOLD_SHELF and not my_hold:
+            return Result(False, f"{barcode} is on the hold shelf for another member")
+        if c.status is not S.AVAILABLE and not my_hold:
+            return Result(False, f"{barcode} is {c.status.value}")
+        if my_hold and today &gt; c.hold.pickup_by:        # decided by the date, even if the job is late
+            return Result(False, f"your hold ended on {c.hold.pickup_by}")
+        why = m.why_not_borrow(today, self.rules)
+        if why is not None:
+            return Result(False, why)
+        if my_hold:
+            c.hold.status = ResStatus.FULFILLED
+            c.hold = None
+        c.move(S.ON_LOAN)
+        c.borrower = member_id
+        loan = Loan(self.next_id(), barcode, t.isbn, t.media, member_id, today)
+        m.open[barcode] = loan
+        events.append(Event("BORROWED", member_id, f"{barcode} due {loan.due}"))
+        r = Result(True, f"due {loan.due}")
+    self.publish(events)
+    return r
+
+def give_back(self, barcode: str, damaged: bool = False) -&gt; Result:
+    """Return a copy at the desk: close the loan, record any fine, then shelve the copy."""
+    c = self.copies.get(barcode)
+    if c is None:
+        return Result(False, "no such copy")
+    t = self.title_of(barcode)
+    events: list[Event] = []
+    with t.lock:
+        if c.status is not S.ON_LOAN:
+            return Result(False, f"{barcode} is not on loan")
+        m = self.members[c.borrower]
+        with m.lock:
+            today = self.today()
+            loan = m.open.pop(barcode)
+            loan.returned_on = today
+            fine = self.fines.fine_for(loan.media, loan.due, today)
+            if fine &gt; 0:
+                m.fines.append(Fine(self.next_id(), m.id, loan.id, fine, "LATE", today))
+        c.borrower = None
+        if damaged:
+            c.move(S.IN_REPAIR)
+        else:
+            self._shelve(t, c, events)
+        r = Result(True, f"late: fine Rs {fine}" if fine &gt; 0 else "on time")
+    self.publish(events)
+    return r
+
+def _shelve(self, t: Title, c: Copy, events: list[Event]) -&gt; None:
+    """A free copy goes to the first member waiting for its title, with a pickup deadline; if nobody waits,
+    it goes back on the open shelf. The title lock is held."""
+    if not t.queue:
+        if c.status is not S.AVAILABLE:
+            c.move(S.AVAILABLE)
+        return
+    nxt = t.queue.popleft()
+    c.move(S.ON_HOLD_SHELF)
+    c.hold = nxt
+    nxt.status, nxt.copy = ResStatus.READY, c.barcode
+    nxt.pickup_by = self.today() + timedelta(days=self.rules.hold_days)
+    events.append(Event("HOLD_READY", nxt.member_id, f"{t.name} ({c.barcode}) is ready; pick up by {nxt.pickup_by}"))</code></pre>
+<p>Python's <code>with t.lock, m.lock:</code> takes the two locks in the order written, title then member, and
+releases them in reverse. <code>OwnedLock</code> is a small wrapper that remembers its owning thread, so a test can
+ask "is a lock held while this listener runs?"; <code>threading.Lock</code> cannot answer that.</p>
+</details>
+<p class="code-title">What Library.java prints (the walk-in count varies from run to run)</p>
+<pre class="code"><code>flows: borrow, renew x2 then refused, reserved title not renewable, return -&gt; hold shelf for Chen, late fine Rs 25, cap Rs 200, blocked at Rs 105 until paid, amnesty: OK
+holds: Ben's hold expires after 3 days -&gt; Chen; Chen cancels -&gt; shelf; reserve with a copy on the shelf -&gt; ready now; damaged -&gt; repair -&gt; next in queue; lost fee Rs 500; due-soon notice: OK
+table: 22 illegal (from, to) pairs refused; search by author, subject and every title word: OK; anaemic app renewed a reserved loan
+threads: 200 rounds x 8 desks scanning the same copy: exactly one loan each time: OK
+threads: 100 rounds x 20 members reserving 3 copies at once: 3 holds on 3 different copies, 17 waiting in order: OK
+threads: 150 rounds of 4 returns, 6 reservations and a walk-in at once: no hold lost, nobody waits while a copy is on the shelf (walk-in got 339 copies in total): OK
+threads: 100 rounds of one student at 8 desks: never more than 3 loans: OK
+threads: 4 notices, none sent while a title or member lock was held: OK
+for comparison: no lock, both reservations saw C-17 AVAILABLE, and the one copy was put on the hold shelf for 2 members
+Library: OK</code></pre>
+<p>
+  Refusals come back as a <code>Result</code> with a reason, not as exceptions, because "you owe ₹105" is a normal
+  answer at a library desk (<a href="12-contracts-testing.html#errors-result">page 12</a>). Exceptions are kept for
+  bugs, such as an illegal status move.
+</p>
+
+<!-- ============================================================ -->
+<h2 id="storage">Database tables and REST endpoints</h2>
+<p>
+  Each class becomes a table (<a href="13-classes-to-tables.html#mapping">page 13</a> shows how). Two unique
+  constraints carry the most important rules, so even a bug in the application cannot break them.
+</p>
+<pre class="code"><code>-- PostgreSQL sketch
+CREATE TABLE titles (
+  isbn      char(13) PRIMARY KEY,
+  name      text NOT NULL,
+  media     text NOT NULL CHECK (media IN ('BOOK', 'DVD', 'REFERENCE'))
+);
+CREATE TABLE title_authors  (isbn char(13) REFERENCES titles, author  text, PRIMARY KEY (isbn, author));
+CREATE TABLE title_subjects (isbn char(13) REFERENCES titles, subject text, PRIMARY KEY (isbn, subject));
+CREATE TABLE copies (
+  barcode   text PRIMARY KEY,
+  isbn      char(13) NOT NULL REFERENCES titles,
+  shelf     text NOT NULL,
+  status    text NOT NULL DEFAULT 'AVAILABLE'      -- AVAILABLE, ON_LOAN, ON_HOLD_SHELF, IN_REPAIR, LOST, WITHDRAWN
+);
+CREATE TABLE members (
+  id        bigint PRIMARY KEY,
+  name      text NOT NULL,
+  type      text NOT NULL CHECK (type IN ('STUDENT', 'STAFF'))
+);
+CREATE TABLE loans (
+  id          bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  barcode     text   NOT NULL REFERENCES copies,
+  member_id   bigint NOT NULL REFERENCES members,
+  borrowed_on date   NOT NULL,
+  due_on      date   NOT NULL,
+  renewals    int    NOT NULL DEFAULT 0 CHECK (renewals BETWEEN 0 AND 2),
+  returned_on date
+);
+-- at most one open loan per copy, whatever the application does
+CREATE UNIQUE INDEX one_open_loan_per_copy ON loans (barcode) WHERE returned_on IS NULL;
+CREATE INDEX open_loans_by_due ON loans (due_on) WHERE returned_on IS NULL;     -- what the daily job reads
+CREATE TABLE reservations (
+  id          bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,   -- also the order in the line
+  isbn        char(13) NOT NULL REFERENCES titles,
+  member_id   bigint   NOT NULL REFERENCES members,
+  status      text     NOT NULL DEFAULT 'WAITING',  -- WAITING, READY, FULFILLED, CANCELLED, EXPIRED
+  barcode     text REFERENCES copies,                -- set when READY
+  pickup_by   date
+);
+CREATE UNIQUE INDEX one_active_per_member ON reservations (isbn, member_id) WHERE status IN ('WAITING', 'READY');
+CREATE UNIQUE INDEX one_hold_per_copy     ON reservations (barcode) WHERE status = 'READY';
+CREATE INDEX line ON reservations (isbn, id) WHERE status = 'WAITING';
+CREATE TABLE fines (
+  id        bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  member_id bigint NOT NULL REFERENCES members,
+  loan_id   bigint REFERENCES loans,
+  amount    bigint NOT NULL,                         -- a waiver is a negative row, never an edit
+  reason    text   NOT NULL,                         -- LATE, LOST, DAMAGE, WAIVED
+  issued_on date   NOT NULL
+);
+CREATE TABLE payments (
+  id        bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  member_id bigint NOT NULL REFERENCES members,
+  amount    bigint NOT NULL CHECK (amount &gt; 0),
+  paid_on   date   NOT NULL
+);</code></pre>
+<p>
+  A <dfn>partial unique index</dfn> is a unique rule that applies only to the rows matching its
+  <code>WHERE</code> clause: here, "among loans not yet returned, each copy appears once". If two desks race past
+  the application's checks, the second <code>INSERT</code> fails with a unique-violation error, and the application
+  turns it into "this copy is already on loan" (<a href="13-classes-to-tables.html#lock-constraints">page 13</a>).
+  The reservation indexes do the same for "in line once per title" and "one hold per copy".
+</p>
+<p class="code-title">Borrowing in the database: a conditional update, then the loan, in one transaction</p>
+<pre class="code"><code>BEGIN;
+SELECT isbn FROM titles WHERE isbn = :isbn FOR UPDATE;      -- the per-title lock, as a row lock
+SELECT id FROM members WHERE id = :member FOR UPDATE;       -- then the member: the same order as in the code
+-- the member's rules: count open loans, sum fines minus payments, any loan past due_on
+UPDATE copies SET status = 'ON_LOAN'
+ WHERE barcode = :barcode AND status = 'AVAILABLE';         -- 0 rows: someone else took it
+INSERT INTO loans (barcode, member_id, borrowed_on, due_on) VALUES (:barcode, :member, :today, :due);
+COMMIT;</code></pre>
+<p>
+  The <code>UPDATE … WHERE status = 'AVAILABLE'</code> is a <dfn>conditional update</dfn>: the check and the write
+  are one statement, and "0 rows updated" means another request got there first
+  (<a href="13-classes-to-tables.html#lock-version">page 13</a>). <code>SELECT … FOR UPDATE</code> locks a row until
+  the transaction ends (<a href="13-classes-to-tables.html#lock-for-update">page 13</a>); locking the title's row
+  plays the part of the title's lock for returns and reservations, which read the line and several copies at once.
+  The date comes from the application's clock (<code>:today</code>), not the database's <code>now()</code>, so the
+  same tests that move the clock still work.
+</p>
+<div class="tablewrap">
+<table>
+  <tr><th>Endpoint</th><th>Who calls it</th><th>What it does</th></tr>
+  <tr><td><code>GET /titles?q=&amp;author=&amp;subject=</code></td><td>anyone</td><td>Search. Each result: title, authors, copies on the shelf, length of the line.</td></tr>
+  <tr><td><code>GET /titles/{isbn}</code></td><td>anyone</td><td>One title with each copy's shelf and status.</td></tr>
+  <tr><td><code>POST /loans</code></td><td>desk, kiosk</td><td>Body: barcode (and the member, for a desk). 201 with the due date; 409 with the reason ("loan limit 3 reached").</td></tr>
+  <tr><td><code>POST /loans/{id}/renewal</code></td><td>member</td><td>201 with the new due date; 409 with the reason.</td></tr>
+  <tr><td><code>POST /returns</code></td><td>desk, return box</td><td>Body: barcode, damaged or not. Returns the fine, if any, and "put on the hold shelf for M-3" or "back to shelf F-TOL", which the desk shows to the librarian.</td></tr>
+  <tr><td><code>POST /titles/{isbn}/reservations</code></td><td>member</td><td>201 with "ready now" or the place in line. 409 if already in line.</td></tr>
+  <tr><td><code>DELETE /reservations/{id}</code></td><td>member</td><td>Cancel. Idempotent: cancelling twice is not an error for the caller.</td></tr>
+  <tr><td><code>GET /members/me</code></td><td>member</td><td>Loans with due dates, holds with pickup deadlines, fines, what is owed, and fines still growing.</td></tr>
+  <tr><td><code>POST /members/me/payments</code></td><td>member</td><td>Pay part or all of what is owed. Header <code>Idempotency-Key</code>, so a retried tap pays once.</td></tr>
+  <tr><td><code>PATCH /copies/{barcode}</code></td><td>librarian</td><td>Body: a new status (In repair, Lost, Withdrawn, Available). 409 if the move is not in the table.</td></tr>
+</table>
+</div>
+<p>
+  The member comes from the login, never from the body, except at a staff desk. The status codes are this page's
+  choice; be consistent and document them (<a href="13-classes-to-tables.html#rest-status">page 13</a>).
+</p>
+
+<!-- ============================================================ -->
+<h2 id="mistakes">Common mistakes</h2>
+<ul>
+  <li><strong>One <code>Book</code> class for both the title and the copy</strong>, so a reservation waits for one
+  particular copy and the description is stored many times.</li>
+  <li><strong>A reservation queue per copy</strong>, so a member waits for copy 1 while copy 2 comes back first.</li>
+  <li><strong>A returned copy goes back on the open shelf</strong> even though someone is waiting for it.</li>
+  <li><strong>No pickup deadline</strong>, so a copy waits on the hold shelf for ever for a member who forgot.</li>
+  <li><strong>Renewing without checking the line</strong>, so one member keeps a popular book indefinitely.</li>
+  <li><strong>Rules in a service full of <code>if</code>s</strong>, copied into the desk, the kiosk and the app with
+  small differences.</li>
+  <li><strong><code>Student</code> and <code>Staff</code> subclasses</strong> that differ only in one number.</li>
+  <li><strong>Calling <code>LocalDate.now()</code> inside the rules</strong>, so fines and due dates cannot be
+  tested.</li>
+  <li><strong>No cap on fines</strong>, or editing a fine when the rules change.</li>
+  <li><strong>"Overdue" as a copy status</strong>, set by a midnight job, instead of a fact worked out from the due
+  date and today.</li>
+  <li><strong>Check, then act, without a lock</strong>, so two members are told the same copy is theirs.</li>
+  <li><strong>Taking the member's lock and the title's lock in different orders</strong> in different methods, which
+  can deadlock.</li>
+  <li><strong>Sending emails inside the lock</strong>, or before the change is saved.</li>
+  <li><strong>Stating limits, rates or caps as if they were real rules</strong> of some library; say they are
+  examples.</li>
+</ul>
+
+<!-- ============================================================ -->
+<h2 id="follow-ups">Follow-up questions</h2>
+<p>
+  These come after the main design, often in the last ten minutes. Each answer is the length you would say out loud.
+</p>
+
+<details class="sol" id="q-borrow-reserved"><summary><span class="badge easy">easy</span> A copy is on the hold shelf for Chen, and Asha brings it to the desk. What happens? · follow-up</summary>
+<div class="sol-body">
+<p>"The desk scans it and the title refuses: 'C-18 is on the hold shelf for another member'. Only the member the hold
+is for may borrow it, and only until the pickup deadline. The desk shows the librarian the reason, and the copy goes
+back behind the desk. If Asha wants it, she reserves the title and joins the line."</p>
+</div></details>
+
+<details class="sol" id="q-fair-queue"><summary><span class="badge medium">medium</span> Should the line be strictly first come, first served? · follow-up</summary>
+<div class="sol-body">
+<p>"Strict first come, first served is easy to explain and to test, so I start there. Libraries sometimes want
+exceptions: staff before students, members at this branch before members at another, or skipping someone who is
+blocked by fines. I'd keep one queue per title but make 'who is next?' a small strategy, so the default takes the
+oldest reservation and a different policy can take the oldest eligible one. The order itself still comes from the
+reservation's id, which the server gives out, never from the client."</p>
+</div></details>
+
+<details class="sol" id="q-fine-rate-change"><summary><span class="badge medium">medium</span> The library raises the daily rate from ₹5 to ₹10. What happens to fines? · follow-up</summary>
+<div class="sol-body">
+<p>"Fines already recorded do not change: they are immutable records, created at return with the rate that applied
+then. For loans still out, the amount shown is computed on demand, so it would use the new rate from the day it
+starts. To be fair to those members, the policy can be versioned by date: days late before the change cost ₹5, days
+after cost ₹10. That is a new <code>FinePolicy</code> implementation; nothing else in the design changes."</p>
+</div></details>
+
+<details class="sol" id="q-hold-race"><summary><span class="badge medium">medium</span> The daily job expires Ben's hold at the same moment Ben picks the copy up. Who wins? · follow-up</summary>
+<div class="sol-body">
+<p>"Both take the title's lock, so one goes first. Both also decide by the date, not by who runs first: the hold is
+valid up to and including its pickup day. If Ben arrives on the last day, the borrow succeeds and the job finds no
+hold to expire. If he arrives the day after and the job has not run yet, the borrow should still refuse, because the
+date says the hold has lapsed; so the borrow checks the deadline too, and does not trust the status alone. The job
+only tidies up and passes the copy on. It is the same idea as an auction refusing a late bid before the timer has
+closed it (<a href="38-online-auction.html#race-close">page 38</a>)."</p>
+</div></details>
+
+<details class="sol" id="q-many-servers"><summary><span class="badge hard">hard</span> You run the library service on four servers. What happens to the per-title lock? · follow-up</summary>
+<div class="sol-body">
+<p>"An in-memory lock protects only one process, so the database takes over. Each operation runs in one transaction
+that locks the title's row with <code>SELECT … FOR UPDATE</code>, then the member's row, in that order, and uses
+conditional updates for the copy's status. The partial unique indexes are the last line of defence: one open loan
+per copy, one hold per copy, one active reservation per member and title. A library's traffic per title is low, so
+row locks are plenty; I would not add a distributed lock service."</p>
+</div></details>
+
+<details class="sol" id="q-search-scale"><summary><span class="badge medium">medium</span> The catalogue has two million titles and members want typo-tolerant search. Does the index map still work? · follow-up</summary>
+<div class="sol-body">
+<p>"The idea stays the same: an inverted index from words to titles. But I would not build it by hand. The
+catalogue's database can hold a full-text index, or the titles can be copied to a search engine that handles word
+stems, typos and ranking; the library service updates it when a title is added or changed. Availability changes
+much more often than descriptions, so I'd keep 'copies on the shelf' out of the search index and read it from the
+copies table for the results on the page."</p>
+</div></details>
+
+<details class="sol" id="q-overdue-state"><summary><span class="badge easy">easy</span> Why is "overdue" not a state of a copy or a loan? · follow-up</summary>
+<div class="sol-body">
+<p>"Because it is a fact you can work out from two dates: the due date and today. Storing it as a state means a job
+must flip it at midnight, and anything that reads it before the job runs gets the wrong answer. So
+<code>Loan.overdue(today)</code> computes it. The only stored thing is a flag that says the 'overdue' message was
+sent, so it goes out once."</p>
+</div></details>
+
+<details class="sol" id="q-test"><summary><span class="badge easy">easy</span> How do you test this? · follow-up</summary>
+<div class="sol-body">
+<p>"The service takes a clock, so every date rule is a test that moves the clock: borrow on day 1, move 19 days,
+return, expect a ₹25 fine; reserve, return, move 4 days, run the daily job, expect the hold to pass to the next
+member. Each rule on <code>Member</code> and <code>Loan</code> is a plain unit test. The copy's transition table is
+tested pair by pair, all 36. The fine strategy is tested at the edges: on time, one day late, at the cap."</p>
+<p>"Then real-thread tests that assert invariants: many desks scanning one copy give exactly one loan; many members
+reserving the last copies give one hold per copy; returns racing reservations never leave a member waiting while a
+copy is on the open shelf; and no listener runs under a lock."</p>
+</div></details>
+
+<!-- ============================================================ -->
+<h2 id="check">Check yourself</h2>
+
+<details class="check"><summary>A member reserves "The Hobbit". Does the reservation point at a title or a copy, and why?</summary>
+<p>At the title. Whichever copy comes back first can serve the first member in line; a reservation tied to one copy
+would wait for that copy while others come back.</p></details>
+
+<details class="check"><summary>Ben returns his copy while Chen is first in line. What status does the copy get, and what does Chen receive?</summary>
+<p>On hold shelf, held for Chen, with a pickup deadline (3 days in the example). Chen gets a "ready to collect"
+message, sent after the title's lock is released.</p></details>
+
+<details class="check"><summary>Asha has had a book for 14 days, renewed it twice, and Chen is waiting. Which rules stop a third renewal?</summary>
+<p>Two of them: the limit of 2 renewals, and the waiting member. The loan checks open, not overdue, renewals, then the
+line, and returns the first reason that fails.</p></details>
+
+<details class="check"><summary>A DVD comes back 30 days late. What is the fine with the example rules?</summary>
+<p>₹200. 30 × ₹20 = ₹600, but the cap is ₹200 per loan.</p></details>
+
+<details class="check"><summary>Why does a return need the title's lock, and not only the copy's?</summary>
+<p>Because it must look at the title's line and decide in the same step: hold shelf for the first member, or the open
+shelf. If that step is split, a walk-in can take the copy in between, or a new reservation can miss it.</p></details>
+
+<details class="check"><summary>Borrow takes the title's lock and the member's lock. What goes wrong if renew took them in the other order?</summary>
+<p>A borrow holding the title and a renew holding the member could each wait for the other's lock for ever: a
+deadlock. One fixed order everywhere makes that circle impossible.</p></details>
+
+<details class="check"><summary>Why does the service take a Clock instead of calling LocalDate.now()?</summary>
+<p>So tests can set the date and move it forward: "5 days late", "hold expired after 3 days" and "due in 2 days" all
+run in microseconds and give the same result every time.</p></details>
+
+<!-- ============================================================ -->
+<h2 id="glossary">Words used on this page</h2>
+<dl class="gloss">
+  <dt>Title</dt><dd>A book or DVD as a catalogue entry: one ISBN, its name, authors and subjects.</dd>
+  <dt>Copy</dt><dd>One physical object of a title, with its own barcode, shelf and status.</dd>
+  <dt>ISBN</dt><dd>International Standard Book Number: the 13-digit number that identifies one edition of a book.</dd>
+  <dt>Barcode</dt><dd>The sticker that identifies one copy.</dd>
+  <dt>Aggregate</dt><dd>A cluster of objects changed as one unit, through one root object.</dd>
+  <dt>Actor</dt><dd>Anyone or anything outside the software that uses it.</dd>
+  <dt>Use case</dt><dd>One thing an actor wants done, start to finish.</dd>
+  <dt>Index (inverted index)</dt><dd>A map from each word to the items that contain it, built ahead of time so a search is a few lookups.</dd>
+  <dt>Reservation (hold request)</dt><dd>A member's place in line for a title.</dd>
+  <dt>FIFO</dt><dd>First in, first out: the oldest entry is served first.</dd>
+  <dt>Hold shelf</dt><dd>The shelf behind the desk for copies waiting to be collected by one member.</dd>
+  <dt>Pickup deadline</dt><dd>The last day a held copy waits before it passes to the next member.</dd>
+  <dt>Cap</dt><dd>The largest amount a fine can reach for one loan.</dd>
+  <dt>Strategy</dt><dd>An object that holds one way of doing a job behind an interface, so it can be swapped.</dd>
+  <dt>Observer</dt><dd>An object registered to be told when something happens.</dd>
+  <dt>Anaemic model</dt><dd>Classes that hold only data, with all the rules in services.</dd>
+  <dt>Rich model</dt><dd>Classes that hold their data and the rules about it.</dd>
+  <dt>Sequence diagram</dt><dd>A picture of who calls whom, in time order, top to bottom.</dd>
+  <dt>State machine</dt><dd>A fixed set of states and the events that move between them.</dd>
+  <dt>Transition</dt><dd>One arrow of a state machine: from a state, on an event, to a state.</dd>
+  <dt>Guard</dt><dd>A condition that must be true for a transition to happen.</dd>
+  <dt>Final state</dt><dd>A state with no arrows out.</dd>
+  <dt>Check-then-act race</dt><dd>Acting on a check after another thread has made it out of date.</dd>
+  <dt>Deadlock</dt><dd>Two threads each holding a lock the other needs, both waiting for ever.</dd>
+  <dt>Lock order</dt><dd>A fixed order in which every thread takes several locks, so a deadlock cannot form.</dd>
+  <dt>Invariant</dt><dd>A rule that must hold after every operation.</dd>
+  <dt>Partial unique index</dt><dd>A unique rule that applies only to rows matching a condition.</dd>
+  <dt>Conditional update</dt><dd>An UPDATE whose WHERE clause is the check; 0 rows updated means the check failed.</dd>
+</dl>
+
+<div class="pager">
+  <a class="prev" href="38-online-auction.html"><div class="dir">← Previous</div><div class="name">38 · Design an online auction</div></a>
+  <a class="next" href="40-chess.html"><div class="dir">Next →</div><div class="name">40 · Tic-tac-toe to chess</div></a>
+</div>
+
+</div>
+</body>
+</html>
