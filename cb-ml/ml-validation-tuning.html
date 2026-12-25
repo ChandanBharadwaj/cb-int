@@ -1,0 +1,599 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Validation &amp; Hyperparameter Tuning · cb-ml</title>
+  <meta name="description" content="Validation for beginners: cross-validation, splits by group and by time, nested cross-validation, how many tries make noise look good, and grid, random, Optuna and halving search with Python code.">
+  <script>(function(){try{var t=localStorage.getItem('cbml-theme');if(t)document.documentElement.setAttribute('data-theme',t);}catch(e){}})();</script>
+  <link rel="stylesheet" href="assets/styles.css">
+  <link rel="stylesheet" href="assets/viz/viz.css">
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/styles/github-dark.min.css">
+  <script defer src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js"></script>
+  <script defer src="assets/app.js"></script>
+  <script src="assets/viz/viz.js"></script>
+</head>
+<body>
+  <a class="skip" href="#main">Skip to content</a>
+
+  <header class="topbar">
+    <button id="menuBtn" class="iconbtn" aria-label="Open navigation" aria-expanded="false">☰</button>
+    <a class="topbar__brand" href="index.html"><span class="logo">ml</span> cb-ml</a>
+    <span class="topbar__spacer"></span>
+    <button id="themeBtn" class="iconbtn" aria-label="Toggle theme">☾</button>
+  </header>
+
+  <aside id="drawer" class="drawer" aria-label="Site navigation">
+    <div class="drawer__head">
+      <span class="logo">ml</span>
+      <div><div class="drawer__title">cb-ml</div><div class="drawer__sub">AI/ML · GenAI interview prep</div></div>
+    </div>
+    <nav id="drawerNav"></nav>
+  </aside>
+  <div id="scrim" class="scrim"></div>
+
+  <main id="main">
+    <span class="eyebrow">Part 2 · Classical ML in Depth</span>
+    <h1>Validation &amp; Hyperparameter Tuning</h1>
+    <p class="lede">
+      Which of two models is better? Which tree depth should you use? Will the score hold next month? You answer these questions with rows the model has not seen.
+      That sounds easy, but a careless check can make random noise look like a good model, and this page shows it with real runs. You will learn to split data honestly, to search for good settings,
+      and to notice when a difference is only luck.
+    </p>
+    <div class="prereq"><b>Read first</b> <a href="p3-fitting-generalization.html">Overfitting &amp; Generalization</a> <span>·</span> <a href="ml-boosting.html">Boosted Trees</a></div>
+
+    <div class="callout ladder">
+      <div class="callout__title">Where this sits on the ladder</div>
+      <strong>It applies to every rung.</strong> The examples are small classical models that train in milliseconds. The rules are the same for a neural network. There each try costs more, so you
+      can afford fewer of them.
+      <div class="chips"><span class="chip cpu">CPU</span><span class="chip cost">cost = settings × folds</span><span class="chip">e.g. choose a tree depth</span></div>
+    </div>
+
+    <div class="keyterms" aria-label="Key terms on this page">
+      <div class="keyterms__title">Key terms on this page</div>
+      <dl>
+        <div><dt>Validation set</dt><dd>Rows used to compare models and settings. The model does not train on them.</dd></div>
+        <div><dt>Test set</dt><dd>Rows used once, at the very end, to measure the chosen model.</dd></div>
+        <div><dt>Cross-validation</dt><dd>Split the rows into parts, use each part once for checking and the rest for training, then average the scores.</dd></div>
+        <div><dt>Fold</dt><dd>One of these parts.</dd></div>
+        <div><dt>Hyperparameter</dt><dd>A setting you choose before training, such as tree depth. Training does not learn it.</dd></div>
+        <div><dt>Optimism</dt><dd>The amount by which a reported score is better than the true quality, because you picked the winner by that score.</dd></div>
+        <div><dt>Nested cross-validation</dt><dd>A cross-validation around the whole search, to measure what “search, then train” really achieves.</dd></div>
+        <div><dt>Search space</dt><dd>The hyperparameters you try, and the range of each one.</dd></div>
+        <div><dt>AUC</dt><dd>A ranking score: 0.5 is guessing, 1.0 is perfect.</dd></div>
+      </dl>
+    </div>
+
+    <nav class="toc" aria-label="On this page">
+      <div class="toc__title">On this page</div>
+      <ol>
+        <li><a href="#one-split">Why one split is not enough</a></li>
+        <li><a href="#splits">Choose the split that matches real use</a></li>
+        <li><a href="#pipeline">Keep every learned step inside the pipeline</a></li>
+        <li><a href="#optimism">Try enough settings, and luck wins</a></li>
+        <li><a href="#difference">When is a difference too small to matter?</a></li>
+        <li><a href="#search">Four ways to search for good settings</a></li>
+        <li><a href="#code">Search with scikit-learn and Optuna, then test once</a></li>
+        <li><a href="#mistakes">Common mistakes</a></li>
+        <li><a href="#when">What to use when</a></li>
+        <li><a href="#qa">Interview Q&amp;A</a></li>
+      </ol>
+    </nav>
+
+    <h2 id="one-split">Why one split is not enough</h2>
+    <p>
+      The simplest check hides 20% of the rows, trains on the rest and scores the hidden rows. The result depends on <em>which</em> rows were hidden. With 600 rows and 23% “yes” cases, the hidden part has only about 28 “yes” rows.
+      A few easy or hard ones move the score a lot.
+    </p>
+    <p>
+      <strong>k-fold cross-validation</strong> uses every row once for checking. With k = 5, the rows are cut into five folds, and the model is trained five times:
+    </p>
+    <div class="tablewrap">
+      <table>
+        <thead><tr><th>Round</th><th>Fold 1</th><th>Fold 2</th><th>Fold 3</th><th>Fold 4</th><th>Fold 5</th><th>AUC</th></tr></thead>
+        <tbody>
+          <tr><td>1</td><td><strong>check</strong></td><td>train</td><td>train</td><td>train</td><td>train</td><td>0.70</td></tr>
+          <tr><td>2</td><td>train</td><td><strong>check</strong></td><td>train</td><td>train</td><td>train</td><td>0.72</td></tr>
+          <tr><td>3</td><td>train</td><td>train</td><td><strong>check</strong></td><td>train</td><td>train</td><td>0.73</td></tr>
+          <tr><td>4</td><td>train</td><td>train</td><td>train</td><td><strong>check</strong></td><td>train</td><td>0.72</td></tr>
+          <tr><td>5</td><td>train</td><td>train</td><td>train</td><td>train</td><td><strong>check</strong></td><td>0.56</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>
+      The average is 0.68. These are real scores from the simulated data below. Look at the last fold: with a single split you might have seen only the 0.56. Here is how much the two methods vary when nothing changes but the random split:
+    </p>
+    <div class="codewrap">
+      <div class="codewrap__bar"><span class="codewrap__lang">python</span><span>one split against 5-fold cross-validation</span><button class="copybtn" type="button">Copy</button></div>
+<pre data-run><code class="language-python">import numpy as np
+from sklearn.datasets import make_classification
+from sklearn.linear_model import LogisticRegression
+from sklearn.model_selection import (StratifiedKFold, StratifiedShuffleSplit, cross_val_score)
+
+# 600 simulated customers, 20 columns. The model and the rows never change.
+X, y = make_classification(n_samples=600, n_features=20, n_informative=5, weights=[0.8],
+                           flip_y=0.1, class_sep=0.7, random_state=3)
+model = LogisticRegression(max_iter=1000)
+
+one_split = cross_val_score(model, X, y, scoring="roc_auc",
+                            cv=StratifiedShuffleSplit(100, test_size=0.2, random_state=0))
+print(f"100 single splits: AUC from {one_split.min():.2f} to {one_split.max():.2f}")
+
+five_fold = [cross_val_score(model, X, y, scoring="roc_auc",
+                             cv=StratifiedKFold(5, shuffle=True, random_state=s)).mean()
+             for s in range(20)]
+print(f"20 runs of 5-fold: AUC from {min(five_fold):.2f} to {max(five_fold):.2f}")
+#&gt; 100 single splits: AUC from 0.55 to 0.78
+#&gt; 20 runs of 5-fold: AUC from 0.66 to 0.68</code></pre>
+    </div>
+    <p>
+      One split can say 0.55 (almost guessing) or 0.78 (useful), for the same model. The 5-fold average stays between 0.66 and 0.68. The catch: five trainings cost five times as much. With very many rows, or a model that trains for hours, a single large validation set is fine.
+      Common choices are k = 5 and k = 10.
+    </p>
+
+    <h2 id="splits">Choose the split that matches real use</h2>
+    <p>Ask: <strong>what will be new when the model is used?</strong> New rows, new customers, or a new month? The hidden rows must be new in the same way.</p>
+    <div class="ig" role="group" aria-label="Which split for which data">
+      <p class="ig-title">Which split should I use?</p>
+      <ul class="ig-decide">
+        <li><div><div class="ig-h">The target is a number, rows are independent</div><div class="ig-d">One row per flat, each flat sold once.</div></div><span class="ig-pick"><i class="ig-i i-split" aria-hidden="true"></i>KFold, shuffled</span></li>
+        <li><div><div class="ig-h">The target is a class</div><div class="ig-d">Each fold keeps the same share of “yes” rows.</div></div><span class="ig-pick"><i class="ig-i i-layers" aria-hidden="true"></i>StratifiedKFold</span></li>
+        <li><div><div class="ig-h">Several rows belong together</div><div class="ig-d">Many orders per customer, many photos per patient.</div></div><span class="ig-pick"><i class="ig-i i-user" aria-hidden="true"></i>GroupKFold or StratifiedGroupKFold</span></li>
+        <li><div><div class="ig-h">You predict the future</div><div class="ig-d">Demand, churn, fraud that changes its pattern.</div></div><span class="ig-pick"><i class="ig-i i-clock" aria-hidden="true"></i>TimeSeriesSplit: past, then future</span></li>
+      </ul>
+    </div>
+    <p>
+      <strong>When a random split misleads: groups.</strong> Say you have 10 voice recordings from each of 100 people, and want to detect an illness. A random split puts recordings of the same person on both sides. The model can recognize the <em>person</em> and repeat the known label.
+      It does not need to learn anything about the illness. The data is simulated: only one of ten numbers is related to the illness.
+    </p>
+    <div class="codewrap">
+      <div class="codewrap__bar"><span class="codewrap__lang">python</span><span>random folds against folds by person</span><button class="copybtn" type="button">Copy</button></div>
+<pre data-run><code class="language-python">from sklearn.ensemble import RandomForestClassifier
+from sklearn.metrics import roc_auc_score
+from sklearn.model_selection import StratifiedGroupKFold
+
+rng = np.random.default_rng(0)
+
+def recordings(people, per_person=10):
+    person = np.repeat(np.arange(people), per_person)
+    sick = rng.integers(0, 2, people)
+    voice = rng.normal(0, 1, (people, 10))           # ten numbers that describe the voice
+    voice[:, 0] += sick                              # the illness changes only the first one
+    rows = voice[person] + rng.normal(0, 0.5, (len(person), 10))
+    return rows, sick[person], person
+
+R, ill, person = recordings(100)
+forest = RandomForestClassifier(100, n_jobs=2, random_state=0)
+
+def score(cv, groups=None):
+    return cross_val_score(forest, R, ill, groups=groups, cv=cv, scoring="roc_auc").mean()
+
+print(f"random folds:  AUC {score(StratifiedKFold(5, shuffle=True, random_state=0)):.2f}")
+print(f"person folds:  AUC {score(StratifiedGroupKFold(5, shuffle=True, random_state=0), person):.2f}")
+R_new, ill_new, _ = recordings(2000)
+print(f"2,000 new people: AUC "
+      f"{roc_auc_score(ill_new, forest.fit(R, ill).predict_proba(R_new)[:, 1]):.2f}")
+#&gt; random folds:  AUC 0.91
+#&gt; person folds:  AUC 0.63
+#&gt; 2,000 new people: AUC 0.68</code></pre>
+    </div>
+    <p>
+      The random split promises 0.91. For new people the model reaches 0.68. The folds by person say 0.63, which is much closer. It is a little too low, partly because each round trains on only 80 people and not on all 100. An error in that direction is the safer one.
+    </p>
+    <p>
+      In a database, a hash of the group id gives a split that never changes, even when new rows arrive:
+    </p>
+    <div class="codewrap">
+      <div class="codewrap__bar"><span class="codewrap__lang">sql</span><span>a stable split by customer (Postgres)</span><button class="copybtn" type="button">Copy</button></div>
+<pre data-lang="sql"><code class="language-sql">-- The same customer always lands in the same part, also next month.
+SELECT customer_id,
+       CASE WHEN bucket &lt; 7 THEN 'train'        -- 70%
+            WHEN bucket &lt; 8 THEN 'validation'   -- 10%
+            ELSE 'test' END AS part             -- 20%
+FROM (
+  SELECT customer_id,
+         ('x' || left(md5('churn-v1:' || customer_id), 8))::bit(32)::bigint % 10 AS bucket
+  FROM   customers
+) h;</code></pre>
+    </div>
+    <p>
+      <strong>When a random split misleads: time.</strong> Neighboring days are similar. If Tuesday is hidden and Monday and Wednesday are in training, the answer is almost given. We simulated 730 days of slowly drifting demand twice and trained boosted trees on the date and weekday. Random folds reported an average error of 3.4 and 3.5.
+      Training on the past and predicting the next 60 days gave 7.3 and 12.7. So train on January to March and check on April, then train on January to April and check on May. If features look back 30 days or labels look ahead 30 days, leave a gap between the two parts (<code>TimeSeriesSplit(gap=30)</code>).
+      <a href="ml-time-series.html">Time Series &amp; Forecasting</a> goes further.
+    </p>
+    <p>Groups and time can come together. A churn model often needs both: later months <em>and</em>, if you want to know how it works on new customers, customers that were not in training.</p>
+
+    <h2 id="pipeline">Keep every learned step inside the pipeline</h2>
+    <p>
+      Scaling, filling gaps, encoding categories and choosing columns all learn from data. If they see the hidden rows, the score is too good. Choosing columns is the worst case. The code below uses pure noise: 5,000 random columns and labels from a shuffled list. The honest AUC is 0.5.
+      With so many columns, 20 of them fit the labels by chance. Pick them on all rows, and they fit the hidden rows too.
+    </p>
+    <div class="codewrap">
+      <div class="codewrap__bar"><span class="codewrap__lang">python</span><span>two ways to get a good score from pure noise</span><button class="copybtn" type="button">Copy</button></div>
+<pre data-run><code class="language-python">from sklearn.feature_selection import SelectKBest, f_classif
+from sklearn.model_selection import RandomizedSearchCV
+from sklearn.pipeline import make_pipeline
+from sklearn.tree import DecisionTreeClassifier
+
+# Pure noise: 5,000 random columns, 100 rows, and labels from a shuffled list.
+rng = np.random.default_rng(0)
+noise, coin = rng.normal(size=(100, 5000)), rng.permutation(np.repeat([0, 1], 50))
+folds = StratifiedKFold(5, shuffle=True, random_state=0)
+
+chosen = SelectKBest(f_classif, k=20).fit_transform(noise, coin)      # wrong: sees all rows
+inside = make_pipeline(SelectKBest(f_classif, k=20), model)           # right: once per fold
+print(f"columns chosen before the split: AUC "
+      f"{cross_val_score(model, chosen, coin, cv=folds, scoring='roc_auc').mean():.2f}")
+print(f"columns chosen inside each fold: AUC "
+      f"{cross_val_score(inside, noise, coin, cv=folds, scoring='roc_auc').mean():.2f}")
+
+# Noise again, 200 rows. Try 50 settings of a decision tree and keep the best one.
+rng = np.random.default_rng(1)
+noise, coin = rng.normal(size=(200, 20)), rng.permutation(np.repeat([0, 1], 100))
+search = RandomizedSearchCV(
+    DecisionTreeClassifier(random_state=0),
+    {"max_depth": range(1, 12), "min_samples_leaf": range(1, 30), "max_features": range(1, 21)},
+    n_iter=50, cv=folds, scoring="roc_auc", random_state=0)
+search.fit(noise, coin)
+print(f"average of 50 settings: AUC {search.cv_results_['mean_test_score'].mean():.2f}")
+print(f"best of 50 settings:    AUC {search.best_score_:.2f}")
+
+outer = StratifiedKFold(5, shuffle=True, random_state=1)
+nested = cross_val_score(search, noise, coin, cv=outer, scoring="roc_auc")
+print(f"nested cross-validation: AUC {nested.mean():.2f}")
+#&gt; columns chosen before the split: AUC 0.98
+#&gt; columns chosen inside each fold: AUC 0.49
+#&gt; average of 50 settings: AUC 0.52
+#&gt; best of 50 settings:    AUC 0.60
+#&gt; nested cross-validation: AUC 0.54</code></pre>
+    </div>
+    <p>
+      An AUC of 0.98 from nothing. The only change is <em>where</em> the columns were chosen. A scikit-learn <code>Pipeline</code> repeats all steps in each fold, using only that fold’s training rows. <a href="ml-feature-engineering.html#code">Feature Engineering</a> shows how to build one.
+    </p>
+
+    <h2 id="optimism">Try enough settings, and luck wins</h2>
+    <p>
+      The second half of the output is harder to see. No step saw hidden rows, yet the best of 50 settings scores 0.60 on noise. Each setting has a true AUC of 0.5 plus some luck, and picking the maximum picks the luck. This gap is called <strong>optimism</strong>. Watch it grow:
+    </p>
+    <div class="viz" id="luck" data-viz="luck"></div>
+    <p>
+      You can estimate the size. A score on 100 rows has a typical random error of about 5 points: √(0.5 × 0.5 / 100) = 0.05. The best of 500 useless models lands about three times that above the truth, so near 65%. With 2,000 rows the typical error is 1.1 points, and the best lands near 53%.
+      In real projects the models are not useless and their scores rise and fall together, so the effect is smaller. But it always points the same way.
+    </p>
+    <p>
+      <strong>Nested cross-validation</strong> measures it. The inner loop searches for the best setting. The outer loop hides a fold from the <em>whole search</em> and scores the winner on it. In the code it gives 0.54, much closer to the truth. We repeated this on 20 noise data sets: the best score was 0.59 on average, the nested score 0.51.
+    </p>
+    <ul>
+      <li><strong>Cost:</strong> 5 outer folds × 5 inner folds × 50 settings = 1,250 trainings.</li>
+      <li><strong>What it tells you:</strong> how well your <em>way of building the model</em> works. It does not give you one final setting. Each outer round may pick a different one, and that is itself useful to see.</li>
+      <li><strong>When to use it:</strong> few rows and many settings. With plenty of rows, a separate test set does the same job for much less.</li>
+    </ul>
+
+    <h2 id="difference">When is a difference too small to matter?</h2>
+    <p>
+      Report the spread of the folds, not only the average. And compare two models on the <strong>same folds</strong>, fold by fold. A hard fold is hard for both, so the difference per fold is much steadier than the scores. The code goes back to the 600 customers from the first example:
+    </p>
+    <div class="codewrap">
+      <div class="codewrap__bar"><span class="codewrap__lang">python</span><span>compare models on the same 20 folds</span><button class="copybtn" type="button">Copy</button></div>
+<pre data-run><code class="language-python">from sklearn.model_selection import RepeatedStratifiedKFold
+
+same_folds = RepeatedStratifiedKFold(n_splits=5, n_repeats=4, random_state=0)   # 20 scores
+
+def scores(m):
+    return cross_val_score(m, X, y, cv=same_folds, scoring="roc_auc")
+
+base = scores(LogisticRegression(max_iter=1000))
+print(f"logistic regression: {base.mean():.3f}, folds spread by {base.std():.3f}")
+for name, other in [
+    ("tuned penalty", LogisticRegression(alpha=100, max_iter=1000)),    # before 1.10: C=0.01
+    ("random forest", RandomForestClassifier(100, min_samples_leaf=5, n_jobs=2, random_state=0)),
+]:
+    d = scores(other) - base                                  # difference per fold
+    error = np.sqrt(d.var(ddof=1) * (1 / len(d) + 1 / 4))     # 1/4 = test rows / training rows
+    print(f"{name}: {d.mean():+.3f} (uncertainty {error:.3f}), better in {(d &gt; 0).sum()} of 20 folds")
+#&gt; logistic regression: 0.674, folds spread by 0.043
+#&gt; tuned penalty: +0.010 (uncertainty 0.009), better in 14 of 20 folds
+#&gt; random forest: +0.080 (uncertainty 0.025), better in 20 of 20 folds</code></pre>
+    </div>
+    <p>
+      The forest gains 0.080 with an uncertainty of 0.025, and it wins every fold. That is real. The tuned penalty gains 0.010 with an uncertainty of 0.009. A rough guide is to trust a difference of more than two uncertainties, so this one is unproven.
+      Why the extra <code>1/4</code> in the formula? The 20 folds share most of their training rows, so they are not 20 independent results. Without the correction the uncertainty would come out much too small.
+    </p>
+    <p>
+      Then ask the second question: does it <em>matter</em>? A gain of 0.002 may be real and still not pay for a model that is ten times slower. When several settings are within the uncertainty of the best one, take the simplest. This is the <strong>one-standard-error rule</strong>.
+      <a href="../cb-ml-math/03-statistics/hypothesis-tests.html">Hypothesis Tests &amp; p-Values</a> explains the statistics behind it.
+    </p>
+
+    <h2 id="search">Four ways to search for good settings</h2>
+    <div class="ig" role="group" aria-label="Grid search, random search, Bayesian search and successive halving">
+      <div class="ig-cards">
+        <div class="ig-card t-1"><div class="ig-h"><i class="ig-i i-layers" aria-hidden="true"></i>Grid</div>
+          <ul><li>Tries every combination of fixed values.</li><li>Good for one or two settings.</li><li>4 values for 5 settings are already 1,024 tries.</li></ul></div>
+        <div class="ig-card t-2"><div class="ig-h"><i class="ig-i i-split" aria-hidden="true"></i>Random</div>
+          <ul><li>Draws each setting from a range.</li><li>Good for three or more settings.</li><li>You fix the budget, and all tries can run in parallel.</li></ul></div>
+        <div class="ig-card t-3"><div class="ig-h"><i class="ig-i i-target" aria-hidden="true"></i>Bayesian</div>
+          <ul><li>Uses past results to choose the next try.</li><li>Good when one training is expensive.</li><li>Tool: Optuna. Many parallel tries weaken the effect.</li></ul></div>
+        <div class="ig-card t-warn"><div class="ig-h"><i class="ig-i i-clock" aria-hidden="true"></i>Successive halving</div>
+          <ul><li>Tests many settings on little data and drops the worst.</li><li>Saves the most time.</li><li>May drop a setting that only shines with all rows.</li></ul></div>
+      </div>
+    </div>
+    <p>
+      Why can random beat a grid? Usually only a few settings matter much, and you do not know which. A 3 × 3 grid tests only three values of the important one. Nine random points test nine.
+    </p>
+    <div class="viz" id="search-map" data-viz="search"></div>
+    <p>
+      The chart also shows the other side. If both settings matter equally, the even grid wins. That is why a grid is fine for two settings, and random search is the better default for five.
+    </p>
+    <p>
+      <strong>Use a log scale for settings that span several sizes.</strong> A learning rate may be 0.001 or 0.1. Draw evenly between 0.001 and 0.1, and about 91% of the tries lie above 0.01. On a log scale, 0.001 to 0.01 and 0.01 to 0.1 get the same number of tries. This fits learning rates and penalties. Tree depth can stay linear.
+    </p>
+    <p>
+      We measured the effect on small images of digits with a support vector machine (SVM). It has two settings that both span several sizes: C, the price of errors, and gamma, how local the model is. The values are the best 3-fold accuracy found so far, averaged over 12 repeats:
+    </p>
+    <div class="tablewrap">
+      <table>
+        <thead><tr><th>Method</th><th>After 10 tries</th><th>After 25 tries</th></tr></thead>
+        <tbody>
+          <tr><td>Random, linear scale</td><td>0.900</td><td>0.975</td></tr>
+          <tr><td>Random, log scale</td><td>0.975</td><td>0.981</td></tr>
+          <tr><td>Optuna, log scale</td><td>0.979</td><td>0.982</td></tr>
+          <tr><td>5 × 5 grid, log scale (one run)</td><td>–</td><td>0.982</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>
+      The scale mattered far more than the method. With only two settings and 25 cheap tries, Optuna was no better than the grid. Its advantage grows with more settings and more expensive training.
+    </p>
+
+    <h2 id="code">Search with scikit-learn and Optuna, then test once</h2>
+    <p>
+      Optuna’s default method is <strong>TPE</strong> (Tree-structured Parzen Estimator). It splits the past tries into good and bad ones, then prefers values that are common among the good ones and rare among the bad ones. The first 10 tries are random by default.
+    </p>
+    <div class="codewrap">
+      <div class="codewrap__bar"><span class="codewrap__lang">python</span><span>random search, halving, Optuna, and one final test</span><button class="copybtn" type="button">Copy</button></div>
+<pre data-run><code class="language-python">import optuna
+from scipy.stats import loguniform
+from sklearn.datasets import load_digits
+from sklearn.experimental import enable_halving_search_cv  # noqa: F401
+from sklearn.model_selection import HalvingRandomSearchCV, train_test_split
+from sklearn.svm import SVC
+
+optuna.logging.set_verbosity(optuna.logging.WARNING)
+digits, number = load_digits(return_X_y=True)                 # 1,797 small images of digits
+D_train, D_test, n_train, n_test = train_test_split(
+    digits / 16, number, test_size=0.3, random_state=0, stratify=number)
+folds = StratifiedKFold(3, shuffle=True, random_state=0)
+space = {"C": loguniform(1e-2, 1e3), "gamma": loguniform(1e-5, 1e1)}
+
+# 1. Random search: 25 settings, each on all training rows.
+rand = RandomizedSearchCV(SVC(), space, n_iter=25, cv=folds, random_state=0, n_jobs=2)
+rand.fit(D_train, n_train)
+print(f"random search: {rand.best_score_:.3f}")
+
+# 2. Successive halving: 27 settings on few rows, keep the best third, three times the rows.
+half = HalvingRandomSearchCV(SVC(), space, n_candidates=27, factor=3, cv=folds,
+                             min_resources=139, random_state=0, n_jobs=2)
+half.fit(D_train, n_train)
+print(f"halving: {half.best_score_:.3f}, settings {half.n_candidates_}, rows {half.n_resources_}")
+
+# 3. Optuna: each new trial uses the results of the earlier ones.
+def objective(trial):
+    m = SVC(C=trial.suggest_float("C", 1e-2, 1e3, log=True),
+            gamma=trial.suggest_float("gamma", 1e-5, 1e1, log=True))
+    return cross_val_score(m, D_train, n_train, cv=folds).mean()
+
+study = optuna.create_study(direction="maximize", sampler=optuna.samplers.TPESampler(seed=0))
+study.optimize(objective, n_trials=25)
+print(f"Optuna: {study.best_value:.3f} with C={study.best_params['C']:.1f}, "
+      f"gamma={study.best_params['gamma']:.3f}")
+
+# 4. Train once more on all training rows, then look at the test set a single time.
+final = SVC(**study.best_params).fit(D_train, n_train)
+print(f"test set: {final.score(D_test, n_test):.3f}")
+#&gt; random search: 0.982
+#&gt; halving: 0.982, settings [27, 9, 3], rows [139, 417, 1251]
+#&gt; Optuna: 0.984 with C=18.7, gamma=0.341
+#&gt; test set: 0.994</code></pre>
+    </div>
+    <p>
+      All three find about the same quality. Halving needed the least work: 27 × 139 + 9 × 417 + 3 × 1,251 rows is about as much as 9 full settings, not 25. In scikit-learn it is still marked experimental, so it needs the extra import.
+    </p>
+    <p>The order of the whole process:</p>
+    <div class="ig" role="group" aria-label="The process from split to final test">
+      <ol class="ig-flow">
+        <li><div><div class="ig-h">Set the test rows aside</div><div class="ig-d">By group or by time if real use demands it.</div></div></li>
+        <li><div><div class="ig-h">Search with cross-validation</div><div class="ig-d">On the remaining rows, with the full pipeline.</div></div></li>
+        <li><div><div class="ig-h">Train once more</div><div class="ig-d">Best settings, all remaining rows. The fold models are thrown away.</div></div></li>
+        <li class="t-good"><div><div class="ig-h">Test one time</div><div class="ig-d">Report this score. Do not go back and tune.</div></div></li>
+      </ol>
+    </div>
+    <p>
+      What if the test score is bad? Look for the reason: a leak, a different period, a bug. If you then change the model, this test set has become a validation set, and you need fresh rows for an honest final number.
+      New data from the following weeks is a good source.
+    </p>
+    <p>
+      <strong>Plan the budget first.</strong> 200 settings × 5 folds × 30 seconds is 8.3 hours on one core. To cut this: start with 20 to 30 random settings, use 3 folds or a sample of the rows for the search, drop settings that show no effect, then search a smaller range.
+      Optuna can also stop a weak try early (<strong>pruning</strong>) if your training reports a score after each round. If the best value lies at the edge of a range, widen the range.
+    </p>
+
+    <h2 id="mistakes">Common mistakes</h2>
+    <div class="ig" role="group" aria-label="Common validation mistakes and what to do instead">
+      <div class="ig-cards">
+        <div class="ig-card t-bad"><div class="ig-h"><i class="ig-i i-x" aria-hidden="true"></i>Reporting the best search score</div><div class="ig-d">It includes luck. Report the test score or a nested score.</div></div>
+        <div class="ig-card t-bad"><div class="ig-h"><i class="ig-i i-x" aria-hidden="true"></i>Peeking at the test set</div><div class="ig-d">Each look followed by a change turns it into a validation set.</div></div>
+        <div class="ig-card t-bad"><div class="ig-h"><i class="ig-i i-x" aria-hidden="true"></i>Oversampling before the split</div><div class="ig-d">Copies of one rare row land on both sides. Resample inside each training fold.</div></div>
+        <div class="ig-card t-bad"><div class="ig-h"><i class="ig-i i-x" aria-hidden="true"></i>Tuning before anything else</div><div class="ig-d">Better features or cleaner labels usually bring more than the hundredth setting.</div></div>
+      </div>
+    </div>
+
+    <h2 id="when">What to use when</h2>
+    <div class="tablewrap">
+      <table>
+        <thead><tr><th>Your situation</th><th>Check with</th><th>Search with</th></tr></thead>
+        <tbody>
+          <tr><td>Hundreds of rows</td><td>Repeated 5-fold, nested if you try many settings</td><td>Few settings, small grid</td></tr>
+          <tr><td>Thousands of rows</td><td>5-fold plus a test set</td><td>Random search or Optuna, 30 to 100 tries</td></tr>
+          <tr><td>Millions of rows</td><td>One train/validation/test split</td><td>Halving, or Optuna with pruning</td></tr>
+          <tr><td>Data over time</td><td>Several forward splits, latest period as test</td><td>As above, with the same forward splits</td></tr>
+          <tr><td>One training takes hours (deep learning)</td><td>One fixed validation set</td><td>Few tries on a log scale, stop weak ones early</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>Do not run a large search for a first baseline. Default settings are enough to learn whether the problem can be solved at all.</p>
+
+    <h2 id="qa">Interview Q&amp;A</h2>
+    <details class="qa">
+      <summary class="qa__q"><span class="badge core">core</span>Why cross-validation and not one validation set?</summary>
+      <div class="qa__a">
+        <p>One split gives one score that depends on which rows were hidden. With few rows this randomness is large: in the example on this page, one split gave an AUC between 0.55 and 0.78 for the same model. Cross-validation uses every row once for checking and averages the results, so the estimate is steadier, and the spread of the folds shows how uncertain it is.</p>
+        <p>The price is k trainings. With millions of rows, one large validation set is precise enough.</p>
+      </div>
+    </details>
+    <details class="qa">
+      <summary class="qa__q"><span class="badge core">core</span>What is the difference between a validation set and a test set?</summary>
+      <div class="qa__a">
+        <p>The validation set helps me make decisions: which model, which settings, when to stop training. Because I choose the best score on it, that score becomes too good. The test set is not used for any decision. I look at it once, at the end, to estimate the quality on new data. The moment I change something because of the test score, it is a validation set too.</p>
+      </div>
+    </details>
+    <details class="qa">
+      <summary class="qa__q"><span class="badge trap">trap</span>Cross-validation says 0.95, production says 0.70. Nothing is wrong with the code. What do you check?</summary>
+      <div class="qa__a">
+        <p>I check whether the split matches real use:</p>
+        <ul>
+          <li><strong>Groups:</strong> do rows of the same customer, device or document appear in training and in checking? Then the model recognized them.</li>
+          <li><strong>Time:</strong> did a random split mix later rows into training?</li>
+          <li><strong>Preparation:</strong> was anything fitted before the split, such as column selection or a target encoding?</li>
+          <li><strong>Copies:</strong> are there duplicate or nearly identical rows?</li>
+        </ul>
+        <p>Then I compare the live data with the training data. The world may have changed, or a feature may be computed differently.</p>
+      </div>
+    </details>
+    <details class="qa">
+      <summary class="qa__q"><span class="badge trap">trap</span>You tried 500 settings, and the best has a validation accuracy of 0.87 against 0.86 for the default. Do you deploy it?</summary>
+      <div class="qa__a">
+        <p>Not on this evidence. With 1,000 validation rows, the typical random error at this level is √(0.86 × 0.14 / 1000) = 0.011. A gain of one point is as large as that, and I picked the best of 500. So part of it is likely luck.</p>
+        <p>I would compare both on the same folds with several repeats, look at the difference per fold, and confirm once on the test set. If it stays unclear, I keep the default, because it is simpler. If a real gain of one point is worth a lot of money, I collect more validation rows until I can measure it.</p>
+      </div>
+    </details>
+    <details class="qa">
+      <summary class="qa__q"><span class="badge senior">senior</span>Explain nested cross-validation. When is it worth the cost?</summary>
+      <div class="qa__a">
+        <p>The outer loop splits the data for measuring. For each outer training part, the inner loop runs the complete search and picks a setting. The winner is trained and then scored on the outer hidden fold. The average of the outer scores estimates the whole procedure, including the choice of settings.</p>
+        <p>It is worth it with few rows, many settings or many model families, and when the number will be published or used for a decision. With enough rows, a separate test set is cheaper. A common misunderstanding: it does not deliver the final setting. For that I run the inner search once more on all training rows.</p>
+      </div>
+    </details>
+    <details class="qa">
+      <summary class="qa__q"><span class="badge senior">senior</span>Why is random search often better than grid search?</summary>
+      <div class="qa__a">
+        <p>Usually only a few of the settings have a strong effect. A grid spends most of its budget on repeating the same values of the important setting while the others change. Random search tries a new value of every setting each time. It also has a budget I can choose freely, and I can add more tries later.</p>
+        <p>There is a simple estimate. If 5% of the search space is good enough, 60 random tries hit it at least once with a probability of 1 − 0.95<sup>60</sup> = 95%, no matter how many settings there are. The limit is that “good” means the best 5% of <em>my</em> space. If the ranges are wrong, random search does not help.
+          With one or two settings that both matter, a grid is as good or better.</p>
+      </div>
+    </details>
+    <details class="qa">
+      <summary class="qa__q"><span class="badge senior">senior</span>How do you validate a model that predicts churn 30 days ahead, with several rows per customer?</summary>
+      <div class="qa__a">
+        <p>I split by time, because in production the model always predicts the future. I train on rows with cutoff dates up to March and check on May. The gap is needed because the label of a March row looks into April. Without it, training would know outcomes from the check period. I repeat this for several months and look at each score, not only the average.</p>
+        <p>The same customer may appear in both parts. If that also happens in production, it is fair. But I also report the score for customers who are new in the check period, because it is often lower. Preparation steps run inside each split, and the last month stays untouched as the test set.</p>
+      </div>
+    </details>
+
+    <div class="callout">
+      <div class="callout__title">Remember</div>
+      Hide rows in the way they will be new in real use. Keep every learned step inside the folds. The best of many scores is always partly luck, so compare on the same folds and use the test set once. Next,
+      <a href="ml-unsupervised.html">Unsupervised Learning: Finding Structure Without Labels</a> looks at data that has no right answers to check against.
+    </div>
+
+    <nav class="pagenav" id="pageNav" aria-label="Page navigation"></nav>
+    <div class="sitefoot">cb-ml · Part 2 · Classical ML in Depth</div>
+  </main>
+  <script>
+  /* Chart 1: many useless models on a small validation set. The best score rises by luck alone. */
+  (function () {
+    var MAX = 500;
+    function flips(r, n) { var k = 0; for (var i = 0; i < n; i++) if (r() < 0.5) k++; return k / n; }
+    function make(n, seed) { var r = CBViz.rng(seed), a = []; for (var i = 0; i < MAX; i++) a.push(flips(r, n)); return { val: a, fresh: function (i) { return flips(CBViz.rng(seed * 31 + i), 10000); } }; }
+    CBViz.define('luck', {
+      title: 'Try many useless models and keep the best',
+      sub: 'Every model here guesses yes or no at random, so its true accuracy is 50%. Each point is its score on the validation rows.',
+      init: function (ui) { ui.state.seed = 3; },
+      controls: [
+        { id: 'k', type: 'range', label: 'Models tried', min: 1, max: MAX, value: 1 },
+        { id: 'n', type: 'select', label: 'Validation rows', value: '100', options: [{ value: '50', text: '50' }, { value: '100', text: '100' }, { value: '400', text: '400' }, { value: '2000', text: '2,000' }] },
+        { type: 'buttons', items: [
+          { text: 'Try 20 more', run: function (ui) { ui.set('k', Math.min(MAX, ui.values.k + 20)); } },
+          { text: 'New random numbers', run: function (ui) { ui.state.seed++; } }] }
+      ],
+      legend: [{ color: 'ink2', name: 'One model', shape: 'circle' }, { color: 1, name: 'Best validation score so far' }, { color: 2, name: 'The winner on 10,000 new rows', shape: 'square' }],
+      plots: [{ h: 300, label: 'Validation accuracy of each useless model and the best score so far', x: { min: 0, max: MAX + 20, label: 'Models tried', ticks: [1, 100, 200, 300, 400, 500] }, y: { min: 0.3, max: 0.75, label: 'Accuracy', ticks: [0.3, 0.4, 0.5, 0.6, 0.7], fmt: function (x) { return Math.round(x * 100) + '%'; } } }],
+      draw: function (v, ui) {
+        var key = v.n + '/' + ui.state.seed; if (ui.state.key !== key) { ui.state.key = key; ui.state.d = make(+v.n, ui.state.seed * 7919 + +v.n); }
+        var d = ui.state.d, p = ui.plot(), best = [], b = 0, win = 0;
+        for (var i = 0; i < v.k; i++) { if (d.val[i] > b) { if (i) best.push([i + 1, b]); b = d.val[i]; win = i; } best.push([i + 1, b]); }
+        var fresh = d.fresh(win);
+        p.hline(0.5);
+        p.dots(d.val.slice(0, v.k).map(function (y, i) { return [i + 1, y]; }), { color: 'ink2', r: 2.6, opacity: 0.4 });
+        p.line(best, { color: 1, width: 3 }); p.dots([[v.k, b]], { color: 1, r: 5 });
+        p.dots([{ x: v.k, y: fresh, tip: 'On 10,000 new rows: ' + (100 * fresh).toFixed(1) + '%' }], { color: 2, shape: 'square', r: 6 });
+        var pct = function (x) { return (100 * x).toFixed(1) + '%'; };
+        ui.read({ 'Best validation score': pct(b), 'The winner on new rows': pct(fresh), 'Too optimistic by (points)': (100 * (b - fresh)).toFixed(1) });
+        ui.say(v.k < 10 ? 'Few models tried so far. Press "Try 20 more" a few times and watch the blue line. It can only go up.' :
+          +v.n >= 2000 ? 'With 2,000 validation rows, luck has little room. After ' + v.k + ' useless models the best score is ' + pct(b) + '. More validation rows are the best protection.' :
+          'You tried ' + v.k + ' models that know nothing. The best one scores ' + pct(b) + ' on ' + v.n + ' validation rows, but ' + pct(fresh) + ' on new rows. The difference is only luck.');
+      }
+    });
+  })();
+
+  /* Chart 2: grid search and random search when only one of two settings matters. */
+  (function () {
+    var W = 0.1;
+    function value(q, a, b, both) { var da = (a - q.a) / W, db = (b - q.b) / W; return both ? 0.7 + 0.2 * Math.exp(-(da * da + db * db) / 9) : 0.7 + 0.19 * Math.exp(-da * da / 2) + 0.01 * Math.exp(-db * db / 9); }
+    function grid(n) { var k = Math.round(Math.sqrt(n)), o = []; for (var i = 0; i < k; i++) for (var j = 0; j < k; j++) o.push([(i + 0.5) / k, (j + 0.5) / k]); return o; }
+    function random(n, r) { var o = []; for (var i = 0; i < n; i++) o.push([r(), r()]); return o; }
+    function top(pts, q, both) { return Math.max.apply(null, pts.map(function (p) { return value(q, p[0], p[1], both); })); }
+    var memo = {};
+    function average(n, both) {
+      var key = n + '/' + both; if (memo[key]) return memo[key];
+      var r = CBViz.rng(17), g = 0, m = 0, N = 2000, G = grid(n);
+      for (var i = 0; i < N; i++) { var q = { a: r(), b: r() }; g += top(G, q, both) / N; m += top(random(n, r), q, both) / N; }
+      return memo[key] = { grid: g, random: m };
+    }
+    CBViz.define('search', {
+      title: 'Grid search and random search with the same budget',
+      sub: 'The stronger the blue, the better the score. In real life you do not see the colors, only the score of each point you try.',
+      init: function (ui) { ui.state.seed = 4; },
+      controls: [
+        { id: 'how', type: 'buttons', label: 'Search method', value: 'grid', items: [{ text: 'Grid', value: 'grid' }, { text: 'Random', value: 'random' }] },
+        { id: 'both', type: 'select', label: 'Which settings matter?', value: 'one', options: [{ value: 'one', text: 'Almost only setting A' }, { value: 'both', text: 'A and B equally' }] },
+        { id: 'k', type: 'range', label: 'Budget (settings tried)', min: 2, max: 6, value: 3, fmt: function (k) { return String(k * k); } },
+        { type: 'buttons', items: [{ text: 'New problem', run: function (ui) { ui.state.seed++; } }] }
+      ],
+      legend: [{ color: 'ink', name: 'Setting tried', shape: 'circle' }, { color: 2, name: 'Best one found', shape: 'square' }],
+      plots: [
+        { id: 'map', h: 300, label: 'Map of the score for two settings with the tried points', x: { min: 0, max: 1, label: 'Setting A' }, y: { min: 0, max: 1, label: 'Setting B' } },
+        { id: 'side', h: 170, label: 'Score along setting A with the tried values', x: { min: 0, max: 1, label: 'Setting A' }, y: { min: 0.68, max: 0.92, label: 'Score of each try', ticks: [0.7, 0.8, 0.9] } }
+      ],
+      draw: function (v, ui) {
+        var r = CBViz.rng(ui.state.seed * 101), q = { a: 0.08 + 0.84 * r(), b: 0.08 + 0.84 * r() }, both = v.both === 'both', n = v.k * v.k;
+        var pts = v.how === 'grid' ? grid(n) : random(n, r), m = ui.plot('map'), s = ui.plot('side'), C = 26, i, j;
+        for (i = 0; i < C; i++) for (j = 0; j < (both ? C : 1); j++) {
+          var z = (value(q, (i + 0.5) / C, both ? (j + 0.5) / C : 0.5, both) - 0.7) / 0.2;
+          m.rect(i / C, both ? j / C : 0, (i + 1) / C, both ? (j + 1) / C : 1, { color: 1, opacity: 0.04 + 0.6 * z });
+        }
+        var best = 0; pts.forEach(function (p, i) { if (value(q, p[0], p[1], both) > value(q, pts[best][0], pts[best][1], both)) best = i; });
+        var A = {}; pts.forEach(function (p) { A[p[0].toFixed(4)] = 1; }); var distinct = Object.keys(A).length;
+        m.dots(pts, { color: 'ink', r: 5 }).dots([pts[best]], { color: 2, shape: 'square', r: 7 });
+        if (!both) { var c = []; for (i = 0; i <= 100; i++) c.push([i / 100, value(q, i / 100, q.b, false)]); s.line(c, { color: 1, width: 2, opacity: 0.6 }); }
+        var sc = pts.map(function (p) { return [p[0], value(q, p[0], p[1], both)]; });
+        s.dots(sc, { color: 'ink', r: 4.5 }).dots([sc[best]], { color: 2, shape: 'square', r: 7 });
+        var av = average(n, both);
+        ui.read({ 'Different values of A tried': distinct, 'Best score found here': sc[best][1].toFixed(3), 'Average over 2,000 problems: grid': av.grid.toFixed(3), 'Same average: random': av.random.toFixed(3) });
+        ui.say(both ? 'Now both settings matter. The grid covers the square evenly, and its average (' + av.grid.toFixed(3) + ') is ' + (av.grid > av.random + 0.0005 ? 'a little better than' : 'about the same as') + ' that of random search (' + av.random.toFixed(3) + ').' :
+          v.how === 'grid' ? n + ' tries, but only ' + distinct + ' different values of A. Points above each other repeat almost the same experiment. Switch to Random and compare the number of different values.' :
+          n + ' tries give ' + distinct + ' different values of A, so the good range is hit more often. A single random run can still be unlucky. Over 2,000 problems random search reaches ' + av.random.toFixed(3) + ', the grid ' + av.grid.toFixed(3) + '.');
+      }
+    });
+  })();
+  </script>
+</body>
+</html>
