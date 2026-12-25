@@ -44,7 +44,7 @@ for a in args:
     lost=set(F(r'href="([^"]+)"',old))-set(F(r'href="([^"]+)"',new))
     if lost:E.append(f'links lost {lost}')
     for h in set(F(r'href="([^"]+)"',new))-set(F(r'href="([^"]+)"',old)):
-        if re.match('https?:|mailto|#',h): 
+        if re.match('https?:|mailto|data:|#',h): 
             if h[0]=='#' and f'id="{h[1:]}"' not in new:E.append('bad anchor '+h)
             continue
         p,_,frag=h.partition('#');t=os.path.normpath(os.path.join(os.path.dirname(f),p))

@@ -86,7 +86,7 @@
     iy: function (p) { return this.y.min + (this.h - this.m.b - p) / (this.h - this.m.t - this.m.b) * (this.y.max - this.y.min); },
     axes: function () {
       var me = this, g = svg('g', { 'font-size': 12, style: 'fill:var(--vz-ink2)' }, this.svg), b = this.h - this.m.b;
-      var tf = function (a, t) { return a.fmt ? a.fmt(t) : fmt(t, t === Math.round(t) ? 0 : undefined).replace(/(\.\d*?)0+$/, '$1').replace(/\.$/, ''); };
+      var tf = function (a, t) { return a.fmt ? a.fmt(t) : fmt(t, t === Math.round(t) ? 0 : Math.abs(t) < 1 ? Math.min(8, Math.ceil(-Math.log(Math.abs(t)) / Math.LN10) + 1) : undefined).replace(/(\.\d*?)0+$/, '$1').replace(/\.$/, ''); };
       if (!this.y.hide) (this.y.ticks || niceTicks(this.y.min, this.y.max, this.h < 220 ? 3 : 5)).forEach(function (t) {
         svg('line', { x1: me.m.l, x2: me.w - me.m.r, y1: me.Y(t), y2: me.Y(t), style: 'stroke:var(--vz-line)' }, g);
         svg('text', { x: me.m.l - 7, y: me.Y(t) + 4, 'text-anchor': 'end' }, g, tf(me.y, t));
