@@ -1,0 +1,723 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Rewriting, Correction &amp; Style — AI &amp; Machine Learning</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22>🧠</text></svg>">
+  <link rel="stylesheet" href="../assets/css/site.css">
+  <link rel="stylesheet" href="../assets/css/chrome.css">
+</head>
+<body data-page="n06-text-to-text/rewriting-and-correction">
+<main id="content">
+
+  <h1>Rewriting, Correction &amp; Style</h1>
+
+  <p>
+    A rewriting task takes a text and returns the <em>same content</em> in a changed form. Examples:
+    fewer errors, simpler words, a different tone, a shorter headline, or "$25" written out as "twenty five
+    dollars". Writing assistants and search "did you mean"
+    suggestions use it. Companies also use it to improve support replies, keep one brand voice (the same style everywhere) and make text
+    easier to read. All these tasks share one risk: the model changes more than
+    it was asked to. The text looks better, but the meaning, a name or a number has changed. Most of
+    this page is about preventing that.
+  </p>
+
+  <div class="keyterms" aria-label="Key terms on this page">
+    <div class="keyterms__title">Key terms on this page</div>
+    <dl>
+      <div><dt>Grammatical Error Correction <span class="abbr">(GEC)</span></dt><dd>Fixing grammar, spelling and punctuation and leaving the rest alone.</dd></div>
+      <div><dt>Over-editing</dt><dd>Changing more than the task asked for.</dd></div>
+      <div><dt>Edit list</dt><dd>A list of small replacements that code applies to the original text.</dd></div>
+      <div><dt>Diff</dt><dd>The exact differences between two texts.</dd></div>
+      <div><dt>Edit ratio</dt><dd>The share of words that changed, from 0 (same text) to 1 (all different).</dd></div>
+      <div><dt>Guard</dt><dd>An automatic check that a rewrite must pass before anyone sees it.</dd></div>
+      <div><dt>Edit distance</dt><dd>The number of single-letter changes that turn one word into another.</dd></div>
+      <div><dt>Entailment</dt><dd>Text A entails text B if B must be true whenever A is true. A Natural Language Inference (NLI) model tests this.</dd></div>
+      <div><dt>Style transfer</dt><dd>Changing how a text sounds and keeping what it says.</dd></div>
+      <div><dt>Text normalization <span class="abbr">(TN)</span></dt><dd>Turning written forms such as "£49.99" into a standard or spoken form.</dd></div>
+    </dl>
+  </div>
+
+  <h2>Pipeline at a glance</h2>
+
+  <p>
+    The rewrite itself is one step. The steps around it note what must not change, compare the texts, and reject a bad
+    rewrite. A guard is an automatic check, and "over-edit" means that the model changed too much.
+  </p>
+
+  <div class="flow" role="list" aria-label="Rewriting pipeline with guards">
+    <div class="stage in" role="listitem">
+      <span class="st-name">Input</span>
+      <span class="st-lib">str · task + constraints</span>
+      <span class="st-note">text, target style, allowed edit size</span>
+    </div>
+    <div class="stage" role="listitem">
+      <span class="st-name">Protect</span>
+      <span class="st-lib">re · spaCy · GLiNER</span>
+      <span class="st-note">collect numbers, entities, web addresses (URLs) to keep</span>
+    </div>
+    <div class="stage" role="listitem">
+      <span class="st-name">Rewrite</span>
+      <span class="st-lib">CoEdIT · SymSpell · LLM</span>
+      <span class="st-note">seq2seq, tagger, lookup or LLM</span>
+    </div>
+    <div class="stage" role="listitem">
+      <span class="st-name">Diff</span>
+      <span class="st-lib">difflib</span>
+      <span class="st-note">what exactly changed, and how much</span>
+    </div>
+    <div class="stage warn" role="listitem">
+      <span class="st-name">Guard</span>
+      <span class="st-lib">sentence-transformers · NLI · regex</span>
+      <span class="st-note">meaning, numbers, entities preserved?</span>
+    </div>
+    <div class="stage alt" role="listitem">
+      <span class="st-name">Fallback</span>
+      <span class="st-lib">retry · keep original</span>
+      <span class="st-note">reject over-edits</span>
+    </div>
+    <div class="stage out" role="listitem">
+      <span class="st-name">Output</span>
+      <span class="st-lib">text + edit list</span>
+      <span class="st-note">show as tracked changes</span>
+    </div>
+  </div>
+
+  <h2>The rewriting tasks</h2>
+
+  <p>
+    The table lists the common tasks. Each one can use a small model or tool made for that task, or a Large Language Model (LLM).
+    The last column shows what to check. The sections below explain the names.
+  </p>
+
+  <table class="libs">
+    <tr><th>Task</th><th>Task-specific route</th><th>LLM route</th><th>Key guard</th></tr>
+    <tr><td>Grammatical Error Correction (GEC)</td><td>CoEdIT (a fine-tuned FLAN-T5); GECToR tagger</td><td>Minimal-edit prompt or edit list</td><td>Edit size, meaning</td></tr>
+    <tr><td>Spelling and query correction</td><td>SymSpell, noisy channel model, query logs</td><td>Usually too slow for search</td><td>Protected vocabulary: brands and product codes (Stock Keeping Units, SKUs)</td></tr>
+    <tr><td>Paraphrasing</td><td>FLAN-T5 or a fine-tuned T5 paraphraser</td><td>Prompt for n candidates</td><td>Same meaning, but not mostly the same words</td></tr>
+    <tr><td>Simplification</td><td>Sequence-to-sequence (seq2seq) model fine-tuned on simplification pairs</td><td>Prompt with a target reading level</td><td>Readability score, facts kept</td></tr>
+    <tr><td>Tone, style, brand voice, formalization</td><td>Fine-tuned seq2seq, or a Low-Rank Adaptation (LoRA) adapter, a small add-on to a model, trained on brand examples</td><td>Style guide plus retrieved examples</td><td>Style classifier, meaning</td></tr>
+    <tr><td>Headlines and subject lines</td><td>Fine-tuned seq2seq</td><td>Sample several, filter, rank</td><td>Length, no invented claims</td></tr>
+    <tr><td>Text Normalization (TN) and Inverse Text Normalization (ITN)</td><td>Weighted Finite-State Transducer (WFST) grammars, which are sets of hand-written conversion rules (NeMo); dateparser; babel</td><td>Only for unusual cases that rules miss</td><td>The value is the same after converting there and back</td></tr>
+    <tr><td>Detoxification</td><td>ParaDetox BART (<code>s-nlp/bart-base-detox</code>)</td><td>Prompt to keep the point, drop the insult</td><td>Toxicity classifier, meaning</td></tr>
+  </table>
+
+  <h2>Grammatical error correction</h2>
+
+  <p>
+    GEC fixes grammar, spelling and punctuation and leaves correct text alone. There are three
+    families of model:
+  </p>
+  <ul>
+    <li><strong>Seq2seq</strong> models read a sentence and write the whole corrected sentence. An example is CoEdIT from Grammarly. It is
+      FLAN-T5, a model that follows instructions, trained further on editing instructions such as "Fix grammatical errors in this
+      sentence:", "Make this text more formal:" and "Paraphrase this:".</li>
+    <li><strong>Tagging</strong> models such as GECToR do not write text. They label each word or word piece (token) with one edit. Example tags are <code>$KEEP</code>, <code>$DELETE</code>, <code>$APPEND_the</code>
+      and <code>$REPLACE_went</code>. Code then applies the tags, usually in two or three passes. The
+      model labels all tokens at once and does not write the sentence token by token. That makes it
+      fast, and every change is a small, explicit edit.</li>
+    <li><strong>LLMs</strong> correct well on any subject. Without
+      strict limits, they also change text that had no error (over-editing).</li>
+  </ul>
+
+  <p>
+    The code runs CoEdIT. You put the instruction in front of the text, and the same model does different editing tasks.
+  </p>
+
+<pre><code>import torch
+from transformers import AutoTokenizer, T5ForConditionalGeneration
+
+# Rewrite: CoEdIT-large (770M parameters, a fine-tuned FLAN-T5-large). Check the license on
+# the model card: recent revisions list CC-BY-NC-4.0, which forbids commercial use.
+NAME = "grammarly/coedit-large"
+tok = AutoTokenizer.from_pretrained(NAME)
+coedit = T5ForConditionalGeneration.from_pretrained(NAME).eval()
+
+def coedit_rewrite(text: str, instruction: str = "Fix grammatical errors in this sentence") -&gt; str:
+    ids = tok(f"{instruction}: {text}", return_tensors="pt").input_ids
+    with torch.inference_mode():
+        out = coedit.generate(ids, max_new_tokens=256, num_beams=4)
+    return tok.decode(out[0], skip_special_tokens=True)
+
+print(coedit_rewrite("When I grow up, I start to understand what he said is quite right."))
+# When I grew up, I started to understand that what he said was quite right.
+print(coedit_rewrite("gimme the report asap", "Make this text more formal"))
+# Please send me the report as soon as possible.</code></pre>
+
+  <p>
+    With an LLM, ask for an <strong>edit list</strong> instead of a rewritten text. Each item says which words to replace and with what. Then apply the
+    edits in code. This is the best protection against over-editing, for three reasons:
+  </p>
+  <ul>
+    <li>the model must give a reason for each change;</li>
+    <li>you can limit the number of edits;</li>
+    <li>the user interface can show the edits as tracked changes.</li>
+  </ul>
+
+<pre><code>from openai import OpenAI
+from pydantic import BaseModel, Field
+
+client = OpenAI(base_url="http://vllm:8000/v1", api_key="EMPTY")
+MODEL = "meta-llama/Llama-3.1-8B-Instruct"
+
+class Edit(BaseModel):
+    original: str = Field(description="Exact substring of the input to replace")
+    replacement: str
+    reason: str = Field(description="grammar | spelling | punctuation")
+
+class EditList(BaseModel):
+    edits: list[Edit] = Field(max_length=20)
+
+GEC_SYSTEM = ("You are a copy editor. Fix only grammar, spelling and punctuation errors. "
+              "Do not change word choice, style, tone, facts or names. If the text is correct, "
+              "return an empty list. Each 'original' must be an exact substring of the input.")
+
+def llm_gec(text: str) -&gt; tuple[str, list[Edit]]:
+    resp = client.chat.completions.create(
+        model=MODEL, temperature=0.0, max_tokens=800,
+        messages=[{"role": "system", "content": GEC_SYSTEM}, {"role": "user", "content": text}],
+        response_format={"type": "json_schema",
+                         "json_schema": {"name": "edits", "schema": EditList.model_json_schema()}})
+    edits = EditList.model_validate_json(resp.choices[0].message.content).edits
+    applied, out = [], text
+    for e in edits:
+        if e.original and out.count(e.original) == 1:      # found exactly once: apply
+            out = out.replace(e.original, e.replacement)
+            applied.append(e)                               # missing, or found twice: skip
+    return out, applied</code></pre>
+
+  <h2>Spelling and query correction</h2>
+
+  <p>
+    The classic approach is the <strong>noisy channel</strong> model. The user meant word
+    <em>w</em> and typed <em>x</em>. Among all candidates, pick the <em>w</em> with the highest value of
+    P(<em>x</em>|<em>w</em>) · P(<em>w</em>). In words: how likely is this typo for that word, times how common is that word? The two factors are:
+  </p>
+  <ul>
+    <li>an error model, P(<em>x</em>|<em>w</em>): how likely this typo is. Edit distance (the
+      number of single-letter changes) is a rough stand-in.</li>
+    <li>a language model, P(<em>w</em>): how common the intended word or phrase is.</li>
+  </ul>
+  <p>
+    Take the typo "hte". Suppose P("hte"|"the") = 0.001 and P("the") = 0.05. Their product is 0.00005.
+    For the rarer word "hate", suppose 0.002 and 0.0001. The product is 0.0000002, so "the" wins (illustrative numbers).
+  </p>
+  <p>
+    <strong>SymSpell</strong> is a library that finds the candidates fast. In advance, it stores every
+    dictionary word with one or two letters deleted. For a typed word, it deletes letters in the same way and looks for a match. A lookup within edit distance 2 then takes microseconds. Its
+    <code>lookup_compound</code> method also fixes split and joined words, using counts of word
+    pairs (bigrams).
+  </p>
+
+  <p>
+    The code adds your own product terms to the dictionary, and it never changes product codes. The last example shows a wrong correction.
+  </p>
+
+<pre><code>from importlib.resources import files
+from symspellpy import SymSpell, Verbosity
+
+sym = SymSpell(max_dictionary_edit_distance=2, prefix_length=7)
+pkg = files("symspellpy")
+sym.load_dictionary(str(pkg / "frequency_dictionary_en_82_765.txt"), term_index=0, count_index=1)
+sym.load_bigram_dictionary(str(pkg / "frequency_bigramdictionary_en_243_342.txt"),
+                           term_index=0, count_index=2)
+
+# Domain vocabulary from your own catalog and query logs, with high counts
+for term, count in [("airpods", 500_000), ("bluetooth", 800_000), ("anc", 200_000)]:
+    sym.create_dictionary_entry(term, count)
+
+PROTECTED = {"xm5", "wh-1000xm5", "sku"}                  # never "correct" these
+
+def correct_query(q: str) -&gt; str:
+    words = q.lower().split()
+    if any(w in PROTECTED or any(ch.isdigit() for ch in w) for w in words):
+        # correct word by word, skipping codes and model numbers
+        fixed = []
+        for w in words:
+            if w in PROTECTED or any(ch.isdigit() for ch in w):
+                fixed.append(w)
+            else:
+                s = sym.lookup(w, Verbosity.TOP, max_edit_distance=2, include_unknown=True)
+                fixed.append(s[0].term)
+        return " ".join(fixed)
+    return sym.lookup_compound(q.lower(), max_edit_distance=2)[0].term
+
+print(correct_query("wireles hedphones"))      # wireless headphones
+print(correct_query("sony xm5 hedphones"))     # sony xm5 headphones
+print(correct_query("noise cancling"))         # noise candling   (wrong)</code></pre>
+
+  <p>
+    Why "candling"? It is one letter away from "cancling", and "cancelling" is two letters away. SymSpell prefers the smaller distance, even for a rare word.
+    Removing "candling" from the dictionary does not help. Then "handling" wins, because it is also two letters away and more common. What helps is a small table of typos from your query logs, such as "cancling" to "cancelling". Check it before SymSpell.
+  </p>
+
+  <p>
+    <strong>When search needs it:</strong> queries with zero or few results, and queries typed on
+    mobile. Do not replace the query silently. Run the original query first. Only if it returns few
+    results, run the corrected query and show "Showing results for ... / Search instead for ...".
+    Build the dictionary from your catalog and from past queries that led to clicks. A general
+    English word list turns brand names into common words. Embedding search, which compares meaning
+    (<a href="../n07-similarity-search/hybrid-search-and-reranking.html">hybrid search and reranking, N7.2</a>), still works with some
+    typos. Keyword search, with the standard scoring formula BM25 (Best Matching 25), does not, because it needs the exact word.
+  </p>
+
+  <h2>Keep edits small: how to prevent over-editing</h2>
+
+  <p>
+    Ask an LLM to "fix the grammar" and it often does more. It rephrases correct sentences, swaps
+    words for synonyms, reorders clauses and "improves" the style. For GEC, legal text or
+    user-written content, this is a defect with three effects:
+  </p>
+  <ul>
+    <li>the user loses their own voice;</li>
+    <li>reviewers cannot see what changed;</li>
+    <li>the meaning shifts.</li>
+  </ul>
+  <p>
+    The controls below are ordered from strongest to weakest. The code after the list implements the last one.
+  </p>
+
+  <ul>
+    <li><strong>Edit lists instead of rewrites</strong> (above). The model proposes substitutions, and your code applies them.</li>
+    <li><strong>Constrained edits.</strong> A tagger like GECToR can only choose from a fixed set of edits. A seq2seq model learns to make small edits if its training examples contain only small edits. Examples are CoEdIT, or T5 fine-tuned on data like that of BEA-2019, a public grammar-correction competition (Building Educational Applications workshop).</li>
+    <li><strong>Diff-based prompts.</strong> Show the model a list of the words it changed in its first attempt (a diff). Ask it to undo every change that is not an error fix.</li>
+    <li><strong>Measure and reject.</strong> Compute the edit ratio (the share of words changed) with <code>difflib</code>. Reject or retry outputs above a per-task threshold. The threshold is small for GEC and larger for simplification.</li>
+  </ul>
+
+<pre data-run><code>import difflib
+
+def word_diff(a: str, b: str) -&gt; list[tuple[str, str, str]]:
+    sa, sb = a.split(), b.split()
+    sm = difflib.SequenceMatcher(a=sa, b=sb, autojunk=False)
+    return [(op, " ".join(sa[i1:i2]), " ".join(sb[j1:j2]))
+            for op, i1, i2, j1, j2 in sm.get_opcodes() if op != "equal"]
+
+def edit_ratio(a: str, b: str) -&gt; float:
+    """Share of words changed: 0.0 identical, 1.0 completely rewritten."""
+    return 1.0 - difflib.SequenceMatcher(a=a.split(), b=b.split(), autojunk=False).ratio()
+
+MAX_EDIT = {"gec": 0.15, "formalize": 0.45, "simplify": 0.9}      # illustrative: tune per task
+
+def accept(task: str, original: str, rewritten: str) -&gt; bool:
+    return edit_ratio(original, rewritten) &lt;= MAX_EDIT[task]
+
+src = "Their going to deliver the parcel tomorow morning."
+out = "They are going to deliver your package tomorrow morning."
+print(word_diff(src, out))
+#&gt; [('replace', 'Their', 'They are'), ('replace', 'the parcel tomorow', 'your package tomorrow')]
+print(round(edit_ratio(src, out), 2), accept("gec", src, out))
+#&gt; 0.53 False</code></pre>
+
+  <p>
+    The rewrite fixed two real errors ("Their" and "tomorow"). It also changed "the parcel" to "your package", which nobody asked for.
+    The edit ratio is 0.53, far above the GEC limit of 0.15, so the code rejects it. The catch: in a short sentence, two valid fixes can already exceed the limit.
+    For sentences under about 10 words, limit the number of edits instead.
+  </p>
+
+  <h2>Preserving meaning, entities and numbers</h2>
+
+  <p>
+    Every rewrite should pass automatic checks (guards) before it reaches a user. Cheap exact checks
+    catch the worst failures: a changed amount, a dropped "not", a renamed person. A meaning check
+    catches changes that exact checks miss. It uses two models. An embedding model scores how close the meanings are. A Natural Language
+    Inference (NLI) model decides whether one text logically supports (entails) another. If each text entails the other, they
+    say the same thing.
+  </p>
+
+<pre data-run><code>import re
+
+NUM = re.compile(r"(?&lt;!\d)[-+]?\d+(?:[.,]\d+)*%?")            # "45." at the end of a sentence gives "45"
+URL = re.compile(r"https?://\S*[\w/]|[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
+NEG = re.compile(r"\b(?:not|no|never|without|cannot)\b|n['’]t\b", re.I)
+
+print(NUM.findall("Pay £1,250.00 by day 5."), NEG.findall("We don't refund, and you can't cancel."))
+#&gt; ['1,250.00', '5'] ["n't", "n't"]</code></pre>
+
+  <p>The function below combines these patterns with the two models.</p>
+
+<pre><code>from sentence_transformers import SentenceTransformer, CrossEncoder
+
+emb = SentenceTransformer("BAAI/bge-small-en-v1.5")
+nli = CrossEncoder("cross-encoder/nli-deberta-v3-base")      # labels: contradiction, entailment, neutral
+
+def guards(src: str, out: str, entities: list[str]) -&gt; dict[str, bool]:
+    sim = float(emb.encode(src, normalize_embeddings=True) @ emb.encode(out, normalize_embeddings=True))
+    p = nli.predict([(src, out), (out, src)], apply_softmax=True)
+    return {
+        "numbers": sorted(NUM.findall(src)) == sorted(NUM.findall(out)),
+        "urls": sorted(URL.findall(src)) == sorted(URL.findall(out)),
+        "entities": all(e in out for e in entities),         # from spaCy / GLiNER on src
+        "negation": len(NEG.findall(src)) == len(NEG.findall(out)),
+        "similar": sim &gt;= 0.85,                              # tune per task on labeled pairs
+        "entails": bool(p[0, 1] &gt; 0.5 and p[1, 1] &gt; 0.5),   # both directions = same meaning
+    }
+
+g = guards("Refund £49.99 to Priya by Friday.", "Refund £45 to Priya by Friday.", ["Priya"])
+print(g)   # {'numbers': False, ...}  -&gt; reject and retry, or return the original</code></pre>
+
+  <p>
+    Tune the thresholds on a few hundred labeled pairs per task. Simplification may leave out
+    detail, so do not require entailment in both directions there. GEC output should pass every
+    guard. The negation check only counts words, so it can be wrong. A valid rewrite may turn "not allowed" into "forbidden" and
+    lose the "not". So when this check fails, do not reject the rewrite at once. Look at the NLI result first.
+  </p>
+
+  <h2>Paraphrasing and simplification</h2>
+
+  <p>
+    <strong>Paraphrasing</strong> changes the wording and keeps the meaning. Uses include creating
+    extra training data (data augmentation), expanding search queries and avoiding duplicate
+    content. A good paraphrase has nearly the same meaning as the source but shares few words with it.
+    Check both.
+  </p>
+  <p>
+    <strong>Simplification</strong> lowers the reading level, for accessibility, patient information
+    or plain-language policies. It may split sentences, replace technical words and leave out less important
+    detail. So check the facts against the source. Measure readability with the Flesch-Kincaid
+    grade from the library <code>textstat</code>. It estimates the US school grade needed to read the text, from sentence and word length.
+    A good grade alone is not enough, because a text with short words can still be confusing or wrong.
+  </p>
+
+  <p>
+    The code asks for three candidates, removes those that changed a number or too many words, and returns the most readable one left.
+    The most readable candidate can also be the one that left out the most. For medical or legal text, also check that the source entails the result, and let a person compare the facts.
+  </p>
+
+<pre><code>import textstat
+
+SIMPLIFY = ("Rewrite the text for a reader aged about 12 (reading grade 6). Use short sentences "
+            "and common words. Explain any term you must keep. Keep every fact, number, name and "
+            "instruction. Do not add advice or facts that are not in the text.")
+
+def simplify(text: str, n: int = 3) -&gt; str:
+    resp = client.chat.completions.create(
+        model=MODEL, temperature=0.7, n=n, max_tokens=600,          # n candidates in one call
+        messages=[{"role": "system", "content": SIMPLIFY}, {"role": "user", "content": text}])
+    candidates = [c.message.content for c in resp.choices]
+    ok = [c for c in candidates
+          if sorted(NUM.findall(text)) == sorted(NUM.findall(c)) and accept("simplify", text, c)]
+    pool = ok or [text]                                              # fall back to the original
+    return min(pool, key=textstat.flesch_kincaid_grade)              # most readable that passed
+
+# textstat.flesch_kincaid_grade(original) -&gt; 14.2 ; simplified -&gt; 6.8   (illustrative)</code></pre>
+
+  <h2>Tone, style transfer and brand voice</h2>
+
+  <p>
+    <strong>Style transfer</strong> changes how a text sounds, such as its formality, politeness or mood,
+    and keeps the content. <strong>Formalization</strong> (informal to formal) is the most
+    requested case. <strong>Brand voice</strong> is style transfer to your own style guide.
+  </p>
+  <p>
+    LLMs do this well when the prompt contains the style rules and a few real texts in your brand voice. Retrieve the examples by similarity to the input, so a refund email gets refund-email
+    examples. Check the result with a classifier trained on texts that match your style and texts that do not.
+    SetFit, a training method for small datasets, can train one from a few dozen examples per class
+    (<a href="../n04-classification/embeddings-plus-head-and-setfit.html">N4.3</a>).
+  </p>
+
+<pre><code>import numpy as np
+from transformers import pipeline
+
+BRAND_RULES = ("Voice: warm, direct, plain English. Use 'we' and 'you'. No exclamation marks, "
+               "no jargon. Do not blame the customer. Lead with what we will do. Keep under 120 words.")
+EXAMPLES = ["We've refunded the duplicate charge. You'll see it in 3 to 5 working days.",
+            "We can't change the delivery address after dispatch, but we can redirect it for you."]
+ex_vecs = emb.encode(EXAMPLES, normalize_embeddings=True)
+
+def brand_rewrite(draft: str, k: int = 2) -&gt; str:
+    q = emb.encode(draft, normalize_embeddings=True)
+    shots = [EXAMPLES[i] for i in np.argsort(-(ex_vecs @ q))[:k]]    # retrieved few-shot
+    resp = client.chat.completions.create(
+        model=MODEL, temperature=0.3, max_tokens=300,
+        messages=[{"role": "system", "content": BRAND_RULES + "\nExamples of our voice:\n- "
+                   + "\n- ".join(shots) + "\nRewrite the user's draft in this voice. "
+                   "Keep every fact, amount and date."},
+                  {"role": "user", "content": draft}])
+    return resp.choices[0].message.content
+
+# Verify style with a classifier; check id2label for the model you use
+formality = pipeline("text-classification", model="s-nlp/roberta-base-formality-ranker", top_k=None)
+print(formality.model.config.id2label)</code></pre>
+
+  <h2>Headline and subject-line generation</h2>
+
+  <p>
+    For very short texts, one attempt is often not good enough. So <strong>generate, filter, rank</strong>:
+  </p>
+  <ol>
+    <li>Sample several candidates at a higher temperature (more randomness).</li>
+    <li>Filter by hard rules: length in characters, no clickbait words, no claims that are not in the
+      message, and no invented numbers.</li>
+    <li>Rank the remaining candidates. Use a model trained on past open or click rates if you have one.
+      Otherwise let another LLM score them (LLM-as-a-judge), or let a person choose.</li>
+  </ol>
+  <p>
+    The final test is an online A/B test, which shows each variant to a random slice of users
+    (<a href="../n09-evaluation/significance-online-and-tooling.html">N9.6</a>).
+  </p>
+
+<pre><code>BANNED = re.compile(r"\b(?:shocking|you won't believe|act now)\b|\bfree!!", re.I)
+
+def subject_lines(body: str, n: int = 8, max_chars: int = 60) -&gt; list[str]:
+    resp = client.chat.completions.create(
+        model=MODEL, temperature=0.9, top_p=0.95, n=n, max_tokens=40,
+        messages=[{"role": "system", "content":
+                   "Write one email subject line for this message. Only use facts in the message. "
+                   f"At most {max_chars} characters. Return only the subject line."},
+                  {"role": "user", "content": body}])
+    seen, keep = set(), []
+    for c in resp.choices:
+        s = c.message.content.strip().strip('"')
+        body_nums = set(NUM.findall(body))
+        if (len(s) &lt;= max_chars and not BANNED.search(s) and s.lower() not in seen
+                and set(NUM.findall(s)) &lt;= body_nums):        # no invented numbers
+            seen.add(s.lower())
+            keep.append(s)
+    return keep            # then rank: click-through-rate model, LLM judge, or A/B test</code></pre>
+
+  <h2>Text normalization and inverse text normalization</h2>
+
+  <p>
+    <strong>Text normalization</strong> (TN) converts written forms into a standard or spoken form.
+    For example, "£49.99" becomes "forty-nine pounds ninety-nine", and "3/4/25" becomes a date
+    value. <strong>Inverse text normalization</strong> (ITN) goes the other way: "twenty five
+    dollars on march third" becomes "$25 on March 3". Text systems need them to:
+  </p>
+  <ul>
+    <li>compare amounts and dates across documents;</li>
+    <li>index "1.5k" and "1,500" as the same value;</li>
+    <li>prepare text for speech synthesis;</li>
+    <li>tidy transcripts and voice queries.</li>
+  </ul>
+  <p>
+    The hard part is ambiguity. "3/4/25" is 3 April in the UK and 4 March in the US. "1,500" is
+    fifteen hundred in English but one and a half in German. So use rule-based tools, which always give the same output, and tell them the locale (language and country).
+    LLMs are unreliable here, and they raise no error when they guess.
+  </p>
+
+  <p>
+    The first two parts of the code convert single values. The third part uses NeMo text processing, a library from NVIDIA, on whole sentences.
+  </p>
+
+<pre><code>import dateparser
+from babel.numbers import parse_decimal
+from num2words import num2words
+
+# Written forms → values, with the locale made explicit
+print(dateparser.parse("3/4/25", settings={"DATE_ORDER": "DMY"}).date())   # 2025-04-03
+print(dateparser.parse("3/4/25", settings={"DATE_ORDER": "MDY"}).date())   # 2025-03-04
+print(parse_decimal("1.234,5", locale="de_DE"))                             # 1234.5
+print(parse_decimal("1,234.5", locale="en_GB"))                             # 1234.5
+
+# Values → spoken form (TN for speech or matching)
+print(num2words(1234, lang="en"))            # one thousand, two hundred and thirty-four
+print(num2words(3, to="ordinal", lang="en"))  # third
+
+# Full-sentence TN / ITN with WFST grammars (pip install nemo_text_processing)
+from nemo_text_processing.text_normalization.normalize import Normalizer
+from nemo_text_processing.inverse_text_normalization.inverse_normalize import InverseNormalizer
+
+tn = Normalizer(input_case="cased", lang="en")
+itn = InverseNormalizer(lang="en")
+print(tn.normalize("The fee is $49.99 per seat.", verbose=False))
+# The fee is forty nine dollars ninety nine cents per seat.   (illustrative)
+print(itn.inverse_normalize("we paid twenty five dollars on march third", verbose=False))
+# we paid $25 on march 3   (illustrative)</code></pre>
+
+  <h2>Detoxification</h2>
+
+  <p>
+    Detoxification rewrites an offensive message into a civil one that keeps the point. For
+    example, "this update is garbage, fix your broken app" becomes "this update has problems,
+    please fix the app". Apps use it to suggest a rewrite before posting, or to show moderators a
+    neutral version. A small seq2seq option is a BART model trained on ParaDetox, a dataset of toxic sentences with polite versions. An LLM works too, but
+    some providers block toxic input. Score the text before and after with a
+    toxicity classifier (see <a href="../p3-end-to-end-systems/content-moderation.html">content moderation, P3.2</a>). Also check
+    that the meaning was kept.
+  </p>
+
+<pre><code>from detoxify import Detoxify
+from transformers import AutoTokenizer, AutoModelForSeq2SeqLM
+
+dt_tok = AutoTokenizer.from_pretrained("s-nlp/bart-base-detox")
+dt = AutoModelForSeq2SeqLM.from_pretrained("s-nlp/bart-base-detox").eval()
+tox = Detoxify("original")
+
+def detox(text: str) -&gt; dict:
+    enc = dt_tok(text, return_tensors="pt")
+    out = dt_tok.decode(dt.generate(**enc, num_beams=4, max_new_tokens=128)[0],
+                        skip_special_tokens=True)
+    before, after = tox.predict([text, out])["toxicity"]
+    sim = float(emb.encode(text, normalize_embeddings=True) @ emb.encode(out, normalize_embeddings=True))
+    return {"text": out, "toxicity": (round(before, 2), round(after, 2)), "similarity": round(sim, 2)}
+
+# {'text': 'this update is bad, please fix the app', 'toxicity': (0.91, 0.03), 'similarity': 0.78}   (illustrative)</code></pre>
+
+  <h2>Batch vs interactive latency</h2>
+
+  <p>How long a user will wait decides which method you can use.</p>
+
+  <table class="libs">
+    <tr><th>Setting</th><th>Budget</th><th>What fits</th></tr>
+    <tr><td>Search query correction</td><td>Under ~10 ms</td><td>SymSpell, dictionary lookup; no model call in the request path</td></tr>
+    <tr><td>As-you-type grammar hints</td><td>Under ~100 to 200 ms per sentence</td><td>GECToR-style tagger or small seq2seq on a Graphics Processing Unit (GPU) or Open Neural Network Exchange (ONNX) runtime; wait for a typing pause (debounce); check only the changed sentence</td></tr>
+    <tr><td>"Rewrite this" button</td><td>1 to 3 s, streamed</td><td>LLM with guards; show a diff and let the user accept</td></tr>
+    <tr><td>Batch (catalog copy, archive cleanup)</td><td>Throughput, not latency</td><td>LLM or seq2seq with large batches; vLLM offline mode or provider batch Application Programming Interfaces (APIs); all guards; human review of a sample</td></tr>
+  </table>
+
+  <h2>Evaluation</h2>
+
+  <p>
+    <strong>GEC</strong> evaluation compares the edits a system makes with human-made (gold) edits.
+    <strong>ERRANT</strong> (ERRor ANnotation Toolkit) finds each edit and gives it a type, for example
+    <code>R:VERB:TENSE</code> for a replaced verb tense. It reports three numbers. Precision is the share of the system's edits that are right.
+    Recall is the share of the needed edits that it made. <strong>F0.5</strong> combines them and weights
+    precision twice as much as recall, because a wrong correction annoys users more than a missed
+    one. System A has precision 0.8 and recall 0.4. System B has precision 0.4 and recall 0.8. Both have an F1 of 0.53. F0.5 is 0.67 for A and 0.44 for B, so A wins.
+  </p>
+  <p>
+    <strong>GLEU</strong> here means the GEC variant by Napoles et al. It is not the metric with the same name from Google, which is
+    in the <code>nltk</code> library. It counts word sequences (n-grams). It rewards changes that match the
+    reference and penalizes changes that should not have been made.
+  </p>
+
+<pre><code>import errant                    # pip install errant ; python -m spacy download en_core_web_sm
+
+annotator = errant.load("en")
+orig = annotator.parse("He go to school yesterday and buyed a books .")
+hyp = annotator.parse("He went to school yesterday and bought a book .")
+for e in annotator.annotate(orig, hyp):
+    print(f"{e.o_str!r:10} -&gt; {e.c_str!r:10} {e.type}")
+# 'go'       -&gt; 'went'     R:VERB:TENSE
+# 'buyed'    -&gt; 'bought'   R:VERB:INFL
+# 'books'    -&gt; 'book'     R:NOUN:NUM</code></pre>
+
+<pre data-lang="bash"><code># corpus-level span F0.5: build M2 files for hypothesis and reference, then compare
+errant_parallel -orig orig.txt -cor hyp.txt -out hyp.m2
+errant_parallel -orig orig.txt -cor ref.txt -out ref.m2
+errant_compare -hyp hyp.m2 -ref ref.m2          # prints TP, FP, FN, Prec, Rec, F0.5</code></pre>
+
+  <p>
+    <strong>Style transfer</strong> needs three numbers reported together. A bad system can get a high score on any single one:
+  </p>
+  <ul>
+    <li><strong>Style accuracy:</strong> the share of outputs that a style classifier assigns to the
+      target style.</li>
+    <li><strong>Content preservation:</strong> how close the meaning is to the source, measured with embedding similarity or BERTScore.</li>
+    <li><strong>Fluency:</strong> whether the text is natural and grammatical. Use a classifier trained for this, such as one trained on the Corpus of
+      Linguistic Acceptability (CoLA). You can also use perplexity, which measures how surprised a small language model is by the text. Lower
+      perplexity means more natural text.</li>
+  </ul>
+  <p>
+    Copying the input scores perfect content and zero style. A generic polite sentence scores
+    perfect style and zero content. For brand voice, an LLM-as-a-judge with a fixed list of questions (a rubric) works well. For example:
+    "did the rewrite keep all facts? is it in the target voice? rate 1 to 5 with reasons".
+    First check on some examples that the judge agrees with human ratings.
+    The lesson on generation metrics (<a href="../n09-evaluation/generation-metrics.html">N9.4</a>) covers the metrics, and
+    <a href="../n09-evaluation/llm-judges-faithfulness-human-eval.html">N9.5</a> covers judges.
+  </p>
+
+  <h2>Libraries on this page</h2>
+
+  <table class="libs">
+    <tr><th>Library</th><th>What it does here</th><th>Alternative</th></tr>
+    <tr><td>transformers</td><td>CoEdIT, ParaDetox BART and other seq2seq rewriters</td><td>CTranslate2 or ONNX, two faster ways to run the models</td></tr>
+    <tr><td>openai (client)</td><td>LLM rewriting, edit lists via JavaScript Object Notation (JSON) schema, n candidates</td><td>LiteLLM, <code>instructor</code></td></tr>
+    <tr><td>symspellpy</td><td>Fast dictionary spelling and compound query correction</td><td>Hunspell (<code>spylls</code>); search-engine suggesters (Elasticsearch, OpenSearch)</td></tr>
+    <tr><td>difflib (standard library)</td><td>Word-level diff and edit ratio for rejecting over-edits</td><td><code>rapidfuzz</code>, <code>diff-match-patch</code></td></tr>
+    <tr><td>sentence-transformers</td><td>Meaning similarity, NLI guards, few-shot example retrieval</td><td>BERTScore; Text Embeddings Inference (TEI)</td></tr>
+    <tr><td>textstat</td><td>Readability scores for simplification targets</td><td>Your own reading-level classifier</td></tr>
+    <tr><td>nemo_text_processing</td><td>TN and ITN with WFST grammars</td><td><code>dateparser</code>, <code>babel</code>, <code>num2words</code> for single values</td></tr>
+    <tr><td>detoxify</td><td>Toxicity scoring before and after detox</td><td>Perspective API, fine-tuned classifier (P3.2)</td></tr>
+    <tr><td>errant</td><td>GEC edit extraction, typing and F0.5</td><td>GLEU scripts; M2 scorer, an older GEC scoring tool</td></tr>
+  </table>
+
+  <h2>In production</h2>
+
+  <ul>
+    <li><strong>Return edits as well as text.</strong> Store and show the diff. Users accept tracked changes more readily than silent rewrites. Each accepted or rejected edit is also a free training label.</li>
+    <li><strong>Only process what changed.</strong> In editors, re-check the edited sentence, not the whole document. Cache results by sentence hash.</li>
+    <li><strong>Guard failure is a metric.</strong> Track the share of outputs each guard rejects, per task and model version. A jump after a model upgrade is a regression, even if the text looks better.</li>
+    <li><strong>When in doubt, keep the original.</strong> When guards fail twice, return the input unchanged with no suggestion. A missing suggestion costs little. A wrong one makes users distrust every later suggestion.</li>
+    <li><strong>Move to a small model later.</strong> Over time you collect many LLM rewrites that users accepted. Fine-tune a small seq2seq model or LoRA adapter on them to cut cost and latency (distillation, <a href="../n08-fine-tuning/distilling-llm-to-small-model.html">N8.3</a>).</li>
+  </ul>
+
+  <div class="pitfall callout">
+    <div class="co-head">Pitfalls</div>
+    <p><strong>Over-editing.</strong> "Fix grammar" prompts also change style and meaning. Ask for edit lists, measure the edit ratio, and reject large edits.</p>
+    <p><strong>Correcting words that are not errors.</strong> Spelling correctors change product codes, names and slang into wrong words. Keep a list of protected words from your own data.</p>
+    <p><strong>Number and date drift.</strong> Rewrites round amounts, reformat dates into the other locale's order, or drop units. Compare extracted numbers exactly.</p>
+    <p><strong>Reporting one style-transfer metric.</strong> High style accuracy with low content preservation means the model ignored the input. Always report all three together.</p>
+    <p><strong>Licenses that forbid commercial use.</strong> Several popular rewriting models have one, including CoEdIT in recent revisions. Check before shipping.</p>
+  </div>
+
+  <div class="xref callout">
+    <div class="co-head">Go deeper</div>
+    <ul>
+      <li><span class="trk">Part 4 · Missing Middle</span> <a href="../m06-model-families/t5-and-seq2seq-revived.html">T5 &amp; seq2seq revived</a>: why instruction prefixes like CoEdIT's work.</li>
+      <li><span class="trk">Part 4 · Missing Middle</span> <a href="../m11-llm-era/sampling-temperature-top-p.html">Sampling: temperature &amp; top-p</a>: why rewriting uses a low temperature and subject lines use a high one.</li>
+      <li><span class="trk">Part 3 · LLMs in Use</span> <a href="../u2-building-with-llms/prompt-engineering.html">Prompt engineering</a>: few-shot style examples and output constraints.</li>
+      <li><span class="trk">Interview Atlas</span> <a href="../../atlas/python/agent-evals-guardrails.html">Agent evals &amp; guardrails</a>: the same idea in agent systems: check the output, and have a safe answer ready when a check fails.</li>
+    </ul>
+  </div>
+
+  <h2>If you remember one thing</h2>
+
+  <p>
+    A rewrite is only useful if it changes what was asked and nothing else. Make the change visible
+    with edit lists and diffs. Measure it with the edit ratio. Guard what must not change (numbers,
+    entities, negation, meaning) with automatic checks. When a check fails, return the original.
+  </p>
+
+  <div class="interview">
+    <h2>Interview questions</h2>
+
+    <details>
+      <summary>How would you stop an LLM from over-editing in a grammar-correction feature?</summary>
+      <div>
+        <p>I ask for a structured list of edits instead of a rewritten text. Each edit names an exact substring of the original. Code applies the edits and skips any whose original is missing or appears more than once. The prompt says to fix only grammar, spelling and punctuation, and to return an empty list for correct text. I measure the word-level edit ratio with difflib and reject or retry outputs above a task-specific threshold. I evaluate with ERRANT precision and F0.5, which penalize unnecessary edits. A tagging model like GECToR is also worth considering, because it can only make small, explicit edits.</p>
+      </div>
+    </details>
+
+    <details>
+      <summary>Explain the noisy-channel model for spelling correction and how SymSpell fits.</summary>
+      <div>
+        <p>The user intended word w and typed x. The best correction maximizes P(x|w) times P(w). P(x|w) is an error model: how likely that typo is. P(w) is a language model: how likely the intended word or phrase is. In practice, I estimate P(x|w) from the edit distance, and P(w) from word counts in a text collection or query logs. SymSpell finds the candidate words fast. It stores dictionary words with letters deleted in advance, so a lookup within a small edit distance takes nearly the same time for any dictionary size. Its compound mode uses bigram counts to fix split or joined words. Most of the quality comes from the dictionary, so I build it from our own catalog and queries.</p>
+      </div>
+    </details>
+
+    <details>
+      <summary>How do you evaluate a style-transfer system?</summary>
+      <div>
+        <p>I report three measures together. Style accuracy comes from a classifier trained on the target and source styles. Content preservation uses embedding similarity or BERTScore against the source. Fluency uses an acceptability classifier or perplexity. One measure alone can be misleading: copying the input gives a perfect content score, and a generic sentence in the target style gives a perfect style score. For brand voice, I add an LLM-as-a-judge with a rubric, and I first check it against a few hundred human ratings. I also run human review on a sample per release.</p>
+      </div>
+    </details>
+
+    <details>
+      <summary>What automatic checks would you put on a rewrite before showing it to a user?</summary>
+      <div>
+        <p>Exact checks come first. The numbers, amounts, dates, URLs and emails must match, counts included. Named entities from the source must still appear, and negations must not disappear. Then a meaning check: embedding similarity above a tuned threshold, plus NLI entailment in both directions for paraphrase tasks. Then a size check on the edit ratio. If any check fails, I retry once, then return the original. I log each failure by guard type for monitoring.</p>
+      </div>
+    </details>
+
+    <details>
+      <summary>Why is GEC evaluated with F0.5 rather than F1?</summary>
+      <div>
+        <p>F0.5 weights precision more than recall. In grammar correction, a false correction changes something that was already right. That hurts users more than a missed error, because it adds a mistake and makes users distrust every later suggestion. ERRANT computes precision and recall over typed edits against gold edits. F0.5 is the standard score in public competitions such as BEA-2019. It also discourages systems that rewrite too freely.</p>
+      </div>
+    </details>
+
+    <details>
+      <summary>Would you use an LLM for text normalization of dates and amounts?</summary>
+      <div>
+        <p>Generally no. Dates and numbers are ambiguous by locale: 3/4/25 and 1,500 each have two readings. An LLM picks one reading without raising an error. Rule-based tools with an explicit locale are exact, fast and testable. Examples are dateparser, babel, and WFST grammars (sets of conversion rules) such as NeMo text processing. An LLM can help with unusual expressions that the rules miss. I would then parse its output and check the value. The locale should come from known data, such as the user's country, not from a guess.</p>
+      </div>
+    </details>
+  </div>
+
+</main>
+<script src="../assets/js/manifest.js"></script>
+<script src="../assets/js/site.js"></script>
+</body>
+</html>

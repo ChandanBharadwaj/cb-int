@@ -1,0 +1,723 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>LoRA &amp; QLoRA for Text Tasks — AI &amp; Machine Learning</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22>🧠</text></svg>">
+  <link rel="stylesheet" href="../assets/css/site.css">
+  <link rel="stylesheet" href="../assets/css/chrome.css">
+</head>
+<body data-page="n08-fine-tuning/lora-for-llms-on-text-tasks">
+<main id="content">
+
+  <h1>LoRA &amp; QLoRA for Text Tasks</h1>
+
+  <p>
+    Fine-tuning means training an existing model further on your own examples. A large language model (LLM) has
+    billions of weights (learned numbers), and training them all needs a lot of GPU memory.
+    <strong>LoRA</strong> (Low-Rank Adaptation) avoids that. It leaves the original weights unchanged (frozen)
+    and trains only small extra matrices added to the model's layers. This small add-on is called an
+    <strong>adapter</strong>. <strong>QLoRA</strong> (Quantized LoRA) saves even more memory: it also stores the
+    frozen weights in 4 bits each instead of 16. With QLoRA, a model with 4 billion (4&nbsp;B) parameters trains
+    on one 24&nbsp;GB GPU. This page is the working recipe
+    for a text task:
+  </p>
+  <ul>
+    <li>deciding whether you should fine-tune at all</li>
+    <li>preparing chat-format data</li>
+    <li>the QLoRA script, using the peft, bitsandbytes and trl libraries</li>
+    <li>budgeting GPU memory (VRAM)</li>
+    <li>evaluating against the base model and a prompt-only baseline</li>
+    <li>shipping the adapter</li>
+  </ul>
+  <p>
+    <strong>In short:</strong> first check that a good prompt is not enough. If it is not, collect a few hundred to a few
+    thousand good question-and-answer examples. Train the adapter on them, then test it against the prompt-only version.
+    <strong>Read first</strong> if fine-tuning is new to you:
+    <a href="full-finetune-with-trainer.html">Full Fine-Tuning With Hugging Face Trainer (N8.1)</a>, which explains learning
+    rate, epochs, batches and checkpoints.
+  </p>
+  <p>
+    The Missing Middle's <a href="../m08-fine-tuning/lora-and-peft.html">LoRA, QLoRA &amp; PEFT</a>
+    covers the math.
+    <a href="../m08-fine-tuning/instruction-tuning-sft.html">Instruction Tuning (SFT)</a> covers
+    what supervised fine-tuning (SFT), training on example answers, can and cannot change.
+  </p>
+
+  <div class="keyterms" aria-label="Key terms on this page">
+    <div class="keyterms__title">Key terms on this page</div>
+    <dl>
+      <div><dt>Low-Rank Adaptation <span class="abbr">(LoRA)</span></dt><dd>Fine-tuning that keeps the original weights unchanged (frozen) and trains small extra matrices.</dd></div>
+      <div><dt>Adapter</dt><dd>The file with those small trained matrices. It works only together with its base model.</dd></div>
+      <div><dt>Quantized LoRA <span class="abbr">(QLoRA)</span></dt><dd>LoRA on a base model stored in 4 bits per weight, which saves GPU memory.</dd></div>
+      <div><dt>Rank (r)</dt><dd>The size of the small matrices. A higher rank can learn larger changes and needs more memory.</dd></div>
+      <div><dt>Chat template</dt><dd>The exact text format, with special tokens, in which a model expects messages.</dd></div>
+      <div><dt>Completion</dt><dd>The assistant message in a training example. Only its tokens should count for the loss.</dd></div>
+      <div><dt>Supervised fine-tuning <span class="abbr">(SFT)</span></dt><dd>Training on example inputs together with the answers you want.</dd></div>
+      <div><dt>Gold set</dt><dd>Test examples with answers that people have checked. They are never used in training.</dd></div>
+      <div><dt>Prompt-only baseline</dt><dd>The score of a good prompt without any training. The tuned model must beat it.</dd></div>
+      <div><dt>Merging</dt><dd>Adding the adapter into the base weights, so that one normal model remains.</dd></div>
+    </dl>
+  </div>
+
+  <aside class="depths" aria-label="The same topic at three depths">
+    <p class="depths-title">Fine-tuning and LoRA at three depths</p>
+    <ul>
+      <li><span class="lvl">Use it</span><span><span class="what">When fine-tuning is worth it:</span> <a href="../u3-adapt-and-speed-up/fine-tuning.html">Fine-tuning &amp; PEFT (U3.1)</a></span></li>
+      <li><span class="lvl">Open it</span><span><span class="what">What changes inside the model, and why LoRA is cheap:</span> <a href="../m08-fine-tuning/transfer-learning-and-heads.html">Transfer Learning &amp; Heads (M8.1)</a>, <a href="../m08-fine-tuning/the-finetune-recipe.html">The Fine-tune Recipe (M8.2)</a>, <a href="../m08-fine-tuning/lora-and-peft.html">LoRA, QLoRA &amp; PEFT (M8.5)</a>, <a href="../m08-fine-tuning/finetune-vs-rag-vs-prompt.html">Fine-tune vs RAG vs Prompt (M8.6)</a></span></li>
+      <li class="here"><span class="lvl">Run it</span><span><span class="what">Training scripts, LoRA on a text task, debugging a run:</span> <a href="../n08-fine-tuning/full-finetune-with-trainer.html">Full Fine-Tuning With Hugging Face Trainer (N8.1)</a>, <strong>this page</strong>, <a href="../n08-fine-tuning/debugging-and-domain-adaptation.html">Debugging Training &amp; Domain Adaptation (N8.4)</a></span></li>
+    </ul>
+  </aside>
+
+  <h2>Pipeline at a glance</h2>
+
+  <div class="flow" role="list" aria-label="QLoRA fine-tuning pipeline for a text task">
+    <div class="stage in" role="listitem">
+      <span class="st-name">Decide</span>
+      <span class="st-lib">prompt baseline · eval set</span>
+      <span class="st-note">is tuning justified at all?</span>
+    </div>
+    <div class="stage" role="listitem">
+      <span class="st-name">Prepare data</span>
+      <span class="st-lib">datasets · JSONL · dedup</span>
+      <span class="st-note">prompt/completion chat pairs</span>
+    </div>
+    <div class="stage" role="listitem">
+      <span class="st-name">Template</span>
+      <span class="st-lib">tokenizer.apply_chat_template</span>
+      <span class="st-note">messages → model's exact format</span>
+    </div>
+    <div class="stage" role="listitem">
+      <span class="st-name">Load 4-bit</span>
+      <span class="st-lib">bitsandbytes · BitsAndBytesConfig</span>
+      <span class="st-note">NF4 base, bf16 compute</span>
+    </div>
+    <div class="stage" role="listitem">
+      <span class="st-name">Attach LoRA</span>
+      <span class="st-lib">peft · LoraConfig</span>
+      <span class="st-note">r, alpha, target_modules</span>
+    </div>
+    <div class="stage warn" role="listitem">
+      <span class="st-name">Train</span>
+      <span class="st-lib">trl · SFTTrainer · SFTConfig</span>
+      <span class="st-note">loss on completion only</span>
+    </div>
+    <div class="stage" role="listitem">
+      <span class="st-name">Evaluate</span>
+      <span class="st-lib">vllm · task metric</span>
+      <span class="st-note">tuned vs base vs prompt-only</span>
+    </div>
+    <div class="stage out" role="listitem">
+      <span class="st-name">Ship</span>
+      <span class="st-lib">merge_and_unload · vLLM multi-LoRA · GGUF</span>
+      <span class="st-note">adapter or merged weights</span>
+    </div>
+  </div>
+
+  <div class="keypoint callout">
+    <div class="co-head">Versions this page assumes</div>
+    <p>
+      Library versions: transformers 5.x, trl 1.x, and recent peft and bitsandbytes.
+      TRL is the Hugging Face library for supervised fine-tuning and for training on pairs of better and worse answers (preference training). These names changed in
+      recent versions. You need this list only if you adapt an older script:
+    </p>
+    <ul>
+      <li><code>SFTConfig(max_seq_length=...)</code> became <code>max_length</code>.</li>
+      <li><code>DataCollatorForCompletionOnlyLM</code> is gone from recent TRL. Use <code>completion_only_loss</code> for prompt-completion data. Use <code>assistant_only_loss</code> for conversational data; it needs a chat template that marks which tokens the assistant wrote.</li>
+      <li><code>torch_dtype=</code> became <code>dtype=</code>.</li>
+      <li>On transformers v5, a warmup ratio goes in <code>warmup_steps</code> as a float below 1.</li>
+    </ul>
+    <p>
+      TRL has changed defaults several times, for example the default <code>max_length</code> and whether short examples are packed
+      together into one sequence. Set these explicitly and pin library versions.
+    </p>
+  </div>
+
+  <h2>Decide</h2>
+
+  <p>
+    Fine-tuning an LLM teaches <em>behavior</em>: an output format, a style, a narrow skill or the vocabulary
+    of a domain. It is a poor way to add facts that change. For those, let the model look facts up at request time (retrieval). It is also an expensive way
+    to get what a good prompt already gives you. So first build an evaluation set: inputs with known correct answers. Then measure how well a prompt alone
+    does on it (the prompt-only baseline). Tune only if the baseline misses a target you can name, such as "95% of fields correct".
+  </p>
+
+  <table class="libs">
+    <tr><th>Tuning is justified when</th><th>Tuning is not justified when</th></tr>
+    <tr><td><strong>Consistent format or style</strong>: the output must always follow a schema, your company's writing style or a fixed template, and with prompting alone 2 to 5% of outputs still break the rule</td><td>The prompt-only baseline already meets the target, or would if you let the model produce only output that fits a schema (<a href="../n05-extraction/structured-extraction-with-llms.html">Structured Extraction with LLMs, N5.2</a>)</td></tr>
+    <tr><td><strong>Domain language</strong>: clinical, legal or internal jargon that the base model misreads</td><td>The gap is <em>knowledge</em> that changes weekly, such as a product catalog, policies or prices. Use retrieval-augmented generation (RAG).</td></tr>
+    <tr><td><strong>Cost</strong>: a tuned 1 to 8&nbsp;B model can replace a large hosted model on a narrow, high-volume task</td><td>Volume is low: a few thousand calls a day rarely pays back the tuning and hosting effort</td></tr>
+    <tr><td><strong>Latency or location</strong>: the model must run on your GPUs, on-device, or in under 200&nbsp;ms</td><td>The task has a closed label set: an encoder classifier (a small model that only picks labels, <a href="full-finetune-with-trainer.html">N8.1</a>) is cheaper still</td></tr>
+    <tr><td>You have, or can generate and check, hundreds to thousands of good examples</td><td>You have 30 examples and no gold set (human-checked test examples) to tell whether tuning helped</td></tr>
+  </table>
+
+  <h2>Prepare data</h2>
+
+  <p>
+    Store examples as JSON Lines (JSONL, one JSON object per line). Use TRL's <strong>conversational
+    prompt-completion</strong> format. The prompt holds the system and user messages. The completion holds the
+    assistant message. The loss is the error that training tries to reduce. With this format, TRL computes it on the completion only, by default. That is what
+    you want: the model should learn to <em>answer</em>, not to repeat your prompts. Keep the system prompt
+    identical to the one you will use in production. Here is one example:
+  </p>
+
+<pre data-lang="json"><code>{"prompt": [{"role": "system", "content": "Extract the ticket fields as JSON with keys order_id, amount, currency, intent."},
+            {"role": "user", "content": "Charged twice for #A-4471, please refund the extra £49.99"}],
+ "completion": [{"role": "assistant", "content": "{\"order_id\": \"A-4471\", \"amount\": 49.99, \"currency\": \"GBP\", \"intent\": \"refund\"}"}]}</code></pre>
+
+  <table class="libs">
+    <tr><th>Goal</th><th>Examples (rule of thumb)</th><th>Notes</th></tr>
+    <tr><td>Output format, writing style</td><td>200 to 1,000</td><td>Quality and consistency beat volume; one inconsistent example teaches inconsistency</td></tr>
+    <tr><td>Narrow extraction, or classification done by generation</td><td>500 to 5,000</td><td>Cover every field and edge case; include "field absent" examples</td></tr>
+    <tr><td>Replacing a large model (distillation)</td><td>2,000 to 20,000</td><td>Generated by the large model, then checked by people (<a href="distilling-llm-to-small-model.html">Distilling an LLM into a Small Model, N8.3</a>)</td></tr>
+    <tr><td>Domain language</td><td>tens of thousands, or continued pretraining</td><td>Continued pretraining means more training on plain text. See <a href="debugging-and-domain-adaptation.html">Debugging Training &amp; Domain Adaptation (N8.4)</a></td></tr>
+  </table>
+
+  <p>
+    The code removes exact copies and splits the data into training and validation sets. It then removes
+    training rows that are almost the same as a validation row. Without that step, the model is tested on
+    examples it has already seen (leakage), and its score is too high.
+  </p>
+
+<pre><code># Stage: Prepare data  (dedup, leakage check, split)
+import json, random
+from sentence_transformers import SentenceTransformer
+
+rows = [json.loads(l) for l in open("data/all.jsonl", encoding="utf-8")]
+user_text = lambda r: r["prompt"][-1]["content"]
+
+# 1. exact dedup on normalized user text
+seen, uniq = set(), []
+for r in rows:
+    key = " ".join(user_text(r).lower().split())
+    if key not in seen:
+        seen.add(key); uniq.append(r)
+
+# 2. split BEFORE removing near-duplicates across splits; group by customer/thread if you can
+random.Random(42).shuffle(uniq)
+n_val = max(100, int(0.1 * len(uniq)))
+val, train = uniq[:n_val], uniq[n_val:]
+
+# 3. drop train rows that are near-duplicates of any val row (leakage)
+emb = SentenceTransformer("BAAI/bge-small-en-v1.5")
+V = emb.encode([user_text(r) for r in val], normalize_embeddings=True)
+T = emb.encode([user_text(r) for r in train], normalize_embeddings=True)
+leak = (T @ V.T).max(axis=1) &gt; 0.92
+train = [r for r, bad in zip(train, leak) if not bad]
+print(len(train), len(val), int(leak.sum()), "leaky train rows removed")
+
+for name, part in [("train", train), ("val", val)]:
+    with open(f"data/{name}.jsonl", "w", encoding="utf-8") as f:
+        f.writelines(json.dumps(r, ensure_ascii=False) + "\n" for r in part)</code></pre>
+
+  <h2>Template</h2>
+
+  <p>
+    An LLM reads one long text, not a list of messages. Each model family marks where a message starts and ends
+    with its own special tokens, such as <code>&lt;|im_start|&gt;</code>. This format is the chat template.
+    <code>apply_chat_template</code> writes messages exactly in the format the model saw when it was first trained to
+    follow instructions. TRL calls it for you. Still, print one formatted example yourself before training, and again before serving.
+    A template mismatch between training and inference is the most common reason a tuned model seems to
+    "forget" everything it learned.
+  </p>
+
+<pre><code># Stage: Template
+from transformers import AutoTokenizer
+
+BASE = "Qwen/Qwen3-4B-Instruct-2507"      # Apache-2.0, text-only, non-thinking instruct model
+tok = AutoTokenizer.from_pretrained(BASE)
+
+ex = train[0]
+print(tok.apply_chat_template(ex["prompt"] + ex["completion"], tokenize=False))
+# &lt;|im_start|&gt;system
+# Extract the ticket fields as JSON ...&lt;|im_end|&gt;
+# &lt;|im_start|&gt;user
+# Charged twice for #A-4471 ...&lt;|im_end|&gt;
+# &lt;|im_start|&gt;assistant
+# {"order_id": "A-4471", ...}&lt;|im_end|&gt;
+
+# What inference will send: the prompt only, plus the assistant header
+print(tok.apply_chat_template(ex["prompt"], tokenize=False, add_generation_prompt=True)[-40:])</code></pre>
+
+  <p>
+    Model choice: Qwen3-4B-Instruct-2507 is an open LLM. Many teams fine-tune it, and its license allows commercial use. Every tool on this page
+    supports it. Llama-3.2-3B-Instruct and Gemma-3-4B-it are common alternatives; check their license terms. The
+    newer Qwen3.5 small models use a different internal design (hybrid attention). Confirm that your versions of TRL, PEFT, vLLM
+    and llama.cpp support them before you commit. Start with the smallest model that meets your target; see
+    <a href="../n03-model-families/decoder-only-llms-and-slms.html">Decoder-Only: LLMs &amp; SLMs (N3.3)</a>.
+  </p>
+
+  <h2>Load 4-bit, Attach LoRA, Train</h2>
+
+  <p>
+    Here is the full QLoRA script. Three objects do the work:
+  </p>
+  <ul>
+    <li><code>BitsAndBytesConfig</code> stores the frozen base in 4 bits per weight. The format is NF4 (4-bit NormalFloat). It has only 16 possible values, placed where most weights lie. For each calculation, the weights are turned back into 16-bit numbers (bfloat16, bf16).</li>
+    <li><code>LoraConfig</code> adds the small trainable matrices to every linear layer. The rank <code>r</code> sets their size.</li>
+    <li><code>SFTTrainer</code> runs the training. It applies the chat template, leaves the prompt out of the loss, and attaches the LoRA matrices with PEFT (Parameter-Efficient Fine-Tuning), the Hugging Face library for adapters.</li>
+  </ul>
+
+<pre><code># Stage: Load 4-bit  →  Attach LoRA  →  Train
+import torch
+from datasets import load_dataset
+from transformers import AutoModelForCausalLM, BitsAndBytesConfig
+from peft import LoraConfig
+from trl import SFTConfig, SFTTrainer
+
+data = load_dataset("json", data_files={"train": "data/train.jsonl", "validation": "data/val.jsonl"})
+
+bnb = BitsAndBytesConfig(load_in_4bit=True, bnb_4bit_quant_type="nf4",
+                         bnb_4bit_compute_dtype=torch.bfloat16, bnb_4bit_use_double_quant=True)
+model = AutoModelForCausalLM.from_pretrained(BASE, quantization_config=bnb, dtype=torch.bfloat16,
+                                             device_map={"": 0}, attn_implementation="sdpa")
+
+peft_cfg = LoraConfig(r=16, lora_alpha=32, lora_dropout=0.05,
+                      target_modules="all-linear",          # q,k,v,o,gate,up,down projections
+                      task_type="CAUSAL_LM")
+
+cfg = SFTConfig(
+    output_dir="runs/qwen3-4b-extract",
+    num_train_epochs=2,
+    per_device_train_batch_size=4,
+    gradient_accumulation_steps=4,          # effective batch 16
+    learning_rate=2e-4,                     # adapters want ~10x the full fine-tuning rate
+    lr_scheduler_type="cosine",
+    warmup_steps=0.03,                      # read as a ratio on transformers v5
+    max_length=1024,                        # set explicitly; check your longest example
+    completion_only_loss=True,              # default for prompt-completion data; explicit is clearer
+    packing=False,
+    activation_checkpointing=True,          # older versions: gradient_checkpointing=True
+    bf16=True,
+    optim="paged_adamw_8bit",               # 8-bit Adam states, paged to CPU RAM on memory spikes
+    eval_strategy="steps", eval_steps=50,
+    save_strategy="steps", save_steps=50, save_total_limit=3,
+    load_best_model_at_end=True, metric_for_best_model="eval_loss", greater_is_better=False,
+    logging_steps=10, seed=42, report_to="mlflow",
+)
+
+trainer = SFTTrainer(model=model, args=cfg, train_dataset=data["train"],
+                     eval_dataset=data["validation"], processing_class=tok, peft_config=peft_cfg)
+trainer.model.print_trainable_parameters()   # trainable ≈ 33M of ≈ 4.0B (≈ 0.8%)  illustrative
+trainer.train()
+trainer.save_model("adapters/extract-v1")    # adapter_config.json + adapter_model.safetensors, tens of MB</code></pre>
+
+<p>
+    Tokens with the label -100 are ignored by the loss. The next check prints every token that is not ignored. You should
+    see the answer and nothing else.
+  </p>
+
+<pre><code># Check before the long run: the loss mask covers ONLY the answer
+batch = trainer.data_collator([trainer.train_dataset[0]])
+ids, labels = batch["input_ids"][0], batch["labels"][0]
+print(tok.decode(ids[labels != -100]))
+# {"order_id": "A-4471", "amount": 49.99, "currency": "GBP", "intent": "refund"}&lt;|im_end|&gt;
+assert (labels != -100).sum() &gt; 0, "completion fully truncated: raise max_length"</code></pre>
+
+  <h3>LoRA and training settings</h3>
+
+  <p>
+    LoRA learns two small matrices, A and B, for each target layer. Take a layer with a 2,560 × 2,560 weight matrix: about
+    6.6 million numbers. With <code>r</code> = 16, A is 16 × 2,560 and B is 2,560 × 16: about 82,000 numbers, or 1.3%.
+    Their product B·A has the full 2,560 × 2,560 size and is added to the frozen weight. It can only describe
+    limited (low-rank) changes, but these are usually enough for one task.
+  </p>
+  <p>
+    B starts as all zeros, so B·A is zero too. Before the first training step, the model with its adapter gives
+    exactly the same answers as the base model. The code builds one such layer by hand:
+  </p>
+
+<pre data-run><code>import torch
+
+torch.manual_seed(0)
+d, r, alpha = 512, 8, 16
+W = torch.randn(d, d) * 0.02          # frozen weight matrix
+A = torch.randn(r, d) * 0.01          # trainable, starts random
+B = torch.zeros(d, r)                 # trainable, starts at zero
+x = torch.randn(d)                    # one input vector
+
+def lora_layer(x):
+    return W @ x + (alpha / r) * (B @ (A @ x))
+
+print("trainable numbers:", A.numel() + B.numel(), "of", W.numel())
+print("same as base at the start:", torch.equal(lora_layer(x), W @ x))
+#> trainable numbers: 8192 of 262144
+#> same as base at the start: True
+
+B = torch.randn(d, r) * 0.01          # pretend that training changed B
+merged = W + (alpha / r) * B @ A      # what merging computes, see "Ship" below
+print("merged gives the same output:", torch.allclose(lora_layer(x), merged @ x, atol=1e-5))
+#> merged gives the same output: True</code></pre>
+  <p>
+    A second setting, alpha, controls how strongly the change counts. PEFT multiplies that product by <code>lora_alpha / r</code> before adding it. So
+    with r = 16 and alpha = 32, the update is scaled by 2. If you double r and keep alpha fixed, each update is
+    scaled down by half. Keeping the ratio fixed avoids that shift. PEFT also offers
+    <code>use_rslora=True</code> (rank-stabilized LoRA), which scales by alpha / √r instead.
+  </p>
+
+  <table class="libs">
+    <tr><th>Setting</th><th>Default</th><th>Range</th><th>Effect</th></tr>
+    <tr><td><code>r</code></td><td>16</td><td>8 to 64</td><td>Adapter capacity. Format and style tasks work at 8 to 16; a larger domain shift may need 32 to 64.</td></tr>
+    <tr><td><code>lora_alpha</code></td><td>2 × r</td><td>r to 2r</td><td>Scales the update by alpha / r. Keep the ratio fixed when you change r.</td></tr>
+    <tr><td><code>lora_dropout</code></td><td>0.05</td><td>0 to 0.1</td><td>Randomly sets some adapter inputs to zero during training. This makes it harder to memorize a small dataset.</td></tr>
+    <tr><td><code>target_modules</code></td><td><code>"all-linear"</code></td><td>attention only (q,v)</td><td>Which layers get an adapter. All linear layers usually beat attention layers only, for little extra memory.</td></tr>
+    <tr><td><code>learning_rate</code></td><td>2e-4</td><td>5e-5 to 3e-4</td><td>Too high: loss spikes and the output format breaks down. Lower it for larger r or larger models.</td></tr>
+    <tr><td><code>num_train_epochs</code></td><td>2</td><td>1 to 3</td><td>Beyond 3 epochs on small data, the model memorizes; eval loss starts to rise.</td></tr>
+    <tr><td><code>max_length</code></td><td>99th percentile (p99) of example length</td><td></td><td>Longer examples are cut. The answer comes last, so it can be lost entirely.</td></tr>
+    <tr><td><code>packing</code></td><td>False</td><td>True for many short examples</td><td>Puts several short examples into one sequence. Faster; needs an attention implementation that keeps packed examples from seeing each other (check TRL docs for your version).</td></tr>
+  </table>
+
+  <h3>How much GPU memory (VRAM) you need</h3>
+
+  <p>
+    QLoRA memory is roughly the sum of three parts:
+  </p>
+  <ul>
+    <li>4-bit weights: about 0.55 to 0.6 bytes per parameter, including the constants needed to turn 4-bit values back into real numbers. A 4&nbsp;B model takes about 2.4&nbsp;GB.</li>
+    <li>LoRA weights, plus what training keeps for each of them (gradients and optimizer state): small.</li>
+    <li>Activations, the intermediate results of each layer: these grow with batch size × sequence length. Gradient checkpointing (also called activation checkpointing) recomputes them during the backward pass instead of storing them, which cuts them sharply.</li>
+  </ul>
+  <p>
+    The ranges below are rough planning figures. They assume sequence length 1024 to 2048, small micro-batches
+    and gradient checkpointing on. Measure your own run with <code>torch.cuda.max_memory_allocated()</code>
+    over 20 steps. <a href="../m07-compute-and-scale/model-memory-math.html">Model Memory Math</a>
+    shows the arithmetic behind them.
+  </p>
+
+  <table class="libs">
+    <tr><th>Base size</th><th>QLoRA (4-bit)</th><th>LoRA (bf16 base)</th><th>Full fine-tune (≈16 bytes per parameter + activations)</th><th>Smallest sensible GPU for QLoRA</th></tr>
+    <tr><td>0.5 to 1.5&nbsp;B</td><td>~4 to 8&nbsp;GB</td><td>~6 to 12&nbsp;GB</td><td>~10 to 30&nbsp;GB</td><td>T4 16&nbsp;GB</td></tr>
+    <tr><td>3 to 4&nbsp;B</td><td>~8 to 14&nbsp;GB</td><td>~12 to 22&nbsp;GB</td><td>~60 to 80&nbsp;GB</td><td>L4 / A10G 24&nbsp;GB</td></tr>
+    <tr><td>7 to 9&nbsp;B</td><td>~12 to 22&nbsp;GB</td><td>~22 to 35&nbsp;GB</td><td>multi-GPU</td><td>L4 / A10G 24&nbsp;GB (tight), L40S 48&nbsp;GB</td></tr>
+    <tr><td>14&nbsp;B</td><td>~18 to 30&nbsp;GB</td><td>~35 to 50&nbsp;GB</td><td>multi-GPU</td><td>L40S / A6000 48&nbsp;GB</td></tr>
+    <tr><td>32&nbsp;B</td><td>~28 to 45&nbsp;GB</td><td>~75&nbsp;GB+</td><td>multi-node</td><td>A100 / H100 80&nbsp;GB</td></tr>
+  </table>
+
+  <div class="realnum callout">
+    <div class="co-head">Time and cost, worked example (illustrative)</div>
+    <p>
+      5,000 examples × ~400 tokens = 2&nbsp;M tokens per epoch. Two epochs make 4&nbsp;M training tokens. QLoRA on
+      a 4&nbsp;B model on one 24&nbsp;GB GPU typically processes a few thousand tokens per second. So expect well
+      under an hour of compute, a few dollars at on-demand prices. Data work and evaluation runs cost more than the
+      GPU. Measure your own throughput before you plan a hyperparameter sweep.
+    </p>
+  </div>
+
+  <h3>Faster on one GPU: Unsloth</h3>
+
+  <p>
+    <code>unsloth</code> is a library that replaces parts of the model code with faster GPU versions and uses a lighter form of gradient checkpointing. On
+    one GPU it typically trains faster and in less memory, and it still uses TRL's <code>SFTTrainer</code>. Import
+    it before <code>transformers</code> and <code>trl</code>. Its multi-GPU support has historically lagged the
+    plain Hugging Face stack, so check the current docs.
+  </p>
+
+<pre><code>from unsloth import FastLanguageModel        # import first: it patches transformers/trl
+
+model, tok = FastLanguageModel.from_pretrained(BASE, max_seq_length=1024, load_in_4bit=True)
+model = FastLanguageModel.get_peft_model(
+    model, r=16, lora_alpha=32, lora_dropout=0.0,
+    target_modules=["q_proj", "k_proj", "v_proj", "o_proj", "gate_proj", "up_proj", "down_proj"],
+    use_gradient_checkpointing="unsloth", random_state=42)
+# then: SFTTrainer(model=model, args=cfg, ..., processing_class=tok)   (no peft_config: the model is already wrapped)</code></pre>
+
+  <h2>The cheaper alternative: LoRA on an encoder</h2>
+
+  <p>
+    If the task has a fixed list of labels, a text-generating model is the wrong tool. A small encoder (a model that reads text but does not
+    write it) is cheaper, and LoRA works on encoders too. It trains about
+    1% of the weights. On many classification tasks it gets accuracy close to a full fine-tune. You can keep one
+    base model with many small task adapters. The classification head is new and starts with random weights, so train
+    it in full. List it in <code>modules_to_save</code>.
+  </p>
+
+<pre><code>from peft import LoraConfig, TaskType, get_peft_model
+from transformers import AutoModelForSequenceClassification
+
+enc = AutoModelForSequenceClassification.from_pretrained(
+    "answerdotai/ModernBERT-base", num_labels=len(labels), id2label=id2label, label2id=label2id)
+enc = get_peft_model(enc, LoraConfig(
+    task_type=TaskType.SEQ_CLS, r=8, lora_alpha=16, lora_dropout=0.1,
+    target_modules=["Wqkv", "Wo", "Wi"],          # ModernBERT names; DeBERTa: query_proj, key_proj, value_proj, dense
+    modules_to_save=["head", "classifier"]))      # train the new head in full
+enc.print_trainable_parameters()                  # ≈ 1% trainable (illustrative)
+# then the Trainer recipe from N8.1, with learning_rate around 2e-4 to 5e-4</code></pre>
+
+  <h2>Evaluate</h2>
+
+  <p>
+    Compare three systems on the same gold set, which was never used in training. Score them with a task metric, such as the share of
+    correct fields. Do not use the loss on validation data (eval loss): a lower loss does not always mean more correct answers.
+  </p>
+  <ul>
+    <li>The <strong>base model</strong> with your production prompt.</li>
+    <li>A <strong>prompt-only baseline</strong>: your best prompt with a few examples in it (few-shot), on a strong model. This is what you are trying to replace.</li>
+    <li>The <strong>tuned</strong> model.</li>
+  </ul>
+  <p>
+    If the model will see anything outside the task, add a small general check: a few dozen unrelated
+    instructions. It catches forgetting: the model loses skills it had before tuning. The gold set must not resemble the training data more closely than
+    production traffic does, or the score will be too high.
+  </p>
+  <p>
+    The code uses vLLM, a fast engine for running LLMs. It answers every gold example twice, once with the base model and
+    once with the adapter. It counts how often the output is valid JSON and what share of the fields is right.
+  </p>
+
+<pre><code># Stage: Evaluate   (vLLM offline; base and adapter served from one engine)
+import json
+from vllm import LLM, SamplingParams
+from vllm.lora.request import LoRARequest
+
+gold = [json.loads(l) for l in open("data/gold.jsonl", encoding="utf-8")]   # human-checked, never trained on
+llm = LLM(model=BASE, enable_lora=True, max_lora_rank=16, max_model_len=2048)
+sp = SamplingParams(temperature=0.0, max_tokens=200)
+convs = [g["prompt"] for g in gold]
+
+def score(outputs):
+    valid = exact = 0
+    for out, g in zip(outputs, gold):
+        want = json.loads(g["completion"][0]["content"])
+        try:
+            got = json.loads(out.outputs[0].text)
+        except json.JSONDecodeError:
+            continue
+        valid += 1
+        exact += sum(got.get(k) == v for k, v in want.items()) / len(want)
+    return {"json_valid": valid / len(gold), "field_acc": exact / len(gold)}
+
+print("base ", score(llm.chat(convs, sp)))
+print("tuned", score(llm.chat(convs, sp, lora_request=LoRARequest("extract", 1, "adapters/extract-v1"))))
+# base  {'json_valid': 0.94, 'field_acc': 0.81}     illustrative
+# tuned {'json_valid': 1.00, 'field_acc': 0.95}
+# prompt-only baseline: same score() over responses from your hosted model via the OpenAI-compatible API</code></pre>
+
+  <h2>Ship</h2>
+
+  <p>
+    You can ship the adapter in three ways. Merge it into the base model, keep it separate and load it next to the base, or
+    convert the result to a compact file for machines without a big GPU.
+  </p>
+
+  <div class="flow-title">Three ways to serve</div>
+  <div class="flow" role="list" aria-label="Ways to serve a LoRA adapter">
+    <div class="stage in" role="listitem">
+      <span class="st-name">Adapter</span>
+      <span class="st-lib">adapter_model.safetensors</span>
+      <span class="st-note">tens of MB</span>
+    </div>
+    <div class="stage" role="listitem">
+      <span class="st-name">Merge</span>
+      <span class="st-lib">peft · merge_and_unload</span>
+      <span class="st-note">one plain model, no adapter overhead</span>
+    </div>
+    <div class="stage alt" role="listitem">
+      <span class="st-name">Multi-LoRA</span>
+      <span class="st-lib">vllm serve --enable-lora</span>
+      <span class="st-note">one base, many adapters</span>
+    </div>
+    <div class="stage out" role="listitem">
+      <span class="st-name">GGUF</span>
+      <span class="st-lib">llama.cpp · llama-quantize</span>
+      <span class="st-note">CPU / laptop / edge</span>
+    </div>
+  </div>
+
+  <p>
+    Merging computes W + (alpha / r)·B·A once, where W is the original weight matrix. It writes the result into the base weights. The merged model is a
+    plain model with no adapter code at run time. Merge into a bf16 copy of the base, not the 4-bit one. Merging
+    into 4-bit weights means rounding the result to 4 bits again. The LoRA update is small, and that rounding can erase part of it.
+  </p>
+  <p>
+    The next block shows this with the matrices from the hand-made layer above. It uses a simple 4-bit rounding with 16 evenly
+    spaced values (NF4 spaces them differently, but the effect is the same). One step between two of these values
+    is about 12 times larger than a typical LoRA change.
+  </p>
+
+<pre data-run><code>def round_4bit(M, block=64):
+    """Store each block of 64 weights with 16 possible values."""
+    m = M.reshape(-1, block)
+    step = m.abs().amax(dim=1, keepdim=True) / 7.5
+    return (((m / step - 0.5).round() + 0.5).clamp(-7.5, 7.5) * step).reshape(M.shape)
+
+update = (alpha / r) * B @ A
+base4 = round_4bit(W)                                      # the base model as QLoRA stores it
+kept_4bit = round_4bit(base4 + update) - base4             # merge, then round to 4 bits again
+kept_bf16 = (base4 + update).to(torch.bfloat16).float() - base4   # merge in 16 bits
+
+for name, kept in [("4-bit", kept_4bit), ("bf16", kept_bf16)]:
+    print(name, "error relative to the update:", round(((kept - update).norm() / update.norm()).item(), 2))
+#> 4-bit error relative to the update: 1.06
+#> bf16 error relative to the update: 0.06</code></pre>
+
+  <p>
+    With 4-bit rounding, the error is as large as the update itself, so the training effect is lost. With 16 bits, about 94% of it is kept.
+    The numbers are illustrative: a real update can be larger than this one.
+  </p>
+
+<pre><code># Merge: load the base in bf16 (NOT 4-bit), apply the adapter, add it into the weights
+import torch
+from peft import PeftModel
+from transformers import AutoModelForCausalLM
+
+base = AutoModelForCausalLM.from_pretrained(BASE, dtype=torch.bfloat16, device_map="auto")
+merged = PeftModel.from_pretrained(base, "adapters/extract-v1").merge_and_unload()
+merged.save_pretrained("models/qwen3-4b-extract-v1")
+tok.save_pretrained("models/qwen3-4b-extract-v1")      # ship the SAME chat template
+# QLoRA trained against 4-bit weights, so the bf16 merge is a slightly different model. Re-run the gold eval.</code></pre>
+
+<p>These commands show the other two ways: serving several adapters with vLLM, and converting to a GGUF file.</p>
+
+<pre data-lang="bash"><code># Multi-LoRA serving: one base model in GPU memory; each request picks an adapter by "model" name
+vllm serve Qwen/Qwen3-4B-Instruct-2507 \
+  --enable-lora --max-loras 4 --max-lora-rank 16 \
+  --lora-modules extract=adapters/extract-v1 tone=adapters/tone-v2
+
+curl -s localhost:8000/v1/chat/completions -H 'Content-Type: application/json' \
+  -d '{"model": "extract", "temperature": 0, "messages": [{"role": "user", "content": "..."}]}'
+
+# GGUF for llama.cpp / Ollama: convert the merged model, then quantize
+python llama.cpp/convert_hf_to_gguf.py models/qwen3-4b-extract-v1 --outtype f16 --outfile extract-f16.gguf
+llama.cpp/build/bin/llama-quantize extract-f16.gguf extract-Q4_K_M.gguf Q4_K_M
+# or keep the adapter separate (check --help for your llama.cpp version)
+python llama.cpp/convert_lora_to_gguf.py adapters/extract-v1 --base path/to/Qwen3-4B-Instruct-2507 --outfile extract-lora.gguf
+llama-server -m qwen3-4b-Q4_K_M.gguf --lora extract-lora.gguf</code></pre>
+
+  <p>
+    GGUF is the single-file model format that llama.cpp and Ollama load. Merge when the server handles only one task.
+    You pay no per-request adapter cost, and every runtime can load the result. Keep adapters separate when
+    several tasks or tenants share one base. vLLM batches requests for different adapters together, so ten tasks
+    can share one GPU instead of using ten. See <a href="../p2-serving-text-models/serving-llms-and-cost-control.html">Serving LLMs &amp; Cost Control (P2.2)</a>.
+  </p>
+
+  <h2>Hosted fine-tuning APIs</h2>
+
+  <p>
+    You can also pay a provider to do the training. You upload a JSONL file of chat examples. Examples include OpenAI,
+    Google Vertex AI, Amazon Bedrock, Together AI, Fireworks AI and Mistral. You then call the tuned model or adapter
+    through their API. Offerings and supported models change often, so check the current documentation.
+  </p>
+
+  <table class="libs">
+    <tr><th></th><th>Self-hosted QLoRA (this page)</th><th>Hosted fine-tuning API</th></tr>
+    <tr><td>Setup</td><td>GPUs, drivers, library versions</td><td>Upload JSONL, start a job</td></tr>
+    <tr><td>Control</td><td>Every hyperparameter, any open model</td><td>A few settings (epochs, learning-rate multiplier); the provider's models only</td></tr>
+    <tr><td>Data</td><td>Stays on your own systems</td><td>Goes to the provider; check how long they keep it and whether they train on it</td></tr>
+    <tr><td>Serving</td><td>You run vLLM or llama.cpp</td><td>Per-token pricing; the model is tied to that provider</td></tr>
+    <tr><td>Best for</td><td>High volume, data that must stay in one place (data residency), cost reduction</td><td>Fast experiments, small teams, no GPU operations</td></tr>
+  </table>
+
+  <h2>Common failures</h2>
+
+  <table class="libs">
+    <tr><th>Symptom</th><th>Likely cause</th><th>Fix</th></tr>
+    <tr><td>Great eval loss, poor gold-set score</td><td>The eval split holds near-duplicates of train, or loss is not the task metric</td><td>Run the leakage check above; score with the task metric</td></tr>
+    <tr><td>Fine in the notebook, wrong or malformed output in production</td><td>Template mismatch: a different system prompt, a server applying another template, or a missing generation prompt (the tokens that tell the model to start its answer)</td><td>Ship the tokenizer with the model; print the exact prompt on both sides and compare them</td></tr>
+    <tr><td>Repeats training answers word for word; worse on new inputs</td><td>Overfitting: too many epochs, or too high a learning rate or r for small data</td><td>1 to 2 epochs; keep the best checkpoint by eval; more varied data</td></tr>
+    <tr><td>Task improves, everything else degrades</td><td>Catastrophic forgetting: tuning overwrote general skills</td><td>Lower learning rate or r; fewer steps; mix in 5 to 20% general instruction data; route only task traffic to the adapter</td></tr>
+    <tr><td>Never stops generating</td><td>The end-of-turn token is missing from the trained completion</td><td>Check that the decoded label mask ends with the end-of-sequence (EOS) or end-of-turn token</td></tr>
+    <tr><td>Loss is NaN from step 1</td><td>Every token is ignored by the loss because the answer was cut off, or numbers grew too large for the fp16 format (overflow)</td><td>Raise <code>max_length</code>; use bf16</td></tr>
+  </table>
+
+  <h2>Libraries on this page</h2>
+
+  <table class="libs">
+    <tr><th>Library</th><th>What it does here</th><th>Alternative</th></tr>
+    <tr><td>trl</td><td><code>SFTTrainer</code> and <code>SFTConfig</code>: chat templating, completion-only loss, packing, PEFT wrapping</td><td>Axolotl, LLaMA-Factory, torchtune (config-driven trainers)</td></tr>
+    <tr><td>peft</td><td><code>LoraConfig</code>, <code>get_peft_model</code>, <code>PeftModel</code>, <code>merge_and_unload</code></td><td>Unsloth's wrapper (uses peft underneath)</td></tr>
+    <tr><td>bitsandbytes</td><td>4-bit NF4 base weights; paged 8-bit AdamW</td><td>bf16 LoRA if VRAM allows (simpler, slightly better quality)</td></tr>
+    <tr><td>transformers</td><td>Tokenizer with chat template; model loading</td><td></td></tr>
+    <tr><td>unsloth</td><td>Faster, lower-memory single-GPU LoRA and QLoRA; GGUF export helpers</td><td>Plain Hugging Face stack</td></tr>
+    <tr><td>vllm</td><td>Batch evaluation and multi-LoRA serving</td><td>SGLang, Text Generation Inference (TGI), llama.cpp server</td></tr>
+    <tr><td>llama.cpp</td><td>GGUF conversion and quantization for CPU and edge devices</td><td>Ollama (wraps llama.cpp), MLX on Apple silicon</td></tr>
+    <tr><td>sentence-transformers</td><td>Near-duplicate and leakage check</td><td>MinHash with <code>datasketch</code></td></tr>
+  </table>
+
+  <h2>In production</h2>
+
+  <ul>
+    <li><strong>When it saves money.</strong> Move a narrow, high-volume task from a large hosted model to a tuned 3 to 8&nbsp;B model on your own GPU. Per-request cost often drops by 10x or more. At low volume, you still pay for the GPU all day, so the saving disappears. Do the arithmetic as in <a href="distilling-llm-to-small-model.html">N8.3</a>.</li>
+    <li><strong>Version adapters like models.</strong> The base model revision, adapter, tokenizer and template, and system prompt belong together: release them as one version. A base-model upgrade means retraining the adapter, because adapters do not transfer across bases.</li>
+    <li><strong>Constrain outputs anyway.</strong> Even a tuned model occasionally emits invalid JSON. Keep schema-guided decoding (the model can only write tokens that fit the schema) or a validate-and-retry step (<a href="../n06-text-to-text/text-to-sql-and-decoding-control.html">Text-to-SQL &amp; Decoding Control, N6.5</a>).</li>
+    <li><strong>Keep the gold set and the prompt baseline up to date.</strong> Re-run both on every retrain. When the hosted model improves, the case for your tuned model may disappear.</li>
+  </ul>
+
+  <div class="pitfall callout">
+    <div class="co-head">Pitfalls</div>
+    <p><strong>Training on the prompt.</strong> Without completion-only loss, the model spends part of its training learning to reproduce your system prompt and user text. Print the tokens that count for the loss once to check.</p>
+    <p><strong>Different templates in training and serving.</strong> A different system prompt, a server-side default template, or a missing <code>add_generation_prompt</code> at inference undoes the tuning without any error.</p>
+    <p><strong>Merging into the 4-bit base.</strong> Re-quantizing after the merge adds rounding error that can wipe out part of the adapter's effect. Merge into a bf16 copy of the base, then quantize the merged model if you need to.</p>
+    <p><strong>Evaluating on data that looks like the training data.</strong> A synthetic eval set (written by an LLM) generated with the same prompt as the training set inflates scores. Use human-checked gold data sampled from production.</p>
+    <p><strong>Tuning for facts.</strong> Fine-tuned "knowledge" is unreliable, and it goes stale at the next change. Put facts in retrieval and behavior in the weights.</p>
+  </div>
+
+  <div class="xref callout">
+    <div class="co-head">Go deeper</div>
+    <ul>
+      <li><span class="trk">Part 4 · Missing Middle</span> <a href="../m08-fine-tuning/lora-and-peft.html">LoRA, QLoRA &amp; PEFT</a>: why low-rank updates work, what r and alpha mean, NF4.</li>
+      <li><span class="trk">Part 4 · Missing Middle</span> <a href="../m08-fine-tuning/instruction-tuning-sft.html">Instruction Tuning (SFT)</a>: loss on the answer, chat templates, what SFT can and cannot fix.</li>
+      <li><span class="trk">Part 4 · Missing Middle</span> <a href="../m07-compute-and-scale/model-memory-math.html">Model Memory Math</a>: the bytes-per-parameter arithmetic behind the VRAM table.</li>
+      <li><span class="trk">Part 4 · Missing Middle</span> <a href="../m08-fine-tuning/finetune-vs-rag-vs-prompt.html">Fine-tune vs RAG vs prompt</a>: the decision in more depth.</li>
+      <li><span class="trk">Part 3 · LLMs in Use</span> <a href="../u3-adapt-and-speed-up/fine-tuning.html">Fine-tuning &amp; PEFT</a>: catastrophic forgetting and alignment methods.</li>
+    </ul>
+  </div>
+
+  <h2>If you remember one thing</h2>
+
+  <p>
+    LoRA fine-tuning is cheap. The real work is proving it helped. Build the gold set and the prompt-only baseline
+    first. Train on completions only, with the model's own chat template. Ship the same template you trained with.
+  </p>
+
+  <div class="interview">
+    <h2>Interview questions</h2>
+
+    <details>
+      <summary>When would you fine-tune a small LLM instead of prompting a large one?</summary>
+      <div>
+        <p>When the task is narrow and high-volume and the requirement is about behavior. Examples are a strict output format, a house style, domain phrasing, or a latency or data-residency limit that the large hosted model cannot meet. The trigger is a measured gap: a prompt-only baseline misses a target on a gold set, or costs too much at the projected volume. I would not fine-tune to inject changing facts, which is a job for retrieval. I would also skip it for low-volume tasks, and for closed label sets where an encoder classifier is cheaper. The tuned model must then beat or match the prompt baseline on the same gold set.</p>
+      </div>
+    </details>
+
+    <details>
+      <summary>Explain QLoRA and what each piece of the config does.</summary>
+      <div>
+        <p>The base model's weights are frozen and stored in 4-bit NF4. Each small block of weights has a scaling constant, and double quantization compresses those constants too. For each matrix multiplication, the weights are turned back into bf16. LoRA adds a pair of small rank-r matrices to the chosen linear layers, and only those train. lora_alpha scales the update by alpha over r, and dropout reduces overfitting. The 8-bit optimizer stores Adam's running averages in 8 bits. Paging moves optimizer state to CPU memory during memory spikes instead of crashing with out-of-memory, and gradient checkpointing cuts activation memory. Together, a 7 to 8 B model can be tuned on one 24 GB GPU, with quality usually close to 16-bit LoRA.</p>
+      </div>
+    </details>
+
+    <details>
+      <summary>What does "train on completions only" mean, and how do you verify it?</summary>
+      <div>
+        <p>The labels for prompt tokens (system and user messages, template tokens) are set to -100. Cross-entropy then covers only the assistant's answer and its end-of-turn token. Otherwise the model also learns to generate prompts, which wastes capacity and can leak prompt text into outputs. In TRL this is the default for prompt-completion data via <code>completion_only_loss</code>; conversational data uses <code>assistant_only_loss</code>. To verify, I collate one example and decode only the positions where labels are not -100. The result should be exactly the answer plus the end token, and never empty.</p>
+      </div>
+    </details>
+
+    <details>
+      <summary>How do you choose r, alpha and target modules?</summary>
+      <div>
+        <p>I start with r of 16, alpha of 32 and all linear layers, which is a robust default. Format and style tasks rarely need more than 8 to 16. Larger domain shifts may benefit from 32 or 64, at the price of more memory and more overfitting risk. The update is scaled by alpha over r, so I keep alpha at one to two times r; the effective update size then stays stable when r changes. Rank-stabilized LoRA, which scales by alpha over the square root of r, is an option for high ranks. Targeting the feed-forward (MLP) layers as well as attention generally helps more than raising r on attention alone. Learning rate interacts strongly with all of these, so I sweep it first.</p>
+      </div>
+    </details>
+
+    <details>
+      <summary>Merge the adapter or serve it separately?</summary>
+      <div>
+        <p>Merging adds the scaled low-rank update into the base weights. The result is a standard model with no adapter overhead, which any runtime, GGUF converter or optimizer can handle. It fits when one task owns a deployment. Serving adapters separately with vLLM multi-LoRA keeps one base model in memory and picks an adapter per request. Many tasks or tenants then share a GPU, and you can update adapters independently. For a QLoRA adapter, merge into a bf16 base rather than the 4-bit one, because re-quantizing adds rounding error. Then re-run evaluation: the adapter was trained against 4-bit weights, so the merged model differs slightly from what was trained.</p>
+      </div>
+    </details>
+
+    <details>
+      <summary>Your tuned model scores well offline but users report worse answers. What do you check?</summary>
+      <div>
+        <p>First, the prompt path. I log and diff the exact rendered prompt to confirm that serving uses the same chat template, system prompt and generation prompt as training. Second, the evaluation. A gold set with near-duplicates of training data, or synthetic data in the same style, inflates scores. Third, forgetting: users may send requests outside the tuned task that the base model used to handle. Fourth, generation settings such as temperature and max tokens may differ from evaluation. Then I sample real failing traffic into the gold set and re-evaluate.</p>
+      </div>
+    </details>
+  </div>
+
+</main>
+<script src="../assets/js/manifest.js"></script>
+<script src="../assets/js/site.js"></script>
+</body>
+</html>

@@ -1,0 +1,528 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>MLOps &amp; Production — AI &amp; Machine Learning</title>
+  <meta name="description" content="Shipping and operating models: data & concept drift, monitoring, canary/shadow deploys, A/B testing, versioning & rollback, guardrails and PII. With a live PSI chart and runnable Python.">
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22>🧠</text></svg>">
+  <link rel="stylesheet" href="../assets/styles.css">
+  <link rel="stylesheet" href="../assets/css/chrome.css">
+  <link rel="stylesheet" href="../assets/viz/viz.css">
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/styles/github-dark.min.css">
+  <script defer src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js"></script>
+  <script defer src="../assets/js/manifest.js"></script>
+  <script defer src="../assets/js/site.js"></script>
+  <script defer src="../assets/js/page.js"></script>
+  <script src="../assets/viz/viz.js"></script>
+</head>
+<body data-page="p1-ml-in-production/mlops">
+  <main id="main">
+    <h1>MLOps &amp; Production</h1>
+    <p class="lede">
+      A model is not done when training finishes.
+      It is done when it runs reliably for months, and you notice quickly when its quality drops.
+      Much of this work is familiar service engineering: deployment, dashboards, alerts.
+      This page covers the parts that are specific to models. The running example is a shop with a model that flags risky payments.
+    </p>
+    <div class="prereq"><b>Read first</b> <a href="../s1-foundations/what-is-ml.html">What is Machine Learning?</a> <span>·</span> <a href="../c1-core-toolkit/metrics-and-evaluation.html">Metrics &amp; Evaluation</a></div>
+
+    <div class="callout ladder">
+      <div class="callout__title">Where this sits on the ladder</div>
+      <strong>The layer that keeps <em>any</em> rung working in production.</strong>
+      A model’s quality drops over time as the world changes around it.
+      Lower rungs are also cheaper to operate.
+      Whether you released a set of boosted trees or an LLM agent, the lifecycle is the same: deploy safely, watch it, and be able to go back to the old version quickly.
+      <div class="chips">
+        <span class="chip">deploy · monitor · roll back</span>
+        <span class="chip cost">the world drifts</span>
+        <span class="chip">familiar ops work</span>
+      </div>
+    </div>
+
+    <div class="keyterms" aria-label="Key terms on this page">
+      <div class="keyterms__title">Key terms on this page</div>
+      <dl>
+        <div><dt>MLOps</dt><dd>The work of running ML models in production: deploying, watching, updating.</dd></div>
+        <div><dt>Drift</dt><dd>The live data or the world changes, so a model that has not changed gets worse.</dd></div>
+        <div><dt>Distribution</dt><dd>How often each value or range of values appears in the data.</dd></div>
+        <div><dt>Population Stability Index <span class="abbr">(PSI)</span></dt><dd>One number for how much a feature’s distribution has moved since training.</dd></div>
+        <div><dt>Shadow deployment</dt><dd>The new model runs on real traffic, but its answers are only recorded.</dd></div>
+        <div><dt>Canary deployment</dt><dd>A small share of real users gets the new model first.</dd></div>
+        <div><dt>Model registry</dt><dd>A store for model versions and the data and code that produced each one.</dd></div>
+        <div><dt>Label</dt><dd>The true answer for a row, such as “this payment was fraud”. It often arrives weeks later.</dd></div>
+        <div><dt>Guardrail</dt><dd>A check around the model that blocks unsafe input or output.</dd></div>
+        <div><dt>Personally Identifiable Information <span class="abbr">(PII)</span></dt><dd>Data that points to a person, such as a name, email or card number.</dd></div>
+      </dl>
+    </div>
+
+    <nav class="toc" aria-label="On this page">
+      <div class="toc__title">On this page</div>
+      <ol>
+        <li><a href="#drift">Drift: the model didn’t change, the world did</a></li>
+        <li><a href="#psi">Measure drift with one number: PSI</a></li>
+        <li><a href="#monitor">What to monitor</a></li>
+        <li><a href="#deploy">Safe deployment: shadow, canary, A/B</a></li>
+        <li><a href="#versioning">Versioning &amp; rollback</a></li>
+        <li><a href="#retrain">When to retrain</a></li>
+        <li><a href="#guardrails">Guardrails, PII &amp; responsible AI</a></li>
+        <li><a href="#llmops">LLM-specific ops</a></li>
+        <li><a href="#qa">Interview Q&amp;A</a></li>
+        <li><a href="#code">Code: drift check &amp; PII filter</a></li>
+      </ol>
+    </nav>
+
+    <!-- ===== Drift ===== -->
+    <aside class="depths" aria-label="The same topic at three depths">
+      <p class="depths-title">Monitoring and drift at three depths</p>
+      <ul>
+        <li class="here"><span class="lvl">Use it</span><span><span class="what">Drift, monitoring and retraining for any model:</span> <strong>this page</strong></span></li>
+        <li><span class="lvl">Run it</span><span><span class="what">The same for text models, with feedback loops:</span> <a href="../p2-serving-text-models/monitoring-drift-and-feedback.html">Monitoring, Drift &amp; Feedback Loops (P2.4)</a></span></li>
+      </ul>
+    </aside>
+
+    <h2 id="drift">Drift: the model didn’t change, the world did</h2>
+    <p>
+      Your model is frozen at training time, but reality keeps changing.
+      That mismatch is <strong><a href="../glossary.html#drift">drift</a></strong>, and it lowers performance without any error message:
+    </p>
+    <ul>
+      <li><strong>Data drift</strong> (also named covariate shift; a covariate is an input feature): the inputs change, but the rule behind them stays the same.
+        Example: the shop opens in Switzerland. The average payment rises from €50 to €58, and the model now sees amounts it rarely saw in training.</li>
+      <li><strong>Concept drift</strong>: the relationship between inputs and the right answer changes.
+        Example: a €900 payment at 3 a.m. used to be fraud in most cases. Then the shop starts selling concert tickets that go on sale at night. The input looks the same, but the right answer is now “normal”.</li>
+    </ul>
+    <p>
+      The difference matters because the checks are different. You can see data drift by looking at the inputs alone. Concept drift is invisible there. You only see it when true labels arrive and the
+      error goes up.
+    </p>
+    <p>
+      That leads to the main difficulty, <strong>label lag</strong>: the labels arrive late. A stolen card is often reported weeks after the payment. Whether a customer left is known only after 90 days. So you cannot measure accuracy live,
+      and you watch faster signals in the meantime: the inputs and the predictions. Both are only hints. Inputs can move without any harm to the result, for example when more customers buy socks.
+    </p>
+
+    <div class="figure">
+      <svg viewBox="0 0 420 170" role="img" aria-label="Model accuracy slowly declining over time as drift accumulates, crossing an alert threshold">
+        <line x1="40" y1="20" x2="40" y2="140" stroke="var(--border,#2a3140)"/>
+        <line x1="40" y1="140" x2="400" y2="140" stroke="var(--border,#2a3140)"/>
+        <text x="20" y="80" font-size="10" fill="var(--text-muted,#9aa7b8)" transform="rotate(-90 20 80)" text-anchor="middle">accuracy</text>
+        <text x="220" y="162" font-size="10" fill="var(--text-muted,#9aa7b8)" text-anchor="middle">time in production →</text>
+        <!-- alert threshold -->
+        <line x1="40" y1="105" x2="400" y2="105" stroke="#f85149" stroke-width="1" stroke-dasharray="5 4"/>
+        <text x="395" y="100" font-size="9" fill="#f85149" text-anchor="end">alert threshold</text>
+        <!-- declining accuracy curve -->
+        <path d="M45,40 C120,42 180,55 240,78 C300,100 340,120 395,128" fill="none" stroke="#38bdf8" stroke-width="2.5" class="anim-flow"/>
+        <!-- point where it crosses -->
+        <circle cx="300" cy="105" r="5" fill="#f0b429"/>
+        <text x="300" y="96" font-size="9" fill="#f0b429" text-anchor="middle">alert</text>
+      </svg>
+      <div class="figure__cap">Illustration. Nobody changed the model, yet accuracy falls as the world drifts. When it crosses the threshold, monitoring sends an alert. In real life the drop can also be sudden, for example after a price change.</div>
+    </div>
+
+    <!-- ===== PSI ===== -->
+    <h2 id="psi">Measure drift with one number: PSI</h2>
+    <p>
+      A dashboard with 200 feature charts helps nobody. You want one number per feature that says how far it has moved. The <strong>Population Stability Index (<a href="../glossary.html#psi">PSI</a>)</strong> is a common choice.
+      Split the values into ranges, called bins. Compare the share of rows in each bin in training and today. For each bin compute:
+    </p>
+    <p><code>(share today − share in training) × ln(share today / share in training)</code></p>
+    <p>Here <code>ln</code> is the natural logarithm. PSI is the sum over all bins. Every bin adds zero or more, never less. An example with three bins for the payment amount:</p>
+    <div class="tablewrap">
+      <table>
+        <thead><tr><th>Payment</th><th>Training</th><th>Today</th><th>Adds to PSI</th></tr></thead>
+        <tbody>
+          <tr><td>Below €20</td><td>50%</td><td>30%</td><td>(0.3 − 0.5) × ln(0.3 / 0.5) = 0.102</td></tr>
+          <tr><td>€20 to €100</td><td>30%</td><td>30%</td><td>0</td></tr>
+          <tr><td>Above €100</td><td>20%</td><td>40%</td><td>(0.4 − 0.2) × ln(0.4 / 0.2) = 0.139</td></tr>
+          <tr><td><strong>PSI</strong></td><td></td><td></td><td><strong>0.241</strong></td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>
+      Many teams use the same warning levels: below 0.1 is stable, 0.1 to 0.25 is worth a look, above 0.25 is a large change. <strong>These levels are rules of thumb</strong>, not results of a proof.
+      Try them in the chart. The bins are set so that each holds 10% of the training rows.
+    </p>
+    <div class="viz" id="psi-live" data-viz="psi-live"></div>
+    <p>Three catches:</p>
+    <ul>
+      <li><strong>Few rows give false alarms.</strong> Set both sliders to “no change” and lower the number of rows to 100. PSI jumps to 0.12, from chance alone. This is no rare case: we drew 100 rows without any drift 500 times, and 43% of the results were above 0.1. With 500 rows it was none.</li>
+      <li><strong>Empty bins break the formula</strong>, because the logarithm of 0 is not defined. Code adds a tiny number to each share. How tiny changes the result, so keep the same value everywhere.</li>
+      <li><strong>PSI looks at one feature at a time.</strong> It misses a change in how two features go together, and it cannot see concept drift.</li>
+    </ul>
+    <p>
+      Other tests answer the same question. <strong>KL divergence</strong> (Kullback–Leibler) is the one-sided relative of PSI: PSI adds the KL divergence in both directions
+      (<a href="../rm-math/entropy-kl-information-gain.html">Entropy, KL Divergence &amp; Information Gain</a>). The <strong>Kolmogorov–Smirnov (KS) test</strong> needs no bins, but
+      with millions of rows it reports tiny, harmless changes as significant. For text features and embeddings, see <a href="../p2-serving-text-models/monitoring-drift-and-feedback.html">Monitoring, Drift &amp; Feedback</a>.
+    </p>
+
+    <!-- ===== Monitor ===== -->
+    <h2 id="monitor">What to monitor</h2>
+    <p>
+      Different signals arrive at different speeds. Combine a fast one that is only a hint with a slow one that you can trust.
+    </p>
+    <div class="ig" role="group" aria-label="How soon each signal tells you about a problem">
+      <p class="ig-title">A bad model goes live at 9:00. Who notices first?</p>
+      <ol class="ig-time">
+        <li class="t-1"><div class="ig-when">Within minutes</div><div class="ig-h">Errors and response times</div><div class="ig-d">Crashes, missing features, slow answers. Same alerts as for any service.</div></li>
+        <li class="t-1"><div class="ig-when">Within hours</div><div class="ig-h">Predictions and inputs</div><div class="ig-d">The model usually flags 2% of payments, now it flags 6%. PSI of a feature jumps.</div></li>
+        <li class="t-3"><div class="ig-when">Within days</div><div class="ig-h">People</div><div class="ig-d">More complaints, more decisions corrected by staff, fewer finished orders.</div></li>
+        <li class="t-good"><div class="ig-when">After weeks</div><div class="ig-h">True labels</div><div class="ig-d">Precision and recall on real outcomes. Slow, but the only real proof.</div></li>
+      </ol>
+      <p class="ig-note">Illustrative times and rates for a payment model.</p>
+    </div>
+    <p>As a checklist, layer by layer:</p>
+    <div class="tablewrap">
+      <table>
+        <thead><tr><th>Layer</th><th>Watch</th></tr></thead>
+        <tbody>
+          <tr><td><strong>Operational</strong></td><td>Latency (p95/p99: the time that 95% or 99% of requests stay under), error rate, throughput, cost: the same metrics as any service</td></tr>
+          <tr><td><strong>Data</strong></td><td>Input feature distributions vs a training baseline. PSI per feature, share of missing values, new categories, age of the newest row.</td></tr>
+          <tr><td><strong>Prediction</strong></td><td>Output distribution, score histograms, share of each class, confidence. Shifts here warn you before labels arrive.</td></tr>
+          <tr><td><strong>Model quality</strong></td><td>Accuracy, precision and recall once labels arrive; business KPIs, the numbers the business cares about (conversion, complaints)</td></tr>
+          <tr><td><strong>LLM-specific</strong></td><td><a href="../glossary.html#hallucination">Hallucination</a> and refusal rates, guardrail hits, token cost, user feedback (thumbs up/down), eval-set scores</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="callout deeper">
+      <div class="callout__title">Connect it to what you know</div>
+      This is dashboards and alerting, as for any service.
+      The new idea is monitoring <em>distributions</em>, not only uptime.
+      A drift test on an input feature is an alarm on a data stream, and it can run as a nightly job.
+      Many “drift” alarms turn out to be bugs: a broken import, or euros that became cents. So look at the data pipeline before you retrain.
+    </div>
+
+    <!-- ===== Deploy ===== -->
+    <h2 id="deploy">Safe deployment: shadow, canary, A/B</h2>
+    <p>
+      A new model can be worse than the old one in ways your test set does not show. So release it in stages. Each stage answers one question and puts more users at risk than the one before.
+    </p>
+    <div class="ig" role="group" aria-label="Three release stages: shadow, canary, A/B test">
+      <p class="ig-title">Three stages, three questions</p>
+      <ol class="ig-flow">
+        <li class="t-1"><div><div class="ig-h"><a href="../glossary.html#shadow-deploy">Shadow</a>: does it behave sensibly?</div><div class="ig-d">The new model gets a copy of real traffic. Its answers are stored, not used. No user risk.</div></div></li>
+        <li class="t-warn"><div><div class="ig-h"><a href="../glossary.html#canary">Canary</a>: is it safe to widen?</div><div class="ig-d">5% of the traffic uses the new model. If errors stay normal: 25%, then more. A bug reaches few users.</div></div></li>
+        <li class="t-good"><div><div class="ig-h">A/B test: is it better?</div><div class="ig-d">Half of the users get each model. Compare a business number, such as completed orders.</div></div></li>
+      </ol>
+    </div>
+    <p>
+      Shadow mode on the payment model, for example: old and new model disagree on 300 of 10,000 payments. You read 50 of these cases by hand before any customer is affected. The catch: shadow mode cannot show how
+      users react, because they never see the new answers. It also costs double compute.
+    </p>
+    <p>
+      A canary only catches what is big enough to see. With 100,000 payments a day, 5% are 5,000. An error rate that rises from 1% to 3% means 150 errors in place of 50, which stands out on the first day. A rise from 1% to 1.1% does not.
+    </p>
+    <p>
+      <strong>Blue-green deployment</strong> is a technique for the switch itself. Two complete environments run side by side, and you move the traffic from one to the other. To go back, you move it back.
+    </p>
+    <div class="callout deeper">
+      <div class="callout__title">The distinction interviewers want</div>
+      Shadow and canary answer “is it <em>safe</em>?” (health, errors).
+      A/B answers “is it <em>better</em>?” (a metric moved by more than chance can explain).
+      Higher accuracy on a test set does not prove the business metric will improve. The A/B test checks that.
+      <a href="experiments.html">Experiments: A/B Tests, Bandits &amp; Uplift</a> shows how many users you need.
+    </div>
+
+    <!-- ===== Versioning ===== -->
+    <h2 id="versioning">Versioning &amp; rollback</h2>
+    <p>
+      Reproducible ML means versioning more than code. Version all of these:
+    </p>
+    <ul>
+      <li><strong>data</strong> and <strong>features</strong></li>
+      <li><strong>model artifacts</strong> and <strong>hyperparameters</strong></li>
+      <li><strong>prompts</strong>, for GenAI</li>
+    </ul>
+    <p>
+      A model registry (MLflow or similar) tracks versions and lineage (where each version came from).
+      It answers “which data and code produced the model that served request X?”
+      It also lets you <strong>roll back instantly</strong> when a new version misbehaves.
+      Treat a prompt change like a code deploy: version it, test it against your eval set (a fixed list of test cases with known good answers), and keep a way to revert.
+    </p>
+    <p>
+      An example of a registry entry: <code>payment-risk v14</code>, trained on the snapshot of June 1, code commit <code>a3f9c1</code>, 32 features, precision 0.81 on the test set, status “production”. Version 13 stays loaded
+      or ready to load, so going back is a change of one pointer.
+    </p>
+    <p>
+      The catch: the model file alone is not enough. If version 14 expects a new feature and you roll back only the model or only the feature code, the two no longer match. Release and roll back both together.
+      For the details, see <a href="../p2-serving-text-models/versioning-ci-and-registry.html">versioning, CI and registries</a> and <a href="ml-data.html">ML Data in Production</a>.
+    </p>
+
+    <!-- ===== Retrain ===== -->
+    <h2 id="retrain">When to retrain</h2>
+    <p>
+      Retraining means fitting the same kind of model again on newer data. It is the usual answer to real drift, but not to every alarm. Two ways to start it are common:
+    </p>
+    <ul>
+      <li><strong>On a schedule</strong>, for example every month. Easy to plan and to explain. It reacts too late to a sudden change.</li>
+      <li><strong>On a signal</strong>, for example when precision on new labels falls below 0.75, or PSI of an important feature stays above 0.25 for three days. Faster, but it needs signals you trust.</li>
+    </ul>
+    <p>
+      The new model is a <strong>challenger</strong>. It must beat the current model, the <strong>champion</strong>, on the <em>same recent rows</em> before it goes through the release stages. Two old test scores from different months cannot be compared.
+    </p>
+    <p>
+      The catch is the <strong>feedback loop</strong>. If the model blocks a payment, you never learn whether it was really fraud. The next training set then contains only cases the old model allowed. A common fix is to let a
+      small random share through, with a limit on the amount, and to learn from those cases.
+    </p>
+
+    <!-- ===== Guardrails ===== -->
+    <h2 id="guardrails">Guardrails, PII &amp; responsible AI</h2>
+    <p>
+      <a href="../glossary.html#guardrails">Guardrails</a> are the safety layer around a model.
+      In short, code checks what goes into the model and what comes out. They matter most for an LLM that handles customer data:
+    </p>
+    <ul>
+      <li><strong>Input/output guardrails:</strong> detect <a href="../glossary.html#prompt-injection">prompt injection</a> (text that tries to give the model new orders), block disallowed topics, validate output format and values, and stop toxic or unsafe content before a user sees it.</li>
+      <li><strong>Personally identifiable information (<a href="../glossary.html#pii">PII</a>):</strong> detect and redact personal data before it reaches a model or a log.
+        Respect data residency: keep data in the customer’s region or private network (VPC).
+        This constraint comes up often in production.</li>
+      <li><strong>Bias and fairness:</strong> compare outcomes across groups. A model can be accurate overall and unfair to one subgroup. <a href="fairness-and-privacy.html">Fairness &amp; Privacy</a> shows the metrics.</li>
+      <li><strong>Auditability:</strong> log inputs, outputs, versions and decisions, with personal data removed or masked.
+        Then you can explain what the system did. Logs also help with duties under GDPR (the EU privacy law) and the EU AI Act.</li>
+    </ul>
+    <p>
+      The catch: every check makes mistakes in both directions. A PII detector that finds 99% of names still lets 100 of 10,000 through. A strict topic filter also blocks harmless questions. So measure guardrails like any
+      other classifier, and do not rely on a single one. See <a href="../m11-llm-era/safety-and-guardrails.html">Safety &amp; Guardrails</a> and
+      <a href="../n05-extraction/pii-detection-and-redaction.html">PII Detection &amp; Redaction</a>.
+    </p>
+
+    <!-- ===== LLMOps ===== -->
+    <h2 id="llmops">LLM-specific ops</h2>
+    <p>
+      LLMs add operational concerns beyond classic <a href="../glossary.html#mlops">MLOps</a>:
+    </p>
+    <ul>
+      <li><strong>Cost and rate limiting:</strong> token spend can grow fast, so cap it per user or tenant. An example with illustrative prices: 10,000 requests a day with 2,000 tokens each are 20 million tokens. At €3 per million that is €60 a day. An agent that loops 10 times per request makes it €600.</li>
+      <li><strong>Prompt/response logging</strong> for debugging and evaluation.</li>
+      <li><strong>Continuous evaluation:</strong> run your eval set on every prompt or model change.</li>
+      <li><strong>Fallbacks:</strong> a cheaper model or a cached answer when the main model is down or slow.</li>
+      <li><strong>Tracing:</strong> store every step of an agent (each model call, tool call and result), so you can find the step that went wrong.</li>
+    </ul>
+    <p>
+      LLM outputs vary from run to run, which makes all of this harder.
+      Pin the exact model version, and set the temperature to 0 where the model offers that setting. This reduces the variation but does not remove it, so
+      run important test cases several times. For more, see <a href="../p2-serving-text-models/serving-llms-and-cost-control.html">serving LLMs and controlling cost</a>.
+    </p>
+
+    <!-- ===== Q&A ===== -->
+    <h2 id="qa">Interview Q&amp;A</h2>
+
+    <details class="qa">
+      <summary class="qa__q"><span class="badge core">core</span>Data drift vs concept drift — what’s the difference and how do you detect them?</summary>
+      <div class="qa__a">
+        <p>
+          Data drift is a change in the input distribution P(X): the features look different than at training.
+          Concept drift is a change in the relationship P(y|X), the probability of answer y for input X: the same inputs now lead to different outcomes.
+          Detect data drift with statistical tests that compare live features to a training baseline (PSI, KL divergence, KS test).
+          Also monitor prediction distributions.
+          Concept drift shows up as falling accuracy once labels arrive, or as rising error on a labeled sample.
+          The response: first rule out a data bug, then check whether quality really suffers, then retrain on recent data.
+        </p>
+      </div>
+    </details>
+
+    <details class="qa">
+      <summary class="qa__q"><span class="badge trap">trap</span>How do you monitor a model when ground-truth labels take 90 days to arrive?</summary>
+      <div class="qa__a">
+        <p>
+          You cannot wait 90 days to notice a problem, so you monitor early signals.
+          Watch input feature distributions (data-drift tests) and the model’s score distribution.
+          Both often shift well before delayed labels confirm a drop. They cannot show concept drift, so I would also label a small random sample by hand every week.
+          Also track business proxies and any fast user feedback.
+          When labels arrive, compute the true accuracy for the rows of that period to confirm.
+        </p>
+      </div>
+    </details>
+
+    <details class="qa">
+      <summary class="qa__q"><span class="badge core">core</span>Shadow vs canary vs A/B — when do you use each?</summary>
+      <div class="qa__a">
+        <p>
+          They are stages, not alternatives:
+        </p>
+        <ul>
+          <li><strong>Shadow</strong> runs the new model on real traffic without serving its outputs. Use it to confirm sensible behavior with no user risk.</li>
+          <li><strong>Canary</strong> sends a small slice of live traffic to it, then increases while you watch errors and latency. Use it to limit how many users a bug reaches.</li>
+          <li><strong>A/B testing</strong> splits traffic and compares business KPIs with statistical significance. Use it to prove the new model is <em>better</em>, not only healthy.</li>
+        </ul>
+      </div>
+    </details>
+
+    <details class="qa">
+      <summary class="qa__q"><span class="badge senior">senior</span>What do you version to make an ML system reproducible?</summary>
+      <div class="qa__a">
+        <p>
+          Version everything that determines the artifact:
+          code, training <em>data</em> (or a snapshot hash), feature definitions, hyperparameters, environment and the model binary.
+          For GenAI, also version prompts and the exact model version or endpoint.
+          A model registry links these with lineage, so you can reproduce a model and roll back a bad release quickly.
+          A common mistake is to treat prompts as unversioned config; then nobody can tell which prompt caused a regression.
+        </p>
+      </div>
+    </details>
+
+    <details class="qa">
+      <summary class="qa__q"><span class="badge senior">senior</span>How do you keep an LLM system’s cost and safety under control in production?</summary>
+      <div class="qa__a">
+        <p>
+          Cost: cap tokens per request and rate-limit per user or tenant.
+          Cache repeated prompts and similar queries, and route easy requests to a smaller, cheaper model.
+          Safety: add input and output guardrails (checks for prompt injection, allow-lists, toxicity filters, PII detection and redaction).
+          Give tools the least privilege they need, require human approval for risky actions, and log everything for audit.
+          Finally, run continuous evaluation on a task-specific set, so a prompt or model change cannot lower quality unnoticed.
+        </p>
+      </div>
+    </details>
+
+    <details class="qa">
+      <summary class="qa__q"><span class="badge trap">trap</span>A customer requires that their data never leave their region. How does that shape your design?</summary>
+      <div class="qa__a">
+        <p>
+          Data residency becomes an architecture constraint. I would:
+        </p>
+        <ul>
+          <li>Prefer self-hosted or in-region models: a Small Language Model (<a href="../glossary.html#slm">SLM</a>) in their VPC, or a provider’s regional endpoint with a contract that keeps data in region.</li>
+          <li>Keep embeddings, vector stores and logs in region.</li>
+          <li>Redact PII before anything crosses a trust boundary.</li>
+          <li>Document the data flow for audit.</li>
+        </ul>
+        <p>
+          This is a strong reason to choose a smaller on-premises model over a public API.
+        </p>
+      </div>
+    </details>
+
+    <!-- ===== Code ===== -->
+    <h2 id="code">Code: a drift check &amp; a PII guardrail</h2>
+    <p>
+      The first piece computes <a href="#psi">PSI</a> for one feature, with 10 bins that each hold 10% of the training rows.
+      The last line shows the catch from above: 100 rows without any drift.
+    </p>
+
+    <div class="codewrap">
+      <div class="codewrap__bar"><span class="codewrap__lang">python</span><span>data-drift check with Population Stability Index (PSI)</span><button class="copybtn" type="button">Copy</button></div>
+<pre data-run><code class="language-python">import numpy as np
+
+def psi(baseline, live, bins=10):
+    """How far has this feature moved since training? 0 = not at all."""
+    # Bin edges come from the TRAINING data, so that both sides use the same bins.
+    edges = np.quantile(baseline, np.linspace(0, 1, bins + 1))
+    edges[0], edges[-1] = -np.inf, np.inf            # catch live values outside the old range
+    share_then = np.histogram(baseline, edges)[0] / len(baseline)
+    share_now = np.histogram(live, edges)[0] / len(live)
+    tiny = 1e-4                                      # avoids log(0) for an empty bin
+    share_then, share_now = share_then + tiny, share_now + tiny
+    return float(np.sum((share_now - share_then) * np.log(share_now / share_then)))
+
+def level(value):                                    # rules of thumb, not laws
+    return "stable" if value &lt; 0.1 else "have a look" if value &lt;= 0.25 else "large change"
+
+rng = np.random.default_rng(0)
+training = rng.normal(50, 10, 10_000)                # payment amounts in euros (simulated)
+live = {
+    "nothing changed": rng.normal(50, 10, 2_000),
+    "average up by 4": rng.normal(54, 10, 2_000),
+    "average up by 8": rng.normal(58, 12, 2_000),
+    "only 100 rows  ": rng.normal(50, 10, 100),      # same distribution, few rows
+}
+for name, amounts in live.items():
+    value = psi(training, amounts)
+    print(f"{name}  PSI {value:.3f}  {level(value)}")
+#> nothing changed  PSI 0.003  stable
+#> average up by 4  PSI 0.155  have a look
+#> average up by 8  PSI 0.512  large change
+#> only 100 rows    PSI 0.106  have a look</code></pre>
+    </div>
+
+    <p>
+      Run this per feature as a nightly job, on enough rows, and send an alert only if the value stays high for several days. The second piece replaces personal data before text reaches a model or a log.
+      The order matters: a card number also looks like a long phone number, so cards are checked first.
+    </p>
+
+    <div class="codewrap">
+      <div class="codewrap__bar"><span class="codewrap__lang">python</span><span>a minimal PII redaction guardrail</span><button class="copybtn" type="button">Copy</button></div>
+<pre data-run><code class="language-python">import re
+
+def is_card(number):
+    """Luhn check: the last digit of a card number is computed from the others."""
+    digits = [int(d) for d in re.sub(r"\D", "", number)][::-1]
+    return sum(d if i % 2 == 0 else sum(divmod(2 * d, 10)) for i, d in enumerate(digits)) % 10 == 0
+
+EMAIL = r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}"
+CARD = r"\b\d(?:[ -]?\d){12,18}\b"                   # 13 to 19 digits
+SSN = r"\b\d{3}-\d{2}-\d{4}\b"                       # US social security number
+PHONE = r"(?&lt;!\w)\+?\d(?:[ -]?\d){9,14}\b"           # 10 to 15 digits
+
+def redact(text):
+    """Replace personal data with a label that says what was there."""
+    text = re.sub(EMAIL, "[EMAIL]", text)
+    text = re.sub(CARD, lambda m: "[CARD]" if is_card(m[0]) else m[0], text)
+    text = re.sub(SSN, "[SSN]", text)
+    return re.sub(PHONE, "[PHONE]", text)
+
+print(redact("Mail jane.doe@acme.com or call 555-123-4567 about invoice 9921."))
+print(redact("Card 4111 1111 1111 1111 was declined, SSN 078-05-1120."))
+print(redact("My name is Jane, call me at (555) 123-4567."))
+#> Mail [EMAIL] or call [PHONE] about invoice 9921.
+#> Card [CARD] was declined, SSN [SSN].
+#> My name is Jane, call me at (555) 123-4567.</code></pre>
+    </div>
+
+    <p>
+      The third line shows the limit of patterns: a name has no fixed form, and the phone number in brackets slips through. In production use a trained detector, such as Microsoft Presidio, and test it on your own texts. Apply the same
+      filter to the model’s <em>answers</em>, so that it cannot repeat personal data.
+    </p>
+
+    <div class="callout">
+      <div class="callout__title">The mindset to carry</div>
+      In production, good accuracy on a test set is only the start.
+      What earns trust is <strong>monitoring, a careful release, a quick way back and guardrails</strong>.
+      This is normal reliability engineering, applied to a component that gets worse on its own and sometimes makes things up.
+      Next, <a href="ml-data.html">ML Data in Production</a> looks at the data that feeds the model.
+    </div>
+
+  </main>
+  <script>
+  /* PSI for simulated payments. Everything is recomputed from the rows on every change. */
+  (function () {
+    var r = CBViz.rng(5), N = 10000, SIZES = [100, 200, 500, 2000, 5000], Z = [], train = [], edges = [];
+    for (var i = 0; i < N; i++) train.push(r.normal(50, 10));
+    for (i = 0; i < 5000; i++) Z.push(r.normal());
+    var sorted = train.slice().sort(function (a, b) { return a - b; });
+    for (i = 1; i < 10; i++) edges.push(sorted[i * N / 10]);
+    function shares(rows) { var c = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0]; rows.forEach(function (x) { var k = 0; while (k < 9 && x >= edges[k]) k++; c[k]++; }); return c.map(function (n) { return n / rows.length; }); }
+    function curve(rows) { var c = {}, out = []; rows.forEach(function (x) { var b = Math.floor(x / 4); c[b] = (c[b] || 0) + 1 / rows.length; }); for (var b = 1; b < 26; b++) out.push([b * 4 + 2, c[b] || 0]); return out; }
+    var base = shares(train), baseCurve = curve(train);
+    CBViz.define('psi-live', {
+      title: 'When does a shift become an alarm?',
+      sub: 'Simulated payments. Training: 10,000 rows, average €50, spread (standard deviation) €10.',
+      controls: [
+        { id: 'd', type: 'range', label: 'Average today', min: -15, max: 15, value: 4, fmt: function (d) { return d ? '€' + (50 + d) + ' (' + (d > 0 ? '+' : '−') + Math.abs(d) + ')' : '€50 (no change)'; } },
+        { id: 's', type: 'range', label: 'Spread today', min: 0.5, max: 2, step: 0.1, value: 1, fmt: function (s) { return '€' + Math.round(10 * s) + (Math.abs(s - 1) < 0.01 ? ' (no change)' : ''); } },
+        { id: 'n', type: 'range', label: 'Rows today', min: 0, max: 4, value: 3, fmt: function (i) { return SIZES[i].toLocaleString('en-US'); } }
+      ],
+      legend: [{ color: 1, name: 'Training' }, { color: 2, name: 'Today' }],
+      plots: [
+        { id: 'dist', h: 190, label: 'Histograms of the payment amount in training and today', x: { min: 6, max: 102, label: 'Payment (€)' }, y: { min: 0, max: 0.32, label: 'Share of rows, €4 steps', fmt: function (t) { return Math.round(t * 100) + '%'; } } },
+        { id: 'bins', h: 210, label: 'Share of rows in each of the ten bins', x: { min: 0.4, max: 10.6, ticks: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10], label: 'Bin (1 = smallest payments)' },
+          y: function (v) { var m = Math.max.apply(null, shares(ROWS(v))); return { min: 0, max: Math.max(0.3, m * 1.08), label: 'Share of rows per bin', fmt: function (t) { return Math.round(t * 100) + '%'; } }; } }
+      ],
+      draw: function (v, ui) {
+        var rows = ROWS(v), now = shares(rows), psi = 0, top = 0, part = [], e = 1e-4;
+        now.forEach(function (q, k) { part[k] = (q - base[k]) * Math.log((q + e) / (base[k] + e)); psi += part[k]; if (part[k] > part[top]) top = k; });
+        var c = curve(rows);
+        ui.plot('dist').area(baseCurve, { color: 1 }).line(baseCurve, { color: 1, width: 2.5, name: 'Training' }).area(c, { color: 2 }).line(c, { color: 2, width: 2.5, dash: '7 4', name: 'Today' });
+        now.forEach(function (q, k) {
+          var tip = 'Bin ' + (k + 1) + '\nTraining: ' + (base[k] * 100).toFixed(1) + '%\nToday: ' + (q * 100).toFixed(1) + '%\nAdds to PSI: ' + part[k].toFixed(3);
+          ui.plot('bins').bar(k + 0.81, base[k], { color: 1, w: 0.34, tip: tip }).bar(k + 1.19, q, { color: 2, w: 0.34, tip: tip });
+        });
+        var lev = psi < 0.1 ? 'below 0.1: stable' : psi <= 0.25 ? 'between 0.1 and 0.25: have a look' : 'above 0.25: large change', still = v.d === 0 && Math.abs(v.s - 1) < 0.01;
+        ui.read({ 'PSI': psi.toFixed(3), 'Level (rule of thumb)': lev.split(': ')[1], 'Bin that adds the most': 'bin ' + (top + 1) + ', +' + part[top].toFixed(3) });
+        ui.say(still ? (SIZES[v.n] <= 200 ? 'Nothing changed, but PSI is ' + psi.toFixed(3) + '. With only ' + SIZES[v.n] + ' rows, the shares move by chance. Do not trust the levels on so few rows.' : 'Nothing changed, and PSI is close to 0. The small rest is chance.') :
+          'PSI is ' + lev.replace(': ', ', so the rule of thumb says: ') + '. ' + (v.d === 0 ? 'The average is still €50, so an alert on the average alone would miss this change.' : psi > 0.25 ? 'That is a reason to investigate. It does not prove that the predictions got worse.' : 'Bin ' + (top + 1) + ' adds the most: its share went from ' + Math.round(base[top] * 100) + '% to ' + Math.round(now[top] * 100) + '% of the rows.'));
+      }
+    });
+    function ROWS(v) { return Z.slice(0, SIZES[v.n]).map(function (z) { return 50 + v.d + 10 * v.s * z; }); }
+  })();
+  </script>
+</body>
+</html>

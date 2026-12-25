@@ -8,10 +8,7 @@ One repo and one GitHub Pages site for every track. Visual, interactive guides f
 |---|---|---|---|
 | Landing page | `home/` | `/cb-int/` | (new) |
 | Interview Atlas: SQL & Postgres (incl. NoSQL & scaling internals), Java & JVM, Spring & Spring Boot, Kafka & event streaming, Kubernetes, Python (incl. AI agents in practice), Node.js, Azure, Spark & PySpark, TypeScript, Vue.js, Modern frontend, Databricks | `docs/` (one folder per track) | `/cb-int/atlas/<track>/` (old `/cb-int/sql-atlas/…` links redirect) | cb-int |
-| Modern AI/ML & GenAI | `cb-ml/` | `/cb-int/cb-ml/` | cb-ml |
-| The Missing Middle (Transformers) | `cb-ml-transformers/` | `/cb-int/cb-ml-transformers/` | cb-ml-transformers |
-| Math & Statistics for ML (probability, statistics, PCA, maximum likelihood, entropy) | `cb-ml-math/` | `/cb-int/cb-ml-math/` | (new) |
-| Applied NLP (text tasks, evaluation, production pipelines) | `cb-nlp/` | `/cb-int/cb-nlp/` | (new) |
+| AI & Machine Learning: one course in eight parts (foundations, classical ML, building with LLMs, the Missing Middle on how transformers work, text tasks in practice, production, deep learning beyond text, math toolbox and interview practice) | `cb-ml/` | `/cb-int/cb-ml/` | cb-ml, cb-ml-transformers, cb-ml-math and cb-nlp, merged. Old addresses forward to the new pages (`tools/site/ml-redirects.json`). |
 | Design Atlas: System Design (64 systems) and Software Architecture (69 topics) | `cb-sys-design/` (site in `cb-sys-design/docs/`) | `/cb-int/cb-sys-design/system-design/` and `/cb-int/cb-sys-design/architecture/` | cb-sys-design (`main` plus the unmerged Architecture and HLD-pages branches, merged here) |
 | DSA Interview Runbook: interview patterns and advanced topics (pages 00 to 27, 42 to 45) and production algorithms (pages 28 to 41, 46 to 54), with interactive visuals, progress tracking and runnable Java | `dsa-interview/` | `/cb-int/dsa-interview/` | dsa-interview (`main`) |
 | LLD Runbook: low-level design from first principles (OOP, principles, patterns, state, concurrency, testing) and classic interview problems, with interactive class diagrams, state machines and runnable Java and Python | `lld-interview/` | `/cb-int/lld-interview/` | (new) |

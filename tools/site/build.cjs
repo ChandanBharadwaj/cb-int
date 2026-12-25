@@ -20,10 +20,7 @@ const TEXT_CAP = 32000;   // characters of body text indexed per page
 // [source in repo, destination under OUT, track key]
 const TRACKS = [
   ['docs', 'atlas'],          // Interview Atlas: every track under docs/data (SQL, Java, Spring, Python, Kubernetes, Azure, Node.js, Spark, …)
-  ['cb-ml', 'cb-ml'],
-  ['cb-ml-transformers', 'cb-ml-transformers'],
-  ['cb-nlp', 'cb-nlp'],
-  ['cb-ml-math', 'cb-ml-math'],
+  ['cb-ml', 'cb-ml'],           // AI & Machine Learning: one course (it absorbed cb-ml-transformers, cb-nlp and cb-ml-math)
   ['cb-sys-design/docs', 'cb-sys-design'],
   ['dsa-interview', 'dsa-interview'],
   ['lld-interview', 'lld-interview'],
@@ -122,6 +119,26 @@ function redirectStubs() {
   console.log('Wrote ' + n + ' sql-atlas/ redirect stubs');
 }
 
+// The ML course used to be four tracks (cb-ml, cb-ml-transformers, cb-nlp, cb-ml-math) with other page names.
+// tools/site/ml-redirects.json maps every old address to the new page; each one gets a forwarding page.
+function mlRedirectStubs() {
+  const moved = JSON.parse(fs.readFileSync(path.join(__dirname, 'ml-redirects.json'), 'utf8')).moved;
+  let n = 0;
+  for (const [from, to] of Object.entries(moved)) {
+    const stub = path.join(OUT, from);
+    if (fs.existsSync(stub)) continue;                       // a real page lives at this address now
+    if (!fs.existsSync(path.join(OUT, to))) throw new Error('ml-redirects.json: target does not exist: ' + to);
+    const target = path.posix.relative(path.posix.dirname(from), to);
+    fs.mkdirSync(path.dirname(stub), { recursive: true });
+    fs.writeFileSync(stub, '<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="robots" content="noindex" data-cb-redirect>' +
+      '<title>Moved</title><link rel="canonical" href="' + target + '"><meta http-equiv="refresh" content="0; url=' + target + '">' +
+      '<script>location.replace(' + JSON.stringify(target) + ' + location.search + location.hash)</script></head>' +
+      '<body><p>This page moved to <a href="' + target + '">' + target + '</a>.</p></body></html>');
+    n++;
+  }
+  console.log('Wrote ' + n + ' redirect stubs for the old ML track addresses');
+}
+
 async function buildIndex() {
   const { chromium } = require('playwright');
   const srv = await serve(OUT);
@@ -172,10 +189,7 @@ function frameFor(rel) {
     if (p[1] === 'system-design') return one('sd', 'System Design', 'cb-sys-design/system-design/index.html');
     return one('sd', 'Design Atlas', 'cb-sys-design/index.html');
   }
-  if (p[0] === 'cb-ml') return one('cbml', 'AI/ML & GenAI', 'cb-ml/index.html');
-  if (p[0] === 'cb-ml-transformers') return one('tf', 'Transformers', 'cb-ml-transformers/index.html');
-  if (p[0] === 'cb-nlp') return one('nlp', 'Applied NLP', 'cb-nlp/index.html');
-  if (p[0] === 'cb-ml-math') return one('math', 'Math & Statistics', 'cb-ml-math/index.html');
+  if (p[0] === 'cb-ml') return one('cbml', 'AI & Machine Learning', 'cb-ml/index.html');
   if (p[0] === 'dsa-interview') return one('dsa', 'DSA Runbook', 'dsa-interview/index.html', 'dsa-interview/index.html#curriculum');
   if (p[0] === 'lld-interview') return one('lld', 'LLD Runbook', 'lld-interview/index.html', 'lld-interview/index.html#curriculum');
   return null;
@@ -289,6 +303,7 @@ function pwa() {
   assemble();
   await buildIndex();
   redirectStubs();
+  mlRedirectStubs();
   inject();
   pwa();
   console.log('Site ready in ' + path.relative(REPO, OUT) + '/');

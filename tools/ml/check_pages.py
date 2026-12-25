@@ -5,7 +5,7 @@
 
 FAIL: lost ids or links, broken new links, broken tags, script errors.
 CODE/TITLE/SVG lines list intended-looking changes to review by eye. WARN: numbers gone, large length change.
-New pages (not in REV) only get the structure and link checks. Works with cb-ml, cb-ml-math, cb-ml-transformers and cb-nlp."""
+New pages (not in REV) only get the structure and link checks. Works with every page of the cb-ml course."""
 import sys,re,subprocess,os,html,tempfile
 from html.parser import HTMLParser
 from collections import Counter

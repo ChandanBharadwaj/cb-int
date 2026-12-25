@@ -1,0 +1,487 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>The Encoder Block &amp; Stacking — AI &amp; Machine Learning</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22>🧠</text></svg>">
+  <link rel="stylesheet" href="../assets/css/site.css">
+  <link rel="stylesheet" href="../assets/css/chrome.css">
+</head>
+<body data-page="m05-transformer/the-encoder-block-and-stacking">
+<main id="content">
+
+  <h1>The Encoder Block &amp; Stacking</h1>
+
+  <p>
+    A transformer is one unit, called <strong>the block</strong>, repeated many times. This page puts the
+    block together from four parts covered in earlier lessons:
+  </p>
+  <ul>
+    <li><strong>Attention</strong> lets tokens (words or word pieces) exchange information (<a href="self-attention-qkv.html">Self-Attention, M5.3</a>; <a href="multi-head-attention.html">Multi-Head Attention, M5.4</a>).</li>
+    <li>The <strong>Feed-Forward Network (FFN)</strong> processes each token on its own (<a href="residuals-layernorm-ffn.html">Residuals, LayerNorm &amp; FFN, M5.5</a>).</li>
+    <li><strong>Residuals</strong> add each part's input back to its output, so that deep models can be trained.</li>
+    <li><strong>LayerNorm</strong> keeps the numbers in a stable range.</li>
+  </ul>
+  <p>
+    Then we stack six blocks. The result is MiniLM-L6, a small model that turns sentences into
+    vectors for search. At the end, you read its real config file line by line. This page covers the
+    <strong>encoder</strong> block, used by models that read a text rather than write one.
+  </p>
+
+  <div class="keyterms" aria-label="Key terms on this page">
+    <div class="keyterms__title">Key terms on this page</div>
+    <dl>
+      <div><dt>Encoder block</dt><dd>Attention, then an FFN, each with a residual and a LayerNorm. The unit that is repeated.</dd></div>
+      <div><dt>Sublayer</dt><dd>One of the two steps inside a block: attention or the FFN.</dd></div>
+      <div><dt>Width (d)</dt><dd>The length of each token's vector: 384 in MiniLM.</dd></div>
+      <div><dt>Depth (L)</dt><dd>The number of blocks in the stack: 6 in MiniLM-L6.</dd></div>
+      <div><dt>Message passing</dt><dd>Picturing a block as one round in which every token reads the current state of the others.</dd></div>
+      <div><dt>Probe</dt><dd>A small classifier trained on one layer's vectors, to test what information they contain.</dd></div>
+      <div><dt>config.json</dt><dd>The file that stores a model's settings, such as width, depth and vocabulary size.</dd></div>
+      <div><dt>Parameter count</dt><dd>How many learned numbers a model has. It follows from the settings in the config.</dd></div>
+    </dl>
+  </div>
+
+  <aside class="depths" aria-label="The same topic at three depths">
+    <p class="depths-title">Attention and the transformer at three depths</p>
+    <ul>
+      <li><span class="lvl">Use it</span><span><span class="what">What a transformer does, in one page:</span> <a href="../u1-neurons-to-llms/transformers.html">Transformers &amp; Self-Attention (U1.3)</a></span></li>
+      <li class="here"><span class="lvl">Open it</span><span><span class="what">Every piece, with real numbers:</span> <a href="../m04-sequences-attention/attention-is-born.html">Attention: How a Model Looks Back at the Input (M4.4)</a>, <a href="../m05-transformer/self-attention-qkv.html">Self-Attention: Q, K, V (M5.3)</a>, <a href="../m05-transformer/multi-head-attention.html">Multi-Head Attention (M5.4)</a>, <a href="../m05-transformer/residuals-layernorm-ffn.html">Residuals, LayerNorm &amp; FFN (M5.5)</a>, <strong>this page</strong>, <a href="../m05-transformer/decoder-masking-and-generation.html">Decoder, Masking &amp; Generation (M5.7)</a></span></li>
+      <li><span class="lvl">Run it</span><span><span class="what">Write an encoder yourself in PyTorch:</span> <a href="../n02-encoder-from-scratch/the-encoder-in-pytorch.html">The Encoder in PyTorch (N2.2)</a></span></li>
+    </ul>
+  </aside>
+
+  <h2>The block: attention, then FFN, each with a residual and a LayerNorm</h2>
+
+  <figure class="anim" id="fig-block">
+    <div class="fig-title">Animation · One encoder block, built step by step</div>
+    <svg viewBox="0 0 640 420" aria-labelledby="fig-blk-t">
+      <title id="fig-blk-t">Encoder block assembled from attention, FFN, residuals and LayerNorm</title>
+      <!-- input tokens -->
+      <g id="in-toks">
+        <text x="320" y="415" text-anchor="middle" font-size="17" fill="#64748b">token vectors enter from below ↑</text>
+        <g class="mono">
+          <rect x="200" y="356" width="70" height="30" rx="7" fill="#f1f5f9" stroke="#cbd5e1"/><text x="235" y="377" text-anchor="middle" font-size="17" class="sv-ink">the</text>
+          <rect x="285" y="356" width="70" height="30" rx="7" fill="#f1f5f9" stroke="#cbd5e1"/><text x="320" y="377" text-anchor="middle" font-size="17" class="sv-ink">bank</text>
+          <rect x="370" y="356" width="70" height="30" rx="7" fill="#f1f5f9" stroke="#cbd5e1"/><text x="405" y="377" text-anchor="middle" font-size="17" class="sv-ink">…</text>
+        </g>
+      </g>
+      <!-- LN1 + attention -->
+      <g id="stage1" class="sp-hide">
+        <rect x="150" y="290" width="340" height="52" rx="12" fill="#dbeafe" stroke="#93c5fd" stroke-width="2"/>
+        <text x="320" y="315" text-anchor="middle" font-size="17" fill="#1d4ed8" font-weight="700">LayerNorm → multi-head attention</text>
+        <text x="320" y="334" text-anchor="middle" font-size="17" fill="#1d4ed8">tokens exchange information</text>
+      </g>
+      <g id="res1" class="sp-hide">
+        <path d="M 140 350 C 90 330, 90 300, 140 282" fill="none" stroke="#059669" stroke-width="4" marker-end="url(#bl-g)"/>
+        <text x="72" y="320" font-size="17" fill="#047857" font-weight="700">+ x</text>
+      </g>
+      <!-- LN2 + FFN -->
+      <g id="stage2" class="sp-hide">
+        <rect x="150" y="196" width="340" height="52" rx="12" fill="#fef3c7" stroke="#fcd34d" stroke-width="2"/>
+        <text x="320" y="221" text-anchor="middle" font-size="17" fill="#b45309" font-weight="700">LayerNorm → feed-forward network</text>
+        <text x="320" y="240" text-anchor="middle" font-size="17" fill="#b45309">each token on its own</text>
+      </g>
+      <g id="res2" class="sp-hide">
+        <path d="M 140 258 C 90 240, 90 210, 140 190" fill="none" stroke="#059669" stroke-width="4" marker-end="url(#bl-g)"/>
+        <text x="72" y="228" font-size="17" fill="#047857" font-weight="700">+ x</text>
+      </g>
+      <!-- output + box -->
+      <g id="blk-done" class="sp-hide">
+        <rect x="130" y="164" width="380" height="234" rx="16" fill="none" stroke="#2563eb" stroke-width="3" stroke-dasharray="9 6"/>
+        <text x="540" y="286" font-size="17" fill="#1d4ed8" font-weight="700" transform="rotate(-90 540 286)">ONE BLOCK</text>
+        <g class="mono">
+          <rect x="200" y="108" width="70" height="30" rx="7" fill="#d1fae5" stroke="#6ee7b7"/><text x="235" y="129" text-anchor="middle" font-size="17" fill="#047857">the'</text>
+          <rect x="285" y="108" width="70" height="30" rx="7" fill="#d1fae5" stroke="#6ee7b7"/><text x="320" y="129" text-anchor="middle" font-size="17" fill="#047857">bank'</text>
+          <rect x="370" y="108" width="70" height="30" rx="7" fill="#d1fae5" stroke="#6ee7b7"/><text x="405" y="129" text-anchor="middle" font-size="17" fill="#047857">…</text>
+        </g>
+        <text x="320" y="92" text-anchor="middle" font-size="17" fill="#047857">same shape out as in: (n × 384) → (n × 384)</text>
+      </g>
+      <g id="stackable" class="sp-hide">
+        <rect x="130" y="30" width="380" height="40" rx="10" fill="#fee2e2" stroke="#fca5a5"/>
+        <text x="320" y="56" text-anchor="middle" font-size="17" fill="#b91c1c" font-weight="700">same shape in and out: blocks can be stacked</text>
+      </g>
+      <defs>
+        <marker id="bl-g" markerWidth="10" markerHeight="10" refX="8" refY="5" orient="auto"><path d="M0,0 L9,5 L0,10 z" fill="#059669"/></marker>
+      </defs>
+    </svg>
+    <p class="sp-caption" id="fig-blk-cap"></p>
+  </figure>
+
+  <script>
+    window.addEventListener("DOMContentLoaded", function () {
+      new StepPlayer({
+        svg: "#fig-block svg",
+        caption: "#fig-blk-cap",
+        steps: [
+          { caption: "Token vectors arrive (one list of numbers per token). In layer 1 they are embeddings plus position information. In later layers they are the previous block's output." },
+          { caption: "Step 1: normalize, then run multi-head attention. This is the only place where tokens exchange information.", show: ["#stage1"] },
+          { caption: "Around it goes a residual: the attention output is ADDED to the vector that came in.", show: ["#res1"] },
+          { caption: "Step 2: normalize, then run the FFN. Each token processes the information it gathered, on its own.", show: ["#stage2"] },
+          { caption: "This step also has a residual. That is the complete block: mix across tokens, then process each token. Both results are added to the vector, not swapped for it.", show: ["#res2"] },
+          { caption: "The output has the SAME shape as the input: n tokens × 384 dims. This is what makes larger models possible.", show: ["#blk-done"] },
+          { caption: "When input and output shapes match, the output of one block can be the input of the next. So the number of blocks is only a setting: 6, 12, or 96.", show: ["#stackable"], holdMs: 6000 }
+        ]
+      });
+    });
+  </script>
+
+  <p>
+    One note on the order of the steps. The animation shows the modern <strong>pre-norm</strong> order,
+    with LayerNorm before attention and before the FFN. BERT (Bidirectional Encoder Representations from Transformers) and MiniLM are older <strong>post-norm</strong>
+    models: they apply LayerNorm after each residual addition (<a href="residuals-layernorm-ffn.html">M5.5</a>). The parts,
+    shapes, and parameter counts are the same.
+  </p>
+
+  <h2>Why stack blocks: layer 2 sees what layer 1 cannot</h2>
+
+  <p>
+    Why repeat the block at all? One round of attention already lets every token see
+    every other token. The answer is about <em>which version</em> of the other tokens it sees.
+  </p>
+  <p>
+    Think of each block as one round of <strong>message passing</strong>. In round 1,
+    every token reads the <em>original</em> versions of the other tokens. "it" can see
+    "cat", but only the plain, context-free "cat". In that same round, "cat" absorbs
+    information from "chased" and becomes "the cat that chased". In round 2, "it"
+    looks at "cat" again. Now it reads the <strong>updated</strong> vector, so it
+    receives "the cat that chased". This combines two facts: "it" is the cat, and the cat chased something.
+    One round could not deliver both.
+  </p>
+  <p>
+    So L layers give L rounds. Each round can add one more step (called a hop), so L layers can combine up to L
+    steps. Take "the cat that the dog chased ran away". To find who "ran", the model
+    must connect "ran" to "cat" across the words "that the dog chased". Sentences like this need several layers, not
+    only one round of attention.
+  </p>
+
+  <figure class="anim" id="fig-msgpass">
+    <div class="fig-title">Animation · Two rounds of message passing</div>
+    <svg viewBox="0 0 640 400" aria-labelledby="fig-mp-t">
+      <title id="fig-mp-t">Tokens exchanging information over two rounds, compound information emerging</title>
+      <g id="mp-nodes">
+        <circle cx="80"  cy="180" r="34" fill="#f1f5f9" stroke="#cbd5e1" stroke-width="2"/>
+        <text x="80"  y="187" text-anchor="middle" font-size="17" class="mono sv-ink">the</text>
+        <circle cx="210" cy="100" r="34" fill="#dbeafe" stroke="#93c5fd" stroke-width="2"/>
+        <text x="210" y="107" text-anchor="middle" font-size="17" class="mono" fill="#1d4ed8">cat</text>
+        <circle cx="340" cy="180" r="34" fill="#f1f5f9" stroke="#cbd5e1" stroke-width="2"/>
+        <text x="340" y="187" text-anchor="middle" font-size="17" class="mono sv-ink">chased</text>
+        <circle cx="450" cy="100" r="34" fill="#f1f5f9" stroke="#cbd5e1" stroke-width="2"/>
+        <text x="450" y="107" text-anchor="middle" font-size="17" class="mono sv-ink">mice</text>
+        <circle cx="560" cy="180" r="34" fill="#fef3c7" stroke="#d97706" stroke-width="2.5"/>
+        <text x="560" y="187" text-anchor="middle" font-size="17" class="mono" fill="#b45309">it</text>
+      </g>
+      <g id="mp-r1" class="sp-hide">
+        <g stroke="#94a3b8" stroke-width="2" opacity="0.7" fill="none">
+          <path d="M 112 173 C 260 150, 400 160, 527 175"/>
+          <path d="M 238 116 C 350 160, 460 170, 527 172"/>
+          <path d="M 372 176 C 440 175, 490 176, 526 179"/>
+          <path d="M 470 128 C 510 150, 535 160, 552 148"/>
+        </g>
+        <text x="320" y="240" text-anchor="middle" font-size="17" fill="#64748b">round 1: "it" reads everyone's ORIGINAL vector</text>
+      </g>
+      <g id="mp-cat" class="sp-hide">
+        <circle cx="210" cy="100" r="40" fill="none" stroke="#2563eb" stroke-width="3" stroke-dasharray="6 5"/>
+        <path d="M 320 150 C 280 130, 255 115, 246 108" fill="none" stroke="#2563eb" stroke-width="3.5" marker-end="url(#mp-a)"/>
+        <rect x="60" y="30" width="300" height="34" rx="9" fill="#dbeafe" stroke="#93c5fd"/>
+        <text x="210" y="53" text-anchor="middle" font-size="17" fill="#1d4ed8">same round: "cat" reads "chased"</text>
+      </g>
+      <g id="mp-r2" class="sp-hide">
+        <path d="M 240 118 C 350 200, 470 210, 545 205" fill="none" stroke="#059669" stroke-width="6" opacity="0.85" marker-end="url(#mp-g)"/>
+        <text x="320" y="269" text-anchor="middle" font-size="17" fill="#047857" font-weight="700">round 2: "it" reads the UPDATED cat: "the cat that chased"</text>
+      </g>
+      <g id="mp-chain" class="sp-hide">
+        <rect x="60" y="284" width="520" height="36" rx="9" fill="#fef3c7" stroke="#fcd34d"/>
+        <text x="320" y="308" text-anchor="middle" font-size="17" fill="#92400e" font-weight="700">2 rounds = 2-step facts · L layers = up to L steps</text>
+      </g>
+      <g id="mp-punch" class="sp-hide">
+        <rect x="60" y="330" width="520" height="52" rx="12" fill="#dbeafe" stroke="#93c5fd"/>
+        <text x="320" y="352" text-anchor="middle" font-size="17" fill="#1d4ed8" font-weight="700">more layers, more steps:</text>
+        <text x="320" y="374" text-anchor="middle" font-size="17" fill="#1d4ed8">each layer builds on the one below</text>
+      </g>
+      <defs>
+        <marker id="mp-a" markerWidth="10" markerHeight="10" refX="8" refY="5" orient="auto"><path d="M0,0 L9,5 L0,10 z" fill="#2563eb"/></marker>
+        <marker id="mp-g" markerWidth="10" markerHeight="10" refX="8" refY="5" orient="auto"><path d="M0,0 L9,5 L0,10 z" fill="#059669"/></marker>
+      </defs>
+    </svg>
+    <p class="sp-caption" id="fig-mp-cap"></p>
+  </figure>
+
+  <script>
+    window.addEventListener("DOMContentLoaded", function () {
+      new StepPlayer({
+        svg: "#fig-msgpass svg",
+        caption: "#fig-mp-cap",
+        steps: [
+          { caption: "Five tokens, drawn as circles. The network must work out what <b>it</b> refers to, and what happened to it." },
+          { caption: "Round 1 (block 1): 'it' attends to every token. But it receives only their original, context-free vectors: plain 'cat', plain 'chased'.", show: ["#mp-r1"] },
+          { caption: "The key detail: in that SAME round, every other token also updated. 'cat' read 'chased' and became <b>cat-that-chased</b>.", show: ["#mp-cat"] },
+          { caption: "Round 2 (block 2): 'it' looks at 'cat' again and now receives the updated version. A two-step fact ('it = the cat that chased') arrives. No single round could deliver it.", show: ["#mp-r2"] },
+          { caption: "In general, L blocks allow L steps of combining information. The more a sentence nests one clause inside another, the more steps the model needs.", show: ["#mp-chain"] },
+          { caption: "So a stack of blocks does not repeat the same work. Each layer starts from the results of the layer below and builds on them. This is why more layers often help more than wider layers (The Neuron, M3.1).", show: ["#mp-punch"], holdMs: 6000 }
+        ]
+      });
+    });
+  </script>
+
+  <h2>What each layer learns: following "bank" through six layers</h2>
+
+  <p>
+    What does each layer add? Researchers test this with probes. A probe is a tiny
+    classifier trained on one layer's vectors. If it can predict, say, the part of speech from
+    those vectors, then that layer must contain the information. Such studies
+    find a similar order in many models. Feed in <em>"she sat by the river bank"</em> and
+    follow <strong>"bank"</strong> up the layers:
+  </p>
+  <ul>
+    <li><b>Layer 1:</b> mostly the word itself. Word pieces are joined, position is added, and there is a little information about neighbors.</li>
+    <li><b>Layers 2–3:</b> part of speech and nearby grammar (syntax). "bank" is a noun and belongs to the phrase "by the river bank".</li>
+    <li><b>Layers 4–5:</b> its role in the sentence. It goes with "by" and "river", and it is where the sitting happens. Then its sense: this is a river bank, not a money bank.</li>
+    <li><b>Layer 6:</b> meaning in the whole sentence. The token vectors can now be combined (pooled) into one sentence vector.</li>
+  </ul>
+  <p>
+    This has a practical effect: <strong>the layer you take vectors from decides what
+    they contain</strong>. Middle layers often score best on grammar tests.
+    Final layers score best on tasks about meaning. <a href="../m09-sentence-embeddings/from-tokens-to-a-sentence-vector.html">From Tokens to a Sentence Vector (M9.1)</a> covers how sentence models make this choice.
+  </p>
+
+  <figure class="anim" id="fig-floors">
+    <div class="fig-title">Animation · "bank" passes through six layers</div>
+    <svg viewBox="0 0 640 380" aria-labelledby="fig-fl-t">
+      <title id="fig-fl-t">A token vector riding up six encoder layers, gaining abstraction per floor</title>
+      <!-- building -->
+      <g>
+        <rect x="60" y="40" width="360" height="320" rx="12" fill="#f8fafc" stroke="#cbd5e1" stroke-width="2"/>
+        <g stroke="#e2e8f0" stroke-width="2">
+          <line x1="60" y1="93"  x2="420" y2="93"/>
+          <line x1="60" y1="146" x2="420" y2="146"/>
+          <line x1="60" y1="199" x2="420" y2="199"/>
+          <line x1="60" y1="252" x2="420" y2="252"/>
+          <line x1="60" y1="305" x2="420" y2="305"/>
+        </g>
+      </g>
+      <g id="fl-f1">
+        <rect x="74" y="316" width="96" height="34" rx="8" fill="#dbeafe" stroke="#93c5fd" stroke-width="2"/>
+        <text x="122" y="339" text-anchor="middle" font-size="17" class="mono" fill="#1d4ed8">bank</text>
+        <text x="188" y="339" font-size="17" class="sv-ink">L1: wordpieces + position</text>
+      </g>
+      <g id="fl-f2" class="sp-hide">
+        <rect x="74" y="263" width="96" height="34" rx="8" fill="#c7d8fb" stroke="#93c5fd" stroke-width="2"/>
+        <text x="122" y="286" text-anchor="middle" font-size="17" class="mono" fill="#1d4ed8">bank</text>
+        <text x="188" y="286" font-size="17" class="sv-ink">L2: part of speech: a noun</text>
+      </g>
+      <g id="fl-f3" class="sp-hide">
+        <rect x="74" y="210" width="96" height="34" rx="8" fill="#a9c4f8" stroke="#93c5fd" stroke-width="2"/>
+        <text x="122" y="233" text-anchor="middle" font-size="17" class="mono" fill="#1d4ed8">bank</text>
+        <text x="188" y="233" font-size="17" class="sv-ink">L3: phrase "the river bank"</text>
+      </g>
+      <g id="fl-f4" class="sp-hide">
+        <rect x="74" y="157" width="96" height="34" rx="8" fill="#8bb0f5" stroke="#60a5fa" stroke-width="2"/>
+        <text x="122" y="180" text-anchor="middle" font-size="17" class="mono" fill="#1e3a8a">bank</text>
+        <text x="188" y="180" font-size="17" class="sv-ink">L4: role: where she sat</text>
+      </g>
+      <g id="fl-f5" class="sp-hide">
+        <rect x="74" y="104" width="96" height="34" rx="8" fill="#6d9cf1" stroke="#3b82f6" stroke-width="2"/>
+        <text x="122" y="127" text-anchor="middle" font-size="17" class="mono" fill="#fff">bank</text>
+        <text x="188" y="127" font-size="17" class="sv-ink">L5: sense: not a money bank</text>
+      </g>
+      <g id="fl-f6" class="sp-hide">
+        <rect x="74" y="51" width="96" height="34" rx="8" fill="#2563eb" stroke="#1d4ed8" stroke-width="2"/>
+        <text x="122" y="74" text-anchor="middle" font-size="17" class="mono" fill="#fff">bank</text>
+        <text x="188" y="74" font-size="17" class="sv-ink">L6: meaning in the sentence</text>
+      </g>
+      <g id="fl-punch" class="sp-hide">
+        <rect x="440" y="120" width="180" height="150" rx="12" fill="#fef3c7" stroke="#fcd34d"/>
+        <text x="530" y="150" text-anchor="middle" font-size="17" fill="#92400e" font-weight="700">which layer you use</text>
+        <text x="530" y="174" text-anchor="middle" font-size="17" fill="#92400e" font-weight="700">decides what your</text>
+        <text x="530" y="198" text-anchor="middle" font-size="17" fill="#92400e" font-weight="700">embedding knows;</text>
+        <text x="530" y="228" text-anchor="middle" font-size="17" fill="#92400e">M9.1 shows how</text>
+        <text x="530" y="250" text-anchor="middle" font-size="17" fill="#92400e">to choose</text>
+      </g>
+    </svg>
+    <p class="sp-caption" id="fig-fl-cap"></p>
+  </figure>
+
+  <script>
+    window.addEventListener("DOMContentLoaded", function () {
+      new StepPlayer({
+        svg: "#fig-floors svg",
+        caption: "#fig-fl-cap",
+        steps: [
+          { caption: "Layer 1: 'bank' enters as word pieces plus a position signal. Its vector says which word it is and only a little about its neighbors. (These layer roles come from probing studies. They are consistent tendencies, not fixed assignments.)" },
+          { caption: "Layer 2: the part of speech is clear. The vector now encodes 'bank' as a noun.", show: ["#fl-f2"] },
+          { caption: "Layer 3: nearby grammar. 'bank' is the main word of the phrase 'the river bank'.", show: ["#fl-f3"] },
+          { caption: "Layer 4: the role in the sentence. 'by the river bank' tells us where she sat.", show: ["#fl-f4"] },
+          { caption: "Layer 5: word sense. This is a river bank, not a money bank.", show: ["#fl-f5"] },
+          { caption: "Layer 6: the meaning in the whole sentence, ready to be combined into one sentence vector. Middle layers score best on grammar tests. Top layers score best on tasks about meaning. Pick the layer that matches your task.", show: ["#fl-f6", "#fl-punch"], holdMs: 6200 }
+        ]
+      });
+    });
+  </script>
+
+  <h2>When more layers do not help</h2>
+
+  <p>
+    More layers let the model combine more steps. They do not improve every task equally.
+  </p>
+  <ul>
+    <li>
+      <b>Sentence similarity levels off early.</b> MiniLM's 6 layers capture nearly
+      everything its 12-layer version does: they are about 1 benchmark point apart. "Roughly what
+      does this sentence mean?" does not need many steps.
+    </li>
+    <li>
+      <b>Multi-step reasoning is the opposite.</b> Here 96-layer models are worth
+      their cost, and even they run out of steps. This is one reason chain-of-thought
+      prompting works, where you ask a model to write out its reasoning (<a href="../m11-llm-era/reasoning-and-test-time-compute.html">Reasoning &amp; Test-Time Compute, M11.5</a>). Each written word is
+      another full pass through all layers, so the model gets more steps in total.
+    </li>
+    <li>
+      <b>Every layer has a cost.</b> Each adds the same latency and memory. Each also
+      makes training harder (<a href="../m03-neural-nets/backprop-intuition.html">Backpropagation, M3.4</a>), which residuals reduce but do not remove.
+    </li>
+  </ul>
+  <p>
+    So choose the number of layers based on how many steps your task needs.
+  </p>
+
+  <h2>How to read a model's config.json</h2>
+
+  <p>Here is all-MiniLM-L6-v2's actual configuration. The comments say what each line means, and which lesson explains it (5.4 means lesson M5.4):</p>
+
+<pre data-lang="json"><code>{
+  "hidden_size": 384,               // d_model: the residual stream's width    (5.5)
+  "num_hidden_layers": 6,           // the block, stacked: the "L6"            (this page)
+  "num_attention_heads": 12,        // 12 heads × 32 dims each                 (5.4)
+  "intermediate_size": 1536,        // FFN expansion: 4 × 384                  (5.5)
+  "hidden_act": "gelu",             // activation function                     (3.1)
+  "vocab_size": 30522,              // WordPiece vocabulary                    (5.1)
+  "max_position_embeddings": 512,   // rows in the learned position table      (5.2)
+  "hidden_dropout_prob": 0.1,       // regularization                          (3.5)
+  "layer_norm_eps": 1e-12,          // the ε inside LayerNorm                  (5.5)
+}
+</code></pre>
+
+  <p>
+    <strong>These few settings describe the whole design of the model.</strong> The same
+    fields, with bigger numbers, describe BERT, the Generative Pre-trained Transformer (GPT) family, and Llama. Open any model's config
+    and you will find these same settings. Field names vary a little; Llama, for
+    example, adds <code>num_key_value_heads</code> and <code>rope_theta</code>.
+  </p>
+
+  <div class="realnum callout">
+    <div class="co-head">Real numbers: three models, the same settings</div>
+    <p>
+      Here d is the width, L the number of layers, and FFN the FFN's inner width.
+    </p>
+    <ul>
+      <li><strong>all-MiniLM-L6-v2</strong>: d=384, L=6, heads=12, FFN=1536 → 22.7M parameters.</li>
+      <li><strong>BERT-base</strong>: d=768, L=12, heads=12, FFN=3072 → 110M.</li>
+      <li><strong>Llama-3-8B</strong>: d=4096, L=32, heads=32 (8 key-value heads), FFN=14336, RoPE positions → 8.0B.</li>
+    </ul>
+    <p>
+      It is the same design at three sizes. The settings grow together (<a href="../m07-compute-and-scale/scaling-laws-and-chinchilla.html">Scaling Laws, M7.4</a> explains
+      how), while the design stays almost the same. Llama changes some parts: pre-norm with
+      RMSNorm (a simpler LayerNorm), an FFN with a learned gate (SwiGLU), and RoPE (positions as rotations, <a href="embeddings-and-positional-encoding.html">Embeddings &amp; Positional Encoding, M5.2</a>).
+      The block structure is unchanged.
+    </p>
+    <p>
+      Measurements support the layer-by-layer picture above. In many studies of BERT-like models, scores on grammar
+      tests are highest at the <em>middle</em> layers. Scores on tasks about meaning keep rising
+      to the <em>top</em>. So the layer you take your vectors from is a real setting to test.
+    </p>
+  </div>
+
+  <div class="connect callout">
+    <div class="co-head">Connect the dots</div>
+    <p>
+      Hugging Face is a website where people share models. Open any model page there, look at "config.json", and
+      you can now <em>read it</em>. For example, you can see:
+    </p>
+    <ul>
+      <li>Why one model is slow: large L and large d.</li>
+      <li>How much text a model can take at most: <code>max_position_embeddings</code>. (The sentence-transformers library can set a lower limit. For all-MiniLM-L6-v2 it is 256 tokens, in the file <code>sentence_bert_config.json</code>.)</li>
+      <li>What "L6 vs L12" costs and buys. MiniLM-L12 has the same width and double the depth. It is ~2x slower and slightly more accurate. </li>
+    </ul>
+  </div>
+
+  <div class="build callout">
+    <div class="co-head">Build: compute BERT-base's 110M parameters by hand</div>
+<pre data-run><code># every line is arithmetic you can check on paper
+V, P, d, L, ffn = 30522, 512, 768, 12, 3072
+
+emb = V*d + P*d + 2*d              # token + position + segment tables
+attn_layer = 4*(d*d + d)           # W_Q, W_K, W_V, W_O with biases      (5.3-5.4)
+ffn_layer  = d*ffn + ffn + ffn*d + d   # expand + compress, with biases  (5.5)
+ln_layer   = 2 * 2*d               # two LayerNorms, each γ and β        (5.5)
+block      = attn_layer + ffn_layer + ln_layer
+
+total = emb + L*block + 2*d        # + final embedding LayerNorm
+print(f"embeddings: {emb/1e6:.2f}M")
+#&gt; embeddings: 23.84M
+print(f"per block : {block/1e6:.2f}M")
+#&gt; per block : 7.09M
+print(f"total     : {total/1e6:.1f}M")     # the paper rounds to 110M
+#&gt; total     : 108.9M
+
+# Your turn: change the constants to MiniLM (30522, 512, 384, 6, 1536).
+# You should get about 22.6M.
+</code></pre>
+    <p>
+      The published counts are slightly higher than these sums (109.5M and 22.7M).
+      They include one more small matrix on top of the last block, called the pooler.
+      Llama-3-8B needs a changed formula, because its attention shares key/value heads and its FFN has a third matrix.
+      If your result is close to the published number, you have understood every part of the model.
+      The parameter count also tells you how much memory a model needs (<a href="../m07-compute-and-scale/model-memory-math.html">Model Memory Math, M7.2</a>):
+      bytes = parameters × bytes per parameter.
+    </p>
+  </div>
+
+  <h2>If you remember one thing</h2>
+  <p>
+    The block is <strong>[LayerNorm → attention → +residual] then [LayerNorm → FFN →
+    +residual]</strong>. It keeps the input shape, so blocks stack. A transformer is
+    embeddings + positions → the block × L → output. MiniLM-L6 is this block six times
+    at width 384 (in the post-norm order). You can now draw it, count its parameters,
+    and read it from its config file.
+  </p>
+
+  <div class="interview">
+    <h2>Interview questions</h2>
+    <details>
+      <summary>Draw/describe a transformer encoder block from memory.</summary>
+      <div><ul><li>Input: n token vectors of width d.</li><li>Sublayer 1: LayerNorm, then multi-head self-attention. The output is added to the input (residual).</li><li>Sublayer 2: LayerNorm, then the position-wise FFN (d → 4d → GELU → d). Again the output is added to the input.</li><li>Output: n × d, the same shape. It feeds the next block, which has the same structure.</li></ul><p>Attention is the only step where tokens exchange information. The FFN works on each token separately. The residual path carries each token's vector through all the blocks. Mention that this is the pre-norm order. The original 2017 transformer and BERT put LayerNorm after each residual addition instead.</p></div>
+    </details>
+    <details>
+      <summary>Why must the block preserve its input shape, and what does that enable?</summary>
+      <div><p>The residual addition x + f(x) requires f(x) to have x's shape. Stacking requires each block's output to be a valid input to the next. Together, these make the number of layers a free setting: 6 or 96 layers with no change to the design. The equal shape also makes several techniques possible:</p><ul><li>Removing layers (pruning). MiniLM-L6 keeps every second layer of the 12-layer MiniLM. Or stopping after an early layer when the answer is already clear (early exit).</li><li>Placing different layers on different GPUs (pipeline parallelism, <a href="../m07-compute-and-scale/training-at-scale.html">Training at Scale, M7.3</a>).</li><li>Training a smaller model to copy a larger one (distillation, <a href="../m09-sentence-embeddings/distillation-the-minilm-part.html">M9.4</a>).</li></ul></div>
+    </details>
+    <details>
+      <summary>What changes between layer 1 and layer 6 of an encoder, functionally?</summary>
+      <div><p>Each layer has its own weights; standard transformers do not share them. What each layer learns differs in a consistent way. Probes (small classifiers that test what a layer's vectors contain) show that lower layers capture the word itself and its close neighbors. Middle layers capture grammar. Upper layers capture meaning and what pronouns refer to. Each block gathers information and then processes it, so later layers build on earlier ones. Practical consequence: for some models, middle-layer vectors work well for similarity tasks, while last-layer ones suit classification. Sentence-embedding models choose their pooling layer with this in mind (M9.1).</p></div>
+    </details>
+    <details>
+      <summary>Explain transformer layers as rounds of message passing. What can layer 2 represent that layer 1 cannot?</summary>
+      <div><p>Each block is one round in which every token updates itself from the current versions of all tokens. In round 1, tokens read only the original, context-free vectors. But every token updates at the same time. So in round 2, a token reads neighbors that already contain round-1 context. "it" attending to "cat" now receives "the cat that chased". That combines two facts: "it" refers to the cat, and the cat did the chasing. One round is not enough, because "cat" must first be updated before "it" can read the update. In general, L layers can combine up to L steps. That is why sentences with clauses inside clauses need several layers, even though one layer of attention already connects every token to every other.</p></div>
+    </details>
+    <details>
+      <summary>Why might you pool sentence embeddings from a middle layer rather than the last?</summary>
+      <div><p>Pooling means combining all token vectors into one sentence vector, for example by averaging. Different layers contain different information. Tests show that middle layers are strongest on grammar and general word meaning. Final layers adapt to the task the model was pretrained on, for example filling in hidden words (Masked Language Modeling, MLM). That can make last-layer vectors less useful for comparing sentences. For some models and tasks, pooling a middle layer measurably improves retrieval. So does averaging the first and last layers, a common recipe for older BERT-based sentence embeddings. In practice, a model with L layers gives you L+1 different embeddings: the input table plus one per layer. Which one you use is a choice you can test (<a href="../m09-sentence-embeddings/from-tokens-to-a-sentence-vector.html">M9.1</a>). Note that models fine-tuned for embeddings, such as sentence-transformers models, are trained so their final-layer pooled output works best.</p></div>
+    </details>
+    <details>
+      <summary>Given a config.json, estimate the parameter count.</summary>
+      <div><ul><li>Embeddings ≈ vocab×d, plus positions×d if positions are learned.</li><li>Per block: attention 4d² + FFN 2×d×d_ffn. At the standard 4x ratio the FFN is ≈ 8d², so the block is ≈ 12d².</li><li>Total ≈ vocab×d + L×12d².</li></ul><p>Sanity check: BERT-base ≈ 23.8M + 12×7.1M ≈ 109M, close to the published 110M. The formula also shows that doubling d roughly quadruples layer cost (d²), while doubling L only doubles it. Interviewers often ask about this. For models with grouped-query attention or SwiGLU, adjust the attention and FFN terms.</p></div>
+    </details>
+    <details>
+      <summary>MiniLM-L6 vs MiniLM-L12: how do you choose, and what exactly differs?</summary>
+      <div><p>Width (384), heads, and vocabulary are the same. Only depth differs: 6 vs 12 blocks. So L12 has ~2x the non-embedding compute and latency, for modest quality gains (about 1 point on the sentence-transformers benchmarks: 50.8 vs 49.5 on semantic search). Choose by what limits you most:</p><ul><li>Embedding millions of documents, or serving on a Central Processing Unit (CPU): L6.</li><li>Quality on hard domains, with spare Graphics Processing Unit (GPU) capacity: L12 or a larger model family.</li></ul><p>The best answer is to test both on your own data. Measure recall@k: how often the right document is among the top k results (<a href="../m09-sentence-embeddings/evaluating-and-tuning-embeddings.html">Evaluating &amp; Tuning Embeddings, M9.5</a>).</p></div>
+    </details>
+  </div>
+
+</main>
+<script src="../assets/js/manifest.js"></script>
+<script src="../assets/js/site.js"></script>
+<script src="../assets/js/stepplayer.js"></script>
+</body>
+</html>

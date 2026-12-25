@@ -1,0 +1,450 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>NER as Token Classification — AI &amp; Machine Learning</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22>🧠</text></svg>">
+  <link rel="stylesheet" href="../assets/css/site.css">
+  <link rel="stylesheet" href="../assets/css/chrome.css">
+  <link rel="stylesheet" href="../assets/viz/viz.css">
+</head>
+<body data-page="m10-ner/ner-as-token-classification">
+<main id="content">
+
+  <h1>NER as Token Classification</h1>
+
+  <p>
+    Named Entity Recognition (NER) finds
+    names of things in text, such as people, companies and dates, and labels their type.
+    In "Sundar Pichai visited Google India in June", it should find a person, a company and a date.
+  </p>
+  <p>
+    This page covers the classic way to do it, which was the standard for two decades. It works well, but it has one
+    limit: <strong>a fixed list of entity types, set at training
+    time</strong>. The <a href="gliner-architecture.html">next page</a> covers GLiNER, a newer model without that limit. There you type
+    entity types like <code>"medication"</code> or <code>"invoice number"</code> into a list, and it finds
+    them with no extra training. To see what changes, start with the classic approach and how it is scored.
+  </p>
+
+  <div class="keyterms" aria-label="Key terms on this page">
+    <div class="keyterms__title">Key terms on this page</div>
+    <dl>
+      <div><dt>Named Entity Recognition <span class="abbr">(NER)</span></dt><dd>Finding names of things in text and giving each one a type.</dd></div>
+      <div><dt>Entity type</dt><dd>The kind of thing a name stands for, such as person (PER), organization (ORG) or location (LOC).</dd></div>
+      <div><dt>Span</dt><dd>A run of neighboring tokens that forms one entity, such as "Google India".</dd></div>
+      <div><dt>BIO tags</dt><dd>Labels that say if a token begins an entity (B), continues it (I) or is outside (O).</dd></div>
+      <div><dt>Subtoken</dt><dd>A piece of a word. Models split rare words into several of them.</dd></div>
+      <div><dt>Offset mapping</dt><dd>For each token, its start and end character position in the original text.</dd></div>
+      <div><dt>Exact match</dt><dd>The scoring rule: a span counts only if its start, its end and its type are all right.</dd></div>
+      <div><dt>F1</dt><dd>One score that combines precision (how many predictions are right) and recall (how many entities were found).</dd></div>
+    </dl>
+  </div>
+
+
+  <div class="ig" role="group" aria-label="Which tool finds names, dates and places?">
+    <p class="ig-title">Which tool finds names, dates and places?</p>
+    <ul class="ig-decide">
+      <li><div><div class="ig-h">The entity types never change, and you have labeled text</div><div class="ig-d">A classic model labels each token. Fast and cheap.</div></div><span class="ig-pick"><i class="ig-i i-check" aria-hidden="true"></i>Token classification</span></li>
+      <li><div><div class="ig-h">The entity types change often</div><div class="ig-d">You give the type names as text when you call it.</div></div><a class="ig-pick" href="gliner-architecture.html"><i class="ig-i i-target" aria-hidden="true"></i>GLiNER</a></li>
+      <li><div><div class="ig-h">The answer needs reasoning over the text</div><div class="ig-d">For example, “the date the contract really ends”.</div></div><a class="ig-pick" href="gliner-vs-llm-extraction.html"><i class="ig-i i-bulb" aria-hidden="true"></i>LLM extraction</a></li>
+    </ul>
+  </div>
+
+  <aside class="depths" aria-label="The same topic at three depths">
+    <p class="depths-title">Finding entities in text at three depths</p>
+    <ul>
+      <li class="here"><span class="lvl">Open it</span><span><span class="what">How GLiNER matches text spans to label names:</span> <strong>this page</strong>, <a href="../m10-ner/gliner-architecture.html">How GLiNER Finds Entities by Similarity (M10.2)</a>, <a href="../m10-ner/fine-tuning-ner-in-practice.html">Fine-tuning NER &amp; GLiNER in Practice (M10.3)</a>, <a href="../m10-ner/gliner-vs-llm-extraction.html">Extracting Entities: GLiNER or an LLM? (M10.4)</a></span></li>
+      <li><span class="lvl">Run it</span><span><span class="what">Extraction pipelines, personal data, whole documents:</span> <a href="../n05-extraction/ner-and-gliner-pipelines.html">NER &amp; GLiNER Pipelines (N5.1)</a>, <a href="../n05-extraction/pii-detection-and-redaction.html">PII Detection &amp; Redaction (N5.3)</a>, <a href="../p3-end-to-end-systems/document-extraction.html">Document Extraction (P3.3)</a></span></li>
+    </ul>
+  </aside>
+
+  <h2>The classic recipe: a label for every token</h2>
+
+  <p>
+    A model reads text as tokens: words or pieces of words. Classic NER gives every token a label.
+    Take a pretrained encoder from
+    the BERT family. For each token it outputs a contextual vector, a list of numbers that
+    describes the token in this sentence. It reads both left and right, which helps to decide an
+    entity's type (<a href="../m06-model-families/bert-and-masked-lm.html">BERT, M6.2</a>).
+  </p>
+  <p>
+    Then add a classification head, a small output
+    layer (<a href="../m08-fine-tuning/transfer-learning-and-heads.html">heads, M8.1</a>). It runs at <strong>every position</strong> and turns each token's
+    vector into one label from a fixed set. An entity can have several tokens, so the labels must also show where it
+    starts. The <strong>BIO scheme</strong> (Begin, Inside, Outside) does that:
+  </p>
+  <ul>
+    <li><code>B-TYPE</code>: this token begins an entity of TYPE;</li>
+    <li><code>I-TYPE</code>: this token is inside, continuing, an entity of TYPE;</li>
+    <li><code>O</code>: this token is outside any entity (plain text).</li>
+  </ul>
+
+  <figure class="anim" id="fig-bio">
+    <div class="fig-title">Animation · Giving each token a BIO tag</div>
+    <svg viewBox="0 0 640 400" aria-labelledby="fig-bio-t">
+      <title id="fig-bio-t">BIO tagging over a sentence with adjacent entities</title>
+      <!-- sentence -->
+      <g class="mono">
+        <text x="60"  y="80" text-anchor="middle" font-size="18" class="sv-ink">Sundar</text>
+        <text x="160" y="80" text-anchor="middle" font-size="18" class="sv-ink">Pichai</text>
+        <text x="250" y="80" text-anchor="middle" font-size="18" class="sv-ink">visited</text>
+        <text x="345" y="80" text-anchor="middle" font-size="18" class="sv-ink">Google</text>
+        <text x="440" y="80" text-anchor="middle" font-size="18" class="sv-ink">India</text>
+        <text x="530" y="80" text-anchor="middle" font-size="18" class="sv-ink">in</text>
+        <text x="590" y="80" text-anchor="middle" font-size="18" class="sv-ink">June</text>
+      </g>
+      <!-- tags -->
+      <g id="tags1" class="sp-hide">
+        <rect x="24" y="102" width="76" height="36" rx="8" fill="#dbeafe" stroke="#2563eb" stroke-width="2"/>
+        <text x="62" y="126" text-anchor="middle" font-size="17" class="mono" fill="#1d4ed8">B-PER</text>
+        <rect x="124" y="102" width="76" height="36" rx="8" fill="#dbeafe" stroke="#93c5fd"/>
+        <text x="162" y="126" text-anchor="middle" font-size="17" class="mono" fill="#1d4ed8">I-PER</text>
+      </g>
+      <g id="tags2" class="sp-hide">
+        <rect x="216" y="102" width="66" height="36" rx="8" fill="#f1f5f9" stroke="#cbd5e1"/>
+        <text x="249" y="126" text-anchor="middle" font-size="17" class="mono" fill="#64748b">O</text>
+        <rect x="308" y="102" width="76" height="36" rx="8" fill="#d1fae5" stroke="#059669" stroke-width="2"/>
+        <text x="346" y="126" text-anchor="middle" font-size="17" class="mono" fill="#047857">B-ORG</text>
+        <rect x="402" y="102" width="76" height="36" rx="8" fill="#d1fae5" stroke="#6ee7b7"/>
+        <text x="440" y="126" text-anchor="middle" font-size="17" class="mono" fill="#047857">I-ORG</text>
+      </g>
+      <g id="tags3" class="sp-hide">
+        <rect x="500" y="102" width="56" height="36" rx="8" fill="#f1f5f9" stroke="#cbd5e1"/>
+        <text x="528" y="126" text-anchor="middle" font-size="17" class="mono" fill="#64748b">O</text>
+        <rect x="564" y="102" width="70" height="36" rx="8" fill="#fef3c7" stroke="#fcd34d"/>
+        <text x="599" y="126" text-anchor="middle" font-size="17" class="mono" fill="#b45309">B-DATE</text>
+      </g>
+      <!-- why B exists -->
+      <g id="whyb" class="sp-hide">
+        <rect x="40" y="170" width="560" height="76" rx="12" fill="#fee2e2" stroke="#fca5a5"/>
+        <text x="320" y="198" text-anchor="middle" font-size="17" fill="#b91c1c" font-weight="700">why "B-" exists: "visited [Paris] [Berlin] and [Rome]"</text>
+        <text x="320" y="224" text-anchor="middle" font-size="17" fill="#b91c1c">B-LOC B-LOC O B-LOC keeps the neighbors apart;</text>
+        <text x="320" y="242" text-anchor="middle" font-size="17" fill="#b91c1c">LOC LOC O LOC would merge Paris and Berlin</text>
+      </g>
+      <!-- subword note -->
+      <g id="subword" class="sp-hide">
+        <rect x="40" y="266" width="560" height="76" rx="12" fill="#f1f5f9" stroke="#cbd5e1"/>
+        <text x="320" y="294" text-anchor="middle" font-size="17" class="sv-ink" font-weight="700">word pieces: "Pichai" → [Pi, ##chai]: two tokens, one word</text>
+        <text x="320" y="320" text-anchor="middle" font-size="17" fill="#64748b">label the FIRST piece, ignore the others in the loss,</text>
+        <text x="320" y="338" text-anchor="middle" font-size="17" fill="#64748b">join the pieces again after prediction</text>
+      </g>
+      <g id="menu10" class="sp-hide">
+        <rect x="40" y="360" width="560" height="34" rx="10" fill="#dbeafe" stroke="#93c5fd"/>
+        <text x="320" y="383" text-anchor="middle" font-size="17" fill="#1d4ed8" font-weight="700">the label list is fixed at training: PER, ORG, LOC, DATE</text>
+      </g>
+    </svg>
+    <p class="sp-caption" id="fig-bio-cap"></p>
+  </figure>
+
+  <script>
+    window.addEventListener("DOMContentLoaded", function () {
+      new StepPlayer({
+        svg: "#fig-bio svg",
+        caption: "#fig-bio-cap",
+        steps: [
+          { caption: "The encoder produces one vector per token, and the head gives each one a label. PER means person, ORG organization, LOC location. 'Sundar' begins a person: B-PER. 'Pichai' continues it: I-PER.", show: ["#tags1"] },
+          { caption: "'visited' is plain text: O. 'Google India' gets B-ORG then I-ORG. A run of tokens that forms one entity is called a span. The B and I tags show where each span starts and continues.", show: ["#tags2", "#tags3"] },
+          { caption: "The B- prefix has a job. When same-type entities sit next to each other, B marks where one ends and the next begins. Without it, neighbors merge into one entity.", show: ["#whyb"], holdMs: 5800 },
+          { caption: "Then tokenization causes a problem (M5.1). Labels belong to WORDS, but the model sees pieces of words, called subtokens. The standard fix is to label only the first piece. Mistakes here are common in custom NER code.", show: ["#subword"], holdMs: 5800 },
+          { caption: "This works well and gave the best known results for about 20 years. But look at the list of labels. It is fixed when you train the model. A later section explains what that costs.", show: ["#menu10"], holdMs: 5600 }
+        ]
+      });
+    });
+  </script>
+
+  <h2>From token labels back to positions in the text</h2>
+
+  <p>
+    Tutorials often skip a step that production code must handle. People label
+    <em>words</em>. The model works on <em>subtokens</em>. The program that uses the result needs
+    <em>character positions</em>, such as "entity at chars 104–117". It uses them to highlight,
+    link or black out (redact) the entity. The tokenizer's <strong>offset mapping</strong> provides
+    the way back. It gives every token its (start, end) character position in the original
+    string. With it, you turn predicted token labels into exact pieces of the source text.
+  </p>
+  <p>
+    Example: in "Obama visited Berlin", the word "Obama" may be split into <code>Ob</code> and <code>##ama</code>. (The ## marks a piece
+    that continues a word.) Their offsets are (0, 2) and (2, 5). The model labels the first piece B-PER. The entity therefore covers the whole word, from
+    character 0 to 5, and <code>text[0:5]</code> gives "Obama" back exactly.
+  </p>
+  <p>
+    This sounds like a small detail, but real NER systems often break here. Extra
+    spaces, or characters that are changed before tokenization (Unicode normalization), can shift the offsets without any
+    error message. An entity that is off by one character counts as wrong when you score the model. It also
+    gives wrong data to every program that uses it. So when results look wrong, check for
+    <strong>alignment bugs</strong> before you change the model. These are labels and text positions that do not line up.
+  </p>
+
+  <figure class="anim" id="fig-subword">
+    <div class="fig-title">Animation · From word labels to token labels and back</div>
+    <svg viewBox="0 0 640 400" aria-labelledby="fig-sw-t">
+      <title id="fig-sw-t">Word labels aligned to subtokens, predictions rebuilt into character spans, one off-by-one failure</title>
+      <g id="sw-gold" class="mono">
+        <text x="30" y="40" font-size="17" class="sv-ink" font-weight="700">gold label, on words: [Obama = PER] visited Berlin</text>
+        <rect x="30" y="52" width="110" height="36" rx="8" fill="#dbeafe" stroke="#2563eb" stroke-width="2"/>
+        <text x="85" y="76" text-anchor="middle" font-size="17" fill="#1d4ed8">Obama = PER</text>
+      </g>
+      <g id="sw-tok" class="sp-hide">
+        <text x="30" y="126" font-size="17" class="sv-ink" font-weight="700">the tokenizer splits it:</text>
+        <rect x="240" y="102" width="80" height="36" rx="8" fill="#fef3c7" stroke="#fcd34d"/>
+        <text x="280" y="126" text-anchor="middle" font-size="17" class="mono" fill="#b45309">Ob</text>
+        <rect x="330" y="102" width="90" height="36" rx="8" fill="#fef3c7" stroke="#fcd34d"/>
+        <text x="375" y="126" text-anchor="middle" font-size="17" class="mono" fill="#b45309">##ama</text>
+      </g>
+      <g id="sw-lab" class="sp-hide">
+        <text x="30" y="180" font-size="17" class="sv-ink" font-weight="700">label row:</text>
+        <rect x="240" y="156" width="80" height="36" rx="8" fill="#d1fae5" stroke="#059669" stroke-width="2"/>
+        <text x="280" y="180" text-anchor="middle" font-size="17" class="mono" fill="#047857">B-PER</text>
+        <rect x="330" y="156" width="90" height="36" rx="8" fill="#e2e8f0" stroke="#cbd5e1"/>
+        <text x="375" y="180" text-anchor="middle" font-size="17" class="mono" fill="#94a3b8">−100</text>
+        <text x="540" y="180" text-anchor="middle" font-size="17" fill="#64748b">−100 = ignore</text>
+      </g>
+      <g id="sw-off" class="sp-hide">
+        <text x="30" y="234" font-size="17" class="sv-ink" font-weight="700">offset mapping, the way back:</text>
+        <text x="360" y="234" font-size="17" class="mono" fill="#1d4ed8">Ob→(0,2) · ##ama→(2,5)</text>
+        <text x="30" y="262" font-size="17" fill="#64748b">labels + offsets → "characters 0–5 = PER"</text>
+      </g>
+      <g id="sw-fail" class="sp-hide">
+        <rect x="30" y="284" width="580" height="56" rx="12" fill="#fee2e2" stroke="#fca5a5"/>
+        <text x="320" y="306" text-anchor="middle" font-size="17" fill="#b91c1c" font-weight="700">one span comes back as "Acme Corp" where gold is "Acme Corp.":</text>
+        <text x="320" y="330" text-anchor="middle" font-size="17" fill="#b91c1c">one missing period: exact match scores it 0</text>
+      </g>
+      <g id="sw-punch" class="sp-hide">
+        <rect x="30" y="352" width="580" height="36" rx="10" fill="#dbeafe" stroke="#93c5fd"/>
+        <text x="320" y="376" text-anchor="middle" font-size="17" fill="#1d4ed8" font-weight="700">check positions first: many NER bugs are alignment bugs</text>
+      </g>
+    </svg>
+    <p class="sp-caption" id="fig-sw-cap"></p>
+  </figure>
+
+  <script>
+    window.addEventListener("DOMContentLoaded", function () {
+      new StepPlayer({
+        svg: "#fig-subword svg",
+        caption: "#fig-sw-cap",
+        steps: [
+          { caption: "A gold (correct, human-made) annotation lives on WORDS: 'Obama' is a PERSON. But the model never sees the whole word." },
+          { caption: "The tokenizer (M5.1) may split it into subtokens, here Ob + ##ama. One labeled word now takes two positions in the model's input.", show: ["#sw-tok"] },
+          { caption: "The usual rule: B-PER goes on the first piece. The continuation gets −100. In PyTorch that value means 'do not count this position in the loss' (the error the model learns from). M8.3 uses the same marker.", show: ["#sw-lab"] },
+          { caption: "After prediction, offset mappings convert token labels back to CHARACTER spans. Highlighting, linking and redaction all need these positions.", show: ["#sw-off"] },
+          { caption: "Small position errors cost a lot. A span that is one character off, such as a missing final period, scores exactly zero. NER scoring accepts only an exact match (next sections).", show: ["#sw-fail"], holdMs: 5800 },
+          { caption: "So when your NER 'gets worse', check first that tokens and text positions still line up. Simple code rules can fix most such cases, for example whether the final period belongs to a company name. No retraining is needed.", show: ["#sw-punch"], holdMs: 5800 }
+        ]
+      });
+    });
+  </script>
+
+  <h2>Avoiding impossible label sequences, with or without a CRF</h2>
+
+  <p>
+    The model chooses the highest-scoring label for each token (argmax), without looking at
+    the labels it chose for the others. So it
+    can produce sequences that <em>make no sense</em>. Examples are an
+    <code>I-PER</code> right after a <code>B-ORG</code>, or an <code>I-</code> with no
+    <code>B-</code> before it. There are two fixes:
+  </p>
+  <ul>
+    <li><strong>Constrained decoding</strong> forbids label pairs that cannot follow each other, at prediction
+      time. It is cheap and needs no training change.</li>
+    <li>A <strong>Conditional Random Field (CRF) layer</strong> sits on top of the
+      head's scores (logits). It <em>learns</em> how likely each label is to follow another. It then finds the
+      best label sequence for the whole sentence with the Viterbi algorithm, which finds the best path without trying every one.</li>
+  </ul>
+  <p>
+    CRFs were standard with BiLSTM encoders, an older kind of model, and added 1–2 points of F1 (the usual NER score, explained next). On strong
+    transformer encoders the gain shrank to a few tenths of a point. There, every
+    token's vector already contains information about its neighbors. So most modern pipelines skip
+    the CRF and only forbid the impossible pairs. A CRF is still an option if you find many
+    impossible sequences in your model's errors.
+  </p>
+
+  <h2>Evaluation: only exact matches count</h2>
+
+  <p>
+    NER uses precision, recall and F1 (<a href="../m03-neural-nets/measuring-models.html">measuring models, M3.6</a>). Precision is the
+    share of the predicted entities that are right. Recall is the share of the real entities that the model
+    found. F1 combines the two in one number. NER scores <strong>whole spans, not
+    tokens</strong>, and it requires an <strong>exact match</strong>. A predicted entity
+    counts only if its boundaries AND its type both match the gold answer (the correct answer written by a person). Predict
+    "Google" where the gold answer says "Google India", and you get zero credit. It also
+    counts twice: once as a false positive (your wrong span) <em>and</em> once as a false
+    negative (the missed gold span). This strictness has three effects:
+  </p>
+  <ul>
+    <li>NER F1 numbers look low next to the accuracy numbers of text classifiers;</li>
+    <li>some scoring methods give partial credit, but exact match remains the standard;</li>
+    <li>many systems lose more points on span boundaries than on types.</li>
+  </ul>
+
+  <div class="formula">
+    <div class="math">P = correct spans / predicted spans &nbsp;·&nbsp; R = correct spans / gold spans &nbsp;·&nbsp; F1 = 2PR/(P+R)</div>
+    <div class="plain">
+      <b>In plain words:</b> P is precision and R is recall. The unit you count is a
+      whole span. "Correct" means the boundaries AND the type both match the gold answer
+      exactly. An almost-right span counts as two errors: one false positive and one false
+      negative. That is why much of the work in NER goes into getting the boundaries right.
+    </div>
+  </div>
+
+  <p>
+    The code below turns BIO tags into spans and scores them. The prediction misses only one tag, the <code>I-ORG</code> on
+    "India":
+  </p>
+
+<pre data-run><code>def spans(tags):
+    out, start = set(), None
+    for i, tag in enumerate(tags + ["O"]):              # the extra O closes the last span
+        if start is not None and not tag.startswith("I-"):
+            out.add((start, i, tags[start][2:]))        # (first token, end, type)
+            start = None
+        if tag.startswith("B-"):
+            start = i
+    return out
+
+#        Sundar   Pichai   visited Google   India    in   June
+gold = ["B-PER", "I-PER", "O",    "B-ORG", "I-ORG", "O", "B-DATE"]
+pred = ["B-PER", "I-PER", "O",    "B-ORG", "O",     "O", "B-DATE"]
+
+correct = spans(gold) &amp; spans(pred)                     # same start, same end, same type
+P = len(correct) / len(spans(pred))
+R = len(correct) / len(spans(gold))
+print(f"tags right:  {sum(g == p for g, p in zip(gold, pred))} of {len(gold)}")
+print(f"spans right: {len(correct)} of {len(spans(gold))}")
+print(f"P {P:.2f}  R {R:.2f}  F1 {2 * P * R / (P + R):.2f}")
+#> tags right:  6 of 7
+#> spans right: 2 of 3
+#> P 0.67  R 0.67  F1 0.67
+</code></pre>
+  <p>
+    Six of seven tags are right (86%), but F1 is only 0.67. "Google" instead of "Google India" costs one of the three spans.
+  </p>
+
+  <h2>The limit: every new entity type means new training</h2>
+
+  <p>
+    Here is the main limitation of classic NER. The head is one matrix. It turns each token's
+    vector (768 numbers for BERT-base) into 2 × num_types + 1 scores: a B and an I score for each type, plus
+    one for O. So the label set is
+    part of the <strong>architecture</strong>. You choose it before training, and it is
+    fixed in the head's shape. Suppose you need a new entity type, such as "medication",
+    "SKU" or "clause reference". The full cost:
+  </p>
+  <ol>
+    <li>Label (annotate) hundreds to thousands of examples by hand, all by the
+      same rules.</li>
+    <li>Retrain the model.</li>
+    <li>Re-evaluate it.</li>
+    <li>Redeploy it.</li>
+  </ol>
+  <p>
+    That can take weeks and thousands of dollars <em>per type</em>. For 20 years, this was what NER
+    cost. The CoNLL benchmark's four types (person, organization, location, misc) became
+    the standard demo. That is not because the world has only four entity types. It is because labeled data is
+    so expensive. This leads to the question GLiNER answers: <em>what if the entity type
+    were an input instead of an output class?</em>
+  </p>
+
+  <div class="realnum callout">
+    <div class="co-head">Real numbers</div>
+    <p>
+      CoNLL-2003 is the best-known public test set (benchmark) for NER. It has ~<strong>21k
+      sentences</strong> and 4 entity types. Its English test F1 (span-level exact match)
+      shows two decades of progress:
+    </p>
+    <ul>
+      <li>best system in the 2003 competition (machine learning on features designed by hand): ~88.8;</li>
+      <li>BiLSTM-CRF, 2016: ~91;</li>
+      <li>fine-tuned BERT, 2019: ~92.8;</li>
+      <li>modern state of the art: ≈ <strong>94</strong>.</li>
+    </ul>
+    <p>
+      Agreement between two people on this kind of text is usually quoted at about 96–97, so there is little left to gain. The real
+      problem is the cost of labeling. Illustratively, quality NER labeling costs
+      <strong>$0.05–0.30 per entity</strong>. Labeling for a custom extractor with 5 types has typically cost
+      thousands of dollars before the first test.
+    </p>
+  </div>
+
+  <div class="connect callout">
+    <div class="co-head">Connect the dots</div>
+    <p>
+      Compare this with GLiNER. There you write
+      <code>["person", "medication", "invoice number"]</code> when you <em>run</em> the model,
+      and it returns entities. There is no labeling and no retraining, and you can invent
+      new types at any moment. Next to the costs on this page, that is a large change. The scoring stays the same:
+      the next page measures GLiNER with the same span-level F1.
+    </p>
+  </div>
+
+  <div class="build callout">
+    <div class="co-head">Build: run classic NER and see its fixed list of types</div>
+<pre><code>from transformers import pipeline
+
+ner = pipeline("token-classification",
+               model="dslim/bert-base-NER",          # BERT + BIO head, CoNLL types
+               aggregation_strategy="simple")        # joins word pieces and B/I tags into entities
+
+text = ("Sundar Pichai visited Google India in June and discussed "
+        "the Gemini launch and a 500mg dose of paracetamol.")
+
+for e in ner(text):
+    print(f"{e['entity_group']:6s} {e['score']:.2f}  {e['word']}")
+
+# What it cannot do: 'Gemini' may get the wrong type (MISC or ORG), and 'June',
+# '500mg' and 'paracetamol' are not found. DATE, DOSE and MEDICATION are not in
+# its list of types (PER, ORG, LOC, MISC), and you cannot add them without training.
+</code></pre>
+    <p>
+      Try texts from your own domain. The model will miss entities that are not one of its four
+      types. The <code>aggregation_strategy</code> flag joins word pieces back into entities, as in
+      the animation. If a word comes back split, try <code>"first"</code> instead of <code>"simple"</code>. It gives the whole word the label of its first
+      piece. Keep this pipeline. The next page's build compares it directly
+      with GLiNER.
+    </p>
+  </div>
+
+  <h2>If you remember one thing</h2>
+  <p>
+    Classic NER is an encoder plus a per-token classification head over <strong>BIO
+    tags</strong>. It is scored by <strong>span-level exact-match F1</strong>. It is
+    accurate and well tested. But its list of labels is fixed in the head's shape. So every new
+    entity type means more labeling and retraining.
+    The next page removes that limit. It compares vectors of texts and labels, the same technique that
+    search systems use.
+  </p>
+
+  <div class="interview">
+    <h2>Interview questions</h2>
+    <details>
+      <summary>Explain the BIO tagging scheme and why the B- prefix is necessary.</summary>
+      <div><p>Each token gets B-TYPE (entity begins), I-TYPE (entity continues) or O (outside). This turns span extraction into per-token classification. B- separates adjacent entities of the same type. "Paris Berlin Rome" as three LOCs needs B-LOC B-LOC B-LOC. A plain per-type tag would merge the neighbors into one span. Variants exist: BILOU and BIOES also mark the last token of an entity and entities of only one token. BIO is the most common. Illegal sequences like O→I-PER need constrained decoding or a post-processing fix.</p></div>
+    </details>
+    <details>
+      <summary>Why is NER evaluated with span-level exact-match F1, and what effects does that have?</summary>
+      <div><p>Programs that use NER output need complete spans with the correct type. "Google" when the entity is "Google India" is wrong in practice: it produces the wrong database key and the wrong link. So a prediction scores only if both boundary and type match exactly. A partial overlap counts as both a false positive and a false negative. Consequences: scores look low next to token accuracy, boundary errors cause most lost points, and teams work hard on finding exact boundaries.</p></div>
+    </details>
+    <details>
+      <summary>How do you handle the subword/label alignment problem in NER fine-tuning?</summary>
+      <div><p>Labels are per word, but models tokenize into subwords (<a href="../m05-transformer/tokenization-bpe-wordpiece.html">tokenization, M5.1</a>). "Pichai" becomes [Pi, ##chai]. The standard approach: give the word's label to its first subtoken and mask the rest from the loss (label −100 in Hugging Face, HF). At inference, merge subtokens back into words and spans (HF's aggregation_strategy). Alternatives exist, such as labeling every piece, but first-piece labeling is the convention. Alignment is a common source of bugs in custom NER code. If labels are shifted by one token, the model trains on wrong labels, and you get no error message.</p></div>
+    </details>
+    <details>
+      <summary>What are offset mappings and why does production NER depend on them?</summary>
+      <div><p>Offset mappings are per-token (start_char, end_char) positions in the original string. Fast tokenizers return them with return_offsets_mapping=True. They are the only reliable way from token positions back to the text. Predicted token labels plus offsets give exact character spans. Those spans are used for highlighting, entity linking, redaction and span-F1 scoring. Without offsets, teams rebuild spans by joining token strings. That breaks on whitespace, casing, Unicode normalization and byte-level tokens. The result is off-by-one spans that score zero and corrupt downstream consumers. A useful rule: when NER output "looks shifted", compare the offsets with the raw string before touching the model. Most such bugs are in the conversion between tokens and text, not in the model.</p></div>
+    </details>
+    <details>
+      <summary>Why are CRF layers mostly not needed with strong encoders, and when is one still useful?</summary>
+      <div><p>A CRF (Conditional Random Field) learns how likely each label is to follow another. It then picks the best label sequence for the whole sentence, so the output is consistent. With BiLSTM encoders, whose per-token features could not see far, it added 1–2 F1. Transformers' bidirectional attention already gives every position rich context about neighboring labels. That shrinks the CRF's gain to a few tenths of a point. The gain rarely justifies the cost: slower training and prediction, and more code. A simple rule at prediction time blocks illegal sequences such as I-PER after B-ORG. A CRF is still useful when:</p><ul><li>you see many impossible label sequences in the errors;</li><li>entities are long, with strict internal structure;</li><li>the encoder is small or weak, for example on a phone;</li><li>rules in your industry require that the model itself always outputs valid sequences.</li></ul></div>
+    </details>
+    <details>
+      <summary>A stakeholder wants five new entity types added to your classic NER system. Walk through the real cost.</summary>
+      <div><ol><li>Annotation: write guidelines that cover edge cases and nested mentions. Label 500–2000+ examples per type, with two annotators per example for consistency (<a href="../m08-fine-tuning/the-finetune-recipe.html">M8.2</a>). This is the largest cost, likely thousands of dollars and weeks of time.</li><li>Retraining: the head gets a new shape, because the label list is part of the architecture. Fine-tune the model again and adjust the training settings.</li><li>Re-evaluation: measure span-F1 per type. Check that the OLD types did not get worse, because training on new data can overwrite old skills (catastrophic forgetting, M8.1).</li><li>Redeploy and monitor.</li></ol><p>A strong candidate then offers an alternative. For many use cases, a zero-shot system (one that needs no training for new types, such as GLiNER) or an LLM is good enough to start with, and you can measure that on a few dozen labeled documents. The extra cost per new type is close to zero. The classic pipeline is the option when you need the highest score on types that do not change.</p></div>
+    </details>
+  </div>
+
+</main>
+<script src="../assets/js/manifest.js"></script>
+<script src="../assets/js/site.js"></script>
+<script src="../assets/js/stepplayer.js"></script>
+</body>
+</html>

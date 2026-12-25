@@ -1,0 +1,887 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Framing the Task &amp; Getting Labels — AI &amp; Machine Learning</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22>🧠</text></svg>">
+  <link rel="stylesheet" href="../assets/css/site.css">
+  <link rel="stylesheet" href="../assets/css/chrome.css">
+  <link rel="stylesheet" href="../assets/viz/viz.css">
+</head>
+<body data-page="n04-classification/framing-and-labelling">
+<main id="content">
+
+  <h1>Framing the Task &amp; Getting Labels</h1>
+
+  <p>
+    A classification project makes two decisions before any model exists. Both are expensive to undo.
+    The first is the shape of the output: one label, several labels, a ranked scale, or a tree.
+    This shape is called the framing. It fixes three things: the model's last layer (the head), the error score that training tries to lower (the loss function), and the number you judge the model by (the metric).
+    The second is where the labels come from.
+    A model learns by copying labeled examples, so the quality of the labels limits the quality of the model.
+    The labels may come from people, from rules, or from a Large Language Model (LLM), which is a text generator that follows instructions.
+    If the labels contradict each other, the model learns the contradictions too.
+    This page covers both decisions.
+    It also sets up the running example that every page in N4 uses, so you can compare approaches on the same data.
+  </p>
+
+  <div class="keyterms" aria-label="Key terms on this page">
+    <div class="keyterms__title">Key terms on this page</div>
+    <dl>
+      <div><dt>Taxonomy</dt><dd>The list of labels, with a written definition of each one.</dd></div>
+      <div><dt>Multiclass</dt><dd>Each text gets exactly one label out of several.</dd></div>
+      <div><dt>Multilabel</dt><dd>Each text can get any number of labels, including none.</dd></div>
+      <div><dt>Logit</dt><dd>The raw score a model gives a class, before it is turned into a probability.</dd></div>
+      <div><dt>Weak supervision</dt><dd>Labeling with many cheap, imperfect rules and combining their votes.</dd></div>
+      <div><dt>Active learning</dt><dd>Letting the current model pick which unlabeled texts people label next.</dd></div>
+      <div><dt>Annotator agreement</dt><dd>How often two people give the same text the same label, corrected for luck. Kappa and alpha measure it.</dd></div>
+      <div><dt>Confident learning</dt><dd>Finding wrong labels by comparing each label with the prediction of a model that never trained on that text.</dd></div>
+      <div><dt>Stratified split</dt><dd>A train, validation and test split in which every class keeps the same share.</dd></div>
+      <div><dt>Leakage</dt><dd>Test examples that the model has, in effect, already seen in training. The test score is then too high.</dd></div>
+    </dl>
+  </div>
+
+  <div class="ig" role="group" aria-label="How many labeled examples do you have?">
+    <p class="ig-title">How many labeled examples do you have?</p>
+    <ul class="ig-decide">
+      <li><div><div class="ig-h">None</div><div class="ig-d">Describe the labels in words.</div></div><a class="ig-pick" href="zero-shot-nli-and-llm.html"><i class="ig-i i-bulb" aria-hidden="true"></i>Zero-shot</a></li>
+      <li><div><div class="ig-h">About 8 to 50 per label</div><div class="ig-d">Turn texts into vectors, train a small classifier on top.</div></div><a class="ig-pick" href="embeddings-plus-head-and-setfit.html"><i class="ig-i i-target" aria-hidden="true"></i>Embeddings or SetFit</a></li>
+      <li><div><div class="ig-h">Hundreds per label</div><div class="ig-d">Fast, cheap and a strong baseline.</div></div><a class="ig-pick" href="tfidf-linear-baseline.html"><i class="ig-i i-chart" aria-hidden="true"></i>TF-IDF + linear model</a></li>
+      <li><div><div class="ig-h">Thousands, and accuracy matters</div><div class="ig-d">Train a whole encoder on your labels.</div></div><a class="ig-pick" href="fine-tuned-encoder-classifier.html"><i class="ig-i i-layers" aria-hidden="true"></i>Fine-tuned encoder</a></li>
+    </ul>
+    <p class="ig-note">The numbers are rough guides. Always compare with the TF-IDF baseline.</p>
+  </div>
+
+  <h2>Pipeline at a glance</h2>
+
+  <p>
+    The flow goes from a product question to a dataset you can train on.
+    A <em>taxonomy</em> is the list of labels with their definitions.
+    <em>Kappa</em> and <em>alpha</em> are scores for how well the people who label (annotators) agree.
+    You fit the model on the <em>train</em> part, choose settings on the <em>validation</em> (val) part, and measure once at the end on the <em>test</em> part.
+  </p>
+
+  <div class="flow" role="list" aria-label="From a product question to a labeled, split dataset">
+    <div class="stage in" role="listitem">
+      <span class="st-name">Frame the task</span>
+      <span class="st-lib">binary · multiclass · multilabel</span>
+      <span class="st-note">sets head, loss, metric</span>
+    </div>
+    <div class="stage" role="listitem">
+      <span class="st-name">Design the taxonomy</span>
+      <span class="st-lib">enum + definitions</span>
+      <span class="st-note">exclusive? out_of_scope? how many?</span>
+    </div>
+    <div class="stage" role="listitem">
+      <span class="st-name">Bootstrap labels</span>
+      <span class="st-lib">snorkel · LLM + pydantic</span>
+      <span class="st-note">logs, rules, LLM pre-labels</span>
+    </div>
+    <div class="stage" role="listitem">
+      <span class="st-name">Human review</span>
+      <span class="st-lib">Label Studio · Argilla · Prodigy</span>
+      <span class="st-note">guidelines, active learning</span>
+    </div>
+    <div class="stage warn" role="listitem">
+      <span class="st-name">Measure agreement</span>
+      <span class="st-lib">sklearn · krippendorff</span>
+      <span class="st-note">kappa / alpha on a shared sample</span>
+    </div>
+    <div class="stage" role="listitem">
+      <span class="st-name">Clean label noise</span>
+      <span class="st-lib">cleanlab</span>
+      <span class="st-note">rank likely wrong labels for re-review</span>
+    </div>
+    <div class="stage out" role="listitem">
+      <span class="st-name">Stratified split</span>
+      <span class="st-lib">sklearn · iterstrat</span>
+      <span class="st-note">train / val / test parquet</span>
+    </div>
+  </div>
+
+  <h2>The running example</h2>
+
+  <p>
+    Every page in this module classifies the same data: support tickets from an online retailer.
+    About 12,000 past tickets each carry one <strong>primary intent</strong>, meaning the main thing the customer wants.
+    There are 11 classes: 10 intents plus <code>out_of_scope</code>, for messages that fit none of them.
+    Some classes are much more common than others, as in real traffic.
+    <code>delivery_late</code> is about a fifth of the traffic, and <code>double_charge</code> is about 2%.
+    A second version of the labels (multilabel) keeps <em>every</em> intent present in a ticket.
+    For example, "the parcel arrived broken, I want my money back" is both <code>item_damaged</code> and <code>refund_request</code>.
+    The dataset is a realistic mix made up for this track, so you cannot download it.
+    To try the ideas on public data, use one of these:
+  </p>
+
+  <ul>
+    <li><strong>banking77</strong>: 13,083 banking queries with 77 intents, the same shape as ours (one intent per message).</li>
+    <li><strong>CLINC150</strong>: adds an explicit out-of-scope class.</li>
+    <li><strong>go_emotions</strong>: Reddit comments with 27 emotions plus neutral. It is a common dataset for practicing multilabel classification.</li>
+  </ul>
+
+  <p>Load the tickets and print the share of each class:</p>
+
+<pre><code>import pandas as pd
+
+df = pd.read_parquet("tickets.parquet")      # ticket_id, created_at, customer_id, text, intent, intents
+print(df.shape)                              # (12034, 6)
+print(df["intent"].value_counts(normalize=True).round(3).head(11))
+# delivery_late     0.214
+# refund_request    0.163
+# product_question  0.121
+# return_label      0.098
+# account_access    0.091
+# item_damaged      0.087
+# cancel_order      0.072
+# payment_failed    0.059
+# out_of_scope      0.044
+# change_address    0.031
+# double_charge     0.020      (illustrative distribution)</code></pre>
+
+  <h2>Frame the task</h2>
+
+  <p>
+    To choose a framing, ask three questions about the real tickets.
+    Can a ticket be two things at once? Do the classes have an order, such as urgency 1 to 5? Do some classes sit inside others?
+    The answers tell you which head, loss and metric to use.
+    <a href="../m03-neural-nets/softmax-and-cross-entropy.html">Softmax &amp; Cross-Entropy</a> teaches the math.
+    Here is the short version.
+    The model gives each class one raw score, called a logit.
+    A <strong>softmax</strong> turns all the logits together into probabilities that sum to 1. If one class goes up, the others go down, so the classes compete.
+    A <strong>sigmoid</strong> turns each logit into its own probability between 0 and 1. The labels do not affect each other, so any number of them can be "on".
+  </p>
+
+  <p>These words appear in the table below:</p>
+
+  <ul>
+    <li><strong>K</strong> is the number of classes, 11 in our example.</li>
+    <li><strong>Cross-entropy</strong> is a loss that is large when the model gives the correct class a low probability. Binary cross-entropy (BCE) is the same idea for one yes/no question.</li>
+    <li><strong>Argmax</strong> means "pick the class with the highest score".</li>
+    <li><strong>Precision</strong> is the share of predicted positives that are right. <strong>Recall</strong> is the share of true positives that the model found. <strong>F1</strong> is one score that is high only when both are high.</li>
+    <li><strong>Macro-F1</strong> computes F1 per class and averages the results, so rare classes count as much as common ones. <strong>Micro-F1</strong> pools all decisions first, so common classes dominate.</li>
+    <li>A <strong>confusion matrix</strong> is a table of true class against predicted class. It shows which classes get mixed up.</li>
+  </ul>
+
+  <table class="libs">
+    <tr><th>Framing</th><th>Question it answers</th><th>Output layer and loss</th><th>Decision rule</th><th>Headline metric</th></tr>
+    <tr><td>Binary</td><td>Spam or not? Needs a human?</td><td>1 logit, sigmoid + BCE</td><td>p &gt; threshold (in practice the threshold is rarely 0.5)</td><td>Precision and recall at the chosen threshold; area under the precision-recall curve (PR-AUC), which sums up all thresholds in one number</td></tr>
+    <tr><td>Multiclass</td><td>Which one intent?</td><td>K logits, softmax + cross-entropy</td><td>Argmax; optionally give no answer (abstain) if the top probability is low</td><td>Macro-F1, per-class F1, confusion matrix</td></tr>
+    <tr><td>Multilabel</td><td>Which of these apply?</td><td>K logits, K sigmoids + BCE (<code>BCEWithLogitsLoss</code>)</td><td>One threshold per label</td><td>Micro and macro F1, per-label precision-recall curves</td></tr>
+    <tr><td>Hierarchical</td><td>Department, then sub-issue?</td><td>One classifier over the lowest-level labels (the leaves), one head per level, or one classifier after another (a cascade)</td><td>Argmax over the leaves, or top level first and then a check that the levels fit together</td><td>F1 per level; hierarchical F1, which gives part credit when only the parent is right</td></tr>
+    <tr><td>Ordinal</td><td>How urgent, 1 to 5?</td><td>Predict a number (regression), or ask K-1 yes/no questions such as "is it above 3?" (cumulative sigmoids, as in CORAL: Consistent Rank Logits)</td><td>Round the number, or count the "yes" answers</td><td>Mean absolute error (MAE), the average distance from the true level; quadratic weighted kappa, an agreement score that punishes big misses more</td></tr>
+  </table>
+
+  <p>
+    The code below computes the loss and the prediction for three framings. Random logits stand in for a real model.
+    The multiclass and multilabel versions of our ticket model differ only in the target format, the loss line and the decision rule.
+    This is true for any model that outputs logits.
+    The class numbers follow the order of the label list in the next section: 0 is <code>refund_request</code> and 4 is <code>item_damaged</code>.
+    A <em>multi-hot vector</em> is a row with one slot per class, 1 where the label applies and 0 elsewhere.
+  </p>
+
+<pre data-run><code>import torch
+import torch.nn as nn
+
+K = 11                                   # intents incl. out_of_scope
+logits = torch.randn(4, K)               # a batch of 4 tickets, from any model
+
+# Multiclass: one gold index per ticket, classes compete
+y_class = torch.tensor([3, 0, 10, 7])
+loss_mc = nn.CrossEntropyLoss()(logits, y_class)     # applies softmax inside: pass raw logits
+pred_mc = logits.softmax(dim=-1).argmax(dim=-1)      # exactly one label each
+
+# Multilabel: a multi-hot vector per ticket, labels independent
+y_multi = torch.zeros(4, K)
+y_multi[0, [0, 4]] = 1.0                 # refund_request (0) AND item_damaged (4)
+y_multi[1, 3] = 1.0                      # delivery_late only; tickets 3 and 4 have no label
+loss_ml = nn.BCEWithLogitsLoss()(logits, y_multi)    # applies sigmoid inside: pass raw logits
+pred_ml = logits.sigmoid() &gt; 0.5          # zero, one or many labels each
+
+# Ordinal (urgency 1..5) as 4 yes/no tasks: above 1? above 2? above 3? above 4?
+urgency = torch.tensor([1, 4, 2, 5]) - 1             # 0..4
+cum_targets = (urgency.unsqueeze(1) &gt; torch.arange(4)).float()   # urgency 4 -&gt; 1,1,1,0
+# train 4 sigmoid outputs with BCE; predicted level = number of outputs above 0.5</code></pre>
+
+  <div class="keypoint callout">
+    <div class="co-head">Multiclass or multilabel? Ask the annotators</div>
+    <p>
+      Annotators may keep asking "which one do I pick when it is both?".
+      If so, the task is multilabel. Forcing one label makes each annotator guess, and the guesses add wrong labels (noise).
+      Sometimes two labels rarely appear together, in under a few percent of tickets.
+      Then a multiclass "primary intent" is usually simpler to train, evaluate and route on. Write down a tie-break rule that says which label wins.
+      Our example keeps both: <code>intent</code> for routing and <code>intents</code> for analytics.
+    </p>
+  </div>
+
+  <h3>Hierarchical and ordinal in practice</h3>
+
+  <p>
+    A hierarchy nests labels, for example Billing, then Double charge.
+    Billing is the parent, and Double charge is the leaf.
+    The usual best choice is a <strong>flat classifier over the leaves</strong> plus a lookup for the parent.
+    One model learns from all the data, and the parent label needs no extra model.
+    Two other designs fit narrower cases:
+  </p>
+
+  <ul>
+    <li><strong>Shared encoder, one head per level.</strong> One model reads the text (the encoder), and a separate last layer predicts each level. Use it when leaves have too few examples to learn but parents have enough.</li>
+    <li><strong>Top-down cascade.</strong> One model picks the parent, then a second model picks the leaf under that parent. Use it only when different teams own different levels, because a mistake at the first step cannot be fixed later.</li>
+  </ul>
+
+  <p>
+    The lesson on fine-tuned encoder classifiers (<a href="fine-tuned-encoder-classifier.html">N4.4</a>) compares these options.
+  </p>
+
+  <p>
+    Ordinal targets, such as urgency or star ratings, have an order.
+    Plain multiclass throws that order away: predicting 1 for a true 5 costs the same as predicting 4.
+    Use regression (predict a number) or cumulative targets ("above 1?", "above 2?" and so on) instead.
+    Measure with MAE or quadratic weighted kappa, which both penalize far-off predictions more.
+  </p>
+
+  <h2>Design the taxonomy</h2>
+
+  <p>
+    A taxonomy is the list of labels plus a definition of each.
+    It is a product decision as much as a technical one.
+    Two people own it together: whoever acts on the label (here, the support operations lead) and whoever trains the model.
+    These rules work well in production:
+  </p>
+
+  <ul>
+    <li><strong>Mutually exclusive and collectively exhaustive</strong> for multiclass. In plain words: labels do not overlap, and together they cover everything. Every ticket fits exactly one label. If two labels overlap, write the tie-break rule into the definition.</li>
+    <li><strong>An explicit <code>out_of_scope</code> class.</strong> Real traffic contains spam, job applications and "thanks!". The model can only answer with classes it knows. Without a class for these messages, it forces them into the nearest intent, often with high confidence. Collect real examples of them.</li>
+    <li><strong>Label count follows the action.</strong> If two labels go to the same queue and get the same canned reply (macro), merge them. A routing model typically has 5 to 50 labels. Above about 100, consider a hierarchy, or k-nearest neighbors (kNN) classification. kNN finds the most similar labeled examples and copies their label (<a href="embeddings-plus-head-and-setfit.html">embeddings plus a head, N4.3</a>).</li>
+    <li><strong>Merge rare labels, or set them aside for now.</strong> With fewer than about 50 examples of a class, the model finds few of its tickets (poor recall). Its scores also change a lot with one or two examples. Merge it into a parent, or fold it into <code>other</code> until you have the data.</li>
+    <li><strong>Version it.</strong> Adding a label changes what the other labels mean, because some of their tickets now belong to the new one. Store the taxonomy with a version id, and record that id with every label and prediction.</li>
+  </ul>
+
+  <p>
+    Keep the taxonomy as code.
+    One enum (a fixed list of allowed values) then feeds the annotation tools, LLM schemas, the model's <code>id2label</code> map and the API responses.
+    Because they share one source, they always use the same labels.
+    The file below holds the labels, a written definition for each, and the maps between label names and numbers.
+  </p>
+
+<pre data-run><code># taxonomy.py - single source of truth for the N4 running example
+from enum import Enum
+
+TAXONOMY_VERSION = "2026-11-v3"
+
+class Intent(str, Enum):
+    refund_request = "refund_request"
+    double_charge = "double_charge"
+    payment_failed = "payment_failed"
+    delivery_late = "delivery_late"
+    item_damaged = "item_damaged"
+    return_label = "return_label"
+    cancel_order = "cancel_order"
+    change_address = "change_address"
+    account_access = "account_access"
+    product_question = "product_question"
+    out_of_scope = "out_of_scope"
+
+DEFINITIONS = {
+    Intent.refund_request: "Customer wants money back for an order. If the item is damaged, still use this when a refund is explicitly asked for.",
+    Intent.double_charge: "Customer was charged more than once for the same order.",
+    Intent.payment_failed: "Payment was declined or did not go through at checkout.",
+    Intent.delivery_late: "Order has not arrived by the promised date, or tracking is stuck.",
+    Intent.item_damaged: "Item arrived broken, faulty or wrong, and no refund is asked for.",
+    Intent.return_label: "Customer needs a returns label or instructions to send an item back.",
+    Intent.cancel_order: "Customer wants to cancel an order that has not shipped.",
+    Intent.change_address: "Customer wants to change the delivery address of an existing order.",
+    Intent.account_access: "Login, password reset, 2FA or locked account problems.",
+    Intent.product_question: "Pre-sale or usage questions about a product.",
+    Intent.out_of_scope: "Anything else: spam, job enquiries, thanks-only messages, other companies.",
+}
+
+LABELS = [i.value for i in Intent]
+label2id = {l: i for i, l in enumerate(LABELS)}
+id2label = {i: l for l, i in label2id.items()}</code></pre>
+
+  <h2>Where labels come from</h2>
+
+  <p>
+    Labeling 12,000 tickets by hand from scratch is rarely the right first move.
+    Most teams combine cheaper label sources.
+    A machine gives each ticket a draft label (a pre-label).
+    People then spend their time on review and on the hard cases.
+  </p>
+
+  <div class="flow-title">Labeling loop</div>
+  <div class="flow" role="list" aria-label="Combining label sources">
+    <div class="stage in" role="listitem">
+      <span class="st-name">Logs &amp; heuristics</span>
+      <span class="st-lib">SQL · regex</span>
+      <span class="st-note">final queue, macro used, refund issued</span>
+    </div>
+    <div class="stage" role="listitem">
+      <span class="st-name">Labeling functions</span>
+      <span class="st-lib">snorkel · LabelModel</span>
+      <span class="st-note">noisy votes → probabilistic label</span>
+    </div>
+    <div class="stage" role="listitem">
+      <span class="st-name">LLM pre-label</span>
+      <span class="st-lib">openai-compatible · pydantic</span>
+      <span class="st-note">enum label + confidence</span>
+    </div>
+    <div class="stage" role="listitem">
+      <span class="st-name">Active learning</span>
+      <span class="st-lib">scikit-learn · uncertainty</span>
+      <span class="st-note">pick what humans see next</span>
+    </div>
+    <div class="stage out" role="listitem">
+      <span class="st-name">Human review</span>
+      <span class="st-lib">Argilla · Label Studio</span>
+      <span class="st-note">accept / correct suggestions</span>
+    </div>
+  </div>
+
+  
+
+  <h3>Logs and heuristics</h3>
+
+  <p>
+    A heuristic is a simple hand-written rule, such as "contains the word refund".
+    Your ticket system also records what happened to each ticket, and that often reveals the intent.
+    Examples are the queue a ticket was finally closed in and the canned reply (macro) the agent used.
+    Another is whether the agent issued a refund or changed an address.
+    These are <strong>implicit labels</strong>.
+    They are free and plentiful, but biased.
+    Agents sometimes leave tickets in the wrong queue, and they reuse macros for neighboring intents.
+    Treat implicit labels as one noisy vote, not as ground truth.
+    Never use them for the test set.
+  </p>
+
+  <h3>Weak supervision with labeling functions</h3>
+
+  <p>
+    <strong>Weak supervision</strong> replaces hand labels with many cheap, noisy rules.
+    Each rule is a labeling function (LF): a small function that votes for a label, or abstains (gives no vote).
+    A <em>label model</em> then estimates each LF's accuracy from where the LFs agree and disagree.
+    An LF that often agrees with the others gets more weight.
+    This only works if the LFs make different mistakes: two near-copies of one rule always agree, and get too much weight.
+    The label model combines the votes into a probability per label for each example, such as 80% refund and 20% late delivery.
+    The open-source Python library <code>snorkel</code> made this approach popular.
+    It is small and still works, but it sees little new development. The idea matters more than the package.
+  </p>
+
+  <p>
+    The code defines five LFs: four look for words, and one reads the queue the ticket was closed in.
+    It prints how often each LF votes (coverage), how often another LF also votes (overlaps), and how often they disagree (conflicts).
+    Last, the label model turns the votes into probabilities.
+  </p>
+
+<pre><code>import re
+import pandas as pd
+from snorkel.labeling import labeling_function, PandasLFApplier, LFAnalysis
+from snorkel.labeling.model import LabelModel
+from taxonomy import label2id
+
+ABSTAIN = -1
+DOUBLE, REFUND, LATE, ACCESS = (label2id[k] for k in
+    ["double_charge", "refund_request", "delivery_late", "account_access"])
+
+@labeling_function()
+def lf_charged_twice(x):
+    return DOUBLE if re.search(r"charged (twice|two times|2x)|duplicate (charge|payment)", x.text, re.I) else ABSTAIN
+
+@labeling_function()
+def lf_refund_word(x):
+    return REFUND if re.search(r"\brefund|money back\b", x.text, re.I) else ABSTAIN
+
+@labeling_function()
+def lf_where_is_order(x):
+    return LATE if re.search(r"where is my (order|parcel)|not (arrived|received)|tracking", x.text, re.I) else ABSTAIN
+
+@labeling_function()
+def lf_password(x):
+    return ACCESS if re.search(r"password|log ?in|2fa|locked out", x.text, re.I) else ABSTAIN
+
+@labeling_function()
+def lf_closed_queue(x):                       # implicit label from the ticketing system
+    return {"billing-dupes": DOUBLE, "logistics": LATE}.get(x.closed_queue, ABSTAIN)
+
+lfs = [lf_charged_twice, lf_refund_word, lf_where_is_order, lf_password, lf_closed_queue]
+unlabelled = pd.read_parquet("tickets_unlabelled.parquet")      # text, closed_queue
+L = PandasLFApplier(lfs=lfs).apply(unlabelled)                   # shape (n, len(lfs))
+print(LFAnalysis(L, lfs).lf_summary()[["Coverage", "Overlaps", "Conflicts"]])
+
+label_model = LabelModel(cardinality=11, verbose=False)
+label_model.fit(L, n_epochs=500, seed=42)
+probs = label_model.predict_proba(L)                             # (n, 11) soft labels
+unlabelled["weak_label"] = probs.argmax(1)
+unlabelled["weak_conf"] = probs.max(1)
+covered = (L != ABSTAIN).any(axis=1)                             # drop rows no LF voted on</code></pre>
+
+  <p>
+    LFs cover the easy intents that keywords reveal.
+    They cannot separate labels that share no typical keywords, such as <code>product_question</code> versus <code>out_of_scope</code>.
+    That is acceptable, because their output is only a first draft.
+    Use it as pre-labels for review, or to train a first simple model (the baseline).
+  </p>
+
+  <h3>LLM-assisted pre-labeling</h3>
+
+  <p>
+    An LLM with the label definitions in its prompt is now the fastest way to pre-label.
+    Its output must be one of the enum values.
+    An OpenAI-compatible <code>response_format</code> with a JavaScript Object Notation (JSON) schema enforces this. The schema describes the exact fields and values that the output may contain.
+    Most hosted APIs support it, and so does vLLM, a server for running LLMs yourself.
+    Also ask for a short reason (rationale) and a self-rated confidence.
+    Neither is reliable on its own, because the model can be wrong and still sound sure.
+    Both help reviewers, and both help you decide what to review first.
+    The lesson on zero-shot classifiers (<a href="zero-shot-nli-and-llm.html">N4.5</a>) covers prompt design. It also shows a better confidence score, built from the probability the model gives each token (logprobs).
+  </p>
+
+  <p>
+    The code describes the wanted output as a class with <code>pydantic</code>, a Python library that checks data against types.
+    It then sends the label definitions and one ticket to the model.
+  </p>
+
+<pre><code>import os, json
+from typing import Literal
+from openai import OpenAI
+from pydantic import BaseModel, ConfigDict, Field
+from taxonomy import Intent, DEFINITIONS, TAXONOMY_VERSION
+
+client = OpenAI(base_url=os.environ["LLM_BASE_URL"], api_key=os.environ["LLM_API_KEY"])
+MODEL = os.environ.get("LLM_MODEL", "your-model-id")
+
+class PreLabel(BaseModel):
+    model_config = ConfigDict(extra="forbid")       # strict schemas need additionalProperties: false
+    rationale: str = Field(description="One short sentence citing the ticket.")   # reason first, then label
+    intent: Intent                                   # the enum becomes a JSON-schema "enum"
+    confidence: Literal["high", "medium", "low"]
+
+SYSTEM = ("You label customer support tickets for an online retailer.\n"
+          "Choose exactly one intent. Definitions:\n" +
+          "\n".join(f"- {k.value}: {v}" for k, v in DEFINITIONS.items()) +
+          "\nIf none fits, use out_of_scope.")
+
+def prelabel(text: str) -&gt; PreLabel:
+    resp = client.chat.completions.create(
+        model=MODEL,
+        temperature=0,
+        messages=[{"role": "system", "content": SYSTEM},
+                  {"role": "user", "content": f"Ticket:\n{text}"}],
+        response_format={"type": "json_schema",
+                         "json_schema": {"name": "PreLabel", "strict": True,
+                                         "schema": PreLabel.model_json_schema()}},
+    )
+    return PreLabel.model_validate_json(resp.choices[0].message.content)
+
+out = prelabel("I was charged twice for order A-4471, please sort it out")
+record = {"suggested": out.intent.value, "llm_conf": out.confidence,
+          "rationale": out.rationale, "taxonomy": TAXONOMY_VERSION, "labeller": MODEL}
+print(json.dumps(record))
+# {"suggested": "double_charge", "llm_conf": "high", "rationale": "...", ...}</code></pre>
+
+  <div class="pitfall callout">
+    <div class="co-head">Pre-labels influence reviewers</div>
+    <p>
+      People accept suggestions they would not have produced themselves (anchoring).
+      Measure this effect.
+      Have a sample labeled blind, meaning with no suggestion shown, and compare.
+      Suppose agreement with the LLM is much higher with suggestions than without.
+      Then reviewers are approving suggestions without checking them.
+      Keep the test set blind-labeled by humans.
+      Otherwise your test score measures how well a model imitates the LLM.
+    </p>
+  </div>
+
+  <h3>Active learning: choose what humans label</h3>
+
+  <p>
+    <strong>Active learning</strong> picks the unlabeled items whose labels would teach the current model the most.
+    The simplest strategy that works is <strong>uncertainty sampling</strong>.
+    Train on the labels you have, then score the unlabeled pool.
+    Send annotators the items with the smallest gap (margin) between the top two class probabilities.
+    A gap of 0.41 against 0.39 means the model cannot decide, so a human label helps there.
+    Also mix in a random slice, for example 20%.
+    Without it, the labeled set would hold only hard cases and would not look like real traffic.
+  </p>
+
+  <p>The code returns 200 tickets to label: 80% with the smallest margins and 20% at random.</p>
+
+<pre data-run><code>import numpy as np
+from sklearn.pipeline import make_pipeline
+from sklearn.feature_extraction.text import TfidfVectorizer
+from sklearn.linear_model import LogisticRegression
+
+def margin_scores(model, texts):
+    p = np.sort(model.predict_proba(texts), axis=1)
+    return p[:, -1] - p[:, -2]                 # small margin = the top two labels are close
+
+def next_batch(labelled, pool, batch=200, random_frac=0.2, seed=0):
+    model = make_pipeline(TfidfVectorizer(sublinear_tf=True, ngram_range=(1, 2)),
+                          LogisticRegression(max_iter=2000, class_weight="balanced"))
+    model.fit(labelled["text"], labelled["intent"])
+    m = margin_scores(model, pool["text"])
+    n_unc = int(batch * (1 - random_frac))
+    uncertain = np.argsort(m)[:n_unc]
+    rest = np.setdiff1d(np.arange(len(pool)), uncertain)
+    rnd = np.random.default_rng(seed).choice(rest, batch - n_unc, replace=False)
+    return pool.iloc[np.concatenate([uncertain, rnd])]
+
+# loop: label next_batch(...) in the annotation tool, append to the labeled set, repeat</code></pre>
+
+  <h3>Annotation tools</h3>
+
+  <p>An annotation tool shows people a text, lets them pick its label, and stores who labeled what.</p>
+
+  <table class="libs">
+    <tr><th>Tool</th><th>License and hosting</th><th>Good for</th></tr>
+    <tr><td>Label Studio (HumanSignal)</td><td>Open source and self-hosted; paid enterprise edition</td><td>Many task types in one tool; can call your own machine learning (ML) model for pre-labels; separate review queues for labelers and reviewers</td></tr>
+    <tr><td>Argilla (Hugging Face)</td><td>Open source with a Python software development kit (SDK); runs on a Hugging Face Space or in Docker</td><td>Text and LLM data; suggestions with scores; export straight to a <code>datasets</code> Dataset</td></tr>
+    <tr><td>Prodigy (Explosion)</td><td>Paid license; scriptable; runs locally</td><td>Fast binary decisions by one annotator; built-in active learning scripts; works with spaCy (an NLP library)</td></tr>
+  </table>
+
+  <p>This example uploads tickets to Argilla with the LLM's suggestions, so the reviewer only has to accept or correct them.</p>
+
+<pre><code>import argilla as rg
+from taxonomy import LABELS
+
+client = rg.Argilla(api_url="https://argilla.internal.example", api_key="...")   # Argilla 2.x SDK
+
+settings = rg.Settings(
+    guidelines="See the intent guide v3: one primary intent per ticket; tie-break rules on page 2.",
+    fields=[rg.TextField(name="text")],
+    questions=[rg.LabelQuestion(name="intent", labels=LABELS)],
+    metadata=[rg.TermsMetadataProperty(name="source")],
+)
+ds = rg.Dataset(name="tickets-intent-v3", settings=settings, client=client)
+ds.create()
+
+ds.records.log([
+    rg.Record(
+        fields={"text": r["text"]},
+        metadata={"source": "llm_prelabel"},
+        suggestions=[rg.Suggestion(question_name="intent", value=r["suggested"],
+                                   agent="llm-prelabel", score=0.9 if r["llm_conf"] == "high" else 0.5)],
+    )
+    for r in prelabelled_rows
+])</code></pre>
+
+  <h3>Guidelines and inter-annotator agreement</h3>
+
+  <p>
+    Annotation guidelines are the written instructions for the people who label.
+    They hold the taxonomy plus everything you have learned about where one label ends and the next begins.
+    They contain:
+  </p>
+
+  <ul>
+    <li>two or three correct examples per label, and one near-miss (a ticket that looks right but belongs elsewhere);</li>
+    <li>tie-break rules;</li>
+    <li>what to do with multilingual or empty tickets;</li>
+    <li>a list of changes (changelog).</li>
+  </ul>
+
+  <p>
+    Before labeling at scale, have two or three people label the same 200 tickets.
+    Then compute how often they agree (inter-annotator agreement).
+    Raw agreement overstates quality, because annotators sometimes agree by chance.
+    Two statistics correct for chance. A value of 1 means perfect agreement, and 0 means no better than chance.
+    <strong>Cohen's kappa</strong> works for two annotators.
+    <strong>Krippendorff's alpha</strong> works for any number and tolerates missing labels.
+  </p>
+
+  <p>
+    Kappa is (observed agreement &minus; chance agreement) / (1 &minus; chance agreement).
+    Suppose two people agree on 83% of our tickets.
+    With our 11 classes, two people who pick labels at random, but as often as each label really occurs, would agree on about 12%.
+    Kappa is then (0.83 &minus; 0.12) / (1 &minus; 0.12) = 0.81, which is good.
+    Now take a yes/no label that is "no" 95% of the time.
+    Chance agreement is 0.95 &times; 0.95 + 0.05 &times; 0.05 = 0.905.
+    Two people who agree on 92% of the texts get a kappa of only 0.16.
+    The raw 92% looked better than 83%, but it says almost nothing about the rare "yes" cases.
+  </p>
+
+  <p>
+    Disagreement per class tells you which definitions to rewrite.
+    The lesson on evaluation design (<a href="../n09-evaluation/eval-design-and-gold-sets.html">N9.1</a>) covers agreement thresholds and gold sets, which are carefully checked test sets.
+  </p>
+
+  <p>The code computes both statistics on the 200 tickets, then shows which labels the annotators confuse.</p>
+
+<pre><code>import numpy as np
+import pandas as pd
+import krippendorff
+from sklearn.metrics import cohen_kappa_score, confusion_matrix
+from taxonomy import label2id
+
+pilot = pd.read_parquet("pilot_200.parquet")         # text, ann_a, ann_b, ann_c
+print("kappa A-B:", round(cohen_kappa_score(pilot.ann_a, pilot.ann_b), 3))
+
+codes = pilot[["ann_a", "ann_b", "ann_c"]].apply(lambda c: c.map(label2id)).to_numpy().T
+alpha = krippendorff.alpha(reliability_data=codes.astype(float), level_of_measurement="nominal")
+print("alpha:", round(alpha, 3))
+# kappa A-B: 0.81   alpha: 0.78   (illustrative)
+
+# Which labels do people confuse? Off-diagonal cells point at definitions to rewrite.
+cm = pd.DataFrame(confusion_matrix(pilot.ann_a, pilot.ann_b, labels=list(label2id)),
+                  index=list(label2id), columns=list(label2id))
+print(cm.loc[["refund_request", "item_damaged"], ["refund_request", "item_damaged"]])</code></pre>
+
+  <h2>Clean label noise</h2>
+
+  <p>
+    Even good datasets have a few percent of wrong labels.
+    Wrong labels hurt most in rare classes.
+    <strong>Confident learning</strong> is a method that finds them. The Python library <code>cleanlab</code> implements it.
+    The idea: if a model gives a ticket's own label a very low probability, that label may be wrong.
+    The method takes <em>out-of-sample</em> predicted probabilities, meaning predictions on examples the model did not train on.
+    From these it estimates how often each class gets mislabeled as each other class.
+    Then it flags the examples most likely to be wrong.
+  </p>
+
+  <p>
+    Take a ticket labeled <code>delivery_late</code>. A model that never saw it gives <code>delivery_late</code> 0.03 and <code>return_label</code> 0.91.
+    The method compares 0.91 with the average probability that the model gives to tickets labeled <code>return_label</code>, for example 0.80.
+    The ticket is above that average, so it is counted as "labeled late, probably a return label" and goes on the list.
+    Each class has its own average, so a class the model is always unsure about is not flagged as a whole.
+  </p>
+
+  <p>
+    Do not delete flagged examples automatically.
+    Send the top of the ranked list back to reviewers.
+    Any model that outputs probabilities works.
+    The baseline from the next lesson (<a href="tfidf-linear-baseline.html">N4.2</a>) is enough to start. It uses TF-IDF (term frequency-inverse document frequency), which scores words by how typical they are for a text.
+  </p>
+
+  <p>
+    The code trains five models, each on four fifths of the data, and predicts the remaining fifth (cross-validation).
+    So every ticket gets a prediction from a model that never saw it.
+    <code>cleanlab</code> then ranks the suspicious labels, and the top 300 go to a review file.
+  </p>
+
+<pre><code>import numpy as np
+import pandas as pd
+from sklearn.model_selection import cross_val_predict, StratifiedKFold
+from sklearn.pipeline import make_pipeline
+from sklearn.feature_extraction.text import TfidfVectorizer
+from sklearn.linear_model import LogisticRegression
+from cleanlab.filter import find_label_issues
+from taxonomy import label2id, id2label
+
+df = pd.read_parquet("tickets.parquet")
+y = df["intent"].map(label2id).to_numpy()
+
+model = make_pipeline(TfidfVectorizer(sublinear_tf=True, ngram_range=(1, 2), min_df=2),
+                      LogisticRegression(max_iter=3000, C=4.0))   # scikit-learn 1.10+: alpha=0.25 (1 / C)
+pred_probs = cross_val_predict(model, df["text"], y, method="predict_proba",
+                               cv=StratifiedKFold(5, shuffle=True, random_state=0))   # out-of-sample
+
+issues = find_label_issues(labels=y, pred_probs=pred_probs,
+                           return_indices_ranked_by="self_confidence")
+print(f"{len(issues)} suspected label issues ({len(issues) / len(df):.1%})")
+review = df.iloc[issues[:300]].assign(
+    suggested=[id2label[i] for i in pred_probs[issues[:300]].argmax(1)])
+review[["ticket_id", "text", "intent", "suggested"]].to_parquet("relabel_queue.parquet")
+# 431 suspected label issues (3.6%)   (illustrative)
+
+# Broader audit (duplicates, outliers, label issues) with the Datalab API:
+# from cleanlab import Datalab
+# lab = Datalab(data=df, label_name="intent"); lab.find_issues(pred_probs=pred_probs); lab.report()</code></pre>
+
+  <h2>How many examples per class</h2>
+
+  <p>
+    The answer depends on the approach. Each row in the table below has its own lesson in this module.
+    The ranges below are working ranges for a task like ours, not guarantees.
+    <a href="../m08-fine-tuning/the-finetune-recipe.html">The Fine-tune Recipe</a> shows the general curve of quality versus data.
+    The test set is separate.
+    It should hold at least 50 examples per class, and more for rare classes you care about.
+    With fewer, a few lucky or unlucky examples change the F1 of that class more than the model does.
+    For our smallest class, <code>double_charge</code>, a 10% test split of 12,000 tickets holds only about 24.
+    So label extra <code>double_charge</code> tickets for the test set, or make the test share larger.
+  </p>
+
+  <p>
+    Two terms in the table: zero-shot means the model gets no labeled examples, and few-shot means it gets a handful.
+    Embeddings are lists of numbers that stand for the meaning of a text. Frozen means you use the embedding model as it is, without training it.
+  </p>
+
+  <table class="libs">
+    <tr><th>Approach</th><th>Training examples per class</th><th>Page</th></tr>
+    <tr><td>LLM zero-shot, or zero-shot with a natural language inference (NLI) model, which checks whether one sentence follows from another</td><td>0 (good label definitions instead)</td><td><a href="zero-shot-nli-and-llm.html">N4.5</a></td></tr>
+    <tr><td>LLM few-shot</td><td>1 to 5 in the prompt</td><td><a href="zero-shot-nli-and-llm.html">N4.5</a></td></tr>
+    <tr><td>SetFit (trains an embedding model on pairs built from a few examples)</td><td>8 to 64</td><td><a href="embeddings-plus-head-and-setfit.html">N4.3</a></td></tr>
+    <tr><td>Frozen embeddings + logistic regression / kNN</td><td>20 to 200</td><td><a href="embeddings-plus-head-and-setfit.html">N4.3</a></td></tr>
+    <tr><td>TF-IDF + linear</td><td>200 to 1,000 (it only knows words that appear in the training data)</td><td><a href="tfidf-linear-baseline.html">N4.2</a></td></tr>
+    <tr><td>Fine-tuned encoder</td><td>100 to 1,000; gains continue into the thousands</td><td><a href="fine-tuned-encoder-classifier.html">N4.4</a></td></tr>
+  </table>
+
+  <h2>Stratified split</h2>
+
+  <p>
+    A <strong>stratified</strong> split keeps each class's share the same in train, validation and test.
+    This matters when <code>double_charge</code> is 2% of 12,000 tickets.
+    A random 10% test split could hold 15 of them or 35, so scores from two splits would not be comparable.
+  </p>
+
+  <p>
+    You also have to prevent <strong>leakage</strong>.
+    Leakage means the test set contains examples that the model has, in effect, already seen in training. The test score is then too high.
+    Three more rules prevent it:
+  </p>
+
+  <ol>
+    <li>Remove near-identical tickets (deduplicate) <em>before</em> splitting.</li>
+    <li>Keep all tickets from one customer or thread in the same split (a group split).</li>
+    <li>Real traffic changes over time (drift). So also keep a test set from the most recent weeks.</li>
+  </ol>
+
+  <p>
+    The code removes duplicates, puts the last 4 weeks aside, then splits the rest 80/10/10.
+    <code>StratifiedGroupKFold</code> never puts one customer in two parts, and keeps class shares as equal as that rule allows.
+    It cuts the data into 10 equal parts (folds). One becomes the test set, one the validation set, and eight the training set.
+  </p>
+
+<pre><code>import pandas as pd
+from sklearn.model_selection import StratifiedGroupKFold
+
+df = pd.read_parquet("tickets.parquet")
+df["norm"] = df["text"].str.lower().str.replace(r"\W+", " ", regex=True).str.strip()
+df = df.drop_duplicates("norm")                         # exact dedup after normalizing (see N7.1 for near-duplicates)
+
+# Hold out the latest 4 weeks as a temporal test set
+cutoff = df["created_at"].max() - pd.Timedelta(weeks=4)
+recent, hist = df[df.created_at &gt; cutoff], df[df.created_at &lt;= cutoff]
+
+# 80/10/10 stratified by intent, grouped by customer so nobody appears in two splits
+sgkf = StratifiedGroupKFold(n_splits=10, shuffle=True, random_state=42)
+folds = list(sgkf.split(hist, hist["intent"], groups=hist["customer_id"]))
+test_idx, val_idx = folds[0][1], folds[1][1]
+train = hist.drop(hist.index[list(test_idx) + list(val_idx)])
+for name, part in [("train", train), ("val", hist.iloc[val_idx]),
+                   ("test", hist.iloc[test_idx]), ("test_recent", recent)]:
+    part.to_parquet(f"{name}.parquet")
+    print(name, len(part), round(part["intent"].eq("double_charge").mean(), 3))</code></pre>
+
+  <p>
+    Plain stratification needs one label per ticket, so it does not work for multilabel data.
+    Iterative stratification assigns tickets step by step so that every label's share stays balanced.
+    The <code>iterative-stratification</code> package provides it as <code>MultilabelStratifiedKFold</code>, with the usual scikit-learn interface.
+    The last two lines let you check that label shares match.
+  </p>
+
+<pre><code>import numpy as np
+import pandas as pd
+from iterstrat.ml_stratifiers import MultilabelStratifiedKFold
+from sklearn.preprocessing import MultiLabelBinarizer
+from taxonomy import LABELS
+
+df = pd.read_parquet("tickets.parquet")                 # "intents" column holds lists
+Y = MultiLabelBinarizer(classes=LABELS).fit_transform(df["intents"])   # (n, 11) multi-hot
+mskf = MultilabelStratifiedKFold(n_splits=10, shuffle=True, random_state=42)
+train_idx, test_idx = next(mskf.split(np.zeros(len(df)), Y))
+print(Y[train_idx].mean(0).round(3))
+print(Y[test_idx].mean(0).round(3))                     # per-label rates should match closely</code></pre>
+
+  <h2>Libraries on this page</h2>
+
+  <table class="libs">
+    <tr><th>Library</th><th>What it does here</th><th>Alternative</th></tr>
+    <tr><td>snorkel</td><td>Labeling functions, plus a label model that combines their votes</td><td>skweak (a similar library); a majority vote over rules; an LLM as one more labeling function</td></tr>
+    <tr><td>openai (client) + pydantic</td><td>LLM pre-labels restricted to the intent enum</td><td>instructor (a wrapper that returns typed objects); outlines for models you run yourself (<a href="zero-shot-nli-and-llm.html">N4.5</a>)</td></tr>
+    <tr><td>argilla</td><td>Review interface with suggestions and scores; export to <code>datasets</code></td><td>Label Studio, Prodigy, an internal tool</td></tr>
+    <tr><td>scikit-learn</td><td>Agreement (<code>cohen_kappa_score</code>), uncertainty sampling, stratified group splits</td><td>modAL or small-text, two libraries for active learning loops</td></tr>
+    <tr><td>krippendorff</td><td>Krippendorff's alpha for three or more annotators</td><td>statsmodels <code>fleiss_kappa</code></td></tr>
+    <tr><td>cleanlab</td><td>Confident learning: ranks likely label errors using out-of-sample probabilities</td><td>Manual review of examples the model gets most wrong (high loss); Datalab, cleanlab's tool for a broader data check</td></tr>
+    <tr><td>iterative-stratification</td><td>Stratified folds for multilabel data</td><td>scikit-multilearn <code>iterative_train_test_split</code></td></tr>
+  </table>
+
+  <h2>In production</h2>
+
+  <ul>
+    <li><strong>Labeling throughput.</strong> A trained annotator reviews a pre-labeled short ticket in a few seconds. Labeling from scratch with 11 classes takes noticeably longer. Budget in hours: reviewing 2,000 tickets takes one person a day or two. That is usually cheaper than a week of model tuning.</li>
+    <li><strong>LLM pre-labeling cost.</strong> Each ticket needs roughly 500 to 800 input tokens with the definitions in the prompt. So 12,000 tickets come to under 10M tokens, a small cost on any current API. The instructions are the same for every ticket, so put them first and let the API cache them (<a href="zero-shot-nli-and-llm.html">N4.5</a>).</li>
+    <li><strong>Human agreement limits the score.</strong> Suppose human annotators agree on 88% of tickets. A model that scores 95% accuracy against one annotator's labels is learning that annotator's habits. Expect model quality to level off near the human agreement level.</li>
+    <li><strong>Record where each label came from.</strong> For every label, store the source (logs, LF, LLM, human), annotator id, taxonomy version and timestamp. Also store whether a suggestion was shown. You will need this to debug a drop in one class six months later.</li>
+    <li><strong>Labeling never stops.</strong> Production feedback, such as agents moving a ticket to another queue or customers contacting you again, becomes the next labeling queue. See the lesson on monitoring and feedback (<a href="../p2-serving-text-models/monitoring-drift-and-feedback.html">P2.4</a>).</li>
+  </ul>
+
+  <div class="pitfall callout">
+    <div class="co-head">Pitfalls</div>
+    <p><strong>No class for irrelevant messages.</strong> Without an <code>out_of_scope</code> class and real examples of it, the model gives every spam message an intent with high confidence. The lesson on thresholds (<a href="imbalance-thresholds-calibration.html">N4.6</a>) returns to out-of-scope handling.</p>
+    <p><strong>Evaluating on the labeler's own output.</strong> Suppose the LLM or the LFs produced the training labels. A test set labeled the same way then measures imitation, not correctness. Humans must label the test set, blind.</p>
+    <p><strong>The same content in train and test (leakage).</strong> Duplicate tickets and one customer's follow-ups can land in both train and test. The test score is then too high and drops in production. Deduplicate first, group by customer, and keep a recent-weeks test set.</p>
+    <p><strong>Taxonomy changes without versioning.</strong> When you rename or split a label, old labels become wrong and nothing warns you. Give each taxonomy a version, and convert old labels in a planned step.</p>
+    <p><strong>Auto-deleting cleanlab flags.</strong> Many flagged items are genuinely ambiguous, or rare but correct. Have a person check them again, and delete only confirmed errors.</p>
+  </div>
+
+  <div class="xref callout">
+    <div class="co-head">Go deeper</div>
+    <ul>
+      <li><span class="trk">Part 4 · Missing Middle</span> <a href="../m03-neural-nets/softmax-and-cross-entropy.html">Softmax &amp; Cross-Entropy</a>: why the multiclass head and loss look the way they do.</li>
+      <li><span class="trk">Part 4 · Missing Middle</span> <a href="../m08-fine-tuning/the-finetune-recipe.html">The Fine-tune Recipe</a>: data first, and how many examples are enough.</li>
+      <li><span class="trk">Part 4 · Missing Middle</span> <a href="../m03-neural-nets/measuring-models.html">Measuring Models</a>: precision, recall, F1 and averaging across classes.</li>
+      <li><span class="trk">Part 1 · Foundations</span> <a href="../s1-foundations/when-to-use-ml.html">When to use ML at all</a>: whether a rule set beats a classifier for your problem.</li>
+      <li><span class="trk">Part 5 · Text Tasks</span> <a href="../n09-evaluation/eval-design-and-gold-sets.html">N9.1 Designing an Evaluation &amp; Gold Sets</a>: building and maintaining the blind test set.</li>
+    </ul>
+  </div>
+
+  <h2>If you remember one thing</h2>
+
+  <p>
+    The framing and the labels tell the model what to do, much like a specification.
+    Look at real tickets to decide between one label and several.
+    Give irrelevant messages their own class, and keep the taxonomy as versioned code.
+    Spend human time reviewing cheap pre-labels and the hardest cases, not labeling everything from scratch.
+    Do not cut corners on one thing: a test set that humans labeled blind, with no leakage.
+  </p>
+
+  <div class="interview">
+    <h2>Interview questions</h2>
+
+    <details>
+      <summary>When do you model a text task as multilabel instead of multiclass, and what changes?</summary>
+      <div>
+        <p>I use multilabel when one input can belong to several classes at once. Examples are a ticket that reports damage and asks for a refund, or a comment that is both toxic and a threat. The head changes from K logits with a softmax to K independent sigmoids. The loss changes from cross-entropy to binary cross-entropy per label. Decisions change from argmax (pick the top class) to one threshold per label, tuned on validation data. Metrics change to micro and macro F1 over labels. If labels rarely appear together, a multiclass primary label with a tie-break rule is often simpler to train and route on.</p>
+      </div>
+    </details>
+
+    <details>
+      <summary>How would you get 10,000 labeled examples quickly without sacrificing quality?</summary>
+      <div>
+        <p>I combine cheap label sources and use human time where it adds the most. I start with implicit labels from logs and a set of labeling functions. Next come LLM pre-labels restricted to the label enum, each with a rationale and a confidence. Humans review in an annotation tool. They see the items the model is least sure about first (uncertainty sampling), plus a random slice so the set stays representative. Before that, a pilot with two or three annotators measures agreement and fixes the guidelines. Finally I run cleanlab, which finds likely label errors, on predictions for examples the model did not train on. I send the likely errors back for review. Humans label the test set blind throughout.</p>
+      </div>
+    </details>
+
+    <details>
+      <summary>What is weak supervision and when does it beat hand labeling?</summary>
+      <div>
+        <p>Weak supervision replaces per-example labels with many noisy labeling functions. These can be regexes, lookups, heuristics, outcomes from existing systems, or even another model. A label model estimates each function's accuracy from how often the functions agree. It usually assumes that they make their mistakes independently, so two near-copies of one rule get too much weight. It outputs a probabilistic label per example. It wins when keywords or other visible signs reveal the class, data is plentiful and expert time is expensive. It also wins when the rules will change, because rerunning functions is cheaper than relabeling. It does poorly on subtle classes that no rule captures, so teams usually combine it with human review.</p>
+      </div>
+    </details>
+
+    <details>
+      <summary>Your two annotators agree on only 70% of tickets. What do you do?</summary>
+      <div>
+        <p>First I compute chance-corrected agreement with Cohen's kappa. Then I look at the confusion matrix between the two annotators to find the label pairs behind the disagreement. Usually the guidelines leave it open where one label ends and the next begins. I rewrite those definitions with tie-break rules and near-miss examples, or merge labels that lead to the same action. Then I run another pilot round and check that agreement rises. If some pairs stay ambiguous, the task may really be multilabel, or the taxonomy needs restructuring. A model trained before this fix learns the disagreement, and its ceiling is roughly the human agreement level.</p>
+      </div>
+    </details>
+
+    <details>
+      <summary>How does cleanlab find label errors, and what are its limits?</summary>
+      <div>
+        <p>It uses out-of-sample predicted probabilities from cross-validation. With a confidence threshold per class, it estimates how often each given label corresponds to each true label. It flags examples whose given label gets a low predicted probability compared with that class's threshold. It ranks them, and the number flagged follows the estimated noise rates. It needs reasonably good probabilities: a weak model produces many false flags. It also cannot detect systematic errors that the model itself has learned. Flags are a review queue, not an automatic delete list, because rare but correct examples look like errors.</p>
+      </div>
+    </details>
+
+    <details>
+      <summary>How do you split a support ticket dataset for evaluation, and what leaks if you split randomly?</summary>
+      <div>
+        <p>I deduplicate first. Then I do a stratified split grouped by customer or conversation thread, and keep an extra test set from the most recent period. A random split puts near-duplicate tickets and a customer's follow-up messages in both train and test. The model is then rewarded for memorizing. A random split also hides drift, because the test set covers the same time period as training. Stratification keeps rare classes present in every split. For multilabel data I use iterative stratification, so every label's rate is balanced.</p>
+      </div>
+    </details>
+  </div>
+
+</main>
+<script src="../assets/js/manifest.js"></script>
+<script src="../assets/js/site.js"></script>
+</body>
+</html>

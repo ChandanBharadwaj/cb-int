@@ -1,51 +1,60 @@
-# cb-ml: AI and machine learning, step by step
+# AI & Machine Learning (`cb-ml/`)
 
-A mobile-friendly learning site for machine learning, deep learning, language models and running them in production.
-It is written for software developers who meet a topic for the first time.
+One course for software developers, in eight parts and one reading order. It is plain HTML, CSS and JavaScript with no build step.
+Open `index.html`, or serve the repo root (`python3 -m http.server`) and open `/cb-ml/`.
 
-The site is organized around one idea, the **escalation ladder**: use the cheapest tool that works.
+This folder merged four former tracks: `cb-ml` (AI/ML & GenAI), `cb-ml-transformers` (The Missing Middle),
+`cb-nlp` (Applied NLP) and `cb-ml-math` (Math & Statistics). Old addresses forward to the new pages on the deployed site
+(`../tools/site/ml-redirects.json`).
 
-1. Can plain **rules or code** solve it?
-2. If not, can **classical ML** solve it? It is cheap, runs on a CPU and is easier to explain.
-3. If not, does **deep learning** solve it?
-4. Only then consider a **large language model (LLM)**.
+## Reading order
 
-At every step, ask what hardware it needs, what it costs and how fast it answers.
+| Part | Modules | Folder prefix | What it is |
+|---|---|---|---|
+| 1 · Foundations | S1 | `s1-` | Course guide, what ML is, when to use it, classical models, overfitting |
+| 2 · Classical ML on Tables | C1, C2 | `c1-`, `c2-` | Regression, features, boosted trees, validation, metrics, explainability; clustering, forecasting, recommenders, survival |
+| 3 · Deep Learning & LLMs: The Working Knowledge | U1, U2, U3 | `u1-` to `u3-` | "Use it": the short tour of neural networks and LLMs, building with prompts, RAG and agents, fine-tuning and inference decisions |
+| 4 · The Missing Middle: How Transformers Work | M0 to M12 | `m00-` to `m12-` | "Open it": vectors to transformers, then all-MiniLM, GLiNER, LLMs, RAG and agents from the inside |
+| 5 · Text Tasks in Practice | N0 to N9 | `n00-` to `n09-` | "Apply it": classification, extraction, text-to-text, search, fine-tuning, evaluation |
+| 6 · Production | P1, P2, P3 | `p1-` to `p3-` | "Run it": MLOps, data, serving, experiments; serving text models; eight end-to-end systems |
+| 7 · Deep Learning Beyond Text | X1 | `x1-` | Vision, generative models, graphs, reinforcement learning, multimodal |
+| 8 · Reference | RM, RI | `rm-`, `ri-` | Math and statistics toolbox; interview practice |
 
-**Live site:** https://chandanbharadwaj.github.io/cb-int/cb-ml/
+The first page, `s1-foundations/course-guide.html`, lists for every module what you learn and which real problem it solves.
 
-## What's inside
+Module codes avoid letters that mean something else in ML (F1, L1, L2, T5, R2 are a score, two penalties, a model and a metric).
 
-36 lessons in six parts, plus a glossary:
+## The Missing Middle keeps its shape
 
-- **Part 1 · Foundations & Concepts**: what ML is, when to use it, classical ML overview, overfitting, neural networks, tokens and embeddings, transformers, generative AI
-- **Part 2 · Classical ML in Depth**: regression, feature engineering, boosted trees, validation and tuning, unsupervised learning, explaining predictions, forecasting, recommenders, survival analysis
-- **Part 3 · Deep Learning Beyond Text**: computer vision, autoencoders/VAEs/GANs, graph neural networks, reinforcement learning, multimodal models
-- **Part 4 · Building with LLMs**: prompts, vector databases, RAG, agents, context engineering
-- **Part 5 · Train · Tune · Optimize · Evaluate**: fine-tuning, inference optimization, metrics
-- **Part 6 · Production & Problem-Solving**: MLOps, ML data, serving from Java and Spring, experiments, fairness and privacy, worked business cases
+Part 4 is the former `cb-ml-transformers` track, unchanged in order and numbering (M0 to M12).
+It connects the transparent classical tools (Parts 1 and 2) with the models you call as black boxes (Part 3).
+Its rules are in `AUTHORING.md`. Parts 3, 5 and 6 point into it instead of repeating it.
 
-Related tracks: `cb-ml-math/` (math and statistics), `cb-ml-transformers/` (transformers in depth), `cb-nlp/` (text tasks in production).
+## Files
 
-## How it is built
+| Path | What it is |
+|---|---|
+| `assets/js/manifest.js` | The structure: parts, modules (code, folder, title, description) and pages. The single source of truth. |
+| `assets/js/site.js` | Builds the contents drawer, breadcrumb, previous/next links, reading progress and the outline on `index.html` from the manifest. |
+| `assets/css/chrome.css` | Styles for what `site.js` builds, shared by every page. |
+| `assets/css/site.css` + `assets/js/stepplayer.js` | Lesson stylesheet and animation player of Parts 4, 5, most of 6 and 8. |
+| `assets/styles.css` + `assets/js/page.js` | Lesson stylesheet and helpers (copy buttons, syntax highlighting) of Parts 1, 2, 3, 7 and module P1. |
+| `assets/viz/` | Infographics and interactive charts, see `../tools/ml/VISUALS.md`. |
+| `glossary.html` | One glossary for the whole course. Edit it by hand; keep the `id` of every `<dt>`, lessons link to them. |
+| `interview-index.html` | Generated. Every interview question, in reading order. |
 
-Plain HTML, CSS and JavaScript, with no build step for the track. The only outside dependency is
-[highlight.js](https://highlightjs.org/) for code coloring. The site stays readable without it.
+## Tools (run from the repo root)
 
-- `assets/app.js`: `CBML_NAV` is the one place for page order, titles and card texts.
-- `assets/viz/`: infographics and interactive charts, shared by all ML tracks. See `tools/ml/VISUALS.md`.
-- Page files keep their old names (`p1-…` to `p4-…`), so links from outside still work. The part number shown on the page comes from `CBML_NAV`.
+    python3 tools/ml/build_interview_index.py     # after adding or changing interview questions
+    python3 tools/ml/build_depth_boxes.py         # after changing TOPICS in that file ("same topic at three depths" boxes)
+    python3 tools/ml/check_pages.py --base main cb-ml/<folder>/<page>.html    # nothing lost compared with main
+    node tools/ml/render_check.cjs [pages]        # opens pages in a browser: script errors, missing files, sideways scroll
+    python3 tools/ml/run_snippets.py [pages]      # Python blocks must parse
 
-## Writing and checking pages
+## Adding a page
 
-`tools/ml/STYLE.md` is the writing guide. It also lists the three checks: page structure, example code and rendering.
+1. Create `cb-ml/<module-folder>/<slug>.html` from a neighbor page (see `AUTHORING.md` for the two skeletons).
+2. Add `{ slug, title }` to the module in `assets/js/manifest.js`. Its code is the module code plus its position.
+3. Run the two build scripts and the checks above.
 
-## Running locally
-
-```bash
-# from the repo root, so that links between tracks work
-python3 -m http.server 8000
-# then open http://localhost:8000/cb-ml/
-```
-
-The site is deployed with all other tracks by `.github/workflows/pages.yml` on every push to `main`.
+Reading progress is stored in the browser under `cb-ml-read`. Progress from the former tracks is carried over once.

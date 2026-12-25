@@ -1,0 +1,749 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Class Imbalance, Thresholds &amp; Calibration — AI &amp; Machine Learning</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22>🧠</text></svg>">
+  <link rel="stylesheet" href="../assets/css/site.css">
+  <link rel="stylesheet" href="../assets/css/chrome.css">
+</head>
+<body data-page="n04-classification/imbalance-thresholds-calibration">
+<main id="content">
+
+  <h1>Class Imbalance, Thresholds &amp; Calibration</h1>
+
+  <p>
+    A classifier outputs scores, but a product makes decisions, such as "send this ticket to billing" or "ask a person".
+    This page covers the steps between the two. They work for any classifier that gives a score per class.
+    The example is the ticket model from <a href="framing-and-labelling.html">N4.1</a>: support tickets, each with one of 11 customer intents.
+    The page answers five questions:
+  </p>
+
+  <ul>
+    <li>How do you stop the model from ignoring rare classes (class imbalance)?</li>
+    <li>How do you make a score of 0.8 mean "right 80% of the time" (calibration)?</li>
+    <li>Where do you put the cut-off for acting (the threshold), given what each kind of mistake costs?</li>
+    <li>When should the system act automatically, and when should it ask a human or a Large Language Model (LLM)?</li>
+    <li>How do you notice that a ticket belongs to none of your classes?</li>
+  </ul>
+
+  <p>
+    In short: first check whether the model ranks tickets well.
+    Then correct its scores so they behave like real probabilities, and choose cut-offs from the cost of each mistake.
+    Send uncertain or unfamiliar tickets to a person or a stronger model.
+    These choices often matter more to the business than which model you use.
+  </p>
+
+  <p>
+    Read first: <a href="framing-and-labelling.html">Framing the Task &amp; Getting Labels (N4.1)</a> for the data, and
+    <a href="../n09-evaluation/classification-metrics.html">Classification Metrics (N9.2)</a> if precision and recall are new to you.
+  </p>
+
+  <div class="keyterms" aria-label="Key terms on this page">
+    <div class="keyterms__title">Key terms on this page</div>
+    <dl>
+      <div><dt>Class imbalance</dt><dd>Some classes are much rarer than others in the data.</dd></div>
+      <div><dt>Logit</dt><dd>The raw score the model gives a class. A softmax turns all logits into probabilities that sum to 1.</dd></div>
+      <div><dt>Argmax</dt><dd>"Pick the class with the highest score." It is the default decision rule.</dd></div>
+      <div><dt>Threshold</dt><dd>A cut-off: act only if the probability is above it.</dd></div>
+      <div><dt>Precision</dt><dd>The share of the model's "yes" answers that are right.</dd></div>
+      <div><dt>Recall</dt><dd>The share of real cases that the model finds.</dd></div>
+      <div><dt>Area under the precision-recall curve <span class="abbr">(PR-AUC)</span></dt><dd>One number for how well a model ranks real cases above the rest, over all thresholds. 1.0 is perfect.</dd></div>
+      <div><dt>Calibration</dt><dd>Making scores match reality, so that 0.8 means "right about 80% of the time".</dd></div>
+      <div><dt>Selective prediction</dt><dd>The model may give no answer (abstain) when it is unsure.</dd></div>
+      <div><dt>Out-of-scope <span class="abbr">(OOS)</span></dt><dd>An input that belongs to none of the classes the model knows.</dd></div>
+    </dl>
+  </div>
+
+  <h2>Pipeline at a glance</h2>
+
+  <div class="flow" role="list" aria-label="From raw scores to production decisions">
+    <div class="stage in" role="listitem">
+      <span class="st-name">Measure imbalance</span>
+      <span class="st-lib">pandas · average_precision_score</span>
+      <span class="st-note">class shares, per-class PR-AUC</span>
+    </div>
+    <div class="stage" role="listitem">
+      <span class="st-name">Rebalance training</span>
+      <span class="st-lib">class_weight · focal · imbalanced-learn</span>
+      <span class="st-note">only if it beats threshold moving</span>
+    </div>
+    <div class="stage" role="listitem">
+      <span class="st-name">Calibrate</span>
+      <span class="st-lib">temperature scaling · CalibratedClassifierCV</span>
+      <span class="st-note">0.8 should mean 80% right</span>
+    </div>
+    <div class="stage" role="listitem">
+      <span class="st-name">Choose thresholds</span>
+      <span class="st-lib">precision_recall_curve · cost matrix</span>
+      <span class="st-note">per action, per class</span>
+    </div>
+    <div class="stage" role="listitem">
+      <span class="st-name">Route</span>
+      <span class="st-lib">selective prediction</span>
+      <span class="st-note">auto-act / human / LLM fallback</span>
+    </div>
+    <div class="stage warn" role="listitem">
+      <span class="st-name">Detect out-of-scope</span>
+      <span class="st-lib">max-softmax · energy · Mahalanobis</span>
+      <span class="st-note">abstain on unfamiliar input</span>
+    </div>
+    <div class="stage out" role="listitem">
+      <span class="st-name">Monitor</span>
+      <span class="st-lib">abstention rate · ECE drift</span>
+      <span class="st-note">feeds the labeling queue (P2.4)</span>
+    </div>
+  </div>
+
+  <h2>Recap: scores, thresholds and metrics</h2>
+
+  <p>
+    A model turns its logits into probabilities with a softmax (<a href="../m03-neural-nets/softmax-and-cross-entropy.html">Softmax &amp; Cross-Entropy</a>).
+    Precision and recall change when you move the threshold on those probabilities. A higher threshold gives fewer false alarms but misses more real cases.
+    For example, of 20 real double charges, the model flags 25 tickets at 0.3 and 18 of them are real: precision 0.72, recall 0.90.
+    At 0.8 it flags only 12, and 11 are real: precision 0.92, recall 0.55 (illustrative).
+    The <strong>precision-recall curve</strong> shows both numbers at every threshold.
+    So the threshold is a setting you choose, not a property of the model.
+    <a href="../m03-neural-nets/measuring-models.html">Measuring Models</a> explains this in more detail.
+    <a href="../n09-evaluation/classification-metrics.html">N9.2</a> also compares PR-AUC with ROC-AUC, the area under the receiver operating characteristic curve.
+  </p>
+
+  <p>
+    The code below assumes you have validation and test probabilities from any model in this module.
+    That can be a scikit-learn pipeline (<a href="tfidf-linear-baseline.html">N4.2</a>), a classifier on embeddings (<a href="embeddings-plus-head-and-setfit.html">N4.3</a>) or a fine-tuned encoder (<a href="fine-tuned-encoder-classifier.html">N4.4</a>).
+  </p>
+
+  <h2>Measure imbalance</h2>
+
+  <p>
+    Class imbalance means some classes are much rarer than others. Here <code>double_charge</code> is only 2% of tickets.
+    The code prints each class's share and its PR-AUC. To score one class, it treats the task as a yes/no question: this class or any other (one-vs-rest).
+  </p>
+
+<pre><code>import numpy as np
+import pandas as pd
+from sklearn.metrics import average_precision_score
+from taxonomy import LABELS
+
+val = pd.read_parquet("val_scored.parquet")          # text, intent, plus logits from the N4.4 model
+logits_val = np.stack(val["logits"].to_numpy())      # (n, 11)
+y_val = val["intent"].map({l: i for i, l in enumerate(LABELS)}).to_numpy()
+p_val = np.exp(logits_val - logits_val.max(1, keepdims=True))
+p_val /= p_val.sum(1, keepdims=True)                 # softmax
+
+for j, name in enumerate(LABELS):
+    share = (y_val == j).mean()
+    ap = average_precision_score(y_val == j, p_val[:, j])     # PR-AUC, one-vs-rest
+    print(f"{name:&lt;16} share={share:5.1%}  PR-AUC={ap:.3f}  (random = {share:.3f})")
+# delivery_late    share=21.4%  PR-AUC=0.962
+# double_charge    share= 2.0%  PR-AUC=0.811  (random = 0.020)   (illustrative)</code></pre>
+
+  <p>
+    PR-AUC per class (also called average precision) is a good metric for rare classes.
+    It asks: if you sort all tickets by their <code>double_charge</code> score, do the real ones come out on top?
+    A model that guesses at random gets a PR-AUC equal to the class share, here 0.02.
+    So 0.81 for a 2% class means the model ranks these tickets very well.
+  </p>
+
+  <p>
+    Recall can still look poor for the same class.
+    Suppose a real double charge gets 0.35 for <code>double_charge</code> and 0.40 for <code>refund_request</code>.
+    Argmax picks the refund, although 0.35 is a very high score for such a rare class.
+    So good PR-AUC with poor recall means the model is fine and the decision rule is the problem.
+    A lower threshold for that class fixes it.
+  </p>
+
+  <h2>Rebalance training</h2>
+
+  <p>
+    You can also change the training so that rare classes count more.
+    In the table, a minority class is a rare one and a majority class is a common one.
+    The loss is the error score that training tries to lower.
+  </p>
+
+  <table class="libs">
+    <tr><th>Tactic</th><th>What it does</th><th>Does it actually help?</th></tr>
+    <tr><td>Class weights</td><td>Makes mistakes on rare classes cost more: each example's loss is divided by its class frequency</td><td>Finds more rare-class tickets at argmax. For linear models the effect is close to moving the threshold. It changes the probabilities, so calibrate again (next section). Cheap; a reasonable default.</td></tr>
+    <tr><td>Focal loss</td><td>Makes examples the model already gets right count less. It multiplies the loss by (1 − p<sub>t</sub>)<sup>γ</sup>, where p<sub>t</sub> is the probability of the true class and γ (often 2) sets how strong the effect is</td><td>Sometimes a small gain for neural models when most examples are easy. It keeps the model from becoming very sure. That can reduce overconfidence, or go too far and make the scores too low, so check calibration afterwards. Try it after weights, not before.</td></tr>
+    <tr><td>Random oversampling</td><td>Repeats minority-class examples</td><td>Similar effect to weights, but the model can memorize the duplicates. Useful where a library has no weight option.</td></tr>
+    <tr><td>Undersampling</td><td>Drops majority-class examples</td><td>Speeds up training on very large data. Loses information. The model also learns the wrong class shares, which you must correct afterwards (prior correction, below).</td></tr>
+    <tr><td>SMOTE (Synthetic Minority Over-sampling Technique) and similar methods</td><td>Creates new points on the line between two similar minority examples</td><td>Built for tables of numbers. TF-IDF (term frequency-inverse document frequency) vectors are weighted word counts, and a point between two of them matches no real text. On embeddings, the gain is small and unreliable. Avoid it for text.</td></tr>
+    <tr><td>LLM-generated minority data</td><td>Writes new example messages for rare classes</td><td>Helps when the rare class has too few <em>different</em> wordings, not only too few rows. Deduplicate and review it, and keep it out of validation and test.</td></tr>
+    <tr><td>Threshold moving</td><td>Trains normally, then uses a lower cut-off for rare classes when deciding</td><td>Often as effective as any of the above. It needs no new training, and the probabilities keep their meaning. Start here.</td></tr>
+  </table>
+
+  <p>
+    Compare tactics on the same validation split.
+    Use a metric that matches the decision, such as rare-class recall at a fixed precision, or macro-F1, the average over classes of a score that combines precision and recall.
+    The comparison below uses the TF-IDF pipeline from <a href="tfidf-linear-baseline.html">N4.2</a>, because it retrains in seconds.
+    The last part shows threshold moving: it multiplies the <code>double_charge</code> probability by 3 before argmax, so this class wins more often.
+  </p>
+
+<pre><code>from imblearn.pipeline import Pipeline as ImbPipeline
+from imblearn.over_sampling import RandomOverSampler
+from sklearn.pipeline import Pipeline
+from sklearn.feature_extraction.text import TfidfVectorizer
+from sklearn.linear_model import LogisticRegression
+from sklearn.metrics import f1_score, recall_score
+
+train, val_df = pd.read_parquet("train.parquet"), pd.read_parquet("val.parquet")
+vec = lambda: TfidfVectorizer(sublinear_tf=True, ngram_range=(1, 2), min_df=2)
+lr = lambda **kw: LogisticRegression(C=4.0, max_iter=3000, **kw)   # scikit-learn 1.10+: alpha=0.25 (1 / C)
+
+candidates = {
+    "plain": Pipeline([("tfidf", vec()), ("clf", lr())]),
+    "class_weight": Pipeline([("tfidf", vec()), ("clf", lr(class_weight="balanced"))]),
+    "oversample": ImbPipeline([("tfidf", vec()), ("ros", RandomOverSampler(random_state=0)), ("clf", lr())]),
+}
+for name, model in candidates.items():
+    model.fit(train["text"], train["intent"])
+    pred = model.predict(val_df["text"])
+    rec = recall_score(val_df["intent"], pred, labels=["double_charge"], average=None)[0]
+    print(f"{name:&lt;13} macro-F1={f1_score(val_df['intent'], pred, average='macro'):.3f}  "
+          f"double_charge recall={rec:.2f}")
+
+# Threshold moving on the plain model: scale each class's probability by a per-class factor
+plain = candidates["plain"]
+P = plain.predict_proba(val_df["text"])
+boost = np.ones(len(plain.classes_))
+boost[list(plain.classes_).index("double_charge")] = 3.0        # tune on validation
+pred_tm = plain.classes_[(P * boost).argmax(1)]
+print("threshold-moved macro-F1:", round(f1_score(val_df["intent"], pred_tm, average="macro"), 3))
+# plain 0.826 / 0.62, class_weight 0.835 / 0.81, oversample 0.833 / 0.79, moved 0.836   (illustrative)</code></pre>
+
+  <h3>LLM-generated examples for rare classes</h3>
+
+  <p>
+    The code below asks an LLM for new examples of a rare class.
+    It then drops any example too similar to an existing one, using embedding similarity.
+    Humans still review what remains.
+  </p>
+
+<pre><code>import os, json
+from openai import OpenAI
+from sentence_transformers import SentenceTransformer
+
+client = OpenAI(base_url=os.environ["LLM_BASE_URL"], api_key=os.environ["LLM_API_KEY"])
+emb = SentenceTransformer("BAAI/bge-small-en-v1.5")
+
+def generate_minority(label: str, definition: str, seeds: list[str], n: int = 40) -&gt; list[str]:
+    prompt = (f"Write {n} realistic, varied customer support messages for the intent '{label}': {definition}\n"
+              "Vary length, tone, typos, order details and phrasing. Do not copy these examples:\n" +
+              "\n".join(f"- {s}" for s in seeds[:8]) +
+              '\nReturn JSON: {"messages": [..]}')
+    r = client.chat.completions.create(model=os.environ["LLM_MODEL"], temperature=1.0,
+                                       response_format={"type": "json_object"},
+                                       messages=[{"role": "user", "content": prompt}])
+    return json.loads(r.choices[0].message.content)["messages"]
+
+def dedup_against(new: list[str], existing: list[str], max_sim: float = 0.92) -&gt; list[str]:
+    a = emb.encode(new, normalize_embeddings=True)
+    b = emb.encode(existing, normalize_embeddings=True)
+    keep, kept_vecs = [], []
+    for text, v in zip(new, a):
+        if (b @ v).max() &lt; max_sim and all(float(k @ v) &lt; max_sim for k in kept_vecs):
+            keep.append(text)
+            kept_vecs.append(v)
+    return keep                                       # then human review; mark source="synthetic"
+
+seeds = train.loc[train.intent == "double_charge", "text"].tolist()
+synthetic = dedup_against(generate_minority("double_charge", "charged more than once for one order", seeds), seeds)</code></pre>
+
+  <h3>Undersampling and prior correction</h3>
+
+  <p>
+    A prior is how common a class is before you look at the text.
+    Suppose you drop common tickets until all 11 classes are equally large.
+    The model then learns that <code>double_charge</code> is about 9% of tickets, although it is 2% in production. It will predict that class too often.
+  </p>
+
+  <p>
+    Bayes' rule, the standard formula for updating probabilities, corrects this.
+    Multiply each class probability by the true prior divided by the training prior. For <code>double_charge</code> that is 0.02 / 0.09, so its probability goes down.
+    Then rescale so the probabilities sum to 1 again (renormalize).
+  </p>
+
+  <p>
+    Suppose the model gives 0.5 to <code>double_charge</code> and 0.5 to <code>refund_request</code>, which is 16% of real traffic.
+    The first becomes 0.5 &times; 0.02 / 0.09 = 0.11, and the second becomes 0.5 &times; 0.16 / 0.09 = 0.89.
+    They already sum to 1.
+    The text alone could not decide between the two intents, so the more common one now wins.
+  </p>
+
+<pre><code>def correct_priors(p: np.ndarray, train_prior: np.ndarray, true_prior: np.ndarray) -&gt; np.ndarray:
+    adj = p * (true_prior / train_prior)              # one factor per class
+    return adj / adj.sum(1, keepdims=True)
+
+train_prior = np.full(11, 1 / 11)                     # suppose p_val comes from a model trained on a balanced sample
+true_prior = np.bincount(y_val, minlength=11) / len(y_val)
+p_fixed = correct_priors(p_val, train_prior, true_prior)</code></pre>
+
+  <h2>Calibrate</h2>
+
+  <p>
+    A classifier is <strong>calibrated</strong> if its confidence matches its accuracy.
+    For example, of all tickets scored around 0.8, about 80% are correct.
+    Fine-tuned transformers are often overconfident: they say 0.95 but are right only 85% of the time.
+    Class weights and resampling shift the probabilities further, towards the rare classes.
+    Focal loss also changes them: it often lowers the confidence, sometimes by too much.
+    This matters because the thresholds in the next section treat the score as a real probability.
+    Two tools measure calibration:
+  </p>
+
+  <ul>
+    <li>A <strong>reliability diagram</strong> groups predictions by confidence, for example all scores from 0.8 to 0.87. For each group (bin), it plots the average confidence against the share that was right. A perfectly calibrated model lies on the diagonal.</li>
+    <li><strong>Expected calibration error</strong> (ECE) summarizes the diagram in one number. It is the average gap between confidence and accuracy across bins, where bigger bins count more. Take a bin of 100 tickets with an average confidence of 0.92, of which 84 were right. Its gap is 0.08. An ECE of 0.05 means the confidence is off by about 5 points on average.</li>
+  </ul>
+
+  <p>The code computes the ECE with 15 bins and draws the diagram.</p>
+
+<pre><code>import matplotlib.pyplot as plt
+
+def reliability(probs: np.ndarray, y: np.ndarray, n_bins: int = 15):
+    conf, pred = probs.max(1), probs.argmax(1)
+    correct = (pred == y).astype(float)
+    edges = np.linspace(0, 1, n_bins + 1)
+    ece, rows = 0.0, []
+    for lo, hi in zip(edges[:-1], edges[1:]):
+        m = (conf &gt; lo) &amp; (conf &lt;= hi)
+        if m.any():
+            gap = abs(correct[m].mean() - conf[m].mean())
+            ece += m.mean() * gap
+            rows.append((conf[m].mean(), correct[m].mean(), int(m.sum())))
+    return ece, rows
+
+ece, rows = reliability(p_val, y_val)
+print(f"ECE = {ece:.3f}")
+# ECE = 0.048   (illustrative: an overconfident fine-tuned encoder)
+
+xs, ys, _ = zip(*rows)
+plt.plot([0, 1], [0, 1], "--", color="grey")
+plt.plot(xs, ys, marker="o")
+plt.xlabel("mean confidence"); plt.ylabel("accuracy"); plt.title("Reliability diagram")
+plt.savefig("reliability.png", dpi=120)</code></pre>
+
+  <h3>Temperature scaling</h3>
+
+  <p>
+    <strong>Temperature scaling</strong> divides all logits by one number, T, before the softmax.
+    With T &gt; 1 the logits move closer together, so the top probability drops: 0.95 may become 0.85. This softens overconfident outputs.
+    You find the best T on the validation set. "Best" means the lowest log loss, a score that punishes confident wrong answers heavily.
+    It is the standard fix for neural classifiers, for three reasons:
+  </p>
+
+  <ul>
+    <li>It has one parameter, so it cannot overfit (memorize the validation data).</li>
+    <li>It never changes which class has the highest score, so accuracy stays the same.</li>
+    <li>It is cheap to fit again when calibration gets worse over time.</li>
+  </ul>
+
+  <p>
+    The code searches for T with a standard optimizer from PyTorch, then measures the ECE again.
+  </p>
+
+<pre><code>import torch
+
+def fit_temperature(logits: np.ndarray, labels: np.ndarray, max_iter: int = 200) -&gt; float:
+    z = torch.tensor(logits, dtype=torch.float32)
+    y = torch.tensor(labels, dtype=torch.long)
+    log_t = torch.zeros(1, requires_grad=True)               # optimize log T so T stays positive
+    opt = torch.optim.LBFGS([log_t], lr=0.1, max_iter=max_iter)
+
+    def closure():
+        opt.zero_grad()
+        loss = torch.nn.functional.cross_entropy(z / log_t.exp(), y)
+        loss.backward()
+        return loss
+
+    opt.step(closure)
+    return float(log_t.exp())
+
+T = fit_temperature(logits_val, y_val)
+p_val_cal = torch.softmax(torch.tensor(logits_val) / T, dim=-1).numpy()
+print(f"T = {T:.2f}, ECE after = {reliability(p_val_cal, y_val)[0]:.3f}")
+# T = 1.63, ECE after = 0.012   (illustrative; store T with the model and apply it at serving time)</code></pre>
+
+  <h3>Platt and isotonic calibration for scikit-learn models</h3>
+
+  <p>
+    For scikit-learn classifiers, <code>CalibratedClassifierCV</code> learns how to turn a raw score into a probability.
+    You can choose between two kinds of mapping:
+  </p>
+
+  <ul>
+    <li><strong>Sigmoid (Platt scaling):</strong> an S-shaped curve with two parameters. It works with little data.</li>
+    <li><strong>Isotonic regression:</strong> a staircase that never goes down as the score goes up. It is more flexible, but needs more data.</li>
+  </ul>
+
+  <p>
+    With many classes, both treat one class at a time ("this class or any other") and then rescale so the probabilities sum to 1.
+    scikit-learn 1.8 also added <code>method="temperature"</code>, which handles multiclass directly.
+    To calibrate a model that is already fitted, use a separate held-out set.
+    Wrap the model in <code>FrozenEstimator</code>, which replaced <code>cv="prefit"</code> (deprecated in 1.6).
+    The code does this for the class-weighted model and plots the result for one class.
+  </p>
+
+<pre><code>from sklearn.calibration import CalibratedClassifierCV, CalibrationDisplay
+from sklearn.frozen import FrozenEstimator
+
+base = candidates["class_weight"]                     # fitted on train; weights distorted its probabilities
+cal = CalibratedClassifierCV(FrozenEstimator(base), method="sigmoid")   # or "isotonic", or "temperature" (1.8+)
+cal.fit(val_df["text"], val_df["intent"])             # calibration data must be disjoint from training data
+
+test = pd.read_parquet("test.parquet")
+k = list(cal.classes_).index("double_charge")
+CalibrationDisplay.from_predictions(test["intent"] == "double_charge",
+                                    cal.predict_proba(test["text"])[:, k], n_bins=10)
+plt.savefig("reliability_double_charge.png", dpi=120)</code></pre>
+
+  <h2>Choose thresholds</h2>
+
+  <p>
+    Where to put the threshold depends on what each mistake costs the business.
+    Take one concrete action.
+    When the model says <code>double_charge</code>, the system opens a refund investigation and sends a holding reply.
+    A false positive means an unrelated ticket gets the wrong auto-reply.
+    That costs an annoyed customer plus an agent's time to undo it: say 4 units (illustrative).
+    A false negative means a real double charge waits in the general queue.
+    That costs a slower resolution: say 1 unit.
+    Try every threshold on the validation set. For each, count both kinds of mistakes and add up their cost.
+    Pick the cheapest threshold that also meets any fixed rule, such as "precision at least 0.95".
+    In the code, <code>C_FP</code> is the cost of a false positive and <code>C_FN</code> the cost of a false negative.
+  </p>
+
+  <p>
+    If the scores are well calibrated, you can also calculate the threshold.
+    Say a ticket is a double charge with probability p.
+    Acting costs 4 when it is not one, so on average 4 &times; (1 &minus; p).
+    Not acting costs 1 when it is one, so on average 1 &times; p.
+    Acting is cheaper when p is above 4 / (4 + 1) = 0.8.
+    If the search on validation data gives a very different number, check the calibration or collect more examples of the class.
+  </p>
+
+<pre><code>from sklearn.metrics import precision_recall_curve
+
+k = LABELS.index("double_charge")
+is_pos = (y_val == k).astype(int)
+score = p_val_cal[:, k]
+
+precision, recall, thr = precision_recall_curve(is_pos, score)
+C_FP, C_FN = 4.0, 1.0
+n_pos = is_pos.sum()
+costs = []
+for t in thr:
+    pred = score &gt;= t
+    fp = int((pred &amp; (is_pos == 0)).sum())
+    fn = int((~pred &amp; (is_pos == 1)).sum())
+    costs.append(C_FP * fp + C_FN * fn)
+best_t = float(thr[int(np.argmin(costs))])
+
+# Alternative, a fixed rule: the lowest threshold that keeps precision &gt;= 0.95
+ok = np.flatnonzero(precision[:-1] &gt;= 0.95)
+t_p95 = float(thr[ok[0]]) if len(ok) else 1.0
+r_p95 = recall[ok[0]] if len(ok) else 0.0
+print(f"cost-optimal t={best_t:.2f}, precision&gt;=0.95 t={t_p95:.2f}, recall there={r_p95:.2f}")
+# cost-optimal t=0.78, precision&gt;=0.95 t=0.83, recall there=0.68   (illustrative)</code></pre>
+
+  <p>
+    With many classes, some mix-ups cost more than others.
+    Write the costs in a table, the cost matrix C[true, predicted].
+    For each possible prediction, compute its expected cost: multiply each cost by the probability of that true class, and add the results.
+    Then choose the prediction with the lowest expected cost.
+    With calibrated probabilities no other rule does better on average, so it is called Bayes-optimal.
+    It gives the same answer as argmax only when all errors cost the same.
+  </p>
+
+  <p>
+    Here, wrongly starting the cancellation flow costs 3, and every other error costs 1.
+    The model now needs to be more certain before it predicts <code>cancel_order</code>.
+    Suppose it gives 0.6 to <code>cancel_order</code> and 0.4 to <code>change_address</code>.
+    Predicting the cancellation costs 0.4 &times; 3 = 1.2 on average. Predicting the address change costs 0.6 &times; 1 = 0.6.
+    So the system chooses <code>change_address</code>, although its probability is lower.
+  </p>
+
+<pre><code>COST = np.ones((11, 11)) - np.eye(11)                 # default: every error costs 1
+COST[:, LABELS.index("cancel_order")] = 3.0            # sending a ticket into the cancellation flow by mistake is expensive
+COST[LABELS.index("cancel_order"), LABELS.index("cancel_order")] = 0.0
+
+def min_expected_cost(probs: np.ndarray) -&gt; np.ndarray:
+    expected = probs @ COST                            # (n, 11): expected cost of each possible prediction
+    return expected.argmin(1)
+
+pred_cost_aware = min_expected_cost(p_val_cal)</code></pre>
+
+  <p>
+    A multilabel model can give one ticket several labels, so every label has its own threshold.
+    Tune each one on validation, for the best F1 or for a precision you require.
+    Ship the thresholds with the model (code in <a href="fine-tuned-encoder-classifier.html">N4.4</a>).
+    Tune them again after every retrain, because thresholds belong to a model version, not to the task.
+  </p>
+
+  <h2>Route</h2>
+
+  <p>
+    <strong>Selective prediction</strong> lets the model abstain, meaning it gives no answer when it is unsure.
+    Sort tickets by confidence and let the model handle only the top part.
+    The share it handles is the <strong>coverage</strong>.
+    If the model handles fewer tickets, it is right more often on those it does handle.
+    A plot of the error rate against coverage shows this trade-off (the risk-coverage curve).
+    Product owners use it to pick a working point, such as "auto-route 80% of tickets at 98% accuracy, send the rest to people".
+  </p>
+
+  <p>
+    Two thresholds split the tickets into three groups.
+    Above the high one (<code>t_high</code>), the system acts alone. Between the two, an LLM gives a second opinion. Below the low one (<code>t_low</code>), a person decides.
+    Tickets that look out-of-scope (OOS) also go to a person.
+  </p>
+
+  <div class="flow-title">Confidence-based routing</div>
+  <div class="flow" role="list" aria-label="Three-lane routing by confidence">
+    <div class="stage in" role="listitem">
+      <span class="st-name">Calibrated score</span>
+      <span class="st-lib">encoder + temperature</span>
+      <span class="st-note">label, p, out-of-scope score</span>
+    </div>
+    <div class="stage" role="listitem">
+      <span class="st-name">Auto-act</span>
+      <span class="st-lib">p ≥ t_high</span>
+      <span class="st-note">route, auto-reply, tag</span>
+    </div>
+    <div class="stage alt" role="listitem">
+      <span class="st-name">LLM fallback</span>
+      <span class="st-lib">t_low ≤ p &lt; t_high (N4.5)</span>
+      <span class="st-note">second opinion on the uncertain slice</span>
+    </div>
+    <div class="stage out" role="listitem">
+      <span class="st-name">Human queue</span>
+      <span class="st-lib">p &lt; t_low or OOS</span>
+      <span class="st-note">label feeds the next retrain</span>
+    </div>
+  </div>
+
+  <p>
+    The code computes coverage and accuracy for every possible threshold and prints three of them.
+    <code>route()</code> then applies the rules above to one ticket.
+  </p>
+
+<pre><code>def risk_coverage(probs: np.ndarray, y: np.ndarray):
+    conf, pred = probs.max(1), probs.argmax(1)
+    order = np.argsort(-conf)
+    correct = (pred[order] == y[order]).astype(float)
+    n = np.arange(1, len(y) + 1)
+    return n / len(y), np.cumsum(correct) / n, conf[order]    # coverage, accuracy, threshold
+
+coverage, accuracy, thresholds = risk_coverage(p_val_cal, y_val)
+for target in [0.99, 0.98, 0.95]:
+    i = np.flatnonzero(accuracy &gt;= target)[-1]               # largest coverage meeting the target
+    print(f"accuracy {target:.0%}: coverage {coverage[i]:.0%} at p &gt;= {thresholds[i]:.2f}")
+# accuracy 99%: coverage 61% at p &gt;= 0.97
+# accuracy 98%: coverage 78% at p &gt;= 0.91
+# accuracy 95%: coverage 93% at p &gt;= 0.62   (illustrative)
+
+T_HIGH, T_LOW = 0.91, 0.55
+OOS_MAX = -3.0        # cut-off for the energy score of the next section (illustrative)
+
+def route(probs_row: np.ndarray, oos_score: float) -&gt; tuple[str, str]:
+    label, p = LABELS[int(probs_row.argmax())], float(probs_row.max())
+    if oos_score &gt; OOS_MAX or label == "out_of_scope":
+        return "human", "out_of_scope"
+    if p &gt;= T_HIGH:
+        return "auto", label
+    if p &gt;= T_LOW:
+        return "llm", label                                   # LLM confirms or overrides (P3.7)
+    return "human", label</code></pre>
+
+  <h2>Detect out-of-scope</h2>
+
+  <p>
+    A normal classifier always picks one of its known classes.
+    Some inputs belong to none of them.
+    Examples are new product lines, other companies' customers, spam and a different language.
+    Four detectors, from least to most effort:
+  </p>
+
+  <ul>
+    <li><strong>Explicit out-of-scope (OOS) class.</strong> Train on real out-of-scope examples (<a href="framing-and-labelling.html">N4.1</a>). It catches the kinds of irrelevant messages you have seen, and misses new kinds.</li>
+    <li><strong>Max-softmax probability.</strong> If even the best class gets a low probability, the input may be unfamiliar. You already have this number, so try it first. The catch: on text very unlike the training data, a softmax can still give some class a high probability.</li>
+    <li><strong>Energy score.</strong> A familiar ticket usually gives at least one class a large logit. The softmax hides this size, because it only keeps the differences between logits. The energy score keeps it. The formula is −T · logsumexp(logits / T): take e to the power of each logit (divided by the temperature T), add them up, take the logarithm, multiply by T and flip the sign. High energy means all logits are small, so the input is probably unfamiliar. For example, the logits (8, 1, 0) and (2, &minus;5, &minus;6) give the same top probability, 0.999. Their energies are &minus;8 and &minus;2, so only the energy shows that the second input is less familiar. It usually works better than max-softmax, at no extra cost.</li>
+    <li><strong>Embedding distance.</strong> It measures how far the input's embedding is from the training data. An embedding is a vector that captures the meaning of a text. You can use the cosine distance to the most similar training ticket. Or use the <strong>Mahalanobis distance</strong> to the nearest class average. This distance takes the spread of the data into account: a step counts as small in a direction where training tickets vary a lot, and as large where they hardly vary. It catches inputs unlike anything in training.</li>
+  </ul>
+
+  <p>
+    Evaluate detectors on a validation set that contains real out-of-scope tickets.
+    CLINC150 is the public dataset built for this.
+    Report the area under the ROC curve (AUROC, the same metric as ROC-AUC). It is the chance that a random out-of-scope ticket gets a higher score than a random in-scope one: 0.5 is guessing, 1.0 is perfect.
+    Then choose the threshold that keeps a target share of in-scope tickets, for example 95%.
+  </p>
+
+  <p>
+    The code implements the last three detectors. In all of them, a higher score means "more likely out-of-scope".
+    For each detector it prints the AUROC and the share of out-of-scope tickets it catches while keeping 95% of the normal ones.
+  </p>
+
+<pre><code>from scipy.special import logsumexp
+from sklearn.covariance import LedoitWolf
+from sklearn.metrics import roc_auc_score
+
+def max_softmax_score(logits, T=1.0):
+    z = logits / T
+    p = np.exp(z - z.max(1, keepdims=True)); p /= p.sum(1, keepdims=True)
+    return -p.max(1)                                       # higher = more out-of-scope
+
+def energy_score(logits, T=1.0):
+    return -T * logsumexp(logits / T, axis=1)              # higher energy = more out-of-scope
+
+class Mahalanobis:
+    def fit(self, feats: np.ndarray, y: np.ndarray):
+        self.means = np.stack([feats[y == c].mean(0) for c in np.unique(y)])
+        centred = feats - self.means[np.searchsorted(np.unique(y), y)]
+        self.prec = LedoitWolf().fit(centred).precision_   # inverse of the spread, shared by all classes
+        return self
+
+    def score(self, feats: np.ndarray) -&gt; np.ndarray:
+        d = feats[:, None, :] - self.means[None, :, :]     # (n, classes, dim)
+        m = np.einsum("ncd,de,nce-&gt;nc", d, self.prec, d)
+        return m.min(1)                                    # squared distance to the closest class
+
+# feats_*: one embedding per ticket. *_ood: the same for real out-of-scope tickets
+in_scope = y_val != LABELS.index("out_of_scope")
+maha = Mahalanobis().fit(feats_train, y_train)
+for name, s_in, s_out in [
+    ("max-softmax", max_softmax_score(logits_val[in_scope]), max_softmax_score(logits_ood)),
+    ("energy", energy_score(logits_val[in_scope]), energy_score(logits_ood)),
+    ("mahalanobis", maha.score(feats_val[in_scope]), maha.score(feats_ood)),
+]:
+    y_ood = np.r_[np.zeros(len(s_in)), np.ones(len(s_out))]
+    auroc = roc_auc_score(y_ood, np.r_[s_in, s_out])
+    thr95 = np.quantile(s_in, 0.95)                        # keeps 95% of in-scope tickets
+    print(f"{name:&lt;12} AUROC={auroc:.3f}  caught={np.mean(s_out &gt; thr95):.0%}")
+# max-softmax  AUROC=0.861  caught=48%
+# energy       AUROC=0.884  caught=55%
+# mahalanobis  AUROC=0.917  caught=66%   (illustrative)</code></pre>
+
+  <h2>Abstention in production</h2>
+
+  <p>
+    Abstaining only helps if someone handles the tickets the model gives up on.
+    So choose thresholds that match how many tickets people can handle, not only an accuracy target.
+    If agents can sort 300 tickets a day, a threshold that abstains on 2,000 is not an option.
+    With 5,000 tickets a day, 300 is 6%. So the model must handle at least 94%, and the risk-coverage curve shows the accuracy at that point.
+    Track four numbers per day:
+  </p>
+
+  <ul>
+    <li>abstention rate;</li>
+    <li>out-of-scope flag rate;</li>
+    <li>precision of the automatic actions, from checking a sample or from tickets that agents later moved;</li>
+    <li>ECE on freshly labeled tickets.</li>
+  </ul>
+
+  <p>
+    A rising abstention or out-of-scope rate is often the first sign that incoming text has changed (drift).
+    A new product or an outage can create new complaint types.
+    Those tickets are the ones to label next (<a href="../p2-serving-text-models/monitoring-drift-and-feedback.html">P2.4</a>).
+  </p>
+
+  <h2>Libraries on this page</h2>
+
+  <table class="libs">
+    <tr><th>Library</th><th>What it does here</th><th>Alternative</th></tr>
+    <tr><td>scikit-learn</td><td><code>precision_recall_curve</code>, <code>average_precision_score</code>, <code>CalibratedClassifierCV</code>, <code>FrozenEstimator</code>, <code>CalibrationDisplay</code>, <code>LedoitWolf</code></td><td>netcal, a library with more calibration methods and metrics</td></tr>
+    <tr><td>imbalanced-learn</td><td>Oversampling and undersampling inside a pipeline, applied only to the training data</td><td>Class weights, which most estimators accept directly</td></tr>
+    <tr><td>torch</td><td>Finds the temperature T with the L-BFGS optimizer (Limited-memory Broyden-Fletcher-Goldfarb-Shanno), a method that suits problems with few parameters</td><td>scikit-learn <code>method="temperature"</code> (1.8+) for scikit-learn models</td></tr>
+    <tr><td>scipy</td><td><code>logsumexp</code> for the energy score</td><td>torch <code>logsumexp</code></td></tr>
+    <tr><td>sentence-transformers</td><td>Deduplicates synthetic minority examples; embeddings for distance-based out-of-scope detection</td><td>The vectors that the fine-tuned encoder already produces</td></tr>
+    <tr><td>matplotlib</td><td>Reliability diagrams</td><td>Any plotting library, or a monitoring dashboard</td></tr>
+  </table>
+
+  <h2>In production</h2>
+
+  <ul>
+    <li><strong>Calibration drifts.</strong> A model calibrated on last quarter's tickets becomes over- or underconfident as traffic shifts. Recompute ECE monthly on newly labeled samples. Refit the temperature, one number, without retraining the model.</li>
+    <li><strong>Thresholds are versioned config.</strong> Store T, the per-class thresholds and the routing cut-offs with the model version. Change them through review. Log which thresholds produced each decision.</li>
+    <li><strong>Typical targets.</strong> A common goal for intent routing is to auto-handle 70 to 90% of tickets at 97 to 99% precision. An LLM second opinion and human triage share the rest (illustrative; it depends entirely on your data and costs).</li>
+    <li><strong>Check the automatic decisions.</strong> Every day, send a small random share of auto-handled tickets to human review. Customer complaints show only some mistakes. A random sample shows the true precision in production.</li>
+    <li><strong>A change in class frequency (prevalence shift) moves the best thresholds.</strong> Suppose <code>double_charge</code> tickets suddenly increase during a payment-provider incident. At a fixed threshold, precision rises, because more of the flagged tickets are real. Recall stays the same. If the class becomes rarer, precision falls. Derive the thresholds again when class frequencies change a lot.</li>
+  </ul>
+
+  <div class="pitfall callout">
+    <div class="co-head">Pitfalls</div>
+    <p><strong>Tuning thresholds or temperature on the test set.</strong> You choose these values to fit the data you tune on. If that is the test set, the test score comes out too high. Fit them on validation, and report on test.</p>
+    <p><strong>Resampling before splitting.</strong> Oversampled duplicates then land in both train and validation, and validation scores come out too high. Resample only the training fold. <code>imblearn</code> pipelines do this automatically.</p>
+    <p><strong>Treating weighted-model scores as probabilities.</strong> Class weights, focal loss and resampling all shift scores. Calibrate again, or correct the priors, before you set thresholds or show the confidence to anyone.</p>
+    <p><strong>Synthetic data in evaluation.</strong> With LLM-generated examples in validation or test, you measure how well the model recognizes LLM phrasing. Keep evaluation data real.</p>
+    <p><strong>Out-of-scope thresholds without out-of-scope data.</strong> A detector tuned only on in-scope data has an unknown catch rate. Collect real out-of-scope tickets for validation.</p>
+  </div>
+
+  <div class="xref callout">
+    <div class="co-head">Go deeper</div>
+    <ul>
+      <li><span class="trk">Part 4 · Missing Middle</span> <a href="../m03-neural-nets/measuring-models.html">Measuring Models</a>: confusion matrix, precision and recall, and how the threshold changes them.</li>
+      <li><span class="trk">Part 4 · Missing Middle</span> <a href="../m03-neural-nets/softmax-and-cross-entropy.html">Softmax &amp; Cross-Entropy</a>: where the probabilities, and temperature, come from.</li>
+      <li><span class="trk">Part 2 · Classical ML</span> <a href="../c1-core-toolkit/metrics-and-evaluation.html">Metrics &amp; Evaluation</a>: ROC versus precision-recall curves, calibration and class imbalance.</li>
+      <li><span class="trk">Part 5 · Text Tasks</span> <a href="../n09-evaluation/classification-metrics.html">N9.2 Classification Metrics</a>: definitions, averaging and confidence intervals.</li>
+      <li><span class="trk">Part 6 · Production</span> <a href="../p3-end-to-end-systems/intent-router-with-llm-fallback.html">P3.7 Intent Router with LLM Fallback</a>: these thresholds wired into a full service.</li>
+    </ul>
+  </div>
+
+  <h2>If you remember one thing</h2>
+
+  <p>
+    First make sure the model ranks tickets well. Then make its scores behave like real probabilities, and decide with them.
+    For rare classes, move the threshold before you resample the data.
+    Choose thresholds from the cost of each mistake, not 0.5.
+    Give each ticket one of three paths: act, ask an LLM, or ask a person.
+    Add an out-of-scope detector, and make sure people have time for the tickets you send them.
+  </p>
+
+  <div class="interview">
+    <h2>Interview questions</h2>
+
+    <details>
+      <summary>Your rare class is only 2% of the data (its prevalence) and has poor recall. What do you try, in what order?</summary>
+      <div>
+        <p>First I check that class's PR-AUC, which tells me whether its tickets rank above the others. If ranking is good, the decision rule is the problem. I move that class's threshold on validation data to meet a precision or cost target. If ranking is poor, I add class weights, which are cheap. I also check whether the class has enough distinct examples. If not, I label more tickets the model is unsure about (active learning), or add LLM-generated examples that a person has reviewed. Focal loss and oversampling are secondary options that I compare on the same split. After any reweighting I recalibrate, because the probabilities shift.</p>
+      </div>
+    </details>
+
+    <details>
+      <summary>What is calibration, how do you measure it, and how do you fix it for a fine-tuned transformer?</summary>
+      <div>
+        <p>A model is calibrated when its predicted confidence matches its observed accuracy, so 0.8 means right about 80% of the time. I measure it on held-out data with a reliability diagram, which plots confidence against accuracy. Expected calibration error sums up the gap in one number, and I also look at log loss. Fine-tuned transformers are often overconfident, so I fit temperature scaling. That is one number that divides the logits, chosen for the lowest log loss on the validation set. It does not change which class wins, it barely overfits, and I store it with the model. For scikit-learn models, CalibratedClassifierCV does the same job with Platt, isotonic or temperature scaling.</p>
+      </div>
+    </details>
+
+    <details>
+      <summary>How do you choose a decision threshold for an automated action?</summary>
+      <div>
+        <p>I choose it from the cost of each error, not from 0.5. I take calibrated validation scores and try every threshold. For each, I compute expected cost with the business's false-positive and false-negative costs, and pick the minimum. Often there is also a hard constraint, such as at least 95% precision for anything that sends an automatic reply. Then I take the lowest threshold that meets it. I store the threshold as versioned config with the model. I derive it again after retraining or a large change in class frequency.</p>
+      </div>
+    </details>
+
+    <details>
+      <summary>Explain selective prediction and how you would present it to a product owner.</summary>
+      <div>
+        <p>Selective prediction lets the model abstain on low-confidence inputs. I sort validation predictions by confidence and compute accuracy at each coverage level. That gives a risk-coverage curve. For example: auto-handle 78% of tickets at 98% accuracy, or 93% at 95%. I present it as a list of options, each with the number of tickets it sends to humans. We pick the point where human queue capacity and error cost balance. Two thresholds give three lanes: automatic, LLM second opinion and human.</p>
+      </div>
+    </details>
+
+    <details>
+      <summary>How do you detect out-of-scope inputs for an intent classifier?</summary>
+      <div>
+        <p>I combine an explicit out-of-scope class, trained on real junk, with a score-based detector for new kinds of input. The simplest score is the maximum softmax probability. The energy score, minus the log-sum-exp of the logits, also uses how large the logits are. It usually separates better at no extra cost. Distance-based scores catch inputs unlike the training data. An example is the Mahalanobis distance from the ticket's embedding to the nearest class average, which adjusts for how much the data varies in each direction. I evaluate detectors by AUROC on a validation set with real out-of-scope examples. I set the threshold to keep a target share of in-scope traffic, such as 95%.</p>
+      </div>
+    </details>
+
+    <details>
+      <summary>Why can class weighting and threshold moving give similar results, and when do they differ?</summary>
+      <div>
+        <p>Both shift the decision boundary towards the majority classes, so more examples go to rare ones. For a linear model that fits the data well, reweighting mostly changes the constant that is added to each class score (the intercept). That is the same as moving the thresholds, so the ranking and precision-recall curves stay similar. They differ in two ways. In flexible models, weights also change which features the model learns, which sometimes improves rare-class ranking. And threshold moving keeps the meaning of the probabilities, while weighting distorts them. You can also change a threshold without retraining.</p>
+      </div>
+    </details>
+  </div>
+
+</main>
+<script src="../assets/js/manifest.js"></script>
+<script src="../assets/js/site.js"></script>
+</body>
+</html>

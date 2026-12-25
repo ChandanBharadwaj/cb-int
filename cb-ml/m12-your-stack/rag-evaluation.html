@@ -1,0 +1,420 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>RAG Evaluation — AI &amp; Machine Learning</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22>🧠</text></svg>">
+  <link rel="stylesheet" href="../assets/css/site.css">
+  <link rel="stylesheet" href="../assets/css/chrome.css">
+</head>
+<body data-page="m12-your-stack/rag-evaluation">
+<main id="content">
+
+  <h1>RAG Evaluation</h1>
+
+  <p>
+    A Retrieval-Augmented Generation (RAG) system answers questions in two steps.
+    First it searches your documents for text that fits the question (retrieval). Then a Large Language Model (LLM) writes an answer from that text (generation).
+    So a wrong answer can have two different causes, and each needs a different fix.
+    This page shows how to find out which step failed, and how to measure each step with numbers.
+    Then you can check whether a change made the system better or worse, instead of guessing.
+  </p>
+  <p>
+    If RAG is new to you, read <a href="rag-internals.html">RAG internals (M12.1)</a> first.
+  </p>
+
+  <div class="keyterms" aria-label="Key terms on this page">
+    <div class="keyterms__title">Key terms on this page</div>
+    <dl>
+      <div><dt>Retrieval failure</dt><dd>The search did not find the needed text, so the LLM could not answer correctly.</dd></div>
+      <div><dt>Generation failure</dt><dd>The needed text was in the prompt, but the LLM still answered wrongly.</dd></div>
+      <div><dt>Context recall</dt><dd>How much of the needed information is in the retrieved chunks.</dd></div>
+      <div><dt>Context precision</dt><dd>How many of the retrieved chunks are relevant.</dd></div>
+      <div><dt>Faithfulness</dt><dd>The share of claims in the answer that the retrieved chunks support. Also called groundedness.</dd></div>
+      <div><dt>Answer relevance</dt><dd>Whether the answer addresses the question.</dd></div>
+      <div><dt>LLM-as-a-judge</dt><dd>A language model that scores the answers of another one.</dd></div>
+      <div><dt>Golden set</dt><dd>A fixed list of test questions with good answers and the IDs of the right chunks.</dd></div>
+    </dl>
+  </div>
+
+  <aside class="depths" aria-label="The same topic at three depths">
+    <p class="depths-title">RAG and retrieval quality at three depths</p>
+    <ul>
+      <li><span class="lvl">Use it</span><span><span class="what">The pattern and when to choose it:</span> <a href="../u2-building-with-llms/rag.html">RAG (U2.3)</a></span></li>
+      <li class="here"><span class="lvl">Open it</span><span><span class="what">Each stage rebuilt from scratch and measured:</span> <a href="../m12-your-stack/rag-internals.html">RAG Internals (M12.1)</a>, <a href="../m12-your-stack/reranking-and-retrieval-quality.html">Reranking &amp; Retrieval Quality (M12.2)</a>, <strong>this page</strong></span></li>
+      <li><span class="lvl">Run it</span><span><span class="what">Hybrid search, re-ranking and answering in production:</span> <a href="../n07-similarity-search/hybrid-search-and-reranking.html">Hybrid Search &amp; Reranking (N7.2)</a>, <a href="../n06-text-to-text/question-answering.html">Question Answering (N6.4)</a></span></li>
+    </ul>
+  </aside>
+
+  <h2>First find out which step failed: retrieval or generation</h2>
+
+  <p>
+    Almost every wrong answer is one of two kinds.
+    Find out which one before you change anything.
+  </p>
+  <ul>
+    <li>
+      <strong>Retrieval failure</strong>: the right information never reached the prompt.
+      None of the chunks (pieces of documents) that the search returned contained the answer. So the LLM could not give it.
+      Improve the search: how documents are split, the embedding model, hybrid search (M12.1) or re-ranking (<a href="reranking-and-retrieval-quality.html">reranking (M12.2)</a>).
+    </li>
+    <li>
+      <strong>Generation failure</strong>: the right chunk <em>was</em> in the prompt, and the LLM still gave a wrong answer.
+      It misread the chunk, ignored it or added invented facts.
+      Improve this step: the prompt, the model, the temperature (<a href="../m11-llm-era/sampling-temperature-top-p.html">sampling (M11.1)</a>), or a check that the sources support the answer (<a href="../m11-llm-era/safety-and-guardrails.html">guardrails (M11.6)</a>).
+    </li>
+  </ul>
+  <p>
+    If you confuse them, you can lose weeks.
+    You change the prompt again and again, while the real problem is a chunk that the search never found.
+    The check is easy.
+    Take a wrong answer and look at the chunks that were retrieved for it.
+    If they contain the right information, the generation step failed.
+    If they do not, the retrieval step failed.
+  </p>
+
+  <figure class="anim" id="fig-split">
+    <div class="fig-title">Animation · Which step failed?</div>
+    <svg viewBox="0 0 640 400" aria-labelledby="fig-split-t">
+      <title id="fig-split-t">A wrong RAG answer traced back to distinguish retrieval failure from generation failure</title>
+      <g>
+        <rect x="200" y="24" width="240" height="46" rx="12" fill="#fee2e2" stroke="#dc2626" stroke-width="2"/>
+        <text x="320" y="46" text-anchor="middle" font-size="17" fill="#b91c1c" font-weight="700">wrong answer 🚨</text>
+        <text x="320" y="64" text-anchor="middle" font-size="17" fill="#7f1d1d">which step failed?</text>
+      </g>
+      <text x="320" y="98" text-anchor="middle" font-size="17" class="sv-ink" font-weight="700">look at the retrieved chunks</text>
+      <!-- branch A -->
+      <g id="s-a" class="sp-hide">
+        <rect x="30" y="120" width="280" height="120" rx="12" fill="#eff6ff" stroke="#2563eb" stroke-width="2"/>
+        <text x="170" y="146" text-anchor="middle" font-size="17" fill="#1d4ed8" font-weight="700">answer WAS in context</text>
+        <text x="170" y="172" text-anchor="middle" font-size="17" class="sv-ink">retrieval worked ✓</text>
+        <text x="170" y="196" text-anchor="middle" font-size="17" fill="#b91c1c" font-weight="700">GENERATION failure</text>
+        <text x="170" y="220" text-anchor="middle" font-size="17" fill="#64748b">fix: prompt, model, temp,</text>
+        <text x="170" y="236" text-anchor="middle" font-size="17" fill="#64748b">grounding (M11)</text>
+      </g>
+      <!-- branch B -->
+      <g id="s-b" class="sp-hide">
+        <rect x="330" y="120" width="280" height="120" rx="12" fill="#fef3c7" stroke="#d97706" stroke-width="2"/>
+        <text x="470" y="146" text-anchor="middle" font-size="17" fill="#b45309" font-weight="700">answer NOT in context</text>
+        <text x="470" y="172" text-anchor="middle" font-size="17" class="sv-ink">LLM could not know it ✗</text>
+        <text x="470" y="196" text-anchor="middle" font-size="17" fill="#b91c1c" font-weight="700">RETRIEVAL failure</text>
+        <text x="470" y="220" text-anchor="middle" font-size="17" fill="#64748b">fix: chunking, embedder,</text>
+        <text x="470" y="236" text-anchor="middle" font-size="17" fill="#64748b">re-ranking, hybrid (M12.1/2)</text>
+      </g>
+      <g id="s-metrics" class="sp-hide">
+        <rect x="30" y="256" width="280" height="76" rx="12" fill="#dbeafe" stroke="#93c5fd"/>
+        <text x="170" y="280" text-anchor="middle" font-size="17" fill="#1d4ed8" font-weight="700">generation metrics</text>
+        <text x="170" y="302" text-anchor="middle" font-size="17" fill="#1d4ed8">faithfulness (grounded?)</text>
+        <text x="170" y="322" text-anchor="middle" font-size="17" fill="#1d4ed8">answer relevance</text>
+        <rect x="330" y="256" width="280" height="76" rx="12" fill="#fde68a" stroke="#d97706"/>
+        <text x="470" y="280" text-anchor="middle" font-size="17" fill="#b45309" font-weight="700">retrieval metrics</text>
+        <text x="470" y="302" text-anchor="middle" font-size="17" fill="#b45309">context recall (M9.5)</text>
+        <text x="470" y="322" text-anchor="middle" font-size="17" fill="#b45309">context precision</text>
+      </g>
+      <g id="s-punch" class="sp-hide">
+        <rect x="40" y="346" width="560" height="44" rx="12" fill="#d1fae5" stroke="#059669" stroke-width="2"/>
+        <text x="320" y="368" text-anchor="middle" font-size="17" fill="#047857" font-weight="700">measure BOTH steps separately: a single "accuracy"</text>
+        <text x="320" y="388" text-anchor="middle" font-size="17" fill="#047857">does not show which one to fix</text>
+      </g>
+    </svg>
+    <p class="sp-caption" id="fig-split-cap"></p>
+  </figure>
+
+  <script>
+    window.addEventListener("DOMContentLoaded", function () {
+      new StepPlayer({
+        svg: "#fig-split svg",
+        caption: "#fig-split-cap",
+        steps: [
+          { caption: "A wrong answer. Before you change anything, do one check: look at the chunks that the search returned for this question." },
+          { caption: "Case A: the correct information WAS in the retrieved context. The search worked, and the LLM made the mistake. This is a generation failure, so improve the prompt, the model or its settings (M11).", show: ["#s-a"], holdMs: 6000 },
+          { caption: "Case B: the answer was NOT in any retrieved chunk. A better prompt cannot add missing information. This is a retrieval failure, so improve the search (M12.1 and M12.2).", show: ["#s-b"], holdMs: 6000 },
+          { caption: "Each step has its own metrics. Generation: faithfulness (do the chunks support every claim?) and answer relevance (does it answer the question?). Retrieval: context recall (was the needed text found?) and context precision (was the found text useful?).", show: ["#s-metrics"], holdMs: 6200 },
+          { caption: "The rule: do not report only one 'accuracy' for the whole system. Measure retrieval and generation separately. Then, when quality drops, you see which step caused it.", show: ["#s-punch"], holdMs: 6000 }
+        ]
+      });
+    });
+  </script>
+
+  <h2>Retrieval metrics: does the right text reach the LLM?</h2>
+
+  <p>
+    These two metrics look only at the chunks that the search returned. They do not look at the answer.
+  </p>
+  <ul>
+    <li>
+      <strong>Context recall</strong>: of the information needed to answer, how much appeared in the retrieved chunks?
+      This limits everything else.
+      If the needed text is missing, no later step can repair that.
+    </li>
+    <li>
+      <strong>Context precision</strong>: of the retrieved chunks, how many were actually relevant?
+      With low precision, you pay for tokens that do not help.
+      A long prompt also makes it more likely that the LLM misses a fact in the middle (<a href="../m11-llm-era/context-windows-and-kv-cache.html">lost in the middle (M11.2)</a>).
+      And every extra document is one more place where an attacker can hide instructions (prompt injection, M11.6).
+    </li>
+  </ul>
+  <p>
+    Example: the answer needs 2 chunks. The search returns 5 chunks, and 1 of the 2 is among them. Then context recall is 1/2 and context precision is 1/5:
+  </p>
+
+<pre data-run><code>def context_recall(retrieved, relevant):
+    return len(set(retrieved) &amp; set(relevant)) / len(relevant)
+
+def context_precision(retrieved, relevant):
+    return len(set(retrieved) &amp; set(relevant)) / len(retrieved)
+
+retrieved = [12, 3, 40, 8, 25]      # chunk IDs that the search returned
+relevant  = [3, 17]                 # chunk IDs that a person marked as needed
+
+print("context recall   :", context_recall(retrieved, relevant))
+print("context precision:", context_precision(retrieved, relevant))
+#&gt; context recall   : 0.5
+#&gt; context precision: 0.2
+</code></pre>
+  <p>
+    You can compute them in two ways.
+    The best way is a labeled test set: for each question, a person notes the IDs of the relevant chunks.
+    If you do not have such labels, an LLM can judge whether each retrieved chunk was useful.
+    The RAGAS library, described below, works this way.
+    Its context precision also looks at the order: relevant chunks near the top raise the score more. So its numbers are not directly comparable with the simple share above.
+  </p>
+
+  <h2>Generation metrics: did the LLM use the text correctly?</h2>
+
+  <p>
+    <strong>Faithfulness (groundedness)</strong> matters most for trust.
+    It asks: is every claim in the answer supported by the retrieved context?
+    It measures how much of the answer is invented (hallucination, M11.6).
+    To compute it, split the answer into single claims and check each one against the chunks. The score is the share of claims that are supported.
+    For example, an answer makes 5 claims and the chunks support 3 of them. Then faithfulness is 3/5 = 0.6.
+    Such an answer can still sound perfect.
+    None of the other metrics on this page finds the two unsupported claims.
+  </p>
+  <p>
+    <strong>Answer relevance</strong> asks: does the answer actually address the question?
+    Suppose the question is "Can I return a sale item?" and the answer is "Returns are free within 30 days." This may be supported by the sources, but it does not answer the question.
+    So you need both metrics.
+    Faithfulness finds invented facts, and answer relevance finds answers that miss the question.
+  </p>
+
+  <figure class="anim" id="fig-triad">
+    <div class="fig-title">Animation · Three scores for one example (the RAG triad)</div>
+    <svg viewBox="0 0 640 400" aria-labelledby="fig-td-t">
+      <title id="fig-td-t">Context relevance, groundedness and answer relevance meters localizing a failure</title>
+      <g id="td-setup" class="mono">
+        <rect x="30" y="34" width="580" height="34" rx="8" fill="#f1f5f9" stroke="#cbd5e1"/>
+        <text x="320" y="57" text-anchor="middle" font-size="17" class="sv-ink">Q: "what's the refund window for annual plans?"</text>
+        <rect x="30" y="76" width="280" height="56" rx="8" fill="#dbeafe" stroke="#93c5fd"/>
+        <text x="170" y="99" text-anchor="middle" font-size="17" fill="#1d4ed8">chunk A: refund policy §3 ✓</text>
+        <text x="170" y="121" text-anchor="middle" font-size="17" fill="#1d4ed8">chunk B: pricing table (?)</text>
+        <rect x="330" y="76" width="280" height="56" rx="8" fill="#fef3c7" stroke="#fcd34d"/>
+        <text x="470" y="99" text-anchor="middle" font-size="17" fill="#b45309">A: "30 days, and annual plans</text>
+        <text x="470" y="121" text-anchor="middle" font-size="17" fill="#b45309">get prorated credit after that."</text>
+      </g>
+      <g id="td-m1" class="sp-hide">
+        <rect x="30" y="150" width="580" height="48" rx="10" fill="#dbeafe" stroke="#93c5fd"/>
+        <text x="50" y="170" font-size="17" fill="#1d4ed8" font-weight="700">score 1, context relevance: do the chunks fit the question?</text>
+        <text x="50" y="190" font-size="17" fill="#1d4ed8">chunk A yes · chunk B hardly: search mostly fine (0.7)</text>
+      </g>
+      <g id="td-m2" class="sp-hide">
+        <rect x="30" y="208" width="580" height="48" rx="10" fill="#fee2e2" stroke="#fca5a5"/>
+        <text x="50" y="228" font-size="17" fill="#b91c1c" font-weight="700">score 2, groundedness: does a chunk support every claim?</text>
+        <text x="50" y="248" font-size="17" fill="#b91c1c">"30 days" ✓ supported · "prorated credit" ✗ no support (0.5)</text>
+      </g>
+      <g id="td-m3" class="sp-hide">
+        <rect x="30" y="266" width="580" height="48" rx="10" fill="#d1fae5" stroke="#6ee7b7"/>
+        <text x="50" y="286" font-size="17" fill="#047857" font-weight="700">score 3, answer relevance: does the answer address the question?</text>
+        <text x="50" y="306" font-size="17" fill="#047857">yes, directly (0.9)</text>
+      </g>
+      <g id="td-verdict" class="sp-hide">
+        <rect x="30" y="326" width="580" height="30" rx="8" fill="#fef3c7" stroke="#fcd34d"/>
+        <text x="320" y="347" text-anchor="middle" font-size="17" fill="#92400e" font-weight="700">search is fine, the answer is not: fix the prompt or model</text>
+      </g>
+      <g id="td-punch" class="sp-hide">
+        <rect x="30" y="362" width="580" height="30" rx="8" fill="#dbeafe" stroke="#93c5fd"/>
+        <text x="320" y="383" text-anchor="middle" font-size="17" fill="#1d4ed8" font-weight="700">always say WHICH of the three scores is low</text>
+      </g>
+    </svg>
+    <p class="sp-caption" id="fig-td-cap"></p>
+  </figure>
+
+  <script>
+    window.addEventListener("DOMContentLoaded", function () {
+      new StepPlayer({
+        svg: "#fig-triad svg",
+        caption: "#fig-td-cap",
+        steps: [
+          { caption: "One complete example: the question, the two retrieved chunks and the generated answer. Three metrics will now score it (scores are illustrative)." },
+          { caption: "Score 1, context relevance: does each CHUNK fit the QUESTION? Chunk A does. Chunk B hardly helps. The search gets an acceptable 0.7.", show: ["#td-m1"] },
+          { caption: "Score 2, groundedness: does a chunk support every statement in the ANSWER? '30 days' has support. 'Prorated credit' has none. The model added a fact that sounds right, but no source contains it.", show: ["#td-m2"], holdMs: 6000 },
+          { caption: "Score 3, answer relevance: does the ANSWER fit the QUESTION? It does: 0.9. There is no problem here.", show: ["#td-m3"] },
+          { caption: "Together, the three scores show where the problem is. The search is fine, but the answer contains an unsupported claim. So change the prompt ('answer ONLY from the given text') or the model, and do not touch the search index.", show: ["#td-verdict"], holdMs: 5800 },
+          { caption: "This is why three scores are better than one. 'The bot is bad' does not tell you what to do. A low score for one metric does.", show: ["#td-punch"], holdMs: 5800 }
+        ]
+      });
+    });
+  </script>
+
+  <h2>Letting an LLM do the scoring (RAGAS)</h2>
+
+  <p>
+    It takes a lot of work to label the relevant chunks for every question by hand.
+    So many teams let an LLM do the scoring (<a href="../m11-llm-era/llm-benchmarks-and-evaluation.html">LLM-as-a-judge (M11.4)</a>). The Python library RAGAS made this popular.
+    The three metrics in the animation are often called the "RAG triad", a name from the TruLens project.
+    Its names differ a little: context relevance is close to context precision, and groundedness is the same as faithfulness.
+    For each question, the judge can estimate:
+  </p>
+  <ul>
+    <li>faithfulness: is each claim in the answer supported by the context?</li>
+    <li>answer relevance: does the answer address the question?</li>
+    <li>context precision and context recall: was each chunk useful, and did the chunks cover what the answer needs?</li>
+  </ul>
+  <p>
+    Faithfulness and answer relevance need no reference answer.
+    Context recall in RAGAS does need one. It checks whether the retrieved chunks contain everything that a known good answer says.
+  </p>
+  <p>
+    An LLM judge makes mistakes, so be careful:
+  </p>
+  <ul>
+    <li>judges tend to prefer long answers, answers in a certain position, and answers in their own style. So first compare the judge with human ratings on a small sample;</li>
+    <li>use a judge from a different model family than the model that writes the answers;</li>
+    <li>use the scores to compare versions ("did this change help?"), not as exact values.</li>
+  </ul>
+  <p>
+    Even an automatic test with some errors is better than no test.
+  </p>
+
+  <div class="realnum callout">
+    <div class="co-head">Real numbers</div>
+    <p>
+      A typical test uses a golden set: a fixed list of <strong>30–100 questions</strong> from real user logs.
+      Each has a reference answer and the IDs of the chunks that contain it.
+      Building it takes about an afternoon (M11.4).
+      Track four numbers per change: <strong>context recall, context precision, faithfulness and answer relevance</strong>.
+    </p>
+    <p>
+      A typical debugging story (numbers illustrative):
+    </p>
+    <ol>
+      <li>The bot's overall "accuracy" is 60%.</li>
+      <li>You measure the two steps separately. Context recall is only 65%, so the main problem is the search, not the LLM.</li>
+      <li>You add a re-ranker (M12.2), a second model that sorts the search results again. Recall rises to 88%.</li>
+      <li>Answer quality improves <em>without any prompt change</em>.</li>
+    </ol>
+    <p>
+      Because the metrics were separate, you fixed the right step.
+      Run this test automatically in CI whenever you change the prompt, the model, the chunking or the search.
+      Be careful with small differences.
+      With 50 questions, one question is worth 2 points, and the judge does not give exactly the same scores every time.
+      So a gap of a few points can be chance. Run the test twice, and look at which questions changed.
+    </p>
+  </div>
+
+  <div class="connect callout">
+    <div class="co-head">Connect the dots</div>
+    <p>
+      These metrics build on ideas from other lessons:
+    </p>
+    <ul>
+      <li>context precision and context recall are the usual precision and recall, applied to chunks (<a href="../m03-neural-nets/measuring-models.html">measuring models (M3.6)</a>);</li>
+      <li>recall@k, how often the right chunk is in the top k, is explained in <a href="../m09-sentence-embeddings/evaluating-and-tuning-embeddings.html">evaluating embeddings (M9.5)</a>;</li>
+      <li>scoring with an LLM, and its typical mistakes, is explained in M11.4;</li>
+      <li>the grounding check in M11.6 <em>is</em> the faithfulness metric. There it blocks a bad answer; here it gives a number.</li>
+    </ul>
+    <p>
+      The rules are the same everywhere.
+      Decide what you measure, measure each step separately, and keep the test questions out of any training or tuning. Do not trust one combined score.
+    </p>
+  </div>
+
+  <div class="build callout">
+    <div class="co-head">Build: measure both steps of the RAG system from M12.1 and M12.2</div>
+<pre><code>import json
+from openai import OpenAI
+client = OpenAI()
+
+golden = json.load(open("golden.json"))
+# [{"q": "...", "answer": "...", "relevant_ids": [3, 17]}, ...]
+
+def context_recall(top_ids, relevant_ids):
+    return len(set(top_ids) &amp; set(relevant_ids)) / max(1, len(relevant_ids))
+
+def faithfulness(answer, context):          # LLM-as-a-judge (M11.4)
+    p = (f"List each factual claim in ANSWER. For each, is it supported "
+         f"by CONTEXT? Reply JSON {{\"supported\": n, \"total\": n}}.\n\n"
+         f"CONTEXT:\n{context}\n\nANSWER:\n{answer}")
+    # illustrative model name; pick a judge from another family
+    r = client.chat.completions.create(model="gpt-6-sol", temperature=0,
+        response_format={"type": "json_object"},  # JSON mode: the reply is valid JSON
+        reasoning_effort="none",  # GPT-6 models take temperature only with reasoning off
+        messages=[{"role": "user", "content": p}])
+    d = json.loads(r.choices[0].message.content)
+    return d["supported"] / max(1, d["total"])
+
+rec, faith = [], []
+for item in golden:
+    top = rerank(item["q"], retrieve(item["q"], 50))   # 12.2 pipeline
+    ctx = "\n\n".join(chunks[i] for i in top)
+    ans = generate(item["q"], ctx)                      # 12.1 generation
+    rec.append(context_recall(top, item["relevant_ids"]))
+    faith.append(faithfulness(ans, ctx))
+
+print(f"context recall@5: {sum(rec)/len(rec):.2f}")     # the search step
+print(f"faithfulness:     {sum(faith)/len(faith):.2f}")  # the answer step
+</code></pre>
+    <p>
+      The code expects <code>generate</code>, a function that sends the question and the chunks to your LLM.
+      How to read the two numbers:
+      If context recall is low, improve the search: re-ranking, hybrid search, chunking.
+      If recall is high but faithfulness is low, the LLM adds claims that are not in the chunks.
+      Improve the prompt, lower the temperature, or block unsupported answers (M11.6).
+      Keep <code>golden.json</code> in git and run this after every change, like regression tests.
+    </p>
+  </div>
+
+  <h2>If you remember one thing</h2>
+  <p>
+    A RAG failure is either <strong>retrieval</strong> (the answer never reached the prompt) or <strong>generation</strong> (it did, and the LLM got it wrong).
+    Measure them separately.
+    For retrieval, use context recall (was the needed text found?) and context precision (was the found text useful?).
+    For generation, use faithfulness (is every claim supported?) and answer relevance (does it answer the question?).
+    One combined "accuracy" does not show you which step to improve. Separate numbers do.
+  </p>
+
+  <div class="interview">
+    <h2>Interview questions</h2>
+    <details>
+      <summary>How do you debug a RAG system that gives a wrong answer?</summary>
+      <div><p>First find out which step failed. Look at the chunks that were retrieved for that question.</p><ul><li>The needed information is missing: a retrieval failure. A better prompt cannot help. Work on chunking, the embedding model, re-ranking (M12.2), hybrid search or the number of chunks (k).</li><li>The information IS there, but the answer is wrong: a generation failure. The LLM misread it, ignored it or added invented facts. Work on the prompt ("answer only from the sources"), the order of the chunks, the temperature or the choice of model. Or add a check that blocks unsupported answers.</li></ul><p>This check is the most important step in RAG debugging. Without it, teams change prompts again and again while the real bug is in the search, or the other way round. Afterwards, measure both steps again to confirm that the fix worked.</p></div>
+    </details>
+    <details>
+      <summary>Define context recall, context precision, faithfulness, and answer relevance.</summary>
+      <div><p>Two metrics are for retrieval, the search step:</p><ul><li>Context recall: how much of the information needed for the answer is in the retrieved chunks? It limits the whole system.</li><li>Context precision: what fraction of the retrieved chunks is relevant? If it is low, you pay for useless tokens. The LLM can also miss facts more easily, and there is more room for hidden instructions from attackers.</li></ul><p>Two metrics are for generation, the answer step:</p><ul><li>Faithfulness (groundedness): what fraction of the claims in the answer is supported by the retrieved chunks? It measures hallucination directly.</li><li>Answer relevance: how well does the answer fit the question? It finds answers that are supported but miss the point.</li></ul><p>The first two tell you whether the LLM received the right text. The other two tell you whether it used that text correctly. Track all four separately.</p></div>
+    </details>
+    <details>
+      <summary>What is faithfulness (groundedness), and how do you measure it without human labels?</summary>
+      <div><p>Faithfulness means that every claim in the answer is supported by the retrieved chunks. It is the measurable form of "don't hallucinate" (M11.6). To measure it automatically, as in RAGAS, an LLM splits the answer into single claims. Then it judges for each claim whether the chunks support it. The score is the share of supported claims. You need no reference answers, only the chunks and the answer, so you can do this for many questions.</p><p>The judge is not perfect (M11.4). So compare it with human ratings on a small sample, and use a judge from a different model family than the one that writes the answers. Run it twice to see how much the scores vary, and use them mainly to compare versions. You can also use the same check in production: block answers whose faithfulness is below a limit.</p></div>
+    </details>
+    <details>
+      <summary>An answer is TRUE, but the retrieved chunks do not support it (it is ungrounded). Is that a failure? Why does it matter?</summary>
+      <div><p>Yes. It is a groundedness failure, and a dangerous one, because people who check the answer see nothing wrong. The answer came from what the model learned in training (parametric memory), not from your documents. That causes three problems:</p><ol><li>You cannot control it. Next time, the model may add a false statement from memory in the same confident tone. The fact may also be older than your documents, and using current documents is the reason for RAG.</li><li>You cannot cite a source for it. That hurts trust, and in some fields the rules require a source.</li><li>Your tests become misleading. The answer counts as correct, although the search may have failed. So you do not notice the problem.</li></ol><p>So count "true but not supported" as an error in the faithfulness metric. Make the prompt stricter: "answer only from the provided context; otherwise say 'not in the documents'". Count these cases separately from false answers, because the fixes are different.</p></div>
+    </details>
+    <details>
+      <summary>Your RAG bot's answers got worse after a prompt change. How do you confirm this and find the cause?</summary>
+      <div><p>Run your golden set (the fixed list of test questions) with the old and the new prompt.</p><ol><li>Check the retrieval metrics (context recall and precision). A prompt change should not affect them. If they moved, something else changed too.</li><li>Check the generation metrics. If faithfulness or answer relevance dropped, the prompt is the cause, and you know by how much.</li><li>Compare single questions that now fail. Did the new prompt lose the rule "answer only from the sources"? Does a new format rule leave no room for the answer?</li></ol><p>A difference of a few points can be chance, especially with a small golden set. So run the test twice and count how many questions really changed (M11.4). Then "it feels worse" becomes a number that belongs to one specific change.</p></div>
+    </details>
+    <details>
+      <summary>How do you build a golden evaluation set for RAG, and what makes a good one?</summary>
+      <div><p>Take questions from real user logs, or let an LLM write realistic ones from your documents. Include common questions, unusual ones, cases that failed before, and questions that the bot SHOULD decline because the documents do not cover them. For each question, store:</p><ul><li>the question;</li><li>a good answer, or a list of facts that the answer must contain;</li><li>the IDs of the chunks that contain the answer, so that you can compute context recall exactly.</li></ul><p>30–100 questions are enough to compare versions, and cheap to run again. Add a new case for every bug you find in production.</p><p>A good set is similar to real traffic. It has criteria that code can check, such as words that must appear, so that you do not depend only on an LLM judge. It is stored in git and runs in CI after every change to the search, the prompt or the model. Treat it like a test suite, not like a report that you write once.</p></div>
+    </details>
+  </div>
+
+</main>
+<script src="../assets/js/manifest.js"></script>
+<script src="../assets/js/site.js"></script>
+<script src="../assets/js/stepplayer.js"></script>
+</body>
+</html>

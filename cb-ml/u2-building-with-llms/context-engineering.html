@@ -1,0 +1,616 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Context Engineering for Agents — AI &amp; Machine Learning</title>
+  <meta name="description" content="Context engineering for beginners: what fills a context window, how to plan a token budget, why more text can make answers worse, trimming, summaries, notes, sub-agents and prompt caching. With an interactive token budget and Python code.">
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22>🧠</text></svg>">
+  <link rel="stylesheet" href="../assets/styles.css">
+  <link rel="stylesheet" href="../assets/css/chrome.css">
+  <link rel="stylesheet" href="../assets/viz/viz.css">
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/styles/github-dark.min.css">
+  <script defer src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js"></script>
+  <script defer src="../assets/js/manifest.js"></script>
+  <script defer src="../assets/js/site.js"></script>
+  <script defer src="../assets/js/page.js"></script>
+  <script src="../assets/viz/viz.js"></script>
+</head>
+<body data-page="u2-building-with-llms/context-engineering">
+  <main id="main">
+    <h1>Context Engineering for Agents</h1>
+    <p class="lede">
+      Why does your agent forget what the user said ten minutes ago? Why does it get slower and more expensive with every step? Why does the answer get worse after you add
+      five more documents? All three questions are about the <strong>context</strong>: the text the model receives with a request.
+      Context engineering means deciding, for every single request, what goes into that text, in which order, and what stays out.
+    </p>
+    <div class="prereq"><b>Read first</b> <a href="agents.html">Agents &amp; Tool Use</a> <span>·</span> <a href="../u1-neurons-to-llms/genai-llm-slm.html#context">Context window &amp; the KV cache</a></div>
+
+    <div class="callout ladder">
+      <div class="callout__title">Where this sits on the ladder</div>
+      <strong>Rung 4: large language models.</strong> You change neither the model nor its weights. You need ordinary code: SQL queries, text handling and a token counter.
+      For an agent with many steps, this is often the cheapest way to better answers and lower costs.
+      <div class="chips"><span class="chip cpu">no training</span><span class="chip cost">saves tokens</span><span class="chip">for agents, long chats, RAG</span></div>
+    </div>
+
+    <div class="keyterms" aria-label="Key terms on this page">
+      <div class="keyterms__title">Key terms on this page</div>
+      <dl>
+        <div><dt>Token</dt><dd>A piece of text, on average about ¾ of an English word. Limits and prices are counted in tokens.</dd></div>
+        <div><dt>Context</dt><dd>Everything the model receives with one request: instructions, history, documents, tool results and the question.</dd></div>
+        <div><dt>Context window</dt><dd>The most tokens a model can handle in one request, including its answer.</dd></div>
+        <div><dt>Token budget</dt><dd>A plan for how many tokens each part of the context may use.</dd></div>
+        <div><dt>Turn</dt><dd>One round of the agent loop: a request to the model and what follows from it, such as a tool result.</dd></div>
+        <div><dt>Compaction</dt><dd>Replacing old turns with a short summary.</dd></div>
+        <div><dt>Just-in-time retrieval</dt><dd>Giving the model a way to look something up, instead of loading everything at the start.</dd></div>
+        <div><dt>Prompt caching</dt><dd>The provider stores its work for the start of a prompt, so the same start is cheaper and faster next time.</dd></div>
+        <div><dt>Prefix</dt><dd>The beginning of the context, up to the first character that differs from the previous request.</dd></div>
+        <div><dt>Sub-agent</dt><dd>A second agent with its own empty context. It does one job and returns a short result.</dd></div>
+      </dl>
+    </div>
+
+    <nav class="toc" aria-label="On this page">
+      <div class="toc__title">On this page</div>
+      <ol>
+        <li><a href="#what">What fills the context window</a></li>
+        <li><a href="#prompt">How this differs from prompt engineering</a></li>
+        <li><a href="#budget">Plan a token budget</a></li>
+        <li><a href="#worse">Why more context can make answers worse</a></li>
+        <li><a href="#techniques">Six ways to control the context</a></li>
+        <li><a href="#turns">Interactive: a budget over many turns</a></li>
+        <li><a href="#cache">Prompt caching and the stable prefix</a></li>
+        <li><a href="#tool-output">Keep tool results small</a></li>
+        <li><a href="#code">Code: assemble a context within a budget</a></li>
+        <li><a href="#measure">Measure it with a test set</a></li>
+        <li><a href="#mistakes">Common mistakes</a></li>
+        <li><a href="#when">When it is worth the effort</a></li>
+        <li><a href="#qa">Interview Q&amp;A</a></li>
+      </ol>
+    </nav>
+
+    <aside class="depths" aria-label="The same topic at three depths">
+      <p class="depths-title">Agents and tool calling at three depths</p>
+      <ul>
+        <li class="here"><span class="lvl">Use it</span><span><span class="what">What an agent is, and what to put in its context:</span> <a href="../u2-building-with-llms/agents.html">Agents &amp; Tool Use (U2.4)</a>, <strong>this page</strong></span></li>
+        <li><span class="lvl">Open it</span><span><span class="what">The agent loop written by hand, without a framework:</span> <a href="../m12-your-stack/tool-calling-and-agents.html">Tool Calling &amp; Agents (M12.4)</a></span></li>
+        <li><span class="lvl">Run it</span><span><span class="what">A cheap model first, an LLM only when needed:</span> <a href="../p3-end-to-end-systems/intent-router-with-llm-fallback.html">Intent Router with LLM Fallback (P3.7)</a></span></li>
+      </ul>
+    </aside>
+
+    <h2 id="what">What fills the context window</h2>
+    <p>
+      A language model remembers nothing between two requests. If it should know what the user said earlier, your code must send it again. So the context is rebuilt for each request, and
+      the user’s question is only a small part of it.
+    </p>
+    <p>
+      Our example for this page is a support agent for a web shop. It can look up orders and refunds. This is one request in the middle of a conversation:
+    </p>
+    <div class="ig" role="group" aria-label="Tokens used by each part of the context in one request">
+      <p class="ig-title">One request of the support agent: 25,740 tokens</p>
+      <p class="ig-sub">Illustrative numbers, for a window of 32,000 tokens</p>
+      <div class="ig-bars">
+        <div class="ig-bar t-1" style="--v:13"><span>System instructions: role, rules, tone</span><b>1,200</b></div>
+        <div class="ig-bar t-1" style="--v:33"><span>Tool definitions: 12 tools with about 250 tokens each</span><b>3,000</b></div>
+        <div class="ig-bar t-3" style="--v:6"><span>Memory: saved facts about this customer</span><b>500</b></div>
+        <div class="ig-bar t-3" style="--v:44"><span>Retrieved documents: 5 pieces with 800 tokens each</span><b>4,000</b></div>
+        <div class="ig-bar t-2" style="--v:89"><span>History: earlier messages</span><b>8,000</b></div>
+        <div class="ig-bar t-2" style="--v:100"><span>Tool results: order data from earlier steps</span><b>9,000</b></div>
+        <div class="ig-bar t-warn" style="--v:0.5"><span>The question the customer asked now</span><b>40</b></div>
+      </div>
+      <p class="ig-note">Blue parts are the same in every request. Green parts are chosen for this customer and question. Orange parts grow with every turn.</p>
+    </div>
+    <p>
+      The orange parts are the reason why agents need context engineering. In a single question and answer, they are empty. After 20 steps, they are most of the text.
+    </p>
+
+    <h2 id="prompt">How this differs from prompt engineering</h2>
+    <p>
+      <a href="prompt-engineering.html">Prompt engineering</a> asks: how do I write the instruction? Context engineering asks: what else is in the text, and should it be there? The first is mostly writing. The
+      second is mostly code, because the content changes with every request.
+    </p>
+    <div class="tablewrap">
+      <table>
+        <thead><tr><th></th><th>Prompt engineering</th><th>Context engineering</th></tr></thead>
+        <tbody>
+          <tr><td>You work on</td><td>The wording of the instructions and examples</td><td>Everything the model receives, including data your code adds</td></tr>
+          <tr><td>It changes</td><td>When you release a new version</td><td>At every step, at run time</td></tr>
+          <tr><td>Typical failure</td><td>The model misunderstands the task</td><td>The needed fact is missing, or lost among other text</td></tr>
+          <tr><td>Typical fix</td><td>A clearer rule or a better example</td><td>Load less, load something else, or summarize</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>You need both. A perfect instruction cannot help if the refund status is not in the context.</p>
+
+    <h2 id="budget">Plan a token budget</h2>
+    <p>
+      The window is shared by input and answer. So start from the end: reserve space for the answer, then divide the rest. For the support agent:
+    </p>
+    <ul>
+      <li>Window: 32,000 tokens. Reserve 2,000 for the answer. That leaves 30,000 for the input.</li>
+      <li>Fixed parts: instructions 1,200 + tools 3,000 = 4,200.</li>
+      <li>Chosen parts: memory 500 + documents 4,000 = 4,500.</li>
+      <li>Left for history and tool results: 30,000 − 4,200 − 4,500 = 21,300.</li>
+    </ul>
+    <p>
+      Now look at the growth. Say each turn adds 300 tokens of messages and 1,500 tokens of tool results, together 1,800. Then the space is full after 21,300 / 1,800 = 11 turns. At
+      turn 12 the request fails, or your framework drops something without telling you. You want to decide yourself what goes first.
+    </p>
+    <p>
+      Windows of current models are often much larger, up to a million tokens or more. The calculation is the same, and the next section shows why you should still not fill them. Count
+      with the token counter of your provider. “Four characters per token” is only a rough estimate for English text.
+    </p>
+
+    <h2 id="worse">Why more context can make answers worse</h2>
+    <p>It seems safe to add everything that might help. It is not, for four reasons:</p>
+    <div class="ig" role="group" aria-label="Four reasons why more context can hurt">
+      <div class="ig-cards">
+        <div class="ig-card t-bad"><div class="ig-h"><i class="ig-i i-split" aria-hidden="true"></i>Distraction</div><div class="ig-d">Text that looks relevant but is not pulls the answer in the wrong direction. Two versions of the refund rules are worse than one.</div></div>
+        <div class="ig-card t-bad"><div class="ig-h"><i class="ig-i i-search" aria-hidden="true"></i>Position</div><div class="ig-d">Models find facts at the start and the end of a long text more reliably than facts in the middle.</div></div>
+        <div class="ig-card t-warn"><div class="ig-h"><i class="ig-i i-money" aria-hidden="true"></i>Cost</div><div class="ig-d">You pay for the input again on every step. 10,000 unneeded tokens in a run of 20 steps are 200,000 tokens.</div></div>
+        <div class="ig-card t-warn"><div class="ig-h"><i class="ig-i i-clock" aria-hidden="true"></i>Waiting time</div><div class="ig-d">The model reads all of it before the first word. At 5,000 tokens per second (illustrative), 30,000 tokens take 6 seconds.</div></div>
+      </div>
+    </div>
+    <p>
+      Why does unneeded text disturb the model at all? A model reads with <a href="../u1-neurons-to-llms/transformers.html#attention">attention</a>: for each step it gives every token a weight, and the weights add up to 1. So all tokens compete.
+      A simplified calculation: one useful token has the score 5, all others have the score 1. Softmax turns scores into weights, with e<sup>5</sup> = 148 and e<sup>1</sup> = 2.7. With 10 other tokens, the useful one gets
+      148 / (148 + 27) = 85% of the weight. With 100 others it gets 35%, and with 1,000 only 5%. A trained model has many attention heads and learns to give useful tokens much higher scores, so the real effect is smaller. But the competition remains.
+    </p>
+    <p>
+      The position effect is known as <strong>lost in the middle</strong>, from a study of 2023. In some of its tests, a model answered worse with 20 documents and the answer in the middle than with no documents at all. Newer models do
+      much better at finding one clear fact. They still lose accuracy when several facts must be combined or when many passages look alike. How much depends on the model, so test yours.
+    </p>
+
+    <h2 id="techniques">Six ways to control the context</h2>
+    <p>Each one solves a different problem. They are ordered by effort: start with the first ones. Many agents never need all six.</p>
+
+    <h3 id="select">1. Select: only what this step needs</h3>
+    <p>
+      For documents, search first and add only the best results, as in <a href="rag.html">RAG</a> (Retrieval-Augmented Generation: search your documents, then let the model answer from the results).
+      For tools, offer only those that fit the task. A refund question does not need the tool that changes a delivery address. That saves tokens, and the model has fewer chances to choose the wrong tool.
+      The catch: what you leave out, the model cannot know. So measure how often the needed text is missing. The section on <a href="#measure">measuring</a> does that.
+    </p>
+
+    <h3 id="order">2. Order: important things at the start and the end</h3>
+    <p>
+      A good default order is: instructions, tool definitions, memory, documents, history, and the current question last. Then the question is close to the place where the answer begins. If a rule must not be missed in a very long
+      context, repeat it in one sentence next to the question. Put the best document first or last, not in the middle. There is a second reason for this order: parts that never change come first, which
+      helps <a href="#cache">caching</a>. If you use caching, documents that change with every question go after the history.
+    </p>
+
+    <h3 id="compress">3. Compress: trim or summarize old turns</h3>
+    <p>There are three levels, from simple to strong:</p>
+    <ul>
+      <li><strong>Drop old tool results.</strong> The agent has already used the order data from turn 3. Replace 1,500 tokens with “[order 992 loaded in turn 3, returned on March 2]”. This is usually the safest step.</li>
+      <li><strong>Keep only the last turns</strong> (a sliding window). Easy to build. But if the customer gave the order number in turn 1, it is gone at turn 9.</li>
+      <li><strong>Compact:</strong> let a model summarize the old turns, and continue with the summary plus the last few turns. Tell it what to keep: names, numbers, decisions, open questions, failed attempts.</li>
+    </ul>
+    <p>
+      The catch: a summary loses details, and you do not see which ones. “The customer reported a problem with an order” is useless without the number 992. Keep the full history in a database, so that you can debug it and the agent can look
+      something up again.
+    </p>
+
+    <h3 id="jit">4. Just-in-time retrieval: give a way to find it</h3>
+    <p>
+      Instead of loading 40 files, give the model a list of file names and a tool to open one. It opens the two it needs. This is how you work too: you do not read a whole wiki before you start. The context then holds
+      short references (paths, ids, URLs), and the content is loaded when a step needs it. The catch: each lookup is an extra round trip to the model, and the names must be clear enough to choose from.
+      A mix often works best: load what is needed in almost every case, and offer a tool for the rest.
+    </p>
+
+    <h3 id="notes">5. Write notes outside the window</h3>
+    <p>
+      The agent gets a tool to save short notes, for example in a file or a Postgres table, and reads them again later. In a long task, a note might say “tests for the order service fixed, payment service still open”. When the
+      history is compacted, or the process restarts, the notes are still there. Across conversations, the same idea is <a href="agents.html#memory">long-term memory</a>. The catch: notes get outdated. Replace an entry instead of adding a second one, and store the date.
+    </p>
+
+    <h3 id="subagents">6. Isolate work in a sub-agent</h3>
+    <p>
+      Say the agent must check the return rules in 30 pages. A sub-agent starts with an empty context, reads 25,000 tokens, and returns 200 tokens: the rule and the page it comes from. The main agent never sees the 30 pages, so its context
+      grows by 200 tokens instead of 25,000. The catch: someone still reads the pages, so that work is not free. You save because the main agent does not send them again at every later step. And the sub-agent knows only what you tell it. Give it the goal, the limits, and the format of the result.
+    </p>
+
+    <h2 id="turns">Interactive: a budget over many turns</h2>
+    <p>
+      The chart simulates the support agent. The fixed part of the context (instructions, tools, memory) has 5,000 tokens, and each turn adds 300 tokens of messages plus the tool results. Choose what happens to old turns.
+      Then switch caching on and compare the costs again. The chart leaves out retrieved documents, so the window lasts a little longer than in the calculation above. Writing a summary is counted
+      as an extra request: it reads the whole context, and each written token costs five times as much as an input token (illustrative).
+    </p>
+    <div class="viz" id="context-budget" data-viz="context-budget"></div>
+    <p>
+      With the starting values (1,500 tokens of tool results, 40 turns), the results are worth a closer look:
+    </p>
+    <div class="tablewrap">
+      <table>
+        <thead><tr><th>Old turns</th><th>Cost without caching</th><th>Cost with caching</th><th>What the model loses</th></tr></thead>
+        <tbody>
+          <tr><td>Keep everything</td><td>1,676,000 in theory</td><td>236,900 in theory</td><td>The request no longer fits at turn 14.</td></tr>
+          <tr><td>Keep the last 8 turns</td><td>725,600</td><td>504,740</td><td>Everything older than 8 turns.</td></tr>
+          <tr><td>Compact at 70% of the window</td><td>759,000</td><td>183,000</td><td>Details that are not in the summary.</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>
+      The unit is “the price of one normal input token”. Without caching, the sliding window is the cheapest option. With caching it becomes the most expensive one, because it removes an old turn every time, and so
+      the text changes near the start of every request. The next section explains why that matters.
+    </p>
+
+    <h2 id="cache">Prompt caching and the stable prefix</h2>
+    <p>
+      Before a model answers, it processes the whole input and stores a result for every token (the <a href="../u3-adapt-and-speed-up/inference-optimization.html#prefill">KV cache</a>). These results depend only on the token itself and the tokens <em>before</em> it.
+      So if the next request starts with exactly the same text, the provider can reuse the stored results for that part. This is <strong>prompt caching</strong>.
+      Reused tokens are cheaper and also faster.
+    </p>
+    <p>
+      How much cheaper depends on the provider. Some charge extra for storing, some need a marker in the request, and stored entries expire, often within minutes. There is usually a minimum length. Look up the current
+      rules. The example here assumes that a reused token costs 10% of the normal price.
+    </p>
+    <p>
+      Take a request with 20,000 tokens, of which the first 18,000 are the same as last time. Without caching it costs 20,000 units. With caching it costs 18,000 × 0.1 + 2,000 = 3,800. Now put the current time, “14:32:07”, into the first line. The
+      very first line is different in each request, so nothing after it can be reused. You are back at 20,000.
+    </p>
+    <div class="ig" role="group" aria-label="What to put first and last so that caching works">
+      <p class="ig-title">Order by how often it changes</p>
+      <div class="ig-stack">
+        <div class="ig-layer t-1"><div class="ig-h">1. Never changes</div><div class="ig-d">Instructions, examples, tool definitions, always in the same order.</div></div>
+        <div class="ig-layer t-1"><div class="ig-h">2. Same for this conversation</div><div class="ig-d">Customer profile, documents loaded at the start.</div></div>
+        <div class="ig-layer t-3"><div class="ig-h">3. Only grows at the end</div><div class="ig-d">History and tool results. Append, do not edit.</div></div>
+        <div class="ig-layer t-2"><div class="ig-h">4. New every time</div><div class="ig-d">Current time, documents for this question, the question.</div></div>
+      </div>
+    </div>
+    <p>
+      This creates a conflict: every trim or summary changes old text, so everything after that point must be processed again. The practical answer: do not trim a little at every turn. Let the history grow, then compact it
+      once in one larger step. Typical bugs that break caching without an error message are a timestamp at the top, tools listed in random order (for example from a hash map), and JSON with changing key order.
+      Check it in the response: most providers report how many input tokens came from the cache.
+    </p>
+
+    <h2 id="tool-output">Keep tool results small</h2>
+    <p>
+      Tool results are often the largest part of an agent’s context, and you control them completely. A result stays in the history, so you pay for it in every later step as well. Compare a tool that returns
+      all rows with one that answers the question “Which orders are late?”:
+    </p>
+    <div class="codewrap">
+      <div class="codewrap__bar"><span class="codewrap__lang">python</span><span>the same answer in 33,000 or 33 tokens</span><button class="copybtn" type="button">Copy</button></div>
+<pre data-run><code class="language-python">import json, math
+
+def tokens(text):
+    """Rough estimate for English text: 4 characters per token."""
+    return math.ceil(len(text) / 4)
+
+# 200 orders with 20 columns each, as a database might return them.
+orders = [{"id": 1000 + i, "status": "late" if i % 40 == 0 else "delivered",
+           "eta": f"2026-03-{i % 28 + 1:02d}",
+           **{f"internal_field_{k}": f"value-{i}-{k}" for k in range(17)}}
+          for i in range(200)]
+everything = json.dumps(orders)
+
+late = [o for o in orders if o["status"] == "late"]
+short = (f"{len(late)} of {len(orders)} orders are late (id, expected date):\n"
+         + "\n".join(f"{o['id']}, {o['eta']}" for o in late))
+
+print(f"all rows as JSON: about {tokens(everything):,} tokens")
+print(f"short version: about {tokens(short)} tokens")
+print(short)
+#&gt; all rows as JSON: about 32,877 tokens
+#&gt; short version: about 33 tokens
+#&gt; 5 of 200 orders are late (id, expected date):
+#&gt; 1000, 2026-03-01
+#&gt; 1040, 2026-03-13
+#&gt; 1080, 2026-03-25
+#&gt; 1120, 2026-03-09
+#&gt; 1160, 2026-03-21</code></pre>
+    </div>
+    <p>
+      One careless call would fill our whole 32,000-token window. It is even worse than the estimate says: a real tokenizer (OpenAI’s <code>o200k_base</code>) counts 49,197 tokens for this JSON, because
+      symbols and numbers need more tokens than normal words.
+    </p>
+    <p>Do the filtering in the database, not in the model:</p>
+    <div class="codewrap">
+      <div class="codewrap__bar"><span class="codewrap__lang">sql</span><span>a query for a tool result</span><button class="copybtn" type="button">Copy</button></div>
+<pre data-lang="sql"><code class="language-sql">-- Too much for a model: every row and every column.
+-- SELECT * FROM orders WHERE customer_id = 17;
+
+-- Better: only what the question needs, newest first, with a limit,
+-- plus the total so that the model knows whether rows are missing.
+SELECT id, status, expected_on, count(*) OVER () AS total_rows
+FROM   orders
+WHERE  customer_id = 17
+  AND  status &lt;&gt; 'delivered'
+ORDER  BY ordered_at DESC
+LIMIT  10;</code></pre>
+    </div>
+    <ul>
+      <li>Return only the columns the model needs, with clear names. It cannot guess what <code>sts_cd = 7</code> means.</li>
+      <li>Always set a limit, and say when something was cut: “10 of 212 rows shown. Filter by date to see others.”</li>
+      <li>For long texts, return the matching lines plus an id. Offer a second tool to load the full text.</li>
+      <li>Shorten logs and stack traces to the error message and the lines of your own code.</li>
+    </ul>
+
+    <h2 id="code">Code: assemble a context within a budget</h2>
+    <p>
+      This function gets all possible parts, each with a priority, and fills the budget with the most important ones. Two details matter. The answer gets its reserved space first. And the parts are chosen by priority but
+      placed in a fixed order. The example uses a tiny window of 2,000 tokens, so that something has to go. It uses the function <code>tokens</code> from above.
+    </p>
+    <div class="codewrap">
+      <div class="codewrap__bar"><span class="codewrap__lang">python</span><span>choose by priority, keep the order</span><button class="copybtn" type="button">Copy</button></div>
+<pre data-run><code class="language-python">from dataclasses import dataclass
+
+@dataclass
+class Part:
+    kind: str
+    text: str
+    priority: int      # 1 = always needed, larger numbers are dropped first
+
+def assemble(parts, window, reserve):
+    """Fill the window by priority, keep the given order, count what was left out."""
+    budget = window - reserve                    # the answer needs space too
+    used, kept, closed = 0, [], set()
+    for part in sorted(parts, key=lambda p: p.priority):
+        size = tokens(part.text)
+        if part.kind not in closed and used + size &lt;= budget:
+            kept.append(part)
+            used += size
+        elif part.priority == 1:
+            raise ValueError(f"{part.kind} does not fit into {budget} tokens")
+        else:
+            closed.add(part.kind)                # drop everything older of this kind too
+    ordered = [p for p in parts if any(p is k for k in kept)]
+    return ordered, used, len(parts) - len(ordered)
+
+# Turn 12 is the newest and gets priority 8, turn 1 is the oldest and gets 19.
+turns = [Part("history", f"Turn {n}: " + "The customer and the agent talk about an order. " * 12, 20 - n)
+         for n in range(1, 13)]
+parts = [                                        # the order in which the model reads them
+    Part("instructions", "You are a support agent for a web shop. " * 15, 1),
+    Part("tools", "get_order(id): returns status and expected date. " * 12, 1),
+    Part("memory", "Customer 17 prefers French. Premium customer since 2021.", 2),
+    Part("document", "Refund rules: money is returned within 5 days. " * 20, 3),
+    Part("document", "Shipping rules: standard delivery takes 3 days. " * 20, 4),
+    *turns,
+    Part("question", "Where is my refund for order 992?", 1),
+]
+context, used, dropped = assemble(parts, window=2000, reserve=400)
+print(f"{used} of {2000 - 400} tokens used, {dropped} parts dropped")
+for part in context:
+    print(f"{part.kind}: {tokens(part.text)} tokens, {part.text[:28]!r}")
+#&gt; 1528 of 1600 tokens used, 7 parts dropped
+#&gt; instructions: 150 tokens, 'You are a support agent for '
+#&gt; tools: 147 tokens, 'get_order(id): returns statu'
+#&gt; memory: 14 tokens, 'Customer 17 prefers French. '
+#&gt; document: 235 tokens, 'Refund rules: money is retur'
+#&gt; document: 240 tokens, 'Shipping rules: standard del'
+#&gt; history: 146 tokens, 'Turn 8: The customer and the'
+#&gt; history: 146 tokens, 'Turn 9: The customer and the'
+#&gt; history: 147 tokens, 'Turn 10: The customer and th'
+#&gt; history: 147 tokens, 'Turn 11: The customer and th'
+#&gt; history: 147 tokens, 'Turn 12: The customer and th'
+#&gt; question: 9 tokens, 'Where is my refund for order'</code></pre>
+    </div>
+    <p>
+      The seven oldest turns were dropped, and everything required is there. Once one turn does not fit, the code drops all older turns too. Otherwise a short old turn could slip in and leave a gap in the conversation. In a
+      real agent you would put a summary in place of the dropped turns, use the provider’s token counter, and write the list of dropped parts to your log.
+    </p>
+
+    <h2 id="measure">Measure it with a test set</h2>
+    <p>
+      “Five documents or ten?” is a question for a measurement, not for a discussion. You need test cases with known answers. There are two things to check, and the first one needs no model at all:
+    </p>
+    <ol>
+      <li><strong>Is the needed text in the context?</strong> If not, no model can answer from it. This check is fast, free and exact.</li>
+      <li><strong>Is the final answer right?</strong> Run the agent on each case, several times, and compare the settings on correctness, tokens and time. See <a href="../c1-core-toolkit/metrics-and-evaluation.html">Metrics &amp; Evaluation</a>.</li>
+    </ol>
+    <p>Here is the first check for ten short help texts and eight questions. The selection counts shared words, the simplest possible search:</p>
+    <div class="codewrap">
+      <div class="codewrap__bar"><span class="codewrap__lang">python</span><span>does the context contain the answer?</span><button class="copybtn" type="button">Copy</button></div>
+<pre data-run><code class="language-python">import re
+
+docs = {
+    "refund-time":   "Refund money arrives on your card within 5 days after we receive the parcel.",
+    "return-label":  "To return an item, print the return label from your order page.",
+    "return-limit":  "You can return an item within 30 days. Sale items have a limit of 14 days.",
+    "shipping":      "Standard shipping takes 3 days. Express shipping arrives the next day.",
+    "shipping-cost": "Shipping is free for orders above 50 euros. Below that it costs 5 euros.",
+    "address":       "You can change the address of an order until the parcel is packed.",
+    "payment":       "We accept card, bank transfer and invoice. An invoice is due after 14 days.",
+    "warranty":      "The warranty covers defects for 24 months. Keep the invoice.",
+    "gift-card":     "A gift card is valid for 3 years and cannot be exchanged for money.",
+    "account":       "You can delete your account and your data in the settings.",
+}
+tests = [      # a question, and the document that contains the answer
+    ("When does the refund money arrive on my card?", "refund-time"),
+    ("How many days do I have to return sale items?", "return-limit"),
+    ("Where can I print the return label?", "return-label"),
+    ("How long does express shipping take?", "shipping"),
+    ("What does shipping cost for small orders?", "shipping-cost"),
+    ("Can I change the address after I placed the order?", "address"),
+    ("When is the invoice due?", "payment"),
+    ("My lamp broke after a year, who pays?", "warranty"),
+]
+IGNORE = set("the a an i my is of to and for you your can does do in on what when how who after".split())
+
+def words(text):
+    return set(re.findall(r"[a-z]+", text.lower())) - IGNORE
+
+def select(question, k):
+    """The k documents that share the most words with the question."""
+    return sorted(docs, key=lambda d: -len(words(question) &amp; words(docs[d])))[:k]
+
+for k in (1, 3, 5, 10):
+    found = sum(needed in select(q, k) for q, needed in tests)
+    size = sum(tokens(docs[d]) for q, _ in tests for d in select(q, k)) / len(tests)
+    print(f"top {k}: needed document present in {found} of {len(tests)}, {size:.0f} tokens")
+#&gt; top 1: needed document present in 7 of 8, 18 tokens
+#&gt; top 3: needed document present in 7 of 8, 54 tokens
+#&gt; top 5: needed document present in 7 of 8, 90 tokens
+#&gt; top 10: needed document present in 8 of 8, 173 tokens</code></pre>
+    </div>
+    <p>
+      One document is enough for seven of the eight questions. Going from one to five documents costs five times the tokens and finds nothing more. The missing case is “My lamp broke after a year, who pays?”. It
+      shares no important word with the warranty text. It appears only when nearly all documents are loaded. The better fix is a search by meaning with <a href="vector-databases.html">embeddings</a>. So the test tells you more than which
+      number is best: it shows that the problem is the search, not the amount.
+    </p>
+    <p>
+      In production, also record for each request: tokens per part, the share of cached tokens, how often compaction runs, and what was dropped. When a user reports a wrong answer, look at the exact context first.
+      Very often the needed fact was not there.
+    </p>
+
+    <h2 id="mistakes">Common mistakes</h2>
+    <div class="ig" role="group" aria-label="Common context engineering mistakes and what to do instead">
+      <div class="ig-cards">
+        <div class="ig-card t-bad"><div class="ig-h"><i class="ig-i i-x" aria-hidden="true"></i>Filling a large window</div><div class="ig-d">“It fits” does not mean “it helps”. Add a part only if a test gets better with it.</div></div>
+        <div class="ig-card t-bad"><div class="ig-h"><i class="ig-i i-x" aria-hidden="true"></i>No space for the answer</div><div class="ig-d">The answer is cut off in the middle. Reserve its tokens first, and check why the model stopped.</div></div>
+        <div class="ig-card t-bad"><div class="ig-h"><i class="ig-i i-x" aria-hidden="true"></i>Summaries without rules</div><div class="ig-d">Numbers and decisions disappear. List what the summary must contain, and test it.</div></div>
+        <div class="ig-card t-bad"><div class="ig-h"><i class="ig-i i-x" aria-hidden="true"></i>Trusting everything inside</div><div class="ig-d">Documents and tool results can contain an attacker’s instructions. A saved note with such text comes back in every later conversation.</div></div>
+      </div>
+    </div>
+
+    <h2 id="when">When it is worth the effort</h2>
+    <div class="tablewrap">
+      <table>
+        <thead><tr><th>Your situation</th><th>Start with</th><th>The catch</th></tr></thead>
+        <tbody>
+          <tr><td>One request, short input</td><td>Nothing. A clear prompt is enough.</td><td>Still check that long user input cannot push out the answer.</td></tr>
+          <tr><td>Questions about documents</td><td>Select and order (RAG)</td><td>If the search misses the text, the answer is wrong.</td></tr>
+          <tr><td>Long chats</td><td>Compaction at a fixed fill level, plus saved facts</td><td>Test whether the summary keeps the important details.</td></tr>
+          <tr><td>Agents with many tool calls</td><td>Small tool results, then removal of old ones</td><td>The agent may need an old result again. Let it reload.</td></tr>
+          <tr><td>Many requests with the same long instructions</td><td>Stable prefix and prompt caching</td><td>One changing character near the top cancels the effect.</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2 id="qa">Interview Q&amp;A</h2>
+    <details class="qa">
+      <summary class="qa__q"><span class="badge core">core</span>What is context engineering, and how is it different from prompt engineering?</summary>
+      <div class="qa__a">
+        <p>Prompt engineering is about the wording of the instructions. Context engineering is about everything the model receives with a request: instructions, tool definitions, memory, retrieved documents, history and tool results. It decides at run time what to include, in which order, and what to leave out.</p>
+        <p>The difference matters most for agents. Their context grows with each step, so a good prompt can end up in the middle of 50,000 tokens of old tool results.</p>
+      </div>
+    </details>
+    <details class="qa">
+      <summary class="qa__q"><span class="badge core">core</span>The model has a window of a million tokens. Why not put everything in?</summary>
+      <div class="qa__a">
+        <p>Four reasons. Quality: unrelated or contradictory text distracts the model, and facts in the middle of a long text are found less reliably. Cost: input is billed on every request, and an agent sends it again at each step. Time: the model reads everything before the first word. Debugging: if the answer is wrong, it is hard to say which part caused it.</p>
+        <p>A large window is still useful, for example to read one long contract as a whole. I would compare “everything” with “selected parts” on a test set. For small document collections, putting everything in with caching can even be the simplest good solution.</p>
+      </div>
+    </details>
+    <details class="qa">
+      <summary class="qa__q"><span class="badge core">core</span>Your agent forgets things in long conversations. What are the options?</summary>
+      <div class="qa__a">
+        <p>First I check in the logs what happened: was the fact dropped, lost in a summary, or present but ignored? Then:</p>
+        <ul><li>Remove old tool results before old messages. They are large and usually no longer needed.</li><li>Compact with clear rules for what the summary must keep: ids, numbers, decisions, open points.</li><li>Save important facts as notes outside the window and load them on every request.</li><li>If the fact was present but ignored, shorten the context or move the fact closer to the question.</li></ul>
+      </div>
+    </details>
+    <details class="qa">
+      <summary class="qa__q"><span class="badge trap">trap</span>To save tokens, you remove the oldest message at every turn. The bill goes up. Why?</summary>
+      <div class="qa__a">
+        <p>Because of prompt caching. The provider reuses its work only for the part of the input that is identical from the first token on. If you remove the oldest message, everything after the fixed instructions moves, so the whole history is processed again at the full price.</p>
+        <p>In the simulation on this page (reused tokens at 10% of the price, 40 turns), the sliding window costs about 505,000 units, and compacting in large, rare steps costs 183,000. Without caching, the sliding window would have been the cheaper one. So look at the number of cached tokens in the response before you optimize.</p>
+      </div>
+    </details>
+    <details class="qa">
+      <summary class="qa__q"><span class="badge trap">trap</span>You added five more documents to the context, and the answers got worse. How can that be?</summary>
+      <div class="qa__a">
+        <p>The extra documents were probably similar to the right one but not correct for the question, such as an old version of the same rule. The model mixes them or picks the wrong one. They also move the right document toward the middle.</p>
+        <p>I would check two things on test cases: is the right document found at all, and at which position? Then I would add filters (only valid versions), a <a href="../glossary.html#re-ranker">re-ranker</a> (a second model that sorts the results by relevance), and load fewer documents.</p>
+      </div>
+    </details>
+    <details class="qa">
+      <summary class="qa__q"><span class="badge senior">senior</span>When do you use a sub-agent, and what does it cost?</summary>
+      <div class="qa__a">
+        <p>When a part of the work needs a lot of reading but has a small result: research, searching a code base, checking many files. The sub-agent uses its own context and returns a short report, so the main context stays small. Several can run at the same time.</p>
+        <p>The costs: the sub-agent needs its own instructions and may repeat work, so a short task often uses more tokens in total, the sub-agent lacks background that nobody passed on, and its report can leave out something important. I would not split work whose parts depend closely on each other, such as two agents editing the same module.</p>
+      </div>
+    </details>
+    <details class="qa">
+      <summary class="qa__q"><span class="badge senior">senior</span>Design the context for a support agent that handles conversations with 100 turns.</summary>
+      <div class="qa__a">
+        <p>I start with a budget: reserve the answer, then the fixed part (instructions and tools), then a fixed share for documents and memory. The rest is history.</p>
+        <ul><li><strong>Order:</strong> instructions and tools first and unchanged, then the customer profile, then a summary, recent turns, and the question.</li><li><strong>Growth:</strong> tool results limited to a few hundred tokens. At about 70% of the window, compact in one step and keep the last three to five turns word for word.</li><li><strong>Safety net:</strong> order numbers and promises go into a table, not only into the summary. The full history stays in Postgres, and a tool can search it.</li><li><strong>Checks:</strong> a test set of long conversations where the needed fact appears early. I measure correct answers, tokens per conversation and the share of cached tokens.</li></ul>
+        <p>I would also mention privacy. The history contains personal data, so it needs a retention period, and a customer’s deletion request must cover the summaries and notes too.</p>
+      </div>
+    </details>
+
+    <div class="callout">
+      <div class="callout__title">Remember</div>
+      The model knows only what is in the context, and everything in it costs money, time and attention. Reserve space for the answer, load only what the step needs, keep the beginning stable, and compact rarely but thoroughly.
+      Then check with a test set. Next, <a href="../u3-adapt-and-speed-up/fine-tuning.html">Fine-tuning &amp; PEFT</a> shows what to do when instructions and context are not enough, and you want to change the model itself.
+      The hardware side is in <a href="../m11-llm-era/context-windows-and-kv-cache.html">Context Windows and the KV Cache</a>.
+    </div>
+
+  </main>
+  <script>
+  /* Chart: tokens per request and total cost of an agent over many turns, for three ways to handle old turns. */
+  (function () {
+    var WINDOW = 32000, ANSWER = 2000, FIXED = 5000, MSG = 300, SUMMARY = 800, LAST = 8, KEEP = 3, FULL = 0.7;
+    var CACHED = 0.1, OUT = 5;   // price of a reused input token and of a written token, in normal input tokens (illustrative)
+    // Every turn sends one request. prev = tokens of the request before, same = tokens at the start that did not change.
+    function run(kind, tool, T, cache, noLimit) {
+      var add = MSG + tool, turns = 0, sum = 0, prev = 0, cost = 0, r = { rows: [], stop: null, compact: 0, cum: [] };
+      for (var t = 1; t <= T; t++) {
+        turns++; var same = prev;
+        if (kind === 'last' && turns > LAST) { turns = LAST; same = Math.min(prev, FIXED); }
+        var size = FIXED + sum + turns * add;
+        if (kind === 'compact' && size > FULL * WINDOW && turns > KEEP) {
+          cost += (cache ? prev * CACHED : prev) + SUMMARY * OUT;      // an extra request writes the summary
+          turns = KEEP; sum = SUMMARY; same = FIXED; size = FIXED + sum + turns * add; r.compact++;
+        }
+        if (size > WINDOW - ANSWER && !noLimit) { r.stop = t; r.need = size; break; }
+        cost += cache ? same * CACHED + (size - same) : size;
+        prev = size; r.rows.push([t, size, sum]); r.cum.push([t, cost]);
+      }
+      r.cost = cost; r.turns = turns; return r;
+    }
+    var k = function (x) { return x >= 1e6 ? (x / 1e6).toFixed(2) + ' million' : Math.round(x).toLocaleString('en-US'); };
+    CBViz.define('context-budget', {
+      title: 'What happens to the context turn by turn',
+      sub: 'Simulated agent with a window of 32,000 tokens. Prices are illustrative: a reused token costs 10% of a normal input token.',
+      controls: [
+        { id: 'kind', type: 'buttons', label: 'Old turns', value: 'all', items: [{ text: 'Keep everything', value: 'all' }, { text: 'Keep the last 8 turns', value: 'last' }, { text: 'Compact when 70% full', value: 'compact' }] },
+        { id: 'cache', type: 'buttons', label: 'Prompt caching', value: 'off', items: [{ text: 'No caching', value: 'off' }, { text: 'With prompt caching', value: 'on' }] },
+        { id: 'tool', type: 'range', label: 'Tool results per turn (tokens)', min: 250, max: 4000, step: 250, value: 1500 },
+        { id: 'T', type: 'range', label: 'Number of turns', min: 5, max: 60, value: 40 }
+      ],
+      legend: [{ color: 1, name: 'Fixed part', shape: 'square' }, { color: 3, name: 'Summary', shape: 'square' }, { color: 2, name: 'History and tool results', shape: 'square' }],
+      plots: [
+        { id: 'size', h: 270, label: 'Tokens in the context at every turn', x: function (v) { return { min: 0.4, max: v.T + 0.6, label: 'Turn', fmt: function (x) { return String(Math.round(x)); } }; }, y: { min: 0, max: 36000, label: 'Tokens per request', ticks: [0, 10000, 20000, 30000], fmt: function (y) { return y / 1000 + 'k'; } } },
+        { id: 'cost', h: 210, label: 'Total cost so far for the three strategies', x: function (v) { return { min: 0.4, max: v.T + 0.6, label: 'Turn', fmt: function (x) { return String(Math.round(x)); } }; },
+          y: function (v) { var m = 0; ['all', 'last', 'compact'].forEach(function (s) { m = Math.max(m, run(s, v.tool, v.T, v.cache === 'on').cost); }); return { min: 0, max: m * 1.12, label: 'Total cost so far (in input tokens)', fmt: function (y) { return y >= 1e6 ? (y / 1e6).toFixed(1).replace('.0', '') + 'M' : Math.round(y / 1000) + 'k'; } }; } }
+      ],
+      draw: function (v, ui) {
+        var cache = v.cache === 'on', r = run(v.kind, v.tool, v.T, cache), p = ui.plot('size'), names = { all: 'Everything', last: 'Last 8', compact: 'Compact' };
+        r.rows.forEach(function (q) {
+          var tip = 'Turn ' + q[0] + ': ' + k(q[1]) + ' tokens';
+          p.bar(q[0], FIXED, { color: 1, w: 0.8, sharp: true });
+          if (q[2]) p.bar(q[0], FIXED + q[2], { y0: FIXED, color: 3, w: 0.8, sharp: true });
+          p.bar(q[0], q[1], { y0: FIXED + q[2], color: 2, w: 0.8, sharp: true, tip: tip });
+        });
+        p.hline(WINDOW - ANSWER, 'space for the answer starts here');
+        if (r.stop) { p.vline(r.stop, null, { color: 'bad' }); var right = r.stop < v.T * 0.6; p.text(r.stop, 16500, '✕ no longer fits', { color: 'bad', bold: true, anchor: right ? 'start' : 'end', dx: right ? 8 : -8 }); }
+        if (v.kind === 'compact') p.hline(WINDOW * FULL, null, { color: 'warn' });
+        var c = ui.plot('cost'), all = {};
+        ['all', 'last', 'compact'].forEach(function (s, i) {
+          var q = all[s] = run(s, v.tool, v.T, cache), on = s === v.kind, last = q.cum[q.cum.length - 1];
+          c.line(q.cum, { color: on ? 1 : 'ink2', width: on ? 3.5 : 1.5, dash: on ? null : ['7 4', '2 4', '10 3 2 3'][i], name: names[s], fmt: k });
+          if (q.stop) c.dots([last], { shape: 'cross', color: 'bad', r: 5 });
+        });
+        // names at the line ends, pushed apart when they are close
+        var ends = Object.keys(all).map(function (s) { var a = all[s].cum; return { s: s, x: a[a.length - 1][0], y: a[a.length - 1][1], stop: all[s].stop }; }).sort(function (a, b) { return b.y - a.y; }), lastPx = -99, lastY = -99;
+        var stopped = 0;
+        ends.forEach(function (e) {
+          var o = { bold: e.s === v.kind, color: e.s === v.kind ? 'ink' : 'ink2' }, y = c.Y(e.y), px = y - 9;
+          if (e.stop) { o.dx = 8; o.dy = 14 + 17 * stopped++; c.text(0.4, c.y.max, '✕ ' + names[e.s] + ': stops at turn ' + e.stop, o); return; }
+          if (y - lastY < 30) px = Math.max(y + 25, lastPx + 15);
+          lastY = y; lastPx = px; o.anchor = 'end'; o.dy = px - y; c.text(e.x, e.y, names[e.s], o);
+        });
+        var other = run(v.kind, v.tool, v.T, !cache), big = Math.max.apply(null, r.rows.map(function (q) { return q[1]; }).concat(0));
+        ui.read({ 'Largest request (tokens)': k(big), ['Cost of ' + r.rows.length + ' turns (input tokens)']: k(r.cost), 'Turns in full text at the end': r.stop ? 'stopped' : r.turns + ' of ' + v.T });
+        var msg;
+        if (r.stop) msg = 'The agent stops at turn ' + r.stop + ': that request would need ' + k(r.need) + ' tokens, but only ' + k(WINDOW - ANSWER) + ' are free. ' + (v.kind === 'all' ? 'Choose another way to handle old turns, or make the tool results smaller.' : 'Even 8 turns are too much with tool results of this size. Make them smaller.');
+        else if (v.kind === 'all') msg = 'Everything fits for ' + v.T + ' turns, so there is no need to cut anything. ' + (cache ? 'Old text never changes, so almost all of it is reused.' : 'But each turn sends all earlier turns again. Switch caching on.');
+        else if (v.kind === 'last') msg = v.T <= LAST ? 'With 8 turns or fewer, nothing is cut yet.' : 'The size stays flat, but the model no longer sees turns 1 to ' + (v.T - LAST) + '. ' + (cache ? 'Caching helps little here (' + k(other.cost) + ' without it): each turn removes old text near the start, so the history must be processed again.' : 'Without caching this is a cheap option. Now switch caching on and compare the lines.');
+        else msg = r.compact === 0 ? 'The window is never 70% full, so no summary was needed.' : 'The history was replaced by a summary ' + (r.compact === 1 ? 'once' : r.compact + ' times') + '. ' + (r.compact > v.T / 4 ? 'That is too often: the tool results fill the window again almost at once. Make them smaller.' : cache ? 'Between two summaries the start of the text stays the same, so most tokens are reused.' : 'After each summary the context is small and grows again.');
+        ui.say(msg);
+      }
+    });
+  })();
+  </script>
+</body>
+</html>

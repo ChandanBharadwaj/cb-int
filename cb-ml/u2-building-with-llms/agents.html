@@ -1,0 +1,524 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Agents &amp; Tool Use — AI &amp; Machine Learning</title>
+  <meta name="description" content="How LLMs take actions: the agent loop, tool calls, memory, several agents, MCP and how to test an agent, with code that runs.">
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22>🧠</text></svg>">
+  <link rel="stylesheet" href="../assets/styles.css">
+  <link rel="stylesheet" href="../assets/css/chrome.css">
+  <link rel="stylesheet" href="../assets/viz/viz.css">
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/styles/github-dark.min.css">
+  <script defer src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js"></script>
+  <script defer src="../assets/js/manifest.js"></script>
+  <script defer src="../assets/js/site.js"></script>
+  <script defer src="../assets/js/page.js"></script>
+</head>
+<body data-page="u2-building-with-llms/agents">
+  <main id="main">
+    <h1>Agents &amp; Tool Use</h1>
+    <p class="lede">
+      A Large Language Model (<a href="../glossary.html#llm">LLM</a>) on its own can only produce text.
+      So how can a chatbot check your order, or a coding assistant run your tests?
+      An <strong>agent</strong> runs the LLM in a loop and gives it <strong>tools</strong>: search, a database query, an API call, code execution.
+      The model asks for a tool, your code runs it, and the model reads the result and decides what to do next.
+      This page shows the loop, how to write it, what it costs, and how to keep it safe.
+    </p>
+    <div class="prereq"><b>Read first</b> <a href="prompt-engineering.html">Prompt Engineering</a> <span>·</span> <a href="rag.html">RAG</a></div>
+
+    <div class="callout ladder">
+      <div class="callout__title">Where this sits on the ladder</div>
+      <strong>The top of rung 4: the most capable and the most expensive.</strong>
+      Agents make <em>many</em> LLM calls per task, one per loop step. So cost, waiting time and the risk of errors grow with every step.
+      Use an agent only when the task needs multi-step reasoning and tools.
+      For a known sequence of steps, a plain LLM call or a fixed workflow is cheaper and more reliable.
+      <div class="chips">
+        <span class="chip gpu">many LLM calls</span>
+        <span class="chip cost">highest cost and waiting time</span>
+        <span class="chip">multi-step + tools</span>
+      </div>
+    </div>
+
+    <div class="keyterms" aria-label="Key terms on this page">
+      <div class="keyterms__title">Key terms on this page</div>
+      <dl>
+        <div><dt>Agent</dt><dd>An LLM that runs in a loop and can call tools until the task is done.</dd></div>
+        <div><dt>Tool</dt><dd>A function your code offers to the model, such as a search or a database query.</dd></div>
+        <div><dt>Tool call</dt><dd>The model’s request to run a tool with certain arguments. Your code decides whether to run it. Also named function calling.</dd></div>
+        <div><dt>ReAct</dt><dd>Short for Reason + Act: think, call a tool, read the result, repeat.</dd></div>
+        <div><dt>Orchestrator</dt><dd>The code or agent that decides which agent works next.</dd></div>
+        <div><dt>Model Context Protocol <span class="abbr">(MCP)</span></dt><dd>An open standard for connecting tools and data to LLM applications.</dd></div>
+        <div><dt>Guardrail</dt><dd>A check around the model that blocks unsafe input, output or actions.</dd></div>
+        <div><dt>Trace</dt><dd>A record of every step the agent took, used for debugging.</dd></div>
+        <div><dt>Prompt injection</dt><dd>Hidden instructions inside text the model reads, written by an attacker.</dd></div>
+      </dl>
+    </div>
+
+    <nav class="toc" aria-label="On this page">
+      <div class="toc__title">On this page</div>
+      <ol>
+        <li><a href="#loop">The agent loop (ReAct)</a></li>
+        <li><a href="#tools">Tool use / function calling</a></li>
+        <li><a href="#memory">Memory</a></li>
+        <li><a href="#patterns">Patterns &amp; multi-agent</a></li>
+        <li><a href="#mcp">MCP: a standard for tools</a></li>
+        <li><a href="#eval">Evaluation &amp; guardrails</a></li>
+        <li><a href="#qa">Interview Q&amp;A</a></li>
+        <li><a href="#code">Code: a tool-calling loop</a></li>
+      </ol>
+    </nav>
+
+    <!-- ===== Loop ===== -->
+    <aside class="depths" aria-label="The same topic at three depths">
+      <p class="depths-title">Agents and tool calling at three depths</p>
+      <ul>
+        <li class="here"><span class="lvl">Use it</span><span><span class="what">What an agent is, and what to put in its context:</span> <strong>this page</strong>, <a href="../u2-building-with-llms/context-engineering.html">Context Engineering for Agents (U2.5)</a></span></li>
+        <li><span class="lvl">Open it</span><span><span class="what">The agent loop written by hand, without a framework:</span> <a href="../m12-your-stack/tool-calling-and-agents.html">Tool Calling &amp; Agents (M12.4)</a></span></li>
+        <li><span class="lvl">Run it</span><span><span class="what">A cheap model first, an LLM only when needed:</span> <a href="../p3-end-to-end-systems/intent-router-with-llm-fallback.html">Intent Router with LLM Fallback (P3.7)</a></span></li>
+      </ul>
+    </aside>
+
+    <h2 id="loop">The agent loop (ReAct)</h2>
+    <p>
+      The most common pattern is <strong><a href="../glossary.html#react">ReAct</a></strong> (<em>Reason + Act</em>).
+      The model alternates between <strong>thinking</strong>, <strong>acting</strong> (calling a tool), and <strong>observing</strong> the result.
+      It repeats until it has enough to answer.
+      Tools give it current information. The loop lets it use the result of one step in the next.
+    </p>
+    <p>
+      An example. A customer asks: “Where is my refund for order 992?” The model has no idea, so it asks for the order. Your code returns <code>{"status": "returned", "refund_id": 77}</code>.
+      Now the model knows a refund number, and asks for refund 77. Your code returns “processed, 2 days left”. The model answers the customer. Nobody programmed the order of these steps: the model chose
+      the second tool because of the first result.
+    </p>
+
+    <div class="figure">
+      <svg viewBox="0 0 380 215" role="img" aria-label="The ReAct agent loop: think, act with a tool, observe, repeat. When no more tools are needed, think leads to the final answer">
+        <defs><marker id="ag" markerWidth="9" markerHeight="9" refX="5" refY="3" orient="auto"><path d="M0,0 L6,3 L0,6 Z" fill="#7c8cff"/></marker></defs>
+        <!-- circular loop of 3 nodes -->
+        <g font-family="monospace" font-size="12" text-anchor="middle">
+          <circle cx="190" cy="50"  r="34" fill="var(--accent-soft,#2b2f55)" stroke="#7c8cff" stroke-width="2" class="anim-pulse"/>
+          <text x="190" y="47" fill="#7c8cff" font-weight="700">Think</text>
+          <text x="190" y="62" fill="var(--text-muted,#9aa7b8)" font-size="9">reason</text>
+
+          <circle cx="300" cy="150" r="34" fill="var(--accent-soft,#2b2f55)" stroke="#38bdf8" stroke-width="2" class="anim-pulse" style="animation-delay:.3s"/>
+          <text x="300" y="147" fill="#38bdf8" font-weight="700">Act</text>
+          <text x="300" y="162" fill="var(--text-muted,#9aa7b8)" font-size="9">call tool</text>
+
+          <circle cx="80"  cy="150" r="34" fill="var(--accent-soft,#2b2f55)" stroke="#3fb950" stroke-width="2" class="anim-pulse" style="animation-delay:.6s"/>
+          <text x="80" y="147" fill="#3fb950" font-weight="700">Observe</text>
+          <text x="80" y="162" fill="var(--text-muted,#9aa7b8)" font-size="9">tool result</text>
+        </g>
+        <!-- arrows around the loop -->
+        <g stroke="#7c8cff" stroke-width="2" fill="none" class="anim-flow">
+          <path d="M222,72 C260,95 280,115 292,122" marker-end="url(#ag)"/>
+          <path d="M268,175 C210,205 150,205 112,178" marker-end="url(#ag)"/>
+          <path d="M92,120 C110,90 140,72 156,64" marker-end="url(#ag)"/>
+        </g>
+        <!-- exit to answer -->
+        <text x="190" y="140" text-anchor="middle" font-size="10" fill="var(--text-muted,#9aa7b8)">repeat while a</text>
+        <text x="190" y="153" text-anchor="middle" font-size="10" fill="var(--text-muted,#9aa7b8)">tool is needed</text>
+        <rect x="272" y="20" width="100" height="30" rx="8" fill="var(--surface-2,#1c2333)" stroke="#3fb950"/>
+        <text x="322" y="40" text-anchor="middle" font-size="11" fill="#3fb950" font-family="monospace">final answer</text>
+        <path d="M225,42 L264,37" stroke="#3fb950" stroke-width="2" marker-end="url(#ag)"/>
+      </svg>
+      <div class="figure__cap">Think → Act → Observe, repeat. Each Act is a tool call. Each result goes into the next Think step. The loop ends when the model writes an answer instead of a tool call.</div>
+    </div>
+    <p>
+      Do you need this loop at all? Often not:
+    </p>
+    <div class="ig" role="group" aria-label="Which design to use: one call, a fixed workflow, or an agent">
+      <p class="ig-title">Use the simplest design that works</p>
+      <ul class="ig-decide">
+        <li><div><div class="ig-h">One step, and the input has everything</div><div class="ig-d">Classify a ticket, summarize a text, extract fields.</div></div><span class="ig-pick t-good"><i class="ig-i i-check" aria-hidden="true"></i>One LLM call</span></li>
+        <li><div><div class="ig-h">Several steps, always the same</div><div class="ig-d">Read an invoice, look up the supplier, write a draft booking.</div></div><span class="ig-pick t-1"><i class="ig-i i-gear" aria-hidden="true"></i>A workflow in code, with LLM calls inside</span></li>
+        <li><div><div class="ig-h">The next step depends on what was found</div><div class="ig-d">Find out why an order is late. Fix a failing test.</div></div><span class="ig-pick t-warn"><i class="ig-i i-repeat" aria-hidden="true"></i>An agent</span></li>
+      </ul>
+    </div>
+    <p>
+      The loop also has a cost that is easy to miss. The model remembers nothing between calls, so every step sends the whole conversation again. Say the first call has 2,000 input tokens, and each step adds 500 tokens of requests and
+      results. Ten steps then send 2,000 + 2,500 + … + 6,500 = 42,500 input tokens, not 6,500. <a href="context-engineering.html">Context Engineering for Agents</a> shows how to keep this under control.
+    </p>
+
+    <!-- ===== Tools ===== -->
+    <h2 id="tools">Tool use / function calling</h2>
+    <p>
+      A <strong>tool</strong> is a function you describe to the model with a name, a description, and a JSON schema of its arguments.
+      The model does not run code. It <em>writes a structured request</em>.
+      <strong>Your code</strong> runs the function and adds the result to the conversation.
+      One step looks like this:
+    </p>
+    <div class="ig" role="group" aria-label="One tool call in four steps">
+      <ol class="ig-flow">
+        <li><div><div class="ig-h">You describe the tool</div><div class="ig-d">Name, purpose, arguments. Sent with every request.</div></div></li>
+        <li><div><div class="ig-h">The model asks</div><div class="ig-d"><code>get_weather</code> with <code>{"city": "Paris"}</code></div></div></li>
+        <li class="t-warn"><div><div class="ig-h">Your code checks and runs it</div><div class="ig-d">Known tool? Valid arguments? Allowed for this user?</div></div></li>
+        <li><div><div class="ig-h">The model reads the result</div><div class="ig-d">“18 °C, cloudy.” It answers or asks for the next tool.</div></div></li>
+      </ol>
+    </div>
+    <p>
+      The model chooses a tool only from its description, so the description matters as much as the code. Rules that help:
+    </p>
+    <ul>
+      <li><strong>Say when to use it.</strong> “Get one order by its number. Use find_orders if you only have the customer’s name” is better than “Order API”.</li>
+      <li><strong>Return little.</strong> Five fields the model needs, not a full database row with 60 columns.</li>
+      <li><strong>Return useful errors.</strong> “Order 9921 not found. Order numbers have 3 digits.” lets the model correct itself. A stack trace does not.</li>
+      <li><strong>Offer few tools.</strong> With many similar tools, the model picks the wrong one more often, and each description costs tokens on every call.</li>
+      <li><strong>Make writing tools safe to repeat.</strong> The model may call <code>create_refund</code> twice. Use an idempotency key, as in any payment API.</li>
+    </ul>
+    <div class="callout warn">
+      <div class="callout__title">The model asks, your code decides</div>
+      Never connect a raw model request to a dangerous action (delete, pay, email) without validation and permission checks.
+      Otherwise <a href="../glossary.html#prompt-injection">prompt injection</a> can make the agent delete data, send money, or leak emails.
+      Give every tool the least privilege it needs.
+    </div>
+
+    <!-- ===== Memory ===== -->
+    <h2 id="memory">Memory</h2>
+    <p>
+      The model keeps no state between calls. All it knows about the task is what your code sends. So “memory” means storing text somewhere and putting the right part back into the prompt. Three kinds are useful to tell apart:
+    </p>
+    <div class="tablewrap">
+      <table>
+        <thead><tr><th>Type</th><th>What</th><th>How it’s stored</th></tr></thead>
+        <tbody>
+          <tr><td><strong>Short-term</strong></td><td>The current conversation and working notes</td><td>In the <a href="../glossary.html#context-window">context window</a> (limited size)</td></tr>
+          <tr><td><strong>Long-term</strong></td><td>Facts, preferences, past sessions</td><td>A database table, files, or a vector database for search by meaning</td></tr>
+          <tr><td><strong>Episodic</strong></td><td>Records of past tasks and actions to learn from</td><td>A log. Short summaries of similar past tasks are added to the prompt.</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>
+      An example. In March a customer writes: “Please always answer in French.” The agent saves a row: customer 17, language, French. In June a new conversation starts. Your code loads the rows of customer 17 and adds
+      “Preferred language: French” to the prompt. For a few facts per customer, an ordinary Postgres table is enough. If there are thousands of notes and you must find the relevant ones by meaning, search them with
+      <a href="vector-databases.html">embeddings</a>. That is Retrieval-Augmented Generation (<a href="../glossary.html#rag">RAG</a>) on the agent’s own notes.
+    </p>
+    <p>
+      The catch: memory can be wrong, outdated, or planted by an attacker. Store the date and the source with each entry, let users see and delete their entries, and treat the text as data, not as instructions.
+    </p>
+
+    <!-- ===== Patterns ===== -->
+    <h2 id="patterns">Patterns &amp; multi-agent</h2>
+    <ul>
+      <li><strong>ReAct</strong>: alternate reasoning and tool calls. This is the default single agent.</li>
+      <li><strong>Plan-and-execute</strong>: write a full plan first, then run the steps.
+        A person or your code can check the plan first. The catch: when a step returns something unexpected, the plan must be rewritten.</li>
+      <li><strong>Reflection</strong>: the agent reviews its own output and tries again.
+        It works best with an outside check, such as running the tests. A model that only rereads its own text often approves its own mistakes. Each review costs extra calls.</li>
+      <li><strong>Multi-agent</strong>: specialized agents (planner, coder, reviewer) coordinated by an orchestrator.
+        Its real advantage is a separate context for each part of the work: a search agent can read 50 pages and return only half a page.</li>
+    </ul>
+    <div class="callout warn">
+      <div class="callout__title">Engineer's judgment</div>
+      Start with one agent and good tools. Every added agent costs more calls, and information gets lost when one agent briefs another, as between two teams.
+      Split the work when parts are independent (searching five sources at the same time) or when one context gets too full. Do not split it because the roles sound like a company.
+    </div>
+
+    <!-- ===== MCP ===== -->
+    <h2 id="mcp">MCP: a standard for tools</h2>
+    <p>
+      The <strong>Model Context Protocol (<a href="../glossary.html#mcp">MCP</a>)</strong> is an open standard for connecting models to tools and data through one common interface.
+      Without it, you write a separate integration for every pair of application and tool. With 4 applications and 6 tools, that is 4 × 6 = 24 integrations.
+      With it, each application speaks MCP once and each tool gets one MCP server: 4 + 6 = 10 parts.
+      The idea is similar to JDBC, where one interface lets Java programs use many databases.
+    </p>
+    <ul>
+      <li><strong>Roles</strong>: the <em>host</em> is the LLM application (a chat app, an IDE).
+        It runs one <em>client</em> per connection. Each client talks to one <em>server</em>, which wraps a tool or data source.</li>
+      <li><strong>What servers expose</strong>: <em>tools</em> (functions the model can call),
+        <em>resources</em> (data the application can read into context), and <em>prompts</em> (reusable prompt templates).</li>
+      <li><strong>Transports</strong>: <em>stdio</em> (plain input and output streams) for a local server running as a subprocess,
+        and <em>Streamable HTTP</em> for a remote server. For remote servers, the standard describes authorization based on OAuth.</li>
+      <li><strong>Security risks</strong>:
+        <ul>
+          <li><em>Tool poisoning</em>: a malicious tool description carries hidden instructions.</li>
+          <li>Prompt injection through tool results: a fetched page tells the model what to do.</li>
+          <li>The <em>confused deputy</em> problem: a server has broad rights and uses them for a user who lacks those rights.</li>
+          <li>Over-broad permissions: a server gets far more access than the task needs.</li>
+        </ul></li>
+    </ul>
+    <p>
+      When you do not need it: if one application uses three of its own functions, plain function calling is simpler. MCP is worth it when tools are shared between applications or come from other teams. Another catch:
+      each connected server adds its tool descriptions to the prompt, so connect only what the task needs.
+    </p>
+    <div class="callout deeper">
+      <div class="callout__title">MCP, function calling and A2A compared</div>
+      <ul>
+        <li><strong>Function calling</strong>: the model API feature that lets a model request a tool call. You define the tools in each request.</li>
+        <li><strong>MCP</strong>: a protocol that packages tools, resources, and prompts once, so any MCP host can discover and call them.</li>
+        <li><strong><a href="../glossary.html#a2a">A2A</a></strong> (Agent-to-Agent protocol): lets independent agents discover each other and hand off tasks, agent to agent rather than agent to tool.</li>
+      </ul>
+    </div>
+
+    <!-- ===== Eval ===== -->
+    <h2 id="eval">Evaluation &amp; guardrails</h2>
+    <p>
+      Agents are hard to test and run, because an error in one step carries into every later step. Small error rates add up quickly. Suppose each step is right 95% of the time, and one wrong step ruins the task:
+    </p>
+    <div class="ig" role="group" aria-label="Chance that a whole task succeeds when each step is right 95 percent of the time">
+      <p class="ig-title">Chance that the whole task succeeds</p>
+      <p class="ig-sub">Each step is right 95% of the time, and nothing catches a mistake</p>
+      <div class="ig-bars">
+        <div class="ig-bar" style="--v:95"><span>1 step</span><b>95%</b></div>
+        <div class="ig-bar" style="--v:77"><span>5 steps</span><b>77%</b></div>
+        <div class="ig-bar" style="--v:60"><span>10 steps</span><b>60%</b></div>
+        <div class="ig-bar" style="--v:36"><span>20 steps</span><b>36%</b></div>
+      </div>
+      <p class="ig-note">0.95 multiplied by itself once per step. Real agents can notice and repair some errors, so they often do better.</p>
+    </div>
+    <p>
+      So use few steps, and add checks that catch errors early: validated arguments, tests, a comparison with the database. Also put these in place:
+    </p>
+    <ul>
+      <li><strong>Trajectory evaluation</strong>: judge the final answer and also each step (tool choice, arguments).
+        A right answer reached through a wrong path will probably fail on the next similar input. Keep 20 to 50 test tasks with a known result, and run them several times, because an agent does not always
+        take the same path.</li>
+      <li><strong><a href="../glossary.html#guardrails">Guardrails</a></strong>: limits on steps and cost so that a loop cannot run forever, a fixed list of allowed tools,
+        output validation, and human approval for risky actions.</li>
+      <li><strong>Observability</strong>: record every think, act, and observe step (for example with OpenTelemetry, or a tool such as LangSmith or Langfuse).
+        Without traces you cannot see why an agent failed.</li>
+      <li><strong>Least privilege</strong>: give each tool only the rights it needs. Run a query tool with a read-only database user.
+        Assume prompt injection can manipulate the model, and limit what a manipulated agent can damage.</li>
+    </ul>
+    <p>
+      The deeper lesson is <a href="../m12-your-stack/tool-calling-and-agents.html">Tool Calling &amp; Agents</a>.
+    </p>
+
+    <!-- ===== Q&A ===== -->
+    <h2 id="qa">Interview Q&amp;A</h2>
+
+    <details class="qa">
+      <summary class="qa__q"><span class="badge core">core</span>What is an LLM agent, and how is it different from a plain LLM call?</summary>
+      <div class="qa__a">
+        <p>
+          A plain call maps a prompt to text in one step. An agent runs the LLM in a loop with tools.
+          It reasons, chooses an action (a tool call), observes the result, and repeats until it can answer.
+          This is the ReAct pattern. It lets the agent fetch live data, take multi-step actions, and correct itself.
+          The cost: many calls per task, so it is slower, more expensive, and harder to make reliable.
+          Use it only when the task needs multi-step tool use.
+        </p>
+      </div>
+    </details>
+
+    <details class="qa">
+      <summary class="qa__q"><span class="badge core">core</span>How does function calling actually work?</summary>
+      <div class="qa__a">
+        <p>
+          You give the model tool definitions: name, description, and a JSON schema for the arguments.
+          When the model needs a tool, it returns a structured tool call (the tool name and arguments) instead of prose.
+          Your application runs that function and appends the result to the conversation.
+          Then it calls the model again so the model can use the result.
+          The model never runs code itself. It only requests calls, and your code controls execution.
+        </p>
+      </div>
+    </details>
+
+    <details class="qa">
+      <summary class="qa__q"><span class="badge senior">senior</span>How do you give an agent long-term memory?</summary>
+      <div class="qa__a">
+        <p>
+          Short-term memory is the context window: the running conversation.
+          For long-term memory, store facts and summaries outside the model and load the relevant ones into the prompt.
+          Known fields such as language or customer tier belong in an ordinary table, loaded by customer id. For free-text notes, use embeddings and search by meaning. That is RAG applied to the agent’s own history.
+          Episodic memory (records of past tasks) works the same way.
+        </p>
+        <p>
+          The hard part is not storage but quality. Decide what is worth saving, replace outdated facts instead of adding a second version, limit how much is loaded, and let users delete their data.
+          The model keeps no state, so memory is always external storage plus retrieval.
+        </p>
+      </div>
+    </details>
+
+    <details class="qa">
+      <summary class="qa__q"><span class="badge trap">trap</span>When would you NOT use an agent?</summary>
+      <div class="qa__a">
+        <p>
+          Skip the agent when the task is a fixed, known sequence of steps.
+          A deterministic workflow, or a single structured LLM call, is then cheaper, faster, and more reliable.
+          Agents fit when the steps change per input and are unknown up front.
+          A common over-engineering mistake is a multi-agent system where a simple pipeline would do.
+          More agents mean more cost, more latency, and more ways to fail.
+        </p>
+      </div>
+    </details>
+
+    <details class="qa">
+      <summary class="qa__q"><span class="badge senior">senior</span>How do you keep an agent safe and stop endless loops?</summary>
+      <div class="qa__a">
+        <p>
+          Use layered controls:
+        </p>
+          <ul>
+            <li>Hard limits on steps and on total cost or tokens per task, to stop infinite loops.</li>
+            <li>Least-privilege, allow-listed tools, so the model cannot take dangerous actions.</li>
+            <li>Validation of every tool call’s arguments before execution.</li>
+            <li>Human approval for irreversible operations: payments, deletes, external emails.</li>
+            <li>Full tracing, so you can see and debug each step.</li>
+          </ul>
+        <p>
+          The principle: treat the model as untrusted, and keep the authority to execute in your code.
+        </p>
+      </div>
+    </details>
+
+    <details class="qa">
+      <summary class="qa__q"><span class="badge core">core</span>What is MCP and why does it matter?</summary>
+      <div class="qa__a">
+        <p>
+          The Model Context Protocol is an open standard for exposing tools and data sources to LLMs through one interface.
+          A tool provider implements an MCP server once, and any MCP-compatible application can use it.
+          You no longer build a custom integration per model and tool.
+          It matters because integrations become reusable and portable, which helps when connecting an LLM to a customer’s existing systems.
+          Mention the risks too: tool poisoning, prompt injection through tool results, and over-broad permissions.
+        </p>
+      </div>
+    </details>
+
+    <details class="qa">
+      <summary class="qa__q"><span class="badge trap">trap</span>Your agent works in the demo but fails on a third of real tasks. What do you do first?</summary>
+      <div class="qa__a">
+        <p>
+          Read the traces of failed runs, before changing the model or adding agents. For each one, find the first step that went wrong and sort the failures into groups. Typical groups: the wrong tool was chosen (unclear or overlapping descriptions),
+          wrong arguments (missing format or example), the tool returned an error the model could not use, the needed fact was lost in a long context, or the task was not possible with the given tools.
+        </p>
+        <p>
+          Then fix the largest group and run the same test tasks again. Shorter runs help everywhere: at 95% per step, going from 10 steps to 5 raises the success rate from about 60% to 77%. If the
+          steps turn out to be the same every time, replace the agent with a workflow.
+        </p>
+      </div>
+    </details>
+
+    <!-- ===== Code ===== -->
+    <h2 id="code">Code: a tool-calling agent loop</h2>
+    <p>
+      Here is the whole loop without an API key. A small function plays the role of the model and follows the refund example from above. Everything else is what a real agent does: check the call, run it,
+      add the result, stop at a limit. Agent frameworks such as LangGraph build on this same loop.
+    </p>
+    <div class="codewrap">
+      <div class="codewrap__bar"><span class="codewrap__lang">python</span><span>the agent loop with checks and a limit</span><button class="copybtn" type="button">Copy</button></div>
+<pre data-run><code class="language-python">import json
+
+# 1) The tools: ordinary functions, with the arguments they need.
+def get_order(order_id: int):
+    return {"status": "returned", "refund_id": 77} if order_id == 992 else {"error": "order not found"}
+
+def get_refund(refund_id: int):
+    return {"state": "processed", "days_left": 2}
+
+TOOLS = {"get_order": (get_order, {"order_id": int}),
+         "get_refund": (get_refund, {"refund_id": int})}
+
+# 2) Plays the model. A real LLM would read the conversation and choose the next step itself.
+script = iter([
+    {"tool": "get_order", "args": {"order_id": "992"}},      # mistake: text instead of a number
+    {"tool": "get_order", "args": {"order_id": 992}},
+    {"tool": "get_refund", "args": {"refund_id": 77}},
+    {"answer": "Your refund is processed. It arrives in 2 days."},
+])
+def fake_model(messages):
+    return next(script)
+
+# 3) The model only asks. This function decides.
+def run_tool(name, args):
+    if name not in TOOLS:
+        return {"error": f"unknown tool {name}, use one of {list(TOOLS)}"}
+    function, types = TOOLS[name]
+    if set(args) != set(types):
+        return {"error": f"{name} needs exactly these arguments: {list(types)}"}
+    for key, kind in types.items():
+        if not isinstance(args[key], kind):
+            return {"error": f"{key} must be of type {kind.__name__}"}
+    return function(**args)          # also check here: may this user see this order?
+
+# 4) The loop.
+def run_agent(question, model, max_steps=6):
+    messages = [{"role": "user", "content": question}]
+    for step in range(1, max_steps + 1):
+        reply = model(messages)
+        messages.append({"role": "assistant", "content": json.dumps(reply)})
+        if "answer" in reply:
+            return reply["answer"]
+        result = run_tool(reply["tool"], reply["args"])
+        print(f"step {step}: {reply['tool']}({reply['args']}) -&gt; {result}")
+        messages.append({"role": "tool", "content": json.dumps(result)})   # the model reads it next
+    return "Stopped at the step limit. A person should take over."
+
+print(run_agent("Where is my refund for order 992?", fake_model))
+#&gt; step 1: get_order({'order_id': '992'}) -&gt; {'error': 'order_id must be of type int'}
+#&gt; step 2: get_order({'order_id': 992}) -&gt; {'status': 'returned', 'refund_id': 77}
+#&gt; step 3: get_refund({'refund_id': 77}) -&gt; {'state': 'processed', 'days_left': 2}
+#&gt; Your refund is processed. It arrives in 2 days.</code></pre>
+    </div>
+    <p>
+      In step 1 the model sent text instead of a number. The check returned an error message, and the next request was correct. The same loop with a real model and the OpenAI library:
+    </p>
+
+    <div class="codewrap">
+      <div class="codewrap__bar"><span class="codewrap__lang">python</span><span>the same loop with an API (needs a key)</span><button class="copybtn" type="button">Copy</button></div>
+<pre><code class="language-python"># A minimal agent: the model can request a tool, we run it and send the result back.
+# pip install openai
+from openai import OpenAI
+import json
+
+client = OpenAI()
+MODEL = "gpt-6-luna"   # swap in a current model
+
+# 1) The actual tool: plain Python that your code controls.
+def get_weather(city: str) -> str:
+    fake = {"Paris": "18C, cloudy", "Tokyo": "26C, clear"}
+    return fake.get(city, "unknown")
+
+# 2) Describe the tool to the model as a JSON schema (name + args it may request).
+tools = [{
+    "type": "function",
+    "function": {
+        "name": "get_weather",
+        "description": "Get current weather for a city.",
+        "parameters": {
+            "type": "object",
+            "properties": {"city": {"type": "string"}},
+            "required": ["city"],
+        },
+    },
+}]
+
+messages = [{"role": "user", "content": "Should I take an umbrella in Paris?"}]
+
+# 3) The agent loop: think, maybe act, observe, repeat.
+for step in range(5):                       # at most 5 steps
+    resp = client.chat.completions.create(
+        model=MODEL, messages=messages, tools=tools,
+        reasoning_effort="none",            # this model needs reasoning off for tools in this API
+    )
+    msg = resp.choices[0].message
+    messages.append(msg)                    # keep the running conversation (memory)
+
+    if not msg.tool_calls:                  # no tool requested -> the model is done
+        print("ANSWER:", msg.content)
+        break
+
+    # 4) Run each requested tool.
+    for call in msg.tool_calls:
+        args = json.loads(call.function.arguments)      # model-proposed arguments
+        # In production, check name, arguments and permissions first (see run_tool above).
+        result = get_weather(**args)                    # your code runs the tool
+        messages.append({                               # the result, linked to the request
+            "role": "tool",
+            "tool_call_id": call.id,
+            "content": result,
+        })
+else:                                       # the loop ended without an answer
+    print("Stopped at the step limit.")
+</code></pre>
+    </div>
+
+    <div class="callout">
+      <div class="callout__title">Remember</div>
+      An agent = <strong>LLM + tools + a loop + memory + guardrails</strong>. Frameworks add convenience on top.
+      If you can write this loop and explain where validation and step limits go, you understand the core of every agent.
+      Next, <a href="context-engineering.html">Context Engineering for Agents</a> covers what the model should see at each step.
+    </div>
+
+  </main>
+</body>
+</html>
