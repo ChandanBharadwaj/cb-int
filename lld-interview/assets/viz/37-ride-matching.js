@@ -205,8 +205,6 @@ DSA.viz('p37-grid', function (body, k) {
       svg.appendChild(k.s('rect', { x: X(PC.cx - r0), y: Y(PC.cy - r0), width: (2 * r0 + 1) * U, height: (2 * r0 + 1) * U, class: 'p37-ringline' }));
     }
     if (best && ringsShown >= found.perRing.length - 1) svg.appendChild(k.s('line', { x1: X(PICK.x), y1: Y(PICK.y), x2: X(best.x), y2: Y(best.y), class: 'p37-link' }));
-    svg.appendChild(k.s('path', { d: 'M' + X(PICK.x) + ' ' + (Y(PICK.y) + 2) + 'l-9 -16a10 10 0 1 1 18 0z', class: 'p37-pin' }));
-    svg.appendChild(txt(X(PICK.x), Y(PICK.y) + 20, 'pickup', 'p37-lbl'));
     var shown = {};
     if (found) found.perRing.forEach(function (pr) { if (pr.r <= ringsShown) pr.add.forEach(function (c) { shown[c.id] = 1; }); });
     cars.forEach(function (c) {
@@ -215,6 +213,10 @@ DSA.viz('p37-grid', function (body, k) {
       if (sel === c) svg.appendChild(k.s('circle', { cx: X(c.x), cy: Y(c.y), r: 18, class: 'p37-sel' }));
       svg.appendChild(txt(X(c.x), Y(c.y) + 4.5, c.id, 'p37-ctext'));
     });
+    // the pickup pin and its label go on top of the cars; if a car sits on or just below the pin, the label moves above it
+    svg.appendChild(k.s('path', { d: 'M' + X(PICK.x) + ' ' + (Y(PICK.y) + 2) + 'l-9 -16a10 10 0 1 1 18 0z', class: 'p37-pin' }));
+    var crowded = cars.some(function (c) { return Math.abs(X(c.x) - X(PICK.x)) < 30 && Y(c.y) - Y(PICK.y) > -6 && Y(c.y) - Y(PICK.y) < 34; });
+    svg.appendChild(txt(X(PICK.x), crowded ? Y(PICK.y) - 24 : Y(PICK.y) + 20, 'pickup', 'p37-lbl'));
     svg.appendChild(k.s('path', { d: 'M' + X(0) + ' ' + (Y(N) + 14) + 'h' + U, class: 'p37-ringline', style: 'stroke:var(--text-soft)' }));
     svg.appendChild(txt(X(1) + 8, Y(N) + 19, '1 km · grey: never searched', 'p37-sub', 'start'));
     rankEl.textContent = '';
