@@ -13,7 +13,7 @@ window.SITE_MANIFEST = {
       title: "Orientation",
       pages: [
         { slug: "the-nlp-task-map", title: "The NLP Task Map" },
-        { slug: "approach-ladder-and-library-map", title: "The Approach Ladder & Library Map" }
+        { slug: "approach-ladder-and-library-map", title: "Choosing an Approach & Its Libraries" }
       ]
     },
     {
@@ -35,7 +35,7 @@ window.SITE_MANIFEST = {
         { slug: "data-and-tokenizer-pipeline", title: "Data & Tokenizer Pipeline" },
         { slug: "the-encoder-in-pytorch", title: "The Encoder in PyTorch" },
         { slug: "mlm-pretraining-loop", title: "The MLM Pretraining Loop" },
-        { slug: "heads-finetuning-and-modern-encoders", title: "Heads, Fine-Tuning & Modern Encoders" }
+        { slug: "heads-finetuning-and-modern-encoders", title: "Task Heads, Fine-Tuning & Modern Encoders" }
       ]
     },
     {
@@ -56,10 +56,10 @@ window.SITE_MANIFEST = {
       pages: [
         { slug: "framing-and-labelling", title: "Framing the Task & Getting Labels" },
         { slug: "tfidf-linear-baseline", title: "The TF-IDF + Linear Baseline" },
-        { slug: "embeddings-plus-head-and-setfit", title: "Embeddings + Head, and SetFit" },
+        { slug: "embeddings-plus-head-and-setfit", title: "Classifying With Embeddings, and SetFit" },
         { slug: "fine-tuned-encoder-classifier", title: "Fine-Tuned Encoder Classifier" },
         { slug: "zero-shot-nli-and-llm", title: "Zero-Shot: NLI & LLM Classifiers" },
-        { slug: "imbalance-thresholds-calibration", title: "Imbalance, Thresholds & Calibration" }
+        { slug: "imbalance-thresholds-calibration", title: "Class Imbalance, Thresholds & Calibration" }
       ]
     },
     {
@@ -100,7 +100,7 @@ window.SITE_MANIFEST = {
       num: "M8",
       title: "Fine-Tuning in Practice",
       pages: [
-        { slug: "full-finetune-with-trainer", title: "Full Fine-Tune with Trainer" },
+        { slug: "full-finetune-with-trainer", title: "Full Fine-Tuning With Hugging Face Trainer" },
         { slug: "lora-for-llms-on-text-tasks", title: "LoRA & QLoRA for Text Tasks" },
         { slug: "distilling-llm-to-small-model", title: "Distilling an LLM into a Small Model" },
         { slug: "debugging-and-domain-adaptation", title: "Debugging Training & Domain Adaptation" }
@@ -111,7 +111,7 @@ window.SITE_MANIFEST = {
       num: "M9",
       title: "Evaluation",
       pages: [
-        { slug: "eval-design-and-gold-sets", title: "Eval Design & Gold Sets" },
+        { slug: "eval-design-and-gold-sets", title: "Designing an Evaluation & Gold Sets" },
         { slug: "classification-metrics", title: "Classification Metrics" },
         { slug: "extraction-metrics", title: "Sequence-Labeling & Extraction Metrics" },
         { slug: "generation-metrics", title: "Generation Metrics" },

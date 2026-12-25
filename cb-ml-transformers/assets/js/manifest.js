@@ -13,26 +13,26 @@ window.SITE_MANIFEST = {
       num: "M0",
       title: "Orientation",
       pages: [
-        { slug: "the-map", title: "The Map: What You Know, What's Missing" }
+        { slug: "the-map", title: "Course Map: What You Will Learn" }
       ]
     },
     {
       slug: "01-math",
       num: "M1",
-      title: "The Math You Actually Need",
+      title: "The Math Behind Embeddings & Training",
       pages: [
-        { slug: "vectors-are-meaning", title: "Vectors Are Meaning" },
-        { slug: "dot-product-similarity", title: "Dot Product = Similarity" },
-        { slug: "matrices-transform", title: "Matrices Transform Meaning" },
+        { slug: "vectors-are-meaning", title: "Vectors: How Numbers Store Meaning" },
+        { slug: "dot-product-similarity", title: "Dot Product: Measuring Similarity" },
+        { slug: "matrices-transform", title: "Matrices: Transforming Vectors" },
         { slug: "slopes-and-gradients", title: "Slopes, Gradients & Learning" }
       ]
     },
     {
       slug: "02-embeddings",
       num: "M2",
-      title: "Word Embeddings, For Real This Time",
+      title: "Word Embeddings: Words as Vectors",
       pages: [
-        { slug: "one-hot-and-why-it-fails", title: "One-Hot & Why It Fails" },
+        { slug: "one-hot-and-why-it-fails", title: "One-Hot Vectors & Why They Fall Short" },
         { slug: "word2vec-skip-gram", title: "word2vec: Skip-Gram Internals" },
         { slug: "negative-sampling", title: "Negative Sampling" },
         { slug: "embedding-properties-and-limits", title: "Properties & Limits of Embeddings" }
@@ -46,21 +46,21 @@ window.SITE_MANIFEST = {
         { slug: "the-neuron", title: "The Neuron" },
         { slug: "softmax-and-cross-entropy", title: "Softmax & Cross-Entropy" },
         { slug: "gradient-descent-training-loop", title: "The Training Loop" },
-        { slug: "backprop-intuition", title: "Backpropagation, Intuitively" },
+        { slug: "backprop-intuition", title: "Backpropagation: Finding Which Weights to Change" },
         { slug: "optimizers-and-regularization", title: "Optimizers & Regularization" },
         { slug: "measuring-models", title: "Measuring Models: Precision, Recall, F1" },
-        { slug: "build-a-tiny-classifier", title: "Build: A Tiny Classifier" }
+        { slug: "build-a-tiny-classifier", title: "Build a Small Text Classifier" }
       ]
     },
     {
       slug: "04-sequences-attention",
       num: "M4",
-      title: "Sequences & the Road to Attention",
+      title: "Reading Sequences: From RNNs to Attention",
       pages: [
         { slug: "language-modeling", title: "Language Modeling & Perplexity" },
-        { slug: "rnns-and-lstms-briefly", title: "RNNs & LSTMs, Briefly" },
+        { slug: "rnns-and-lstms-briefly", title: "RNNs & LSTMs: Reading Text One Word at a Time" },
         { slug: "seq2seq-and-the-bottleneck", title: "Seq2Seq & the Bottleneck" },
-        { slug: "attention-is-born", title: "Attention Is Born" }
+        { slug: "attention-is-born", title: "Attention: How a Model Looks Back at the Input" }
       ]
     },
     {
@@ -83,11 +83,11 @@ window.SITE_MANIFEST = {
       num: "M6",
       title: "Model Families & Pretraining",
       pages: [
-        { slug: "pretraining-the-big-idea", title: "Pretraining: The Big Idea" },
+        { slug: "pretraining-the-big-idea", title: "Pretraining: Learning From Raw Text" },
         { slug: "bert-and-masked-lm", title: "BERT & Masked Language Modeling" },
         { slug: "gpt-and-causal-lm", title: "GPT & Causal Language Modeling" },
-        { slug: "t5-and-seq2seq-revived", title: "T5 & Seq2Seq Revived" },
-        { slug: "the-model-zoo-map", title: "The Model Zoo Map" }
+        { slug: "t5-and-seq2seq-revived", title: "T5: Every Task as Text In, Text Out" },
+        { slug: "the-model-zoo-map", title: "Which Model Family Is Which" }
       ]
     },
     {
@@ -98,8 +98,8 @@ window.SITE_MANIFEST = {
         { slug: "tensors-gpus-and-batching", title: "Tensors, GPUs & Batching" },
         { slug: "model-memory-math", title: "Model Memory Math" },
         { slug: "training-at-scale", title: "Training at Scale" },
-        { slug: "scaling-laws-and-chinchilla", title: "Scaling Laws & Chinchilla" },
-        { slug: "inference-economics", title: "Inference Economics" }
+        { slug: "scaling-laws-and-chinchilla", title: "Scaling Laws: Model Size vs Training Data" },
+        { slug: "inference-economics", title: "Inference Costs: Speed, Memory & Price" }
       ]
     },
     {
@@ -118,12 +118,12 @@ window.SITE_MANIFEST = {
     {
       slug: "09-sentence-embeddings",
       num: "M9",
-      title: "How all-MiniLM Is Actually Made",
+      title: "Sentence Embeddings: How all-MiniLM Is Made",
       pages: [
         { slug: "from-tokens-to-a-sentence-vector", title: "From Tokens to a Sentence Vector" },
         { slug: "siamese-networks-sbert", title: "Siamese Networks & SBERT" },
         { slug: "contrastive-training-mnr", title: "Contrastive Training & MNR Loss" },
-        { slug: "distillation-the-minilm-part", title: "Distillation: The MiniLM Part" },
+        { slug: "distillation-the-minilm-part", title: "Distillation: A Small Model Learns From a Large One" },
         { slug: "evaluating-and-tuning-embeddings", title: "Evaluating & Tuning Embeddings" },
         { slug: "embeddings-in-production", title: "Embeddings in Production" }
       ]
@@ -131,38 +131,38 @@ window.SITE_MANIFEST = {
     {
       slug: "10-ner",
       num: "M10",
-      title: "NER Internals: Demystifying GLiNER",
+      title: "Named Entity Recognition (NER) & GLiNER",
       pages: [
         { slug: "ner-as-token-classification", title: "NER as Token Classification" },
-        { slug: "gliner-architecture", title: "GLiNER's Architecture" },
+        { slug: "gliner-architecture", title: "How GLiNER Finds Entities by Similarity" },
         { slug: "fine-tuning-ner-in-practice", title: "Fine-tuning NER & GLiNER in Practice" },
-        { slug: "gliner-vs-llm-extraction", title: "Extraction Showdown: GLiNER vs LLMs" }
+        { slug: "gliner-vs-llm-extraction", title: "Extracting Entities: GLiNER or an LLM?" }
       ]
     },
     {
       slug: "11-llm-era",
       num: "M11",
-      title: "The LLM Era",
+      title: "Large Language Models in Use",
       pages: [
         { slug: "sampling-temperature-top-p", title: "Sampling: Temperature & Top-p" },
         { slug: "context-windows-and-kv-cache", title: "Context Windows & the KV Cache" },
         { slug: "quantization-and-inference-stack", title: "Quantization & the Inference Stack" },
         { slug: "llm-benchmarks-and-evaluation", title: "LLM Benchmarks & Evaluation" },
         { slug: "reasoning-and-test-time-compute", title: "Reasoning & Test-Time Compute" },
-        { slug: "safety-and-guardrails", title: "Safety, Injection & Guardrails" },
+        { slug: "safety-and-guardrails", title: "LLM Safety, Prompt Injection & Guardrails" },
         { slug: "mixture-of-experts", title: "Mixture of Experts & the Modern Decoder" }
       ]
     },
     {
       slug: "12-your-stack",
       num: "M12",
-      title: "Demystifying Your Own Stack",
+      title: "How RAG & Agents Work Inside",
       pages: [
         { slug: "rag-internals", title: "RAG Internals" },
         { slug: "reranking-and-retrieval-quality", title: "Reranking & Retrieval Quality" },
         { slug: "rag-evaluation", title: "RAG Evaluation" },
         { slug: "tool-calling-and-agents", title: "Tool Calling & Agents" },
-        { slug: "what-you-know-now", title: "What You Know Now" }
+        { slug: "what-you-know-now", title: "Course Summary" }
       ]
     }
   ]
