@@ -13,37 +13,37 @@
   <h1>Quantization &amp; the Inference Stack</h1>
 
   <p>
-    An 8-billion-parameter model needs 16 GB in 16-bit floating point (fp16), by M7.2's arithmetic.
-    Yet people run it through Ollama on 8 GB laptops at usable speed.
-    The technique is <strong>quantization</strong>: storing each of those 8 billion numbers with fewer bits.
+    A language model with 8 billion parameters (learned numbers, also called weights) needs 16 GB of memory in 16-bit floating point (fp16), at 2 bytes per number (<a href="../07-compute-and-scale/model-memory-math.html">model memory math (M7.2)</a>).
+    Yet people run such models on laptops with 8 GB, using free programs such as Ollama.
+    This works because of <strong>quantization</strong>: storing each of those 8 billion numbers with fewer bits.
     This page covers three things:
   </p>
   <ul>
     <li>what "4-bit" does to a single number;</li>
     <li>why the quality loss is small;</li>
-    <li>a guide to the formats you meet as soon as you run a model locally: GGUF, GPTQ, AWQ and others.</li>
+    <li>which file format to choose when you run a model yourself: GGUF, GPTQ, AWQ and others.</li>
   </ul>
 
-  <h2>Precision is a number line's resolution</h2>
+  <h2>What quantization does: round each weight to fewer possible values</h2>
 
   <p>
     A weight is a number, say 0.2734.
-    Storing it in 32-bit floating point (fp32) gives a number line with billions of notches.
-    That is far more precision than needed, because noisy gradient descent (M3.3) only learned the value approximately.
+    Think of a number line with marks (notches) at every value that a format can store.
+    32-bit floating point (fp32) has billions of notches.
+    That is far more precision than needed, because training finds only approximate values anyway (<a href="../03-neural-nets/gradient-descent-training-loop.html">the training loop (M3.3)</a>).
     fp16 still has plenty of notches.
-    8-bit integers (int8) give each weight one of 256 notches, and int4 gives one of <strong>16</strong>.
+    8-bit integers (int8) have only 256 notches, and 4-bit integers (int4) have only <strong>16</strong>.
   </p>
   <p>
-    Quantization snaps every weight to its nearest notch.
-    Each snap adds a small rounding error, and the model's outputs shift slightly.
+    Quantization moves every weight to its nearest notch and stores only the number of that notch.
+    Each move adds a small rounding error, and the model's outputs shift slightly.
     In exchange, the model shrinks 4–8× compared with fp32.
     The surprise is how little quality drops.
-    A network has billions of redundant weights, so the rounding errors mostly average out.
-    M8.5's low-rank lesson points the same way: most of that precision never mattered.
+    Each output of the network is a sum over thousands of weights. Some are rounded up and some down, so the errors mostly cancel out.
   </p>
 
   <figure class="anim" id="fig-notch">
-    <div class="fig-title">Animation · Snapping weights to a coarser number line</div>
+    <div class="fig-title">Animation · Rounding one weight to fewer and fewer possible values</div>
     <svg viewBox="0 0 640 400" aria-labelledby="fig-notch-t">
       <title id="fig-notch-t">A weight value snapping to fewer and fewer notches as precision drops</title>
       <text x="320" y="32" text-anchor="middle" font-size="18" class="sv-ink" font-weight="700">one weight: 0.2734…</text>
@@ -93,78 +93,77 @@
         caption: "#fig-notch-cap",
         steps: [
           { caption: "fp16: the number line has thousands of notches between -1 and 1. The weight 0.2734 sits almost exactly where it should." },
-          { caption: "int8: 256 notches for the whole range. The weight snaps to the nearest one, with a rounding error in the third decimal. Memory is 2× smaller than fp16.", show: ["#n-int8"], holdMs: 5400 },
-          { caption: "int4: SIXTEEN notches. Now the snap is visible: 0.2734 moves to whichever notch is closest. The per-weight error is real. Memory is 4× smaller than fp16.", show: ["#n-int4"], holdMs: 5600 },
-          { caption: "Why it still works: there are billions of weights, their errors point in random directions, and dot products sum them (M1.2). The sums average much of the error away.", holdMs: 5800 },
-          { caption: "The main enemy is outliers. One huge weight stretches the line, so all the others share two notches. Fix: quantize in blocks of ~32–64 weights, and scale each block separately.", show: ["#n-outlier"], holdMs: 6200 }
+          { caption: "int8: 256 notches for the whole range. The weight moves to the nearest one, with a rounding error in the third decimal. Memory is 2× smaller than fp16.", show: ["#n-int8"], holdMs: 5400 },
+          { caption: "int4: SIXTEEN notches. Now you can see the move: 0.2734 goes to the closest notch. The error of each weight is no longer tiny. Memory is 4× smaller than fp16.", show: ["#n-int4"], holdMs: 5600 },
+          { caption: "Why it still works: the network multiplies thousands of weights with its inputs and adds up the results. Some weights are rounded up, others down. In the sum, much of the error cancels out.", holdMs: 5800 },
+          { caption: "The main problem is outliers, a few weights that are much larger than the rest. The notches must reach the huge weight, so they lie far apart. All normal weights then fall on only two of them. Fix: divide the weights into blocks of ~32–64, and give each block its own scale.", show: ["#n-outlier"], holdMs: 6200 }
         ]
       });
     });
   </script>
 
-  <h2>What survives, what breaks</h2>
+  <h2>Weights are easy to quantize, activations are hard</h2>
 
   <p>
     <strong>Weights quantize well.</strong>
-    They are fixed and known in advance, so you can block and scale them carefully offline.
+    They are fixed and known in advance, so you can take time to find good scales before the model runs.
   </p>
   <p>
     <strong>Activations are harder.</strong>
-    Activations are the values the model computes while it runs.
-    Transformer activations contain outlier channels: a few dimensions with values many times larger than the rest.
-    Those few dimensions carry a lot of the signal.
-    Squash them naively to 4 bits, and quality drops sharply.
+    Activations are the values the model computes while it runs, so they are different for every input.
+    In transformers, a few positions in these vectors always hold values many times larger than the rest (outlier channels).
+    The model depends strongly on them.
+    If you round activations to 4 bits without special care, quality drops sharply.
   </p>
   <p>
-    So the standard recipe is weight-only quantization:
+    So the standard method is to quantize only the weights:
   </p>
   <ul>
     <li>store weights in 4 bits;</li>
-    <li>keep activations and the Key-Value (KV) cache in 16 bits;</li>
-    <li>convert weights back to 16 bits on the fly, and compute in 16 bits.</li>
+    <li>keep activations in 16 bits, and also the Key-Value (KV) cache, the model's memory of the text so far (<a href="../11-llm-era/context-windows-and-kv-cache.html">the KV cache (M11.2)</a>);</li>
+    <li>when a weight is needed, convert it back to 16 bits, and compute in 16 bits.</li>
   </ul>
   <p>
     Weights are the largest memory cost, so this saves most of the memory.
-    The sensitive runtime math stays precise.
-    The same split explains M8.5's QLoRA.
-    It freezes a 4-bit base model and trains 16-bit adapters on top.
-    The frozen part tolerates coarse values; the part that learns does not.
+    The calculations stay precise.
+    QLoRA, a memory-saving way to fine-tune a model, uses the same idea (<a href="../08-fine-tuning/lora-and-peft.html">LoRA and QLoRA (M8.5)</a>).
+    It keeps the original model in 4 bits and does not change it. It trains a small set of extra 16-bit weights (adapters).
+    The unchanged part can be coarse. The part that learns needs precision, because each training step changes it by a tiny amount.
   </p>
 
-  <h2>Rulers: per-tensor, per-channel, and NF4's curved bins</h2>
+  <h2>How formats choose the scale: per tensor, per channel, and NF4</h2>
 
   <p>
-    Look at <em>how</em> a quantizer places its notches, and the format differences stop looking like branding.
-    A quantizer needs a <strong>scale</strong>: a ruler that maps its 16 or 256 integer notches onto real values.
-    The question is who shares a ruler.
+    The formats differ in <em>where</em> they place the notches.
+    A small integer such as 5 means nothing alone. You also need a <strong>scale</strong> that says how far apart the notches are.
+    With a scale of 0.05, the integer 5 means 5 × 0.05 = 0.25.
+    Think of the scale as a ruler. The question is how many weights share one ruler.
   </p>
   <ul>
     <li>
-      <strong>Per-tensor</strong>: one ruler for a whole matrix.
-      It is the cheapest option.
-      It is also where outliers do the most damage, because one huge value stretches everyone's ruler.
+      <strong>Per-tensor</strong>: one ruler for a whole matrix of weights.
+      It is the cheapest option, but outliers do the most damage here. The ruler must reach the largest value, so its notches lie far apart for all weights.
     </li>
     <li>
       <strong>Per-channel or per-block</strong>: every row, or every block of 32–64 weights, gets its own ruler.
-      An outlier then ruins only its own small block.
-      This is the modern default, and the reason formats like Q4_K cost about half a bit extra per weight.
+      An outlier then harms only its own small block.
+      This is the usual choice today. The extra rulers must be stored too, so formats like Q4_K need about half a bit extra per weight.
     </li>
     <li>
       <strong>NF4 (NormalFloat 4-bit)</strong>, QLoRA's format, changes the spacing instead.
-      Trained weights are bell-shaped and crowded near zero, so evenly spaced notches waste resolution in the empty tails.
-      NF4 places its 16 notches at the quantiles of a normal distribution: dense where weights are, sparse in the tails.
-      You get int4 size with less rounding error.
+      Most trained weights are close to zero, and few are large. A chart of them looks like a bell. Evenly spaced notches are wasted on the large values that hardly occur.
+      NF4 places its 16 notches close together near zero and further apart for large values. (Exactly: at the quantiles of a normal distribution, so each notch gets about the same number of weights.)
+      You get the size of int4 with less rounding error.
     </li>
   </ul>
   <p>
-    The common theme: quantization is a <em>rulers problem</em>.
-    Every format answers two questions.
-    Who gets their own ruler?
-    How are its notches spaced?
+    So every format answers two questions.
+    How many weights share one ruler (scale)?
+    How are the notches on it spaced?
   </p>
 
   <figure class="anim" id="fig-quantgrid">
-    <div class="fig-title">Animation · 8 bits, one weight matrix, per-channel rescue</div>
+    <div class="fig-title">Animation · One outlier harms a shared scale, separate scales fix it</div>
     <svg viewBox="0 0 640 400" aria-labelledby="fig-qg-t">
       <title id="fig-qg-t">A weight histogram under shared and per-channel scales, then NF4's non-uniform bins</title>
       <g id="qg-bell">
@@ -206,40 +205,40 @@
         svg: "#fig-quantgrid svg",
         caption: "#fig-qg-cap",
         steps: [
-          { caption: "A real layer's weights form a bell: most values sit near zero. One uniform 8-bit ruler across this range works, with plenty of notches where most weights are." },
-          { caption: "Add one outlier channel, 50× the typical value (illustrative). A SHARED ruler must stretch to reach it. Now the whole bell shares a couple of notches, and one value has ruined a million.", show: ["#qg-outlier"], holdMs: 6000 },
-          { caption: "The per-channel fix: give each row, or each 32-weight block, its own ruler. The outlier's row pays for its own range. Every other row keeps full resolution.", show: ["#qg-channel"] },
-          { caption: "NF4 goes further. Weights follow a bell curve, so it places the 16 notches at NORMAL-distribution quantiles: dense where weights are, sparse in the tails. Same 4 bits, less error.", show: ["#qg-nf4"], holdMs: 5800 },
-          { caption: "Keep this frame for every format debate: quantization is a rulers problem. GGUF's K-quants, GPTQ, AWQ and NF4 are different answers about ruler size and notch spacing.", show: ["#qg-punch"], holdMs: 6000 }
+          { caption: "A chart of a layer's weights looks like a bell: most values are near zero. One 8-bit ruler with even notches works here. There are plenty of notches where most weights are." },
+          { caption: "Add one outlier, 50× the typical value (illustrative). The SHARED ruler must now reach it, so its notches lie far apart. All other weights fall on two or three notches. One value has made a million others imprecise.", show: ["#qg-outlier"], holdMs: 6000 },
+          { caption: "The per-channel fix: give each row, or each 32-weight block, its own ruler. Only the outlier's row becomes imprecise. Every other row keeps its fine notches.", show: ["#qg-channel"] },
+          { caption: "NF4 changes the spacing. Most weights are near zero, so it puts many of its 16 notches there and few at the large values. (The positions are quantiles of a NORMAL distribution, the bell curve.) Same 4 bits, less error.", show: ["#qg-nf4"], holdMs: 5800 },
+          { caption: "To compare formats, ask two things: how many weights share one ruler, and where are its notches? GGUF files, GPTQ, AWQ and NF4 (next section) are different answers.", show: ["#qg-punch"], holdMs: 6000 }
         ]
       });
     });
   </script>
 
-  <h2>The format zoo, decoded</h2>
+  <h2>Which format to use: GGUF, GPTQ, AWQ, FP8, bitsandbytes</h2>
 
   <ul>
     <li>
-      <strong>GGUF</strong> is the file format of llama.cpp, and so of Ollama and LM Studio.
-      One self-contained file holds the weights, tokenizer and metadata.
-      It runs on the CPU first, with optional offload of layers to a GPU.
+      <strong>GGUF</strong> is the file format of llama.cpp, a program that runs models on ordinary computers. Ollama and LM Studio use it too.
+      One file holds everything: the weights, the tokenizer (which splits text into tokens) and the settings.
+      It can run on the CPU alone, or move some or all layers to a GPU.
       Quantization levels have names like <code>Q4_K_M</code> (about 4.8 bits per weight on average, the common default) and <code>Q8_0</code> (close to lossless).
     </li>
     <li>
       <strong>GPTQ</strong> and <strong>AWQ</strong> are 4-bit formats built for GPUs.
-      Both run sample data through the model (calibration) to decide how to round.
-      GPTQ minimizes the error in each layer's output.
-      AWQ (Activation-aware Weight Quantization) finds the weights that matter most for activations and protects them.
-      You typically serve them with vLLM.
+      Both first run sample texts through the model (calibration) to see which rounding does the least harm.
+      GPTQ rounds so that the output of each layer changes as little as possible.
+      AWQ (Activation-aware Weight Quantization) finds the weights that matter most for the activations and protects them.
+      You typically run them with vLLM, a server program for language models on GPUs.
     </li>
     <li>
-      <strong>FP8</strong> (8-bit floating point) is a common serving precision on H100-class GPUs, which support it in hardware.
+      <strong>FP8</strong> (8-bit floating point) is a common choice on NVIDIA H100 and similar data-center GPUs, which support it in hardware.
       Quality is close to fp16.
       Newer GPUs (NVIDIA Blackwell) add hardware 4-bit floating-point formats such as MXFP4 and NVFP4.
-      OpenAI's open-weight gpt-oss models ship their expert weights in MXFP4.
+      OpenAI's downloadable gpt-oss models store most of their weights (the "experts", see <a href="../11-llm-era/mixture-of-experts.html">mixture of experts (M11.7)</a>) in MXFP4.
     </li>
     <li>
-      <strong>bitsandbytes</strong> quantizes a model while it loads, configured with <code>BitsAndBytesConfig(load_in_4bit=True)</code>.
+      <strong>bitsandbytes</strong> is a Python library that quantizes a model while it loads. You turn it on with <code>BitsAndBytesConfig(load_in_4bit=True)</code>.
       QLoRA uses it.
       It suits experiments and fine-tuning more than fast serving.
     </li>
@@ -250,22 +249,21 @@
     Training → bitsandbytes.
   </p>
 
-  <h2>Two speed tricks you'll hear named</h2>
+  <h2>Two ways to run models faster: FlashAttention and speculative decoding</h2>
 
   <p>
-    <strong>FlashAttention</strong> computes exact attention without storing the full n×n score matrix in the GPU's main memory.
-    It splits the work into tiles that fit in fast on-chip memory (SRAM).
-    This is M7.1's memory hierarchy put to use.
-    The result is not an approximation.
-    It moves far less data, and data movement is what limits attention at long context.
+    <strong>FlashAttention</strong> makes attention faster. In attention, each of the n tokens in a text is compared with every other one, which gives n×n scores.
+    Writing this big table to the GPU's main memory and reading it back takes more time than the math itself.
+    FlashAttention splits the work into small tiles that fit in the fast memory on the GPU chip (SRAM). It never stores the full table.
+    The result is exact, not an approximation.
   </p>
   <p>
-    <strong>Speculative decoding</strong> uses a small "draft" model to propose several tokens cheaply.
-    The big model checks all of them in one parallel pass.
-    That check has the same shape as prefill, which is cheap per token.
-    Accepted tokens arrive at draft-model speed with big-model quality.
+    <strong>Speculative decoding</strong> uses two models. A small, fast "draft" model guesses the next few tokens.
+    The big model then checks all of these guesses in one pass.
+    Normally it needs one pass per token. So if four guesses are right, it saves about four passes.
+    Wrong guesses are thrown away and replaced.
     Typical speedups are 2–3×.
-    The output follows exactly the same probability distribution as the big model alone.
+    The quality does not change: the text is drawn with exactly the same probabilities as from the big model alone.
   </p>
 
   <div class="realnum callout">
@@ -279,33 +277,30 @@
       <li>Q4_K_M GGUF: <strong>4.9 GB</strong>. A 4-bit file like this is why <code>ollama run llama3</code> works on an 8 GB laptop (that tag pulls a 4.7 GB Q4_0 build).</li>
     </ul>
     <p>
-      Good 4-bit quantization typically costs <strong>1–3%</strong> on benchmark suites, and perplexity rises by a few hundredths.
+      Good 4-bit quantization typically costs <strong>1–3%</strong> on benchmarks. Perplexity, a measure of how badly the model predicts text, rises by a few hundredths.
       In return you get 3.3× less memory.
-      Decode also gets roughly proportionally faster, because decode is limited by memory bandwidth (M11.2).
-      Fewer bytes to read per token means more tokens per second.
+      Writing text also gets faster by roughly the same factor. For each new token, the computer must read all the weights from memory, and that is the slowest part (M11.2).
+      Fewer bytes to read means more tokens per second.
       Below ~3 bits per weight, quality drops steeply.
-      That is why 4-bit is the common sweet spot.
+      That is why 4-bit is the most common choice.
     </p>
   </div>
 
   <div class="connect callout">
     <div class="co-head">Connect the dots</div>
     <p>
-      This puts M7.2's bytes-per-parameter table into daily use.
-      Parameters × 0.5 bytes ≈ your 4-bit GGUF file size, plus block scales.
-      Quantized decode is <em>faster</em>, not only smaller, because of M11.2's point: decode reads bytes from VRAM at every step.
-      Fewer bytes, faster reads.
+      You can estimate a 4-bit file size yourself. 4 bits are 0.5 bytes, so 8 billion parameters × 0.5 bytes ≈ 4 GB.
+      The scales of the blocks add a little more.
     </p>
     <p>
-      Your local Ollama model may feel slightly weaker than the API version of the same model.
-      Usually you are comparing 4-bit weights with 16-bit ones.
-      The sampling settings may differ too (M11.1).
-      Now you can name the difference.
+      A model on your own computer may seem slightly weaker than the same model behind an API.
+      Often you are comparing 4-bit weights with 16-bit ones.
+      The settings for picking the next word may differ too (<a href="../11-llm-era/sampling-temperature-top-p.html">temperature and top-p (M11.1)</a>).
     </p>
   </div>
 
   <div class="build callout">
-    <div class="co-head">Build: same model, three precisions, your eyes as judge</div>
+    <div class="co-head">Build: run the same model at different precisions and compare</div>
 <pre><code># with Ollama installed (ollama.com), each pull is one command:
 ollama run llama3.1:8b-instruct-q4_K_M  "Explain what a KV cache is in 3 sentences."
 ollama run llama3.1:8b-instruct-q8_0    "Explain what a KV cache is in 3 sentences."
@@ -323,43 +318,43 @@ print(model.get_memory_footprint() / 1e9, "GB")   # ~5.7 vs ~16 in fp16
 </code></pre>
     <p>
       The test that matters: on your 5 prompts, can you reliably tell Q4 from Q8?
-      Most people cannot, except on reasoning-heavy tasks.
-      That is the 1–3% benchmark gap, experienced first-hand.
-      Note where Q4 does fail, usually on multi-step arithmetic and rare facts.
+      Most people cannot, except on tasks with many reasoning steps.
+      This is what a 1–3% gap on benchmarks feels like in practice.
+      Note where Q4 does fail, usually on arithmetic with several steps and on rare facts.
     </p>
   </div>
 
   <h2>If you remember one thing</h2>
   <p>
-    Quantization snaps each weight to a coarser number line.
-    <strong>int4 means 16 notches per block.
-    The model gets ~4× smaller than fp16 and correspondingly faster to read, at a 1–3% quality cost.</strong>
-    It works because billions of redundant weights average the rounding errors away.
-    Weights tolerate this well; activations do not, because of outliers.
-    The formats are packaging choices: GGUF for local use, GPTQ, AWQ or FP8 for GPU serving, bitsandbytes for training.
+    Quantization rounds each weight to one of a few possible values.
+    <strong>int4 allows 16 values, with a separate scale for each small block of weights.
+    The model gets ~4× smaller than fp16 and writes text faster, at a 1–3% quality cost.</strong>
+    It works because the rounding errors of many weights mostly cancel out.
+    Weights tolerate this well. Activations do not, because they contain a few very large values.
+    Choose the format by where you run the model: GGUF for local use, GPTQ, AWQ or FP8 for GPU serving, bitsandbytes for training.
   </p>
 
   <div class="interview">
     <h2>Interview questions</h2>
     <details>
       <summary>Why does 4-bit quantization barely hurt quality when it deletes 75% of the information?</summary>
-      <div><p>Three reasons. (1) Redundancy: models have far more parameters than they strictly need, and training never used most of that precision. LoRA relies on the same fact: updates are low-rank, and weights compress well. (2) Error averaging: every output is a sum over thousands of weight × activation products. Independent rounding errors partly cancel, so the sum's relative error is much smaller than any single weight's. (3) Block-wise scaling: quantizing in groups of 32–64 weights, each with its own scale, matches the 16 notches to each block's local range. No weight lands far from its true value. The limit: below ~3 bits, errors stop averaging out and quality drops steeply.</p></div>
+      <div><p>Three reasons:</p><ol><li>Models have more precision than they need. Training finds only approximate values, so the last digits of a weight carry little information.</li><li>Errors cancel out. Every output is a sum over thousands of weight × activation products. Some errors are positive and some negative. So the relative error of the sum is much smaller than that of a single weight.</li><li>Each small block has its own scale. A block of 32–64 weights uses its 16 possible values only for its own range, so no weight lands far from its true value.</li></ol><p>The limit: below ~3 bits, the errors get too large to cancel out, and quality drops steeply.</p></div>
     </details>
     <details>
       <summary>Why are activations harder to quantize than weights?</summary>
-      <div><p>Weights are fixed and known offline. You can choose good block scales, reorder them and calibrate, which is what GPTQ and AWQ do. Activations are computed at runtime. In transformers they contain extreme outlier channels: a few dimensions with magnitudes far above the median that carry a large share of the signal. The LLM.int8() paper documented this. A naive 4-bit grid has two bad options. It can clip the outliers, which destroys their signal. Or it can stretch to fit them, which squeezes every other value into two notches. So typical "4-bit models" use weight-only quantization: activations, the KV cache and the arithmetic stay in 16 bits. Weight memory is the largest cost anyway, so this captures most of the saving. FP8 serving is the common exception: it quantizes weights and activations to 8 bits, with hardware support.</p></div>
+      <div><p>Weights are fixed and known offline. You can choose good scales for each block and test them on sample texts, which is what GPTQ and AWQ do. Activations are the values computed while the model runs, so they change with every input. In transformers, a few positions in these vectors hold values far larger than the rest, and the model depends strongly on them. The LLM.int8() paper documented this. With only 16 possible values (4 bits), there are two bad options. You can cut off the large values, which destroys important information. Or you can choose a scale that reaches them, and then all other values fall on about two notches. So typical "4-bit models" quantize only the weights. Activations, the KV cache and the calculations stay in 16 bits. The weights need the most memory anyway, so this gives most of the saving. FP8 serving is the common exception: it quantizes weights and activations to 8 bits, with hardware support.</p></div>
     </details>
     <details>
-      <summary>Someone asks whether to run Q4 or Q8 locally, or pay for an API. Give the engineer's decision tree.</summary>
-      <div><p>(1) How much GPU memory or RAM do you have? For an 8B model, Q4 ≈ 5 GB, Q8 ≈ 8.5 GB and fp16 ≈ 16 GB. Pick the largest that fits with room left for the KV cache (M11.2). (2) What is the task? For chat, summarization and RAG answering, Q4_K_M is hard to tell apart in blind tests, so take the speed. For multi-step reasoning, math or code, a 1–3% error rate compounds across steps, so prefer Q8 or fp16. (3) What dominates? If privacy or per-token cost matters most, run locally. If you need peak quality or have no hardware, use an API; providers typically serve 16-bit or FP8 on data-center GPUs. (4) Always test on YOUR 20-prompt golden set (the habit from 11.4) rather than trusting leaderboard deltas. Sensitivity to quantization differs by model and by task.</p></div>
+      <summary>Should you run a 4-bit (Q4) or 8-bit (Q8) model locally, or pay for an API? How do you decide?</summary>
+      <div><p>Go through these questions:</p><ol><li>How much GPU memory or RAM do you have? For an 8B model, Q4 ≈ 5 GB, Q8 ≈ 8.5 GB and fp16 ≈ 16 GB. Pick the largest that fits, and leave room for the KV cache (M11.2).</li><li>What is the task? For chat, summaries and answers from given documents, people can hardly tell Q4_K_M from the original in blind tests. So take the faster Q4. For math, code or reasoning in many steps, small errors add up from step to step, so prefer Q8 or fp16.</li><li>What matters most? If it is privacy or cost per token, run locally. If you need the best quality or have no suitable hardware, use an API. Providers typically run 16-bit or FP8 on data-center GPUs.</li></ol><p>Always test with about 20 of YOUR own prompts for which you know good answers (<a href="../11-llm-era/llm-benchmarks-and-evaluation.html">LLM evaluation (M11.4)</a>). Do not rely on benchmark differences, because the effect of quantization differs by model and by task.</p></div>
     </details>
     <details>
-      <summary>Explain speculative decoding and why it produces identical output distributions.</summary>
-      <div><p>A small draft model generates k candidate tokens one at a time, which is cheap. The large model then scores all k positions in ONE parallel forward pass. That pass has the shape of prefill, which parallelizes well (M11.2). Each draft token is accepted with probability min(1, p_large/p_draft), a rejection-sampling rule. At the first rejection, a corrected version of the large model's distribution supplies the token, and drafting resumes. This construction guarantees mathematically that the final sequence has exactly the distribution the large model alone would produce. So the speedup costs no quality. It is typically 2–3× when the draft model often agrees with the large one. Agreement is common on easy tokens such as articles, syntax and obvious continuations, which make up most of language.</p></div>
+      <summary>What is speculative decoding, and why does it not change the quality of the output?</summary>
+      <div><p>A small draft model generates k candidate tokens one at a time, which is cheap. The large model then checks all k tokens in ONE parallel pass, in the same way it reads a prompt (M11.2). Each draft token is accepted with probability min(1, p_large/p_draft). So if the large model finds a token at least as likely as the draft model did, the token is always accepted. If not, it is sometimes rejected. At the first rejection, a token is drawn from a corrected version of the large model's probabilities, and drafting starts again. It can be proven that the final text then has exactly the same probabilities as text from the large model alone. This method is called rejection sampling. So the speedup costs no quality. It is typically 2–3× when the two models often agree. They agree on easy tokens, such as "the", brackets or the end of a common phrase, and much of any text is easy.</p></div>
     </details>
     <details>
       <summary>What problem does FlashAttention solve if it computes exactly the same attention?</summary>
-      <div><p>It solves memory traffic, not math. Naive attention writes the full n×n score matrix to HBM (High Bandwidth Memory, the GPU's main memory). It then reads and writes that matrix several times: scores, softmax, weighted sum. At long context those transfers dominate runtime, so attention is limited by bandwidth, not by FLOPs. FlashAttention splits Q, K and V into blocks that fit in on-chip SRAM, which has roughly 10× the bandwidth of HBM. It computes the softmax incrementally, keeping a running maximum and denominator (the online-softmax trick). It never writes the full matrix. The output is the same, attention runs several times faster, and memory use is O(n) instead of O(n²). That memory saving also made longer training contexts affordable. It is M7.1's memory-hierarchy lesson turned into one algorithm.</p></div>
+      <div><p>It reduces the data that is moved, not the math. Simple attention writes the full n×n score matrix to the GPU's main memory (HBM, High Bandwidth Memory). It then reads and writes that matrix several times: for the scores, the softmax and the weighted sum. For long texts, these transfers take most of the time, not the calculations. FlashAttention splits the inputs (Q, K and V) into blocks that fit in the small memory on the chip (SRAM), which has roughly 10× the bandwidth of HBM. It computes the softmax step by step, block by block, and keeps only a running maximum and a running sum. So it never writes the full matrix. The output is the same, attention runs several times faster, and memory use is O(n) instead of O(n²). The lower memory use also made it affordable to train on longer texts. <a href="../07-compute-and-scale/tensors-gpus-and-batching.html">GPUs and batching (M7.1)</a> explains the different kinds of GPU memory.</p></div>
     </details>
   </div>
 

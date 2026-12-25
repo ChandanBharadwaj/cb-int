@@ -13,41 +13,45 @@
   <h1>Tool Calling &amp; Agents</h1>
 
   <p>
-    You have probably used agentic tools: function calling, ReAct loops, maybe the Model Context Protocol (MCP), and coding agents like Cursor or Claude Code.
-    This page opens the last black box.
-    The answer is the same one that has run through the whole course: <strong>it is all tokens</strong>.
-    A model that only predicts the next token (M4.1) cannot "call" anything.
-    What actually happens is generation, parsing and a loop.
-    The course capstone at the end has you build an agent yourself, from the raw API, on top of the RAG system you already built.
+    A chatbot can look up today's weather, and a coding assistant such as Cursor or Claude Code can edit files and run tests.
+    But a Large Language Model (LLM) can only do one thing: predict the next token, a piece of text (<a href="../04-sequences-attention/language-modeling.html">language models (M4.1)</a>).
+    It cannot call a function or open a file.
+  </p>
+  <p>
+    So how does it work? The model <strong>writes a request as text</strong>, and a normal program carries it out and sends the result back.
+    This is called tool calling (or function calling).
+    An <strong>agent</strong> is a program that repeats this until a task is done.
+    This page explains both, then what can go wrong, and what the Model Context Protocol (MCP) is for.
+    At the end you build a small agent yourself. It uses the document search from <a href="../12-your-stack/rag-internals.html">RAG internals (M12.1)</a>.
   </p>
 
-  <h2>Function calling: constrained generation plus a runtime</h2>
+  <h2>Function calling: the model writes a request, your code runs it</h2>
 
   <p>
     Here is how it works, step by step.
   </p>
   <ol>
-    <li>You describe your tools as JSON schemas and send them with the prompt. They become tokens, like everything else.</li>
+    <li>You describe your tools and send the descriptions with the prompt. Each one is a JSON schema: a JSON text with the name of the function, what it does, and the names and types of its arguments. For the model, this is more input text.</li>
     <li>When the model decides it needs a tool, it does not execute anything. It <em>generates text</em> shaped like a tool call: a JSON object naming the tool and its arguments.</li>
     <li><strong>Your code</strong> parses that JSON and runs the real function.</li>
     <li>Your code appends the result to the conversation as more tokens.</li>
-    <li>The model continues and can now attend to the result.</li>
+    <li>The model runs again. Now the result is part of its input, so it can use it.</li>
   </ol>
   <p>
     So "the model called the weather API" really means three things.
-    The model emitted <code>{"tool":"get_weather","args":{"city":"Paris"}}</code>.
-    Your runtime saw it and called the API.
-    Then it pasted "18°C" back into the conversation.
+    The model wrote <code>{"tool":"get_weather","args":{"city":"Paris"}}</code>.
+    Your code (often called the <strong>runtime</strong>) read it and called the API.
+    Then it added "18°C" to the conversation.
   </p>
   <p>
     The model's only job is to produce well-formed JSON at the right moment.
-    Fine-tuning (M8.3) teaches it the format.
-    Many APIs also offer a strict schema mode that uses constrained decoding (M11.1), so the arguments always parse.
-    Everything else is your loop.
+    It learned this format in extra training, called fine-tuning (<a href="../08-fine-tuning/instruction-tuning-sft.html">chat templates (M8.3)</a>).
+    Many APIs also offer a strict mode. It allows only tokens that fit the schema (constrained decoding, <a href="../11-llm-era/sampling-temperature-top-p.html">sampling (M11.1)</a>), so your code can always read the arguments.
+    Everything else is the job of your code.
   </p>
 
   <figure class="anim" id="fig-toolcall">
-    <div class="fig-title">Animation · What "calling a tool" actually is</div>
+    <div class="fig-title">Animation · What happens when a model "calls a tool"</div>
     <svg viewBox="0 0 640 400" aria-labelledby="fig-toolcall-t">
       <title id="fig-toolcall-t">A model emitting JSON, the runtime executing a function, and the result fed back as tokens</title>
       <g>
@@ -96,41 +100,41 @@
         svg: "#fig-toolcall svg",
         caption: "#fig-toolcall-cap",
         steps: [
-          { caption: "A user asks for live weather. The model cannot answer that from its weights, so it needs a tool." },
-          { caption: "You put your tools' JSON schemas in the prompt: names, arguments and types. To the model, these are more input tokens that describe what is available.", show: ["#tc-schema"], holdMs: 5600 },
+          { caption: "A user asks for live weather. The model knows only its training data, not today's weather. So it needs a tool." },
+          { caption: "You put descriptions of your tools in the prompt: names, arguments and types (JSON schemas). To the model, this is more input text that says what is available.", show: ["#tc-schema"], holdMs: 5600 },
           { caption: "The model GENERATES a tool call: text in JSON shape. It did NOT run anything. It predicted tokens that describe a function call, a format it learned in fine-tuning.", show: ["#tc-emit"], holdMs: 6000 },
           { caption: "Your runtime, which is ordinary code, parses the JSON, validates it and calls get_weather('Paris'). Real execution happens here, outside the model.", show: ["#tc-run"], holdMs: 6000 },
-          { caption: "The runtime appends the result to the conversation as more tokens. On its next pass, the model can attend to '18°C' (M5.3).", show: ["#tc-back"], holdMs: 5600 },
+          { caption: "The runtime appends the result to the conversation as more tokens. When the model runs again, '18°C' is part of its input.", show: ["#tc-back"], holdMs: 5600 },
           { caption: "The model reads the result and writes the answer in natural language.", show: ["#tc-final"], holdMs: 5000 },
-          { caption: "The model only ever generated text. Tool calling is constrained generation plus your parse-and-execute loop. An agent repeats that loop.", show: ["#tc-punch"], holdMs: 6000 }
+          { caption: "The model only ever generated text. Your code read the request, ran the function and sent back the result. An agent repeats these steps.", show: ["#tc-punch"], holdMs: 6000 }
         ]
       });
     });
   </script>
 
-  <h2>The ReAct loop: an agent is tool-calling in a while-loop</h2>
+  <h2>The ReAct loop: an agent repeats tool calls until the task is done</h2>
 
   <p>
-    "Agent" sounds like a new kind of system.
-    It is the process above, repeated until the task is done.
-    The common pattern is <strong>ReAct</strong>: Reason, Act, Observe.
+    "Agent" sounds like a new kind of model, but it is not.
+    It is the process above inside a while-loop.
+    The common pattern is <strong>ReAct</strong> (from "reason" and "act"). It has three steps:
   </p>
   <ol>
-    <li><strong>Reason</strong>: the model thinks about what to do next (chain-of-thought, M11.5).</li>
-    <li><strong>Act</strong>: it emits a tool call.</li>
-    <li><strong>Observe</strong>: your runtime executes the call and returns the result (the observation).</li>
-    <li>Repeat. Each result feeds the next reasoning step.</li>
+    <li><strong>Reason</strong>: the model writes down what to do next (chain-of-thought, <a href="../11-llm-era/reasoning-and-test-time-compute.html">reasoning (M11.5)</a>).</li>
+    <li><strong>Act</strong>: it writes a tool call.</li>
+    <li><strong>Observe</strong>: your code runs the function and adds the result to the conversation (the observation).</li>
+    <li>Repeat. The model uses each result to decide on the next step.</li>
   </ol>
   <p>
-    The loop ends when the model emits a final answer instead of a tool call.
-    Multi-step research, "book me a flight" and a coding agent editing files all use this same loop.
-    Only the tools and the number of iterations differ.
-    The model supplies the reasoning and picks the next action.
-    Your code supplies the execution and the memory, which is the growing transcript.
+    The loop ends when the model writes a final answer instead of a tool call.
+    An agent that does research, books a flight or edits code uses this same loop.
+    Only the tools and the number of rounds differ.
+    The model decides what to do next.
+    Your code runs the functions and keeps the <strong>transcript</strong>: the full record of all messages, tool calls and results so far. The transcript is the agent's memory.
   </p>
 
   <figure class="anim" id="fig-react">
-    <div class="fig-title">Animation · One ReAct episode, token by token</div>
+    <div class="fig-title">Animation · One ReAct run, step by step</div>
     <svg viewBox="0 0 640 420" aria-labelledby="fig-ra-t">
       <title id="fig-ra-t">A transcript growing through thought, tool call, observation and answer</title>
       <g id="ra-ctx" class="mono">
@@ -176,79 +180,82 @@
         svg: "#fig-react svg",
         caption: "#fig-ra-cap",
         steps: [
-          { caption: "Everything the agent 'is' sits in one context window: the system prompt, the tool schemas and the user's request. There is no other memory and no other state." },
-          { caption: "Iteration 1: the model emits a Thought, then a JSON tool call. With a strict schema mode, constrained decoding (M11.1's mask) guarantees the arguments parse.", show: ["#ra-t1"] },
-          { caption: "The RUNTIME executes the call; the model never runs anything. The runtime appends the result to the transcript as ordinary tokens. To the model, the world's reply is more context.", show: ["#ra-run1"], holdMs: 6000 },
-          { caption: "Iteration 2: the longer transcript shapes the next thought, and a second tool call fills the remaining gap. Reason, act, observe, repeat.", show: ["#ra-t2"] },
-          { caption: "Now the context holds everything needed, so the model answers instead of calling a tool. The loop exits on that signal.", show: ["#ra-ans"] },
-          { caption: "The safety limits belong to the runtime: iteration caps, tool allow-lists and errors returned as observations. Debug rule: wrong reasoning means read the transcript; wrong side effects mean read the runtime. There is no third place to look.", show: ["#ra-guards", "#ra-punch"], holdMs: 6600 }
+          { caption: "Everything the model knows about this task is in one text, its context window: the system prompt, the tool descriptions and the user's request. It has no other memory." },
+          { caption: "Round 1: the model writes a Thought, then a tool call: it needs the order first.", show: ["#ra-t1"] },
+          { caption: "The RUNTIME (your code) runs the function; the model never runs anything. Your code adds the result, called the observation, to the end of the transcript as normal text.", show: ["#ra-run1"], holdMs: 6000 },
+          { caption: "Round 2: the model reads the longer transcript. It now knows the refund number, so it asks for the refund. Reason, act, observe, repeat.", show: ["#ra-t2"] },
+          { caption: "Now the transcript contains everything needed. The model answers instead of calling a tool, and that ends the loop.", show: ["#ra-ans"] },
+          { caption: "The safety limits belong in your code: a maximum number of rounds, a list of allowed tools, and errors sent back as observations. To debug, first read the transcript to see what the model decided and why. If the decision was right but the effect was wrong, look at your code.", show: ["#ra-guards", "#ra-punch"], holdMs: 6600 }
         ]
       });
     });
   </script>
 
-  <h2>Where it breaks, and where MCP sits</h2>
+  <h2>What goes wrong with agents</h2>
 
   <p>
-    Agents fail in ways that single calls do not:
+    Agents have problems that a single LLM call does not have:
   </p>
   <ul>
     <li>
-      <strong>Loops</strong>: the model repeats a failing action indefinitely.
-      Cap the number of iterations, and detect repeated calls.
+      <strong>Loops</strong>: the model repeats a failing action again and again.
+      Set a maximum number of rounds, and stop when the same call repeats.
     </li>
     <li>
-      <strong>Invented tools or bad arguments</strong>: the model calls a function you never provided, or sends malformed arguments.
-      Validate every call against its schema.
-      Return errors as observations, so the model can recover.
-      Some models recover from errors well, and some do not.
+      <strong>Invented tools or bad arguments</strong>: the model calls a function that does not exist, or sends wrong arguments.
+      Check every call against its schema.
+      Send the error back as an observation, so the model can correct itself.
+      Some models do this well, and some do not.
     </li>
     <li>
-      <strong>Compounding errors</strong>: one wrong early step corrupts everything after it.
-      Keep loops short, add checkpoints and require human confirmation for actions with real consequences.
-      M11.6's least-privilege rule is essential here.
+      <strong>Errors that build up</strong>: one wrong early step makes all later steps wrong.
+      Keep runs short, check results in between, and ask a person to confirm actions with real consequences.
+      Give the agent only the permissions it needs (least privilege, <a href="../11-llm-era/safety-and-guardrails.html">safety and guardrails (M11.6)</a>).
     </li>
     <li>
-      <strong>Context growth</strong>: every observation is appended.
-      Long tasks fill the context window (M11.2), and cost rises with every step.
+      <strong>A growing transcript</strong>: every observation is added to it.
+      Long tasks fill the context window, the maximum text length the model can read (<a href="../11-llm-era/context-windows-and-kv-cache.html">context windows (M11.2)</a>), and each step costs more than the one before.
     </li>
   </ul>
+
+  <h2>MCP: one standard way to connect tools</h2>
+
   <p>
     <strong>MCP (Model Context Protocol)</strong> is an open standard, introduced by Anthropic in 2024, for connecting tools and data to LLM applications.
-    A tool written once as an MCP server then works with any application that speaks MCP.
-    Without it, every application invents its own schema format and glue code.
+    Without a standard, every application needs its own code to connect to your database, your calendar and so on.
+    With MCP, you write the connection once, as an MCP server. Then any application that supports MCP can use it.
     The protocol has three roles:
   </p>
   <ul>
     <li>the <strong>host</strong> is the LLM application, such as Claude Desktop or an IDE;</li>
-    <li>the host runs one <strong>client</strong> per server connection;</li>
-    <li>each <strong>server</strong> exposes capabilities to the client.</li>
+    <li>the <strong>client</strong> is the part of the host that talks to a server; the host runs one client for each server;</li>
+    <li>a <strong>server</strong> is a program that offers something to the client, for example access to a database.</li>
   </ul>
   <p>
-    A server can expose three kinds of capability:
+    A server can offer three kinds of things:
   </p>
   <ul>
     <li><strong>tools</strong>: functions the model can call;</li>
-    <li><strong>resources</strong>: data the application can read into context;</li>
+    <li><strong>resources</strong>: data that the application can add to the prompt, such as files;</li>
     <li><strong>prompts</strong>: reusable prompt templates the user can pick.</li>
   </ul>
   <p>
-    Messages use JSON-RPC 2.0.
-    Local servers usually run over stdio, and remote servers use Streamable HTTP.
-    MCP is like a USB port for tools: it standardizes the connection, not the intelligence.
+    The messages are function calls written as JSON, in a format called JSON-RPC 2.0.
+    A server on your own computer usually talks to the host through standard input and output (stdio). A remote server uses HTTP (a variant called Streamable HTTP).
+    MCP is like a USB port for tools: it makes the connection the same everywhere, but it does not make the model smarter.
   </p>
 
-  <h2>How Cursor and Claude Code actually work</h2>
+  <h2>How coding agents such as Cursor and Claude Code work</h2>
 
   <p>
-    Now you can see all the parts.
-    A coding agent is the ReAct loop with file and shell tools: read file, edit file, run command, search.
-    It also needs a way to find the relevant code, because no real codebase fits in one context window.
-    Cursor builds an embedding index of the repository and retrieves relevant files (RAG, M12.1).
-    Claude Code instead searches with tools such as grep and file reads, chosen by the model as it goes (agentic search).
+    A coding agent is a program that changes code for you when you describe the task.
+    It is the ReAct loop with file and shell tools: read file, edit file, run command, search.
+    It also needs a way to find the relevant code, because most real codebases do not fit in one context window.
+    Cursor turns the code into vectors ahead of time and searches for similar ones (as in RAG, M12.1).
+    In Claude Code, the model itself searches step by step with tools such as grep and file reads (agentic search).
   </p>
   <p>
-    The cycle is the loop above, with a repository as the world:
+    The steps are the same loop as above:
   </p>
   <ol>
     <li>reason about your request;</li>
@@ -258,8 +265,7 @@
     <li>read the failures as observations, and repeat.</li>
   </ol>
   <p>
-    The "agent" is a loop around an LLM with good tools, good retrieval and careful prompting.
-    You can now account for every piece.
+    So a coding agent is a loop around an LLM, with good tools, a good search and careful prompts.
   </p>
 
   <div class="realnum callout">
@@ -267,16 +273,16 @@
     <ul>
       <li>
         Each ReAct step is a full LLM call, and its prompt is the <em>entire transcript so far</em>.
-        So a 10-step task can cost far more than 10× a single call, because early tokens are re-processed at every step.
-        Prompt caching and the KV cache (M11.2) reduce that prefill cost.
+        So a 10-step task can cost far more than 10× a single call, because the model reads the early text again at every step.
+        Prompt caching reduces this cost: the provider stores the work for the part of the prompt that did not change (M11.2).
       </li>
       <li>
-        Reliability drops with length.
-        If each step succeeds with probability 0.95, a 10-step task succeeds end to end only <strong>0.95¹⁰ ≈ 60%</strong> of the time.
-        Short loops, verification and per-step checks matter more than clever prompts.
+        Long tasks fail more often.
+        If each step succeeds with probability 0.95, all 10 steps of a task succeed only <strong>0.95¹⁰ ≈ 60%</strong> of the time.
+        So keep runs short and check the result of each step. This helps more than a better prompt.
       </li>
       <li>
-        Production agents therefore cap iterations (commonly 10–25, illustrative), validate every tool call against its schema and require human confirmation for irreversible actions.
+        Agents in production therefore limit the number of rounds (commonly 10–25, illustrative) and check every tool call against its schema. A person must confirm actions that cannot be undone.
       </li>
     </ul>
   </div>
@@ -284,22 +290,22 @@
   <div class="connect callout">
     <div class="co-head">Connect the dots</div>
     <p>
-      This page reduces the last mystery to parts you already know:
+      An agent has no new kind of model inside. It uses ideas from other lessons:
     </p>
     <ul>
-      <li>tool calls are constrained <em>generation</em> (M4.1, M11.1) plus your loop;</li>
-      <li>the model reads results by <em>attending</em> to appended tokens (M5.3);</li>
-      <li>reasoning between steps is <em>chain-of-thought</em> (M11.5);</li>
-      <li>a coding agent's codebase context comes from <em>retrieval</em> (M12.1);</li>
-      <li>every safety concern is M11.6's injection and least-privilege story, now with real actions attached.</li>
+      <li>a tool call is normal text <em>generation</em> (M4.1, M11.1), and your loop does the rest;</li>
+      <li>the model uses the results through <em>attention</em>: it looks back at earlier tokens (<a href="../05-transformer/self-attention-qkv.html">self-attention (M5.3)</a>);</li>
+      <li>the thinking between steps is <em>chain-of-thought</em> (M11.5);</li>
+      <li>a coding agent finds the right files through <em>search</em> (M12.1);</li>
+      <li>the safety rules come from M11.6. They matter more here, because an agent can take real actions, and text in a document can try to misuse it (prompt injection).</li>
     </ul>
     <p>
-      The capstone below has you build an agent over your own from-scratch RAG, which closes the course loop.
+      In the project below, you build an agent that uses your own RAG system from 12.1.
     </p>
   </div>
 
   <div class="build callout">
-    <div class="co-head">Course capstone: a from-scratch agent over your from-scratch RAG</div>
+    <div class="co-head">Final project of the course: an agent that searches your documents</div>
 <pre><code>import json
 from openai import OpenAI
 client = OpenAI()
@@ -340,51 +346,50 @@ def agent(question, max_steps=8):
 print(agent("What's our refund window, and what's 14 days in hours?"))
 </code></pre>
     <p>
-      Run it and read the trace.
-      The model calls <code>search_docs</code> and reads the retrieved policy.
-      Then it calls <code>calculator</code> on "14*24" and combines both results into one answer.
-      That is a real multi-tool agent in ~30 lines, with no framework.
-      You built it over a RAG system whose embedding model you understand down to its attention heads.
-      That is the whole course, end to end, in your own code.
+      The code needs the function <code>rag()</code> from 12.1.
+      Run it, and print <code>messages</code> to see each step.
+      The model calls <code>search_docs</code> and reads the policy that was found.
+      It also calls <code>calculator</code> on "14*24" and combines both results into one answer.
+      That is a real agent with two tools in ~30 lines, without a framework.
     </p>
   </div>
 
   <h2>If you remember one thing</h2>
   <p>
-    A model can only generate tokens.
-    <strong>So tool calling means the model emits JSON, your code parses and executes it, and the result returns as tokens.
-    An agent repeats that in a Reason-Act-Observe loop until it gives a final answer.</strong>
-    MCP standardizes the connection between applications and tools.
-    Cursor and Claude Code are this loop with file tools and a way to find relevant code.
-    The model proposes actions, and your runtime decides what actually runs.
-    That is why safety and reliability live in the loop, not in the prompt.
+    A model can only generate text.
+    <strong>So in tool calling, the model writes a request as JSON, your code runs the function, and the result goes back into the conversation.
+    An agent repeats these steps (reason, act, observe) until the model gives a final answer.</strong>
+    MCP is a standard for connecting applications and tools.
+    Cursor and Claude Code are this loop with file tools and a way to find the relevant code.
+    The model suggests actions, and your code decides what really runs.
+    So put your safety checks in the code, not only in the prompt.
   </p>
 
   <div class="interview">
     <h2>Interview questions</h2>
     <details>
       <summary>A model can only predict tokens. So what actually happens when it "calls a tool"?</summary>
-      <div><p>Nothing executes inside the model. Tool schemas (name, description, argument types) are serialized into the prompt as tokens. When the model decides it needs a tool, it GENERATES structured output: JSON naming the tool and its arguments. It learned this format in fine-tuning, and a strict schema mode can enforce valid JSON through constrained decoding. The runtime (your code, or the API wrapper) detects this output, parses it, validates it against the schema and executes the real function. It then appends the result to the conversation as more tokens. On the next forward pass, the model attends to that result and continues. So tool use is constrained generation plus an external parse-execute-feedback loop. The model decides when to call and emits a well-formed call; it never executes anything.</p></div>
+      <div><p>The model does not run anything. It writes a request, and your code does the rest:</p><ol><li>The tool descriptions (name, purpose, argument types) are part of the prompt.</li><li>When the model needs a tool, it GENERATES JSON with the name of the tool and its arguments. It learned this format in fine-tuning. A strict mode can guarantee valid JSON by allowing only tokens that fit the schema (constrained decoding).</li><li>The runtime (your code or a library) reads the JSON, checks it against the schema and runs the real function.</li><li>It adds the result to the conversation as text.</li><li>The model runs again, sees the result in its input and continues.</li></ol><p>So the model decides when to call a tool and writes the call. It never executes anything.</p></div>
     </details>
     <details>
       <summary>Explain the ReAct pattern and what each component contributes.</summary>
-      <div><p>ReAct means Reason, Act, Observe, in a loop. Reason: the model writes chain-of-thought (M11.5) about the current state and the next step. Multi-step planning happens here, which is why reasoning quality matters for agents. Act: the model emits a tool call (structured generation). Observe: the runtime executes the tool and appends the result to the transcript as an observation. The loop repeats, and each observation informs the next reasoning step. It ends when the model emits a final answer instead of a tool call. Division of labor: the model chooses and justifies actions. The runtime executes them, keeps the growing transcript (the memory) and controls the loop (iteration cap, repeat detection). Interleaving reasoning with action, instead of planning everything upfront, lets the agent adapt to what the tools actually return.</p></div>
+      <div><p>ReAct is a loop with three steps:</p><ol><li>Reason: the model writes down what it knows and what to do next (chain-of-thought, M11.5). Planning happens here, so an agent needs a model that reasons well.</li><li>Act: the model writes a tool call.</li><li>Observe: the runtime (your code) runs the tool and adds the result to the transcript, the record of everything so far.</li></ol><p>The loop repeats until the model writes a final answer instead of a tool call. The model chooses the actions. The runtime executes them, keeps the transcript (the memory) and controls the loop, for example with a maximum number of rounds. The advantage over one fixed plan at the start: after each result, the agent can change its plan.</p></div>
     </details>
     <details>
-      <summary>What are the main failure modes of agents, and how do you mitigate each?</summary>
-      <div><p>(1) Infinite or repeated loops: cap the iterations, detect repeated actions and break out with a fallback. (2) Invented tools or malformed arguments: validate every call against the schema, and return errors as observations so the model can correct itself. (3) Compounding errors: one wrong early step corrupts the rest. Keep loops short, add intermediate checks and break tasks into smaller pieces. (4) Context growth: every observation is appended, which raises cost and eventually fills the window (M11.2). Summarize old steps, retrieve only the relevant history and prune. (5) Unsafe actions from prompt injection (M11.6): tool outputs and retrieved content can carry attacker instructions. Enforce least-privilege tools, scoped credentials and human confirmation for irreversible actions. The reliability math (0.95^n) makes short, verified loops the main design principle.</p></div>
+      <summary>What are the main ways agents fail, and what do you do about each?</summary>
+      <div><ol><li>Endless or repeated loops. Set a maximum number of rounds, detect repeated actions, and stop with a clear message.</li><li>Tools that do not exist, or wrong arguments. Check every call against the schema. Send errors back as observations, so that the model can correct itself.</li><li>Errors that build up: one wrong early step makes the rest wrong. Keep runs short, check results in between, and split large tasks.</li><li>A growing transcript. Every observation makes the next call more expensive, and at some point the context window is full (M11.2). Summarize old steps, or keep only the parts that are needed.</li><li>Unsafe actions through prompt injection (M11.6): a document or a tool result can contain instructions from an attacker. Give the agent only the tools and permissions it needs, and ask a person to confirm actions that cannot be undone.</li></ol><p>The most important rule is to keep runs short and check each step. If each step works with probability 0.95, n steps all work with probability 0.95^n, which drops quickly.</p></div>
     </details>
     <details>
-      <summary>Where does an agent's "memory" live between steps, and what does that imply about the token cost of long episodes?</summary>
-      <div><p>It lives entirely in the transcript. Every thought, tool call and observation is appended to the context and re-processed on every iteration; the model itself keeps no state between calls. Three implications. (1) Cost grows faster than linearly: iteration N pays prefill again for all N−1 earlier steps. Prefix and KV caching (M11.2) reduce this a lot, because the shared prefix is byte-identical. (2) Episodes hit a hard ceiling at the context window. Long tool outputs, such as a 50 KB JSON blob, use up the budget fastest, so truncating or summarizing observations is a core agent-engineering skill. (3) Anything you want remembered across episodes needs an external store that you inject back into the context: files, scratchpads or a vector store. That is RAG pointed at the agent's own past. Short version: an agent's memory design IS its context-management strategy.</p></div>
+      <summary>Where is an agent's "memory" between steps, and what does that mean for the token cost of long tasks?</summary>
+      <div><p>It is all in the transcript. Every thought, tool call and observation is added to it, and the model reads the whole transcript again in every round. The model itself remembers nothing between calls. This has three consequences:</p><ol><li>The cost grows faster than the number of steps. In round N, the model reads all N−1 earlier steps again. Prompt caching (M11.2) reduces this a lot, because the start of the prompt stays exactly the same.</li><li>The context window is a hard limit. Long tool results, such as 50 KB of JSON, fill it fastest. So shorten or summarize results before you add them.</li><li>If the agent should remember something for the next task, you must store it outside, for example in files or a vector database, and add it to the prompt again. That is like RAG over the agent's own past.</li></ol><p>In short: deciding what an agent remembers means deciding what goes into its context.</p></div>
     </details>
     <details>
       <summary>What problem does MCP solve, and what does it NOT do?</summary>
-      <div><p>MCP (Model Context Protocol) standardizes how tools and data sources describe their capabilities and how LLM applications use them. A host application runs one client per connection, and each client talks to a server. Servers expose tools (functions the model can call), resources (data to read into context) and prompts (reusable templates). Messages use JSON-RPC 2.0, over stdio for local servers or Streamable HTTP for remote ones. The benefit is interoperability: a tool built once as a server (a database connector, a file server, an API wrapper) works with any MCP-compatible application. Without it, every application invents its own function-schema format and glue. Think of it as USB for tools. What it does NOT do: it adds no intelligence, no new model capability and no security by itself. The mechanism is still generate JSON, parse, execute and feed back. All the failure modes and safety requirements (validation, least privilege, injection defense) remain the integrator's job. It standardizes plumbing, which is useful but does not make the model smarter.</p></div>
+      <div><p>MCP (Model Context Protocol) is a standard way to connect tools and data to LLM applications. You write a connection once as a server, for example for a database, and any application that supports MCP can use it. Without a standard, every application needs its own code for every tool. It is like USB for tools.</p><p>The application (the host) runs one client for each server. A server offers tools (functions the model can call), resources (data to add to the prompt) and prompts (templates). The messages use JSON-RPC 2.0, over standard input and output (stdio) for local servers or Streamable HTTP for remote ones.</p><p>What MCP does NOT do: it does not make the model smarter, and it does not make tools safe by itself. The model still writes JSON, and code still runs the function and returns the result. Checking calls, limiting permissions and protecting against prompt injection remain your job.</p></div>
     </details>
     <details>
-      <summary>Explain how a coding agent like Cursor or Claude Code works, in terms of components you've learned.</summary>
-      <div><p>It is a ReAct loop (M11.5 reasoning plus tool calling) with file and shell tools: read file, edit file, run command, grep or search. It also needs a way to bring relevant code into context, because no real codebase fits in a context window. Cursor embeds the repository into an index and retrieves relevant files (RAG, M12.1). Claude Code relies on agentic search: the model itself runs grep, glob and file reads to find what it needs. The cycle: reason about the request, find and read the relevant files, propose edits (structured generation), run tests or commands, read the output as observations, and repeat until done. Every part is something you now understand: generation (M4, M11.1), attention over appended results (M5.3), chain-of-thought planning (M11.5), retrieval (M12.1) and permission scoping (M11.6). The "agent" is a well-engineered loop around an LLM with good tools, good retrieval and careful prompting. There is no new primitive.</p></div>
+      <summary>Explain how a coding agent like Cursor or Claude Code works. Which parts does it have?</summary>
+      <div><p>It is a ReAct loop with four main parts:</p><ul><li>An LLM that decides on the next step (reasoning, M11.5) and writes the tool calls.</li><li>Tools for files and the command line: read file, edit file, run command, search.</li><li>A way to find the relevant code, because most real codebases do not fit in the context window. Cursor turns the repository into a vector index and searches it (RAG, M12.1). In Claude Code, the model itself searches with grep, glob and file reads (agentic search).</li><li>Limits on what the agent may do, for example asking before it runs a command (M11.6).</li></ul><p>One task looks like this: think about the request, find and read the files, edit them, run the tests, read the output, and repeat until the tests pass. There is no new kind of model inside. The quality comes from the LLM, the tools, the search and the prompts.</p></div>
     </details>
   </div>
 

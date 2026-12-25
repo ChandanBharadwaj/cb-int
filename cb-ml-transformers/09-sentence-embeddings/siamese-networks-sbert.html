@@ -13,36 +13,44 @@
   <h1>Siamese Networks &amp; SBERT</h1>
 
   <p>
-    In 2019, BERT led every benchmark. That included sentence-pair similarity. There you
-    feed BERT <em>both sentences at once</em>, and it classifies their relationship very
-    accurately. So why did anyone need Sentence-BERT (SBERT)? Because "both at once" hides
-    an arithmetic problem. It makes BERT-style comparison <strong>architecturally
-    incompatible with search</strong>. This page covers that problem and the twin-tower
-    fix. The fix is also why your Retrieval-Augmented Generation (RAG) system can embed
-    documents ahead of time.
+    In 2019, BERT, a neural network that reads text, led every benchmark. One of them asks how
+    similar two sentences are. For that task you give BERT <em>both sentences at once</em>, and
+    it judges how they relate, very accurately. So why did anyone need Sentence-BERT (SBERT)?
+    Because reading both at once makes BERT <strong>far too slow for search</strong>. It has to
+    read your query again with every document. SBERT reads each text on its own and turns it into a
+    vector (a list of numbers). Document vectors can then be computed once, ahead of time, and
+    stored. Retrieval-Augmented Generation (RAG), where a system finds relevant documents and
+    gives them to a language model, depends on this.
+  </p>
+  <p>
+    Read first: <a href="../09-sentence-embeddings/from-tokens-to-a-sentence-vector.html">from tokens to a sentence vector (M9.1)</a> and
+    <a href="../01-math/dot-product-similarity.html">dot product and cosine similarity (M1.2)</a>.
   </p>
 
-  <h2>The catastrophe: pair-wise reading doesn't scale</h2>
+  <h2>Why comparing texts pair by pair is too slow for search</h2>
 
   <p>
-    BERT's native similarity mode is the <strong>cross-encoder</strong>: a model that
-    reads both texts in one pass. It works like this:
+    The usual way to compare two texts with BERT is a <strong>cross-encoder</strong>: a model that
+    reads both texts in one pass (one full run of the network). It works like this:
   </p>
   <ol>
-    <li>Concatenate the input: <code>[CLS] sentence A [SEP] sentence B [SEP]</code>.</li>
-    <li>Run the full encoder. Attention compares every word of A with every word of B (M5.3).</li>
+    <li>Join the two texts into one input: <code>[CLS] sentence A [SEP] sentence B [SEP]</code>.
+      [CLS] and [SEP] are special tokens that mark the start and the end of each text.</li>
+    <li>Run the full encoder. Attention, the step where each word looks at every other
+      word, compares every word of A with every word of B (<a href="../05-transformer/self-attention-qkv.html">self-attention (M5.3)</a>).</li>
     <li>Output one relationship score.</li>
   </ol>
   <p>
-    This is the most accurate setup. But the score exists only for <em>that pair</em>,
-    and nothing reusable comes out. Now count what search needs. Your query against 1M
-    chunks costs <strong>1M full encoder passes per query</strong>. Clustering 10k
-    sentences costs ~50M passes, one per pair. The accuracy is excellent. The cost makes
-    it unusable for search.
+    This is the most accurate setup. But the score is valid only for <em>that pair</em>. You get
+    no vector that you could store and use again. Now count what search needs. Suppose your
+    documents are cut into 1M pieces (chunks). Comparing one query with all of them costs
+    <strong>1M full encoder passes per query</strong>. Grouping 10k sentences by similarity
+    costs ~50M passes, one per pair. The accuracy is excellent, but it is far too slow and
+    expensive for search.
   </p>
 
   <figure class="anim" id="fig-towers">
-    <div class="fig-title">Animation · Cross-encoder vs the twin towers</div>
+    <div class="fig-title">Animation · Cross-encoder (reads pairs) vs bi-encoder (reads each text alone)</div>
     <svg viewBox="0 0 640 420" aria-labelledby="fig-tw-t">
       <title id="fig-tw-t">Cross-encoder joint reading versus bi-encoder separate embedding</title>
       <!-- cross encoder -->
@@ -87,55 +95,68 @@
         svg: "#fig-towers svg",
         caption: "#fig-tw-cap",
         steps: [
-          { caption: "The cross-encoder: both texts enter TOGETHER. Every word attends to every word across the pair. Accuracy is maximal, but the output is one score you cannot reuse." },
-          { caption: "SBERT's move: two copies of the encoder share identical weights. These are called 'siamese' towers. Each text is embedded ALONE into the same space. Comparison is then a cosine (M1.2).", show: ["#bi9"] },
-          { caption: "The arithmetic that decided it: per query, the cross-encoder needs a million full passes. The bi-encoder needs ONE pass plus a million dot products. That is the exact loop from your M1.2 build.", show: ["#math9"], holdMs: 6200 },
-          { caption: "Each text embeds independently, so you can compute document vectors ahead of time. You index them once and search them many times. Every vector database, every RAG pipeline and your whole retrieval layer depend on this one property.", show: ["#precompute"], holdMs: 6600 }
+          { caption: "The cross-encoder: both texts enter TOGETHER. Every word can look at every word of the other text. This gives the best accuracy, but the output is one score that you cannot reuse." },
+          { caption: "SBERT's idea: use two copies of the encoder with identical weights (learned numbers). Each copy is called a tower, and the pair is called 'siamese', like twins. Each text is turned into a vector ALONE. To compare two texts, you compute the cosine of their vectors.", show: ["#bi9"] },
+          { caption: "Compare the work per query. The cross-encoder needs a million full passes. The bi-encoder needs ONE pass plus a million dot products. A dot product of two short vectors is very cheap (multiply and add 384 pairs of numbers).", show: ["#math9"], holdMs: 6200 },
+          { caption: "A document's vector does not depend on the query, so you can compute it ahead of time. You index the documents once and search them many times. Vector databases and RAG systems depend on this one property.", show: ["#precompute"], holdMs: 6600 }
         ]
       });
     });
   </script>
 
-  <h2>Training the towers: the original SBERT objectives</h2>
+  <h2>How SBERT was trained: labeled sentence pairs</h2>
 
   <p>
-    The towers alone do not fix the cone from 9.1. Twin raw-BERT towers produce raw-BERT
-    geometry. SBERT worked because of <em>what it trained the towers on</em>. The 2019
-    answer was indirect: <strong>Natural Language Inference (NLI)</strong> data. NLI is
-    about one million sentence pairs, each labeled <em>entailment</em>, <em>neutral</em>
-    or <em>contradiction</em>. The setup:
+    Two towers alone are not enough. Page 9.1 showed that plain BERT puts all sentence vectors in
+    one narrow cone, so every pair looks similar. Two plain BERT towers have the same problem.
+    SBERT worked because of <em>what it trained the towers on</em>: <strong>Natural Language
+    Inference (NLI)</strong> data, about one million labeled sentence pairs. Each pair has a first
+    sentence (the premise) and a second one (the hypothesis). Take the premise "A man is playing
+    a guitar". The label says how the hypothesis relates to it:
+  </p>
+  <ul>
+    <li><em>entailment</em>: it must be true ("A person makes music");</li>
+    <li><em>neutral</em>: it may or may not be true ("The man is famous");</li>
+    <li><em>contradiction</em>: it cannot be true ("Nobody is making music").</li>
+  </ul>
+  <p>
+    Training works like this:
   </p>
   <ol>
-    <li>Embed the premise and the hypothesis through the twin towers, giving vectors u and v.</li>
-    <li>Concatenate them into <strong>[u ; v ; |u−v|]</strong>.</li>
-    <li>Train a small 3-way softmax classifier (head) on the labels.</li>
+    <li>Run the premise and the hypothesis through the two towers. This gives vectors u and v.</li>
+    <li>Join them into one longer vector: <strong>[u ; v ; |u−v|]</strong>.</li>
+    <li>Put a small classifier (a "head") on top. It uses softmax, which turns raw scores into
+      probabilities, to choose one of the three labels.</li>
   </ol>
   <p>
-    The third ingredient matters most. |u−v| is the element-wise difference. It gives the
-    classifier the two vectors' <em>geometric relationship</em> directly. To classify well,
-    the towers must place entailed sentences near each other and contradictions far apart.
-    So <strong>usable similarity geometry emerges as a side effect of a classification
-    task</strong>. A variant that regressed cosine directly onto similarity scores also worked.
+    The third part, |u−v|, matters most. It is the element-wise difference: subtract the two
+    vectors number by number and drop the minus signs. It tells the classifier directly how far
+    apart the two vectors are. Training rewards correct labels. The easiest way to get them right
+    is to place entailed sentences near each other and contradictions far apart. So the towers
+    learn that. <strong>Vectors that are useful for similarity appear as a side effect of a
+    classification task</strong>. The paper also tried a variant that trained the cosine directly
+    to match human similarity scores. That worked too.
   </p>
   <p>
-    This history sets up the next page. NLI training proved that tower geometry is
-    trainable. The field then asked why the signal should pass through a classifier at all.
-    It replaced this objective with the direct contrastive loss of the next page.
+    NLI training proved that you can teach the towers where to place sentences. Researchers then
+    asked: why go through a classifier at all? The next page,
+    <a href="../09-sentence-embeddings/contrastive-training-mnr.html">contrastive training (M9.3)</a>, covers the method that replaced it. It trains the
+    distances between vectors directly.
   </p>
 
   <div class="formula">
     <div class="math">o = softmax( W · [u ; v ; |u−v|] )</div>
     <div class="plain">
-      <b>In plain words:</b> stack the two sentence vectors and their element-wise
-      difference. One small matrix W classifies the result as entail, neutral or
-      contradict. The |u−v| term is the key. It exposes the geometry to the loss.
-      Gradients then shape <em>where the towers put sentences</em>, not only what the
-      head reads off.
+      <b>In plain words:</b> put the two sentence vectors and their element-wise
+      difference one after the other. Multiply by one small matrix W of learned numbers. Softmax
+      turns the result o into three probabilities: entailment, neutral, contradiction. The |u−v| term
+      is the key. It puts the distance between the vectors into the calculation. So training
+      changes <em>where the towers place sentences</em>, and not only the classifier on top.
     </div>
   </div>
 
   <figure class="anim" id="fig-sbertloss">
-    <div class="fig-title">Animation · What the twin towers learn from one NLI pair</div>
+    <div class="fig-title">Animation · What the two towers learn from one NLI pair</div>
     <svg viewBox="0 0 640 380" aria-labelledby="fig-sb-t">
       <title id="fig-sb-t">An NLI pair passing through twin towers, geometry shaped by classification</title>
       <g id="sb-in" class="mono">
@@ -183,98 +204,103 @@
         svg: "#fig-sbertloss svg",
         caption: "#fig-sb-cap",
         steps: [
-          { caption: "One NLI pair: a premise, and a hypothesis that follows from it. Human annotators labeled it: entailment." },
-          { caption: "The concatenation step: stack u, v and their element-wise difference |u−v|. That third block gives the classifier the pair's geometric relationship directly.", show: ["#sb-concat"] },
-          { caption: "A small 3-way head classifies the relation. This is easy only IF the towers placed the sentences usefully.", show: ["#sb-head"] },
-          { caption: "The gradient flows through the head into BOTH towers. They share weights, so they get one update. To make |u−v| informative, entailed pairs must move together and contradictions apart.", show: ["#sb-back"] },
-          { caption: "Geometry emerges as a side effect of classification. The next page drops the classifier and makes the geometry the objective itself (Multiple Negatives Ranking, MNR).", show: ["#sb-punch"], holdMs: 6000 }
+          { caption: "One NLI pair: a premise, and a hypothesis that follows from it. A person labeled it: entailment. Each tower turns one sentence into a vector, u or v." },
+          { caption: "Join u, v and their element-wise difference |u−v| into one longer vector. The third block tells the classifier directly how far apart the two sentences are.", show: ["#sb-concat"] },
+          { caption: "A small classifier (the head) picks one of three labels. This is easy only IF the towers placed the two sentences at a useful distance.", show: ["#sb-head"] },
+          { caption: "The error is sent back through the head into BOTH towers (backpropagation), and the weights are adjusted. The towers share weights, so they get one update. To make |u−v| informative, entailed pairs must move together and contradictions apart.", show: ["#sb-back"] },
+          { caption: "Useful distances between vectors appear as a side effect of classification. The next page drops the classifier and trains those distances directly, with a method called Multiple Negatives Ranking (MNR).", show: ["#sb-punch"], holdMs: 6000 }
         ]
       });
     });
   </script>
 
-  <h2>The trade, stated honestly</h2>
+  <h2>What a bi-encoder loses, and how re-ranking recovers it</h2>
 
   <p>
-    The bi-encoder (the twin-tower model) pays for its speed. It embeds each text
-    <strong>without seeing</strong> what it will be compared against. So it compresses
-    subtle query-document interactions into 384 numbers <em>before the question is
-    known</em>. Examples are negation and which entity matches which. Cross-encoders read
-    pairs jointly and catch what that compression loses. On ranking benchmarks this
-    typically adds several accuracy points. The production answer is to
-    <strong>use both</strong>:
+    The two-tower model is called a <strong>bi-encoder</strong>. It pays for its speed. It embeds
+    each text <strong>without seeing</strong> what it will be compared against. So it must
+    compress a document into 384 numbers <em>before the question is known</em>, and some details get
+    lost. One example is negation: "refunds are allowed" and "refunds are not allowed" can get
+    similar vectors. Another is which name belongs to which fact. Cross-encoders read the pair
+    together and catch such details. On ranking benchmarks this typically adds several accuracy
+    points. Production systems therefore <strong>use both</strong>:
   </p>
   <ol>
-    <li>The bi-encoder retrieves candidates from millions of chunks (cheap, wide net).</li>
-    <li>The cross-encoder re-scores the top 50 (re-ranking, M12.2; expensive, fine net).</li>
+    <li>The bi-encoder quickly picks candidates from millions of chunks.</li>
+    <li>The cross-encoder scores only the top 50 again, slowly and carefully. This step is called
+      re-ranking (<a href="../12-your-stack/reranking-and-retrieval-quality.html">reranking and retrieval quality (M12.2)</a>).</li>
   </ol>
   <p>
     This keeps most of the cross-encoder's accuracy at a fraction of its cost.
   </p>
 
-  <h2>Symmetric vs asymmetric: a detail that costs RAG builders recall</h2>
+  <h2>Symmetric vs asymmetric search: use a model trained for your task</h2>
 
   <p>
-    What counts as "similar" depends on the task, and this affects production directly.
+    What counts as "similar" depends on the task.
     <strong>Symmetric</strong> search matches like with like, such as duplicate questions
     or paraphrases. <strong>Asymmetric</strong> search matches a short query against a
     long passage that contains the answer. "How do I reset my password?" should land near
     a paragraph that <em>answers</em> it, even if that paragraph shares no words with it.
   </p>
   <p>
-    Models are trained for one mode or the other. all-MiniLM is general-purpose and leans
-    symmetric, because of its training pairs. e5 and bge are trained for asymmetric search.
-    They use prefixes such as <code>"query: …"</code> and <code>"passage: …"</code> to
-    tell the towers which role a text plays. Two mistakes lower recall without any error:
+    Models are usually trained for one kind or the other. all-MiniLM is general-purpose and leans
+    symmetric, because of its training pairs. The e5 and bge model families are trained for
+    asymmetric search. Many of them expect a prefix on the text, such as <code>"query: …"</code> or
+    <code>"passage: …"</code>. It tells the model which role the text plays. Two mistakes lower
+    recall (the share of correct documents that the search finds), and no error appears:
   </p>
   <ul>
     <li>using a symmetric model for question-to-document retrieval;</li>
     <li>leaving out the prefixes of a model trained with them.</li>
   </ul>
   <p>
-    Check the model card. The fix is usually one line.
+    Check the model card, which is the model's documentation page. The fix is usually one line.
   </p>
 
   <div class="realnum callout">
     <div class="co-head">Real numbers</div>
     <p>
-      The SBERT paper's headline: finding the most similar pair among 10,000 sentences
-      took <strong>~65 hours</strong> of cross-encoder BERT passes. With siamese
-      embeddings and cosine it took <strong>~5 seconds</strong>. That ~46,000× speedup
-      created the sentence-embedding field.
+      The best-known result of the SBERT paper: finding the most similar pair among 10,000
+      sentences took <strong>~65 hours</strong> with BERT as a cross-encoder. With SBERT vectors
+      and cosine it took <strong>~5 seconds</strong>. That ~46,000× speedup made sentence
+      embeddings popular.
     </p>
     <p>
-      The accuracy trade today (illustrative): on retrieval benchmarks, a MiniLM-class
-      bi-encoder alone reaches roughly 85–90% of a cross-encoder's ranking quality. The
-      two-stage combination (M12.2) recovers nearly all of it at ~1% of the cost.
+      Accuracy today (illustrative): on retrieval benchmarks, a small bi-encoder such as MiniLM
+      alone reaches roughly 85–90% of a cross-encoder's ranking quality. Using both in two
+      stages (M12.2) recovers nearly all of it at ~1% of the cost.
     </p>
     <p>
-      The seed corpus was <strong>SNLI + MultiNLI ≈ 1M labeled sentence pairs</strong>.
-      The field grew from this annotated data until training on a billion harvested pairs
-      (next page) took over.
+      The training data was <strong>SNLI + MultiNLI</strong>, two public NLI datasets with
+      ≈ 1M labeled sentence pairs together. Later models use a billion pairs collected from
+      websites instead (next page).
     </p>
   </div>
 
   <div class="connect callout">
     <div class="co-head">Connect the dots</div>
     <p>
-      Map your own RAG pipeline onto this page:
+      If you have built a RAG system, you have already used a bi-encoder. If not, this is where
+      each part goes:
     </p>
     <ul>
-      <li>Index-time <code>encode()</code> over your corpus is the right tower, run offline.</li>
-      <li>Query-time <code>encode()</code> is the left tower.</li>
-      <li>Your vector database's top-k lookup is the dot-product sweep.</li>
+      <li>Calling <code>encode()</code> on all documents when you build the index is one tower,
+        run ahead of time.</li>
+      <li>Calling <code>encode()</code> on the query, at search time, is the other tower.</li>
+      <li>The vector database then finds the k documents whose vectors have the highest dot
+        product with the query vector.</li>
     </ul>
     <p>
-      You already built a siamese architecture without the name. M4.4 said "attention is
-      RAG inside a sentence". This page shows the reverse view. Your RAG is a bi-encoder
-      approximation of cross-attention. The re-ranker (M12.2) recovers what the
-      approximation loses. It is one mechanism, seen at three zoom levels.
+      <a href="../04-sequences-attention/attention-is-born.html">Attention is born (M4.4)</a> compared attention to a search inside a sentence: each word looks
+      up the words that matter to it. The bi-encoder does the same between texts, with one vector
+      for each whole text. That is a rough but fast version. The cross-encoder used for re-ranking
+      (M12.2) compares word by word again and recovers what was lost.
     </p>
   </div>
 
   <div class="build callout">
-    <div class="co-head">Build: measure the trade yourself</div>
+    <div class="co-head">Build: measure the speed difference yourself</div>
 <pre><code>import time
 from sentence_transformers import SentenceTransformer, CrossEncoder, util
 
@@ -305,51 +331,50 @@ print("cross top hit:", docs[cross_scores.argmax()][:60])
     <p>
       Expect the cross-encoder to take 20–60× longer for 1,000 docs. Now scale that to a
       million. Both models find the password doc here. On harder queries the
-      cross-encoder ranks slightly better. M12.2's re-ranking stage exists to capture
-      that gap.
+      cross-encoder ranks slightly better. That is why the re-ranking stage exists.
     </p>
   </div>
 
   <h2>If you remember one thing</h2>
   <p>
-    A cross-encoder reads the pair together. It is the most accurate, produces nothing
-    reusable, and needs O(n) full passes per query. A bi-encoder (siamese towers, SBERT)
-    embeds each text alone with shared weights. Its vectors can be precomputed and
-    compared by cosine. It searches millions of texts in milliseconds.
-    <strong>This architectural fact makes RAG possible</strong>. The bi-encoder loses
-    some accuracy, and two-stage retrieval recovers most of it. The next page covers the
-    loss that teaches the towers where to place texts.
+    A cross-encoder reads two texts together. It is the most accurate, but it produces nothing
+    reusable, and each query needs one full pass per document. A bi-encoder (SBERT, with its two
+    siamese towers) embeds each text alone, with shared weights. Its vectors can be computed ahead
+    of time and compared by cosine. It searches millions of texts in milliseconds.
+    <strong>This is what makes RAG possible</strong>. The bi-encoder loses some accuracy, and
+    re-ranking recovers most of it. The next page covers the training method that teaches the
+    towers where to place texts.
   </p>
 
   <div class="interview">
     <h2>Interview questions</h2>
     <details>
-      <summary>Bi-encoder vs cross-encoder: the standard retrieval question.</summary>
-      <div><p>A bi-encoder embeds each text independently, using encoder passes that share weights. Similarity is the cosine of the two vectors. This allows offline indexing and millisecond search over millions of texts, scored by dot product. The cost: each text is compressed before its counterpart is known. A cross-encoder runs one pass over the concatenated pair, with full cross-attention. It ranks several points more accurately but produces no reusable representation. It needs O(candidates) full passes per query. Production pattern: the bi-encoder retrieves the top-k, and the cross-encoder re-ranks them (M12.2).</p></div>
+      <summary>Bi-encoder vs cross-encoder: how do they differ, and when do you use each?</summary>
+      <div><p>A bi-encoder turns each text into a vector on its own, with the same weights for both texts. Similarity is the cosine of the two vectors. So documents can be indexed ahead of time, and a search over millions of texts takes milliseconds. The cost: each text is compressed before the other text is known. A cross-encoder reads both texts together in one pass, so every word can be compared with every word of the other text. It ranks several points more accurately but produces no reusable vector. It needs one full pass per candidate document, for every query. Production pattern: the bi-encoder retrieves the k best candidates, and the cross-encoder re-ranks them (M12.2).</p></div>
     </details>
     <details>
       <summary>Why does weight-sharing between the towers matter?</summary>
-      <div><p>Both texts must land in the SAME space for cosine to mean anything. Separate weights would give two different geometries whose coordinates cannot be compared. This is M1.1's "no cross-model comparison" rule, inside one system. Sharing also halves the parameter count. One deployed model then serves both index-time and query-time encoding. Asymmetric variants keep shared weights but add role prefixes. They keep one space but place texts according to their role.</p></div>
+      <div><p>Both texts must land in the SAME space for cosine to mean anything. With separate weights that were not trained together, the numbers in the two vectors would mean different things. It is the same reason you cannot compare vectors from two different models. Sharing also halves the parameter count. One deployed model then serves both index-time and query-time encoding. Models for asymmetric search (short query, long passage) often keep shared weights and add a prefix such as "query: " or "passage: ". The space stays the same, but the model can treat the two roles differently.</p></div>
     </details>
     <details>
       <summary>Why did SBERT feed |u−v| to its classifier?</summary>
-      <div><p>With [u; v] alone, the classification head must discover the pair's relationship from raw coordinates. That task is hard and indirect, and its gradients shape the towers only weakly. Adding |u−v| puts the geometric relationship in explicitly. Entailed pairs should make it small, and contradictions should make it large. With geometry exposed to the loss, gradients shape WHERE the towers place sentences, not only how the head reads them. Similarity search needs exactly that. Ablations in the SBERT paper found |u−v| was the most important feature. The general lesson: when you want a by-product (geometry) from a proxy task (classification), wire the by-product into the loss path.</p></div>
+      <div><p>With [u; v] alone, the classifier must work out how the two vectors relate from their raw numbers. That is hard, and training then changes the towers only weakly. Adding |u−v| gives the difference explicitly. Entailed pairs should make it small, and contradictions should make it large. So training changes WHERE the towers place sentences, not only how the classifier reads them. Similarity search needs exactly that. The SBERT paper removed parts one at a time (an ablation study) and found |u−v| was the most important feature. The general lesson: suppose you want a by-product (useful distances) from a different task (classification). Then make sure the by-product is part of the calculation that training optimizes.</p></div>
     </details>
     <details>
-      <summary>Why is NLI data such an effective seed for similarity geometry?</summary>
-      <div><p>NLI labels encode graded semantic relatedness precisely. Three label types each teach something:</p><ul><li>Entailment pairs are close in meaning but rarely share wording. Annotators rewrote rather than copied, so the model cannot shortcut on word overlap.</li><li>Contradictions share a topic but have opposite meanings. They are natural hard negatives (wrong answers that look right). They force the space to separate "same topic" from "same meaning".</li><li>Neutral pairs calibrate the middle.</li></ul><p>Together they teach the distinctions retrieval needs, across a million annotated examples. The limits explain why the field moved on. 1M pairs from a few genres cannot cover the variety of a billion harvested pairs (next page). NLI remains a common ingredient in modern embedder training mixes.</p></div>
+      <summary>Why is NLI data (labeled sentence pairs) so useful for training sentence similarity?</summary>
+      <div><p>In Natural Language Inference (NLI) data, each pair is labeled entailment, neutral or contradiction. Each label teaches something:</p><ul><li>Entailment pairs are close in meaning but rarely share wording. People wrote new sentences instead of copying, so the model cannot succeed by counting shared words.</li><li>Contradictions share a topic but have opposite meanings. They are natural hard negatives (wrong answers that look right). They force the model to separate "same topic" from "same meaning".</li><li>Neutral pairs show what lies in between.</li></ul><p>Together they teach the distinctions retrieval needs, across a million annotated examples. The limits explain why the field moved on. 1M pairs from a few kinds of text cannot cover the variety of a billion pairs collected from websites (next page). NLI remains a common ingredient in modern embedder training mixes.</p></div>
     </details>
     <details>
       <summary>What information does a bi-encoder fundamentally lose vs a cross-encoder?</summary>
-      <div><p>It loses pair-specific interaction. Each text is compressed to a fixed vector before the comparison partner is known. Fine-grained alignments survive only if training taught the model to encode them in advance. Examples are which entity corresponds to which, how a negation relates to the query's intent, and matching several constraints at once. Cross-attention computes these interactions explicitly for each pair. That is why cross-encoders rank better. It is also why hard queries, such as negations and multi-hop constraints, are weak spots for bi-encoders.</p></div>
+      <div><p>It loses the details that depend on the specific pair. Each text is compressed to a fixed vector before the other text is known. A detail survives only if training taught the model to store it in advance. Three kinds of detail suffer most: which entity in one text corresponds to which in the other, how a negation changes the answer, and several conditions that must all hold at once. A cross-encoder compares the words of both texts for each pair, so it can check these. That is why cross-encoders rank better. It is also why queries with a negation, or with facts that must be combined from several places (multi-hop), are hard for bi-encoders.</p></div>
     </details>
     <details>
-      <summary>Symmetric vs asymmetric semantic search, and a production bug it explains.</summary>
-      <div><p>In symmetric search, both sides are the same kind of text, as in duplicate or paraphrase detection. In asymmetric search, a short query meets a long passage that holds the answer. There, similarity means "answers", not "resembles". Models are trained for one mode. Asymmetric models such as e5 and bge often require role prefixes ("query: ", "passage: "). The bug: deploying such a model without its prefixes, or a symmetric model for question-answering retrieval. Recall drops, but nothing errors; ranking is quietly worse. Check the usage section of the model card. It is the cheapest recall improvement available.</p></div>
+      <summary>What is symmetric vs asymmetric semantic search, and what production bug does the difference explain?</summary>
+      <div><p>In symmetric search, both sides are the same kind of text, as in duplicate or paraphrase detection. In asymmetric search, a short query meets a long passage that holds the answer. There, similarity means "answers", not "resembles". Models are trained for one mode. Asymmetric models such as e5 and bge often require role prefixes ("query: ", "passage: "). The bug: deploying such a model without its prefixes, or a symmetric model for question-answering retrieval. The search finds fewer correct documents (lower recall), but no error appears. Check the usage section of the model card. It is the cheapest way to improve recall.</p></div>
     </details>
     <details>
-      <summary>Your corpus grows from 10k to 10M chunks. What breaks in each architecture?</summary>
-      <div><p>Cross-encoder-only search was already impossible: 10M passes per query. For the bi-encoder, three costs change:</p><ul><li>Encoding cost grows linearly, but it runs offline and in parallel (M7.1 batching).</li><li>Query-time brute-force dot products grow from ~4M operations (10k × 384) to ~4B operations. That takes tens to hundreds of milliseconds. At this point Approximate Nearest Neighbor (ANN) indexes such as Hierarchical Navigable Small World (HNSW, M12.1) replace brute force. They give up a little recall for ~100× lower latency.</li><li>Memory grows to 10M × 384 fp32 floats ≈ 15 GB. Quantized or Product Quantization (PQ) compressed vectors become worth considering.</li></ul><p>Knowing WHERE each cost grows shows systems maturity.</p></div>
+      <summary>Your document collection grows from 10k to 10M chunks. What breaks with a cross-encoder and with a bi-encoder?</summary>
+      <div><p>Search with only a cross-encoder was already too slow at 10k chunks. Now it needs 10M passes per query. For the bi-encoder, three costs change:</p><ul><li>Encoding cost grows linearly, but it runs offline and in parallel (M7.1 batching).</li><li>Comparing the query with every vector (brute force) grows from ~4M operations (10k × 384) to ~4B operations. That takes tens to hundreds of milliseconds. At this point Approximate Nearest Neighbor (ANN) indexes such as Hierarchical Navigable Small World (HNSW, M12.1) replace brute force. They check only a small part of the vectors. So they miss a few correct results but have ~100× lower latency.</li><li>Memory grows to 10M × 384 fp32 floats ≈ 15 GB. It becomes worth storing smaller vectors. Quantization stores each number with fewer bits. Product Quantization (PQ) replaces groups of numbers with short codes.</li></ul><p>A strong answer says WHERE each cost grows: offline, per query, or in memory.</p></div>
     </details>
   </div>
 

@@ -13,30 +13,37 @@
   <h1>Embeddings in Production</h1>
 
   <p>
-    This module epilogue is the operations manual that model cards leave out.
-    <code>encode()</code> was the easy half. Now you own two million vectors, and they
-    need RAM, recall checks and release management. This page covers the operational
-    life of the vector layer:
+    An embedding model turns each text into a vector, a list of numbers that stands for its meaning.
+    To search, you turn the query into a vector too and find the nearest stored vectors. With
+    <code>encode()</code>, creating them takes one line of code. Running them in production is
+    harder. Two million vectors need memory, quality checks and careful upgrades. This page
+    covers:
   </p>
   <ul>
     <li>how much numeric precision your vectors need;</li>
-    <li>the settings inside your Approximate Nearest Neighbor (ANN) index, and the one
-      that lowers recall without any error;</li>
-    <li>the versioning rule that turns embedder upgrades into schema migrations;</li>
-    <li>the end-to-end cost math for a large corpus.</li>
+    <li>the settings of an Approximate Nearest Neighbor (ANN) index, which finds near vectors quickly
+      by checking only some of them. One setting can lower the quality without any error;</li>
+    <li>how to change the embedding model safely, much like a database schema migration;</li>
+    <li>the cost of a large collection, step by step.</li>
   </ul>
   <p>
-    M12.1 covers the Retrieval-Augmented Generation (RAG) pipeline above this layer:
-    chunking, hybrid search and an introduction to HNSW. This page works <em>below</em>
-    it, where the bytes are.
+    Quality here means <strong>recall</strong>: the share of the truly best results that the search
+    returns. A recall of 0.95 means that 5% of them are missed.
+  </p>
+  <p>
+    Read first: <a href="../09-sentence-embeddings/from-tokens-to-a-sentence-vector.html">from tokens to a sentence vector (M9.1)</a>. <a href="../12-your-stack/rag-internals.html">RAG internals (M12.1)</a> covers
+    the full Retrieval-Augmented Generation (RAG) pipeline, where search results are given to a
+    language model. This page covers only how the vectors are stored and searched.
   </p>
 
-  <h2>The storage bill: precision and dimensions</h2>
+  <h2>Storage cost: precision and dimensions</h2>
 
   <p>
-    A vector database's core bill is one multiplication: n vectors × d dimensions × bytes
-    per number. The first lever is precision, as in M11.3. Quantization means storing
-    each number in fewer bits:
+    The memory a vector database needs is one multiplication: n vectors × d dimensions (numbers per
+    vector) × bytes per number. The first way to reduce it is lower precision.
+    <strong>Quantization</strong> means storing each number in fewer bits
+    (<a href="../11-llm-era/quantization-and-inference-stack.html">quantization (M11.3)</a> does the same to model weights). The options below use a
+    vector from MiniLM, a small embedding model with 384 dimensions:
   </p>
   <ul>
     <li><strong>fp32</strong> (32-bit float, the default): 1.536 KB per MiniLM vector.</li>
@@ -44,31 +51,33 @@
       to measure.</li>
     <li><strong>int8 scalar quantization</strong> (8-bit integers): a quarter of the size,
       typically for ~1% recall.</li>
-    <li><strong>Binary quantization</strong> keeps one <em>bit</em> per dimension, its
-      sign. That is 48 bytes per vector, 32× smaller than fp32, for a 5–10% recall loss.</li>
+    <li><strong>Binary quantization</strong> keeps one <em>bit</em> per dimension: is the number
+      positive or negative? That is 48 bytes per vector, 32× smaller than fp32, for a 5–10% recall loss.</li>
   </ul>
   <p>
-    A rescoring step recovers most of the binary loss. First, search coarsely with the
-    binary vectors. Hamming distance (counting differing bits) runs natively on hardware
-    and is very fast. Then re-rank the top few hundred candidates using their float
-    versions, kept on disk. This is M12.2's pattern of a cheap wide net followed by an
-    expensive fine net, applied to storage.
+    A second step, called rescoring, recovers most of the loss from binary vectors. First, do a rough
+    search with the binary vectors. It counts how many bits differ (the Hamming distance). CPUs
+    have built-in instructions for this, so it is very fast. Then take the top few hundred
+    candidates, load their full float versions from disk, and sort them again with exact scores.
+    A cheap search over everything, then a precise check of a few candidates: the same
+    pattern appears in <a href="../12-your-stack/reranking-and-retrieval-quality.html">reranking (M12.2)</a>.
   </p>
   <p>
-    The second lever is dimensions. <strong>Matryoshka embeddings</strong> come from
-    models trained to pack meaning into the leading dimensions. You can then
-    <em>truncate</em> a 768-dimension vector to its first 256 dimensions and keep most
-    retrieval quality. Dimension count becomes a serving decision instead of a fixed
-    property of the model.
+    The second way is to use fewer dimensions. You cannot cut numbers off a normal embedding without
+    losing a lot of quality. <strong>Matryoshka embeddings</strong> come from models trained to
+    put the most important information into the first dimensions. (The name comes from the Russian
+    dolls that fit inside each other.) With such a model you can keep only the first 256 of 768
+    numbers and still get most of the search quality. So you can choose the vector size
+    yourself, instead of taking the size that the model gives you.
   </p>
 
   <div class="formula">
     <div class="math">index bytes ≈ n · d · bytes-per-dim &nbsp;(× ~1.1–1.5 for the graph)</div>
     <div class="plain">
-      <b>In plain words:</b> vectors × dimensions × precision, plus roughly 10% to 50%
-      more for the ANN graph's links (the exact overhead depends on the index settings, mainly M).
-      Every optimization on this page reduces one term: fewer bytes (quantize), fewer
-      dimensions (truncate), or a leaner index.
+      <b>In plain words:</b> number of vectors (n) × dimensions (d) × bytes per number. Add roughly
+      10% to 50% for the index, which stores links between neighboring vectors (the exact amount
+      depends on the index settings, mainly M, explained below). To save memory, reduce one of these
+      parts: fewer bytes (quantize), fewer dimensions (truncate), or fewer links.
     </div>
   </div>
 
@@ -118,50 +127,53 @@
         caption: "#fig-vb-cap",
         steps: [
           { caption: "The baseline: a million fp32 vectors take 1.5 GB before the index's own overhead. That is fine until the corpus reaches 50M vectors, or RAM is billed by the GB." },
-          { caption: "fp16 halves the bill at almost no recall cost. Vector similarity does not need full float precision (M11.3's lesson, applied to vectors).", show: ["#vb-fp16"] },
-          { caption: "int8 scalar quantization: a quarter of the bytes for ~1 recall point. Many managed vector stores offer it as a standard option.", show: ["#vb-int8"] },
-          { caption: "Binary: keep only each dimension's SIGN. That is 48 bytes per vector and very fast Hamming-distance search. Recall drops by a real 5–10%.", show: ["#vb-bin"], holdMs: 5600 },
-          { caption: "Rescoring fixes most of that. Binary search finds the top 200. Their float versions, kept in cold storage, re-rank them to a top 10. This is M12.2's cheap-wide-net, expensive-fine-net pattern inside the index.", show: ["#vb-rescue"], holdMs: 5800 },
-          { caption: "Matryoshka training makes DIMENSIONS tradeable too: truncate to the leading dimensions at serve time. Precision, dimensions and rescoring are three dials on one budget.", show: ["#vb-mat", "#vb-punch"], holdMs: 6200 }
+          { caption: "fp16 needs half the memory at almost no recall cost. Comparing vectors does not need all the digits of a 32-bit float.", show: ["#vb-fp16"] },
+          { caption: "int8 scalar quantization: each number becomes an 8-bit integer. This takes a quarter of the bytes and costs ~1 recall point. Many managed vector stores offer it as a standard option.", show: ["#vb-int8"] },
+          { caption: "Binary: keep only each dimension's SIGN. That is 48 bytes per vector. The search only counts differing bits, which is very fast. But recall drops by 5–10%, and users can notice that.", show: ["#vb-bin"], holdMs: 5600 },
+          { caption: "Rescoring fixes most of that. The search over binary vectors finds 200 candidates. Their float versions are loaded from cheap disk storage and give exact scores. The best 10 are returned.", show: ["#vb-rescue"], holdMs: 5800 },
+          { caption: "With a Matryoshka-trained model you can also reduce the number of DIMENSIONS: keep only the first ones. Precision, dimensions and rescoring are three ways to trade memory against quality.", show: ["#vb-mat", "#vb-punch"], holdMs: 6200 }
         ]
       });
     });
   </script>
 
-  <h2>ANN under the hood: HNSW's bill and its one big dial</h2>
+  <h2>HNSW, the most common search index, and its settings</h2>
 
   <p>
-    Hierarchical Navigable Small World (HNSW) is a graph index for fast approximate
-    search. M12.1 introduces its idea: layered graphs that work like a skip list. This
-    section covers the parts you operate. HNSW has two <strong>build-time</strong>
-    settings:
+    Comparing a query with every stored vector (brute force) is exact but slow for millions of
+    vectors. Hierarchical Navigable Small World (HNSW) avoids this. It is a graph: each vector is
+    a node, linked to some of its nearest neighbors. A search starts at one node. It moves again
+    and again to the neighbor closest to the query. Extra layers with fewer nodes allow big steps at
+    the start (M12.1 explains them). The search visits only a small part of the vectors. So it is
+    fast, but it can miss the best one. HNSW has two <strong>build-time</strong> settings:
   </p>
   <ul>
-    <li><code>M</code>: links per node. More links raise the recall ceiling and use more
-      RAM (the graph overhead in the formula above).</li>
-    <li><code>efConstruction</code>: search width while building. Higher values give a
-      better graph and slower indexing.</li>
+    <li><code>M</code>: links per node. More links make better recall possible and use more
+      RAM (the extra 10% to 50% in the formula above).</li>
+    <li><code>efConstruction</code>: how many candidate neighbors are considered when a vector is
+      added. Higher values give a better graph and slower indexing.</li>
   </ul>
   <p>
     One <strong>query-time</strong> setting matters more than both:
-    <code>efSearch</code>. It sets how many candidate nodes each query explores. It
-    directly trades recall against latency. Illustratively, ef=10 might give recall 0.82
-    at 0.4 ms, and ef=200 recall 0.99 at 2.8 ms. Two operational facts follow.
+    <code>efSearch</code>. It sets how many of the best candidates a query keeps while it walks through the graph. More
+    candidates mean better recall but slower queries. For example (illustrative), ef=10 might give
+    recall 0.82 at 0.4 ms, and ef=200 recall 0.99 at 2.8 ms. Two practical facts follow.
   </p>
   <p>
-    First, <strong>your vector DB's default is tuned to look fast in demos</strong>.
-    Before you trust it, measure recall at your ef against brute-force search on
-    <em>your</em> data. The M9.5 harness does this in ten lines.
+    First, <strong>the default setting of a vector DB may favor speed over recall</strong>.
+    Before you trust it, compare its results with brute-force search on
+    <em>your</em> data. The build at the end of this page does this in a few lines.
   </p>
   <p>
-    Second, <strong>deletes do not remove data</strong>. HNSW graphs cannot cheaply
-    unlink nodes. So deletions usually leave <em>tombstones</em>: nodes marked dead that
-    still occupy the graph and RAM. A corpus with heavy churn needs periodic index
-    rebuilds. Otherwise memory grows and search slows over time.
+    Second, <strong>deletes do not remove data</strong>. Other nodes link to the deleted node, and repairing
+    all those links is expensive. So the node is usually only marked as deleted. Such a mark is
+    called a <em>tombstone</em>. The node still uses RAM and is still visited by searches. If your
+    documents change often, rebuild the index from time to time. Otherwise memory grows and
+    search becomes slower.
   </p>
 
   <figure class="anim" id="fig-efsearch">
-    <div class="fig-title">Animation · efSearch: the recall dial</div>
+    <div class="fig-title">Animation · efSearch: more candidates, better recall, slower search</div>
     <svg viewBox="0 0 640 380" aria-labelledby="fig-ef-t">
       <title id="fig-ef-t">A query exploring an HNSW graph with a narrow then wide candidate beam</title>
       <g id="ef-graph">
@@ -207,40 +219,42 @@
         svg: "#fig-efsearch svg",
         caption: "#fig-ef-cap",
         steps: [
-          { caption: "One HNSW layer: your vectors are nodes, and precomputed neighbor links are edges. A query walks this graph greedily toward its nearest vector (circled green)." },
-          { caption: "With efSearch=10 the beam is narrow. The walk follows the locally best edges and commits early. It lands on a good but wrong neighbor. Recall is 0.82: very fast, and wrong without any warning.", show: ["#ef-narrow"], holdMs: 6000 },
-          { caption: "efSearch=200 keeps 200 candidates alive and explores side paths the greedy walk skipped. It reaches the true nearest neighbor, recall 0.99, for 7× the latency. That latency is still small.", show: ["#ef-wide"], holdMs: 6000 },
-          { caption: "The point: 'approximate' in ANN is a dial you control. Sweep efSearch against brute force on your own queries (the build below). CHOOSE your point on the curve instead of accepting the default.", show: ["#ef-punch"], holdMs: 6000 }
+          { caption: "One HNSW layer: your vectors are nodes, and precomputed neighbor links are edges. A query walks through this graph and always moves to the closest neighbor. The vector it should find is circled in green." },
+          { caption: "With efSearch=10 the search keeps only 10 candidates. It follows the links that look best at each step and stops early. Here it ends at a vector that is near, but not the nearest. Recall is 0.82: very fast, and wrong without any warning.", show: ["#ef-narrow"], holdMs: 6000 },
+          { caption: "efSearch=200 keeps 200 candidates and also explores paths that the first search skipped. It reaches the true nearest neighbor. Recall is 0.99, and the search takes 7× longer. At 2.8 ms it is still fast.", show: ["#ef-wide"], holdMs: 6000 },
+          { caption: "You control how approximate the search is. Try several efSearch values on your own queries and compare the results with brute force (the build below does this). Then CHOOSE a value instead of accepting the default.", show: ["#ef-punch"], holdMs: 6000 }
         ]
       });
     });
   </script>
 
-  <h2>The versioning law: one index, one model</h2>
+  <h2>One index, one model: how to upgrade the embedding model</h2>
 
   <p>
-    M1.1 taught this rule as geometry, and M9.5 flagged it as a regression. Here it
-    becomes operations. <strong>Vectors are only comparable within the geometry that
-    made them</strong>. So the embedder version is your index's schema version. Changing
-    it is a migration, never a patch. That includes an upgrade, a fine-tune, or even a
-    "minor" revision. The production pattern is <strong>blue-green re-indexing</strong>:
+    <strong>You can only compare vectors that were made by the same model.</strong> Each model places
+    meanings in its own way. So "password reset" from model v1 and "password reset" from model
+    v2 are unrelated lists of numbers. This is also true for a fine-tuned model (one trained a
+    little further) or a "minor" revision. So changing the model means that every stored vector
+    must be created again, like a schema migration in a database. The usual way is <strong>blue-green
+    re-indexing</strong>, with an old and a new index side by side:
   </p>
   <ol>
     <li>Keep the v1 index serving.</li>
-    <li>Build the v2 index in a shadow pipeline. Re-embed everything, and size the job
-      with M7.1's batching.</li>
-    <li>Run a <strong>dual-read window</strong>. A sample of live queries hits both
-      indexes, and you compare recall on the golden set.</li>
-    <li>Switch all traffic at once (atomically), and keep v1 running for rollback.</li>
+    <li>In the background, embed all documents again with the new model and build the v2 index.
+      Process them in large batches on a GPU (<a href="../07-compute-and-scale/tensors-gpus-and-batching.html">GPUs and batching (M7.1)</a>).</li>
+    <li>Test both for a while (a <strong>dual-read window</strong>). Send a sample of live queries
+      to both indexes and compare the results. Also compare recall on your golden set, a fixed list
+      of test queries with known correct answers.</li>
+    <li>Switch all traffic at once (atomically). Keep v1 running, so you can go back.</li>
   </ol>
   <p>
-    Tag every stored row with its embedder version. Then a mixed-geometry index is
-    <em>detectable</em>, instead of quietly losing quality. Teams that skip this find out
-    in a postmortem titled "search got worse after the model upgrade".
+    Store the model version with every row. Then you can <em>detect</em> an index that contains
+    vectors from two models. Without this, search gets worse after an upgrade, no error
+    appears, and nobody knows why.
   </p>
 
   <figure class="anim" id="fig-reindex">
-    <div class="fig-title">Animation · The model-upgrade swap</div>
+    <div class="fig-title">Animation · Upgrading the embedding model without downtime</div>
     <svg viewBox="0 0 640 360" aria-labelledby="fig-ri-t">
       <title id="fig-ri-t">Blue-green index migration with shadow re-embedding and atomic traffic flip</title>
       <g id="ri-live">
@@ -278,57 +292,61 @@
         svg: "#fig-reindex svg",
         caption: "#fig-ri-cap",
         steps: [
-          { caption: "Steady state: index v1, built by MiniLM v1, serves all traffic. Then M9.5's fine-tune gives you a better model, and with it a migration." },
-          { caption: "A shadow pipeline re-embeds the ENTIRE corpus with the new model into a separate v2 index. A batch job (M7.1) does the work, and the live system is unaffected.", show: ["#ri-shadow"] },
-          { caption: "The dual-read window: sampled real queries run against both indexes and are scored on the golden set. v2 must show its +11 points on live traffic patterns, not only offline.", show: ["#ri-dual"], holdMs: 6000 },
-          { caption: "Then flip all traffic at once. Never mix gradually: a HALF-migrated index compares v1 vectors with v2 queries, and quality drops everywhere. v1 stays idle as the rollback.", show: ["#ri-flip"], holdMs: 5800 },
-          { caption: "The rule, as operations: embedder version = schema version. Tag rows with their version and migrate blue-green. Then 'we upgraded the model' stops being a postmortem title.", show: ["#ri-punch"], holdMs: 6000 }
+          { caption: "Steady state: index v1, built by MiniLM v1, serves all traffic. Then you fine-tune the model on your own data (M9.5) and get a better one. Now all vectors must be migrated." },
+          { caption: "A background job embeds ALL documents again with the new model and writes them to a separate v2 index. The live system is not affected.", show: ["#ri-shadow"] },
+          { caption: "The dual-read window: for some time, a sample of real queries runs against both indexes. The golden set (test queries with known answers) shows +11 points of recall for v2. The live sample shows whether v2 is also better on real traffic.", show: ["#ri-dual"], holdMs: 6000 },
+          { caption: "Then switch all traffic at once. Never replace vectors step by step in one index: a HALF-migrated index compares v2 queries with old v1 vectors, and those scores mean nothing. v1 stays ready in case you must go back.", show: ["#ri-flip"], holdMs: 5800 },
+          { caption: "To remember: treat the version of the embedding model like a database schema version. Store it with each row, and migrate with two indexes side by side.", show: ["#ri-punch"], holdMs: 6000 }
         ]
       });
     });
   </script>
 
-  <h2>Freshness, drift, and the monitoring loop</h2>
+  <h2>New documents, changing topics, and regular checks</h2>
 
   <p>
-    Ongoing operations, in brief. <strong>Incremental upserts are safe.</strong> New
+    <strong>You can add and update documents at any time.</strong> New
     documents embedded with the <em>same</em> model version fit into the graph normally.
-    The documents they replace leave tombstones, as described above. The slow threat is
-    <strong>content drift</strong>. Your corpus's vocabulary and topics change: new
-    products, new jargon, new question styles. The embedder's geometry stays fixed. So
-    retrieval quality falls without any code change. The defense is the M9.5 harness on
-    a schedule:
+    The documents they replace leave tombstones, as described above. A slower problem is
+    <strong>content drift</strong>. Your documents and questions change over time: new
+    products, new terms, new ways to ask. The model stays the same and does not know them. So
+    search quality falls although nobody changed the code. To notice this, test on
+    a schedule (<a href="../09-sentence-embeddings/evaluating-and-tuning-embeddings.html">evaluating embeddings (M9.5)</a> shows how to build the test):
   </p>
   <ul>
-    <li>re-run the golden set weekly;</li>
-    <li>refresh it quarterly with current real queries;</li>
-    <li>alert on recall changes, like any other Service Level Objective (SLO).</li>
+    <li>run the golden set again every week;</li>
+    <li>update it every three months with current real queries;</li>
+    <li>set an alert for when recall falls below your target, like any other Service Level Objective
+      (SLO).</li>
   </ul>
   <p>
-    When the metric drops, fix thresholds and labels first. If the drift is real, run a
-    fresh fine-tune followed by this page's migration.
+    When recall drops, first check that the test itself is still correct: its labels and your score
+    limits. If the drift is real, fine-tune the model on new data. Then migrate the index as
+    described above.
   </p>
 
-  <h2>The cost math, end to end</h2>
+  <h2>The cost of 10 million chunks, step by step</h2>
 
   <p>
-    The module ends with a back-of-envelope estimate in the style of M7.2. Take ten
-    million chunks:
+    Here is a rough estimate. Take ten
+    million chunks (short pieces of documents), with one 384-dimension vector each:
   </p>
   <ul>
     <li><strong>Embedding time:</strong> at ~2,000 sentences/sec, batched on one modest
-      GPU (M7.1), this takes ≈ 1.4 GPU-hours. That costs dollars, not days, so
-      re-indexing is cheaper than teams expect.</li>
+      GPU (M7.1), this takes ≈ 1.4 GPU-hours. That costs a few dollars, so
+      embedding everything again is cheaper than many teams expect.</li>
     <li><strong>RAM:</strong> fp32 needs 15 GB of vectors plus HNSW overhead, up to
       ≈ 23 GB (a large server). int8 needs ~6 GB in total (a small server). Binary with
       rescoring needs under 2 GB (a laptop).</li>
     <li><strong>Queries:</strong> HNSW at this scale returns in single-digit
-      milliseconds. Almost all of your latency budget goes to the LLM call downstream (M7.5).</li>
+      milliseconds. In a RAG system, almost all of the waiting time comes from the LLM call that follows
+      (<a href="../07-compute-and-scale/inference-economics.html">inference economics (M7.5)</a>).</li>
   </ul>
   <p>
-    The strategic reading: the vector layer's costs come up front (embedding, RAM), and
-    each extra query is nearly free. The LLM layer has the opposite shape. That is why
-    retrieving extra candidates and then re-ranking them (M12.2) makes economic sense.
+    So with vector search you pay for embedding once and for RAM all the time, but each extra
+    query is nearly free. With an LLM, you pay for every query. That is why it makes sense to
+    fetch many candidates from the vector index. A re-ranker (M12.2) then picks the best few, and the
+    expensive LLM reads only those.
   </p>
 
   <div class="realnum callout">
@@ -337,37 +355,37 @@
       One 384-dimension fp32 vector takes <strong>1.536 KB</strong>. 1M vectors take
       ≈ 1.5 GB, and 10M take ≈ 15 GB. With HNSW overhead that grows to up to
       ≈ <strong>23 GB</strong>, or ~6 GB at int8. Binary with float rescoring needs
-      ~<strong>0.5 GB plus floats in cold storage</strong>. It recovers most recall with
-      1/32 of the hot storage.
+      ~<strong>0.5 GB plus floats in cold storage</strong>. It recovers most of the recall with
+      1/32 of the RAM.
     </p>
     <p>
       Illustrative efSearch points for a 1M-vector index: ef 10 gives recall ~0.82 at
       0.4 ms; ef 50 gives ~0.95 at 1.1 ms; ef 200 gives ~0.99 at 2.8 ms. Re-embedding 10M
-      chunks with MiniLM takes ≈ <strong>1.4 GPU-hours</strong>. The bill that surprises
-      teams is rarely compute. It is RAM held 24 hours a day.
+      chunks with MiniLM takes ≈ <strong>1.4 GPU-hours</strong>. Computing the
+      vectors is rarely the big cost. Keeping them in RAM 24 hours a day is.
     </p>
   </div>
 
   <div class="connect callout">
     <div class="co-head">Connect the dots</div>
     <p>
-      This page explains your vector DB's pricing page:
+      If you use a managed vector database, this page explains its price list:
     </p>
     <ul>
-      <li>RAM-based tiers: the formula above IS their cost model;</li>
-      <li>"storage optimization" toggles: int8 or binary quantization;</li>
-      <li>"pod resizing" warnings around re-indexing.</li>
+      <li>plans priced by RAM: the formula above tells you how much you need;</li>
+      <li>options named "storage optimization": usually int8 or binary quantization;</li>
+      <li>warnings that you need a bigger server while re-indexing: two indexes exist at the
+        same time.</li>
     </ul>
     <p>
-      It also completes Module 9. Pages 9.1–9.5 taught you to build and improve the
-      geometry. This page keeps it <em>correct in production</em>: versioned, measured
-      and priced. When M12.1 shows the full RAG pipeline, you can name the cost and the
-      setting of every box after <code>encode()</code>.
+      This page completes Module 9. Pages 9.1–9.5 show how an embedding model is built and
+      improved. This page shows how to run it: with versions, regular measurements and known
+      costs. M12.1 shows where <code>encode()</code> and the index sit in a full RAG system.
     </p>
   </div>
 
   <div class="build callout">
-    <div class="co-head">Build: measure YOUR recall-vs-efSearch curve</div>
+    <div class="co-head">Build: measure recall and speed for different efSearch values</div>
 <pre><code># pip install faiss-cpu sentence-transformers numpy
 import faiss, numpy as np, time
 from sentence_transformers import SentenceTransformer
@@ -393,45 +411,43 @@ for ef in [10, 25, 50, 100, 200]:
     print(f"efSearch {ef:4d}: recall@10 {recall:.3f} | {ms:.2f} ms/query")
 </code></pre>
     <p>
-      The printed table is this page's second animation, measured on your hardware. Find
-      the ef where recall meets your requirement, and note the latency. Set that value
-      on purpose. Then run the same sweep on your production DB's equivalent setting, and
-      compare the result with its default.
+      The code uses FAISS, a library for vector search. It first finds the true top 10 with brute
+      force, then checks how many of them HNSW finds. Read the printed table and find the lowest ef
+      with enough recall for you. Note its latency. Your production DB has a similar setting. Run
+      the same test there, and compare the result with its default value.
     </p>
   </div>
 
   <h2>If you remember one thing</h2>
   <p>
-    The vector layer has three dials: <strong>precision, dimensions and
-    efSearch</strong>. They trade RAM and latency against recall. You must
-    <em>measure</em> that recall, never assume it. One rule also holds: <strong>an
-    embedder version is a schema version</strong>. New geometry means a full re-embed, a
-    blue-green swap and version tags. Costs come up front and queries are nearly free.
-    Design for that, and the vector layer becomes reliable infrastructure nobody has to
-    think about.
+    Three settings decide what vector search costs and how good it is: <strong>precision,
+    dimensions and efSearch</strong>. Lower values save memory or time, but the search misses more
+    good results. So always <em>measure</em> recall. And one rule: <strong>never mix vectors from two
+    model versions in one index</strong>. A new model means: embed everything again, build
+    a second index next to the first, switch at once, and store the version with every row.
   </p>
 
   <div class="interview">
     <h2>Interview questions</h2>
     <details>
-      <summary>Your vector DB bill grows sharply at 50M vectors. What three levers do you pull before switching products?</summary>
-      <div><ol><li>Precision: fp32 → int8 scalar quantization cuts hot storage 4× for ~1 recall point. Binary with float rescoring cuts it 32×, if your recall target allows.</li><li>Dimensions: a Matryoshka-trained or lower-dimension embedder (768 → 384 → 256) shrinks the bill linearly. Validate it against your golden set. It is a model change, so it needs a re-embed and a migration.</li><li>Tiering: most corpora have cold segments. Move rarely queried collections to disk-based indexes (IVF or DiskANN style). Keep HNSW in RAM for the hot set.</li></ol><p>A fourth check: is n itself inflated? Near-duplicate chunks and dead documents often add 20–30%. Consider switching products only after these four steps. Every product follows the same n·d·bytes formula.</p></div>
+      <summary>Your vector DB bill grows sharply at 50M vectors. What three things do you try before switching products?</summary>
+      <div><ol><li>Precision: storing each number as an 8-bit integer instead of a 32-bit float (fp32 → int8) cuts RAM 4× for ~1 recall point. Binary vectors with float rescoring cut it 32×, if your recall target allows.</li><li>Dimensions: use an embedding model with smaller vectors, or one trained so that you can cut its vectors (Matryoshka). Going from 768 → 384 → 256 numbers shrinks the bill in proportion. Check recall on your test set. This is a different model, so you must embed everything again and migrate.</li><li>Storage tiers: some documents are rarely searched. Move them to an index that works from disk (IVF or DiskANN style). Keep HNSW in RAM for the frequently searched ones.</li></ol><p>A fourth check: do you store more vectors than you need? Near-duplicate chunks and dead documents often add 20–30%. Consider switching products only after these four steps. Every product has the same basic cost: n vectors × d dimensions × bytes per number.</p></div>
     </details>
     <details>
       <summary>Why can't vectors from two embedder versions share one index?</summary>
-      <div><p>Similarity is defined only within one learned geometry. Each training run places meanings in its own coordinate system, shaped by its data and loss. So a v1 document vector and a v2 query vector have no meaningful dot product. The scores become noise that still LOOKS like scores. Fine-tuning counts as a new geometry, because moving the geometry was its purpose. Operationally, the embedder version is a schema version: full re-embed, blue-green index swap, and per-row version tags so mixing is detectable. A subtle failure to name: a partial migration raises no errors. Recall falls in proportion to the mixed fraction. That is why the switch must be atomic.</p></div>
+      <div><p>Each trained model places meanings in its own coordinate system, shaped by its data and its loss. So a v1 document vector and a v2 query vector have no meaningful dot product. The scores are noise that still LOOKS like scores. Fine-tuning also counts as a new model, because it moves the vectors on purpose. In practice, treat the embedding model version like a schema version. Embed everything again, build a second index, switch to it at once, and store the version with each row, so that mixing can be detected. Also mention this failure: a partial migration raises no errors. The more rows are mixed, the lower the recall. That is why the switch must be atomic.</p></div>
     </details>
     <details>
-      <summary>How do you determine whether the ANN index (not the embedder) is costing you recall?</summary>
-      <div><p>Measure the difference. Run your golden-set queries against the SAME vectors twice: once with brute-force exact search (FAISS IndexFlat) and once with the ANN index at production settings. Exact-search recall is the embedder's ceiling. The gap between it and ANN recall is what the index costs you. If exact search also misses, the geometry is the problem, and fine-tuning (M9.5) is the fix. If the gap is large, raise efSearch or nprobe and measure again. That is usually a one-line config fix. Test under production filter conditions too. ANN queries with metadata filters can have much worse recall than unfiltered ones, because filtering shrinks the graph the search can walk. This method exposes that known problem.</p></div>
+      <summary>Search misses good results. How do you find out whether the ANN index or the embedding model is the cause?</summary>
+      <div><p>Measure the difference. Take test queries with known answers and search the SAME vectors twice: once with brute-force exact search (FAISS IndexFlat) and once with the ANN index at production settings. Exact search shows the best recall that this embedding model can reach. The gap between it and ANN recall is what the index costs you.</p><ul><li>If exact search also misses the results, the vectors are the problem. Fine-tuning the model (M9.5) can help.</li><li>If the gap is large, the index is the problem. Raise efSearch (for HNSW) or nprobe (the similar setting of an IVF index) and measure again. That is usually a one-line config fix.</li></ul><p>Test with your production filters too, such as "only documents of this customer". ANN search with such filters can have much worse recall, because many nodes in the graph are not allowed as results.</p></div>
     </details>
     <details>
       <summary>Binary embeddings cut storage 32×. How is retrieval quality preserved?</summary>
-      <div><p>Two mechanisms work together. First, high dimensions help. Keeping only each dimension's sign preserves direction well at 384–1024 dimensions. Hamming distance on bits correlates strongly with cosine on floats. So the top of the ranking survives, though fine ordering blurs. Second, two-stage rescoring. Binary search retrieves extra candidates (the top 100–500) at negligible cost. Full-precision vectors then re-rank them to the final top-k. Those vectors sit in cheap cold storage and are fetched only for candidates. Most of the binary stage's recall losses fall BELOW the rescoring cutoff. End-to-end recall lands within 1–3 points of full precision, at ~1/32 of the hot RAM. It is the retrieve-then-re-rank pattern (M12.2) inside the storage layer.</p></div>
+      <div><p>Two things work together:</p><ol><li>Vectors have many dimensions. Keeping only the sign of each one still preserves the direction well at 384–1024 dimensions. The number of differing bits (Hamming distance) follows the cosine of the original vectors closely. So good results stay near the top, although their exact order becomes less precise.</li><li>Rescoring. The binary search fetches extra candidates (the top 100–500) at very low cost. Then the full-precision vectors of those candidates give exact scores, and the best k are returned. The full vectors sit on cheap disk storage and are read only for candidates.</li></ol><p>A result that binary search puts at rank 40 instead of 3 is still among the candidates, so rescoring can move it back up. Final recall lands within 1–3 points of full precision, at ~1/32 of the RAM. This is the same retrieve-then-re-rank pattern as in M12.2.</p></div>
     </details>
     <details>
       <summary>When is brute-force (exact) vector search the right choice?</summary>
-      <div><p>More often than vendors suggest. Under ~100k–1M vectors, exact search is a single matrix multiply (M1.2's grid). A 100k × 384 sweep is ~40M multiply-adds. That takes under a millisecond on a GPU and a few milliseconds vectorized on a CPU. Recall is exactly 1.0. There is no build time and no tuning, and deletes and filters are easy. Choose it when:</p><ul><li>the corpus is small to medium;</li><li>correctness is contractual (evaluation harnesses should ALWAYS use it as ground truth);</li><li>churn is high, since there is no graph to degrade;</li><li>you are debugging, since it removes the ANN variable.</li></ul><p>Move to ANN when p99 latency at your scale requires it. Keep the flat index as the measuring stick that the previous question depends on.</p></div>
+      <div><p>More often than many people think. Under ~100k–1M vectors, exact search is one matrix multiplication: the query times all stored vectors. For 100k × 384 that is ~40M multiply-adds. That takes under a millisecond on a GPU and a few milliseconds vectorized on a CPU. Recall is exactly 1.0. There is no build time and no tuning, and deletes and filters are easy. Choose it when:</p><ul><li>the corpus is small to medium;</li><li>results must be exact (tests should ALWAYS use it as the correct answer);</li><li>documents change often, since there is no graph that gets worse with deletes;</li><li>you are debugging and want to rule out the ANN index as the cause.</li></ul><p>Move to ANN when the slowest queries (p99 latency) become too slow at your scale. Keep the exact index for tests, to measure the recall of the ANN index.</p></div>
     </details>
   </div>
 

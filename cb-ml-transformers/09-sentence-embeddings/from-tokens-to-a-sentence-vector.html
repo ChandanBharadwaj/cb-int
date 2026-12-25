@@ -13,31 +13,47 @@
   <h1>From Tokens to a Sentence Vector</h1>
 
   <p>
-    This page starts the first loop-closer module. Its goal: by the end of the module,
-    "all-MiniLM-L6-v2" is a tool you understand down to its training data. You will also
-    have fine-tuned it on your own Retrieval-Augmented Generation (RAG) corpus. The first
-    problem is a shape mismatch. A transformer encoder outputs <strong>one vector per
-    token</strong> (M5.6). Your vector database (vector DB) stores <strong>one vector per
-    text</strong>. This page covers how to collapse many vectors into one. It also shows
-    why doing that naively on raw BERT gives famously bad embeddings.
+    This page starts a module about <strong>sentence embeddings</strong>. A sentence embedding is
+    a list of numbers (a vector) that stands for the meaning of a text. Texts with similar
+    meanings should get similar vectors. The example model is <strong>all-MiniLM-L6-v2</strong>,
+    a small, popular, free model that turns a text into 384 numbers. By the end of the module you
+    will know how it works and how it was trained. You will also have fine-tuned it (trained it a
+    little further) on your own documents.
+  </p>
+  <p>
+    The first problem is a mismatch in shape. A transformer encoder is a neural network that reads
+    text and outputs <strong>one vector per token</strong>, where a token is a word or a piece of
+    a word (<a href="../05-transformer/the-encoder-block-and-stacking.html">the encoder block (M5.6)</a>). A vector database (vector DB) stores texts so that you
+    can search them by meaning. It needs <strong>one vector per text</strong>. This page shows
+    how to combine many vectors into one. It also shows why this step alone gives bad embeddings
+    when the encoder is plain BERT, a well-known encoder from 2018 (<a href="../06-model-families/bert-and-masked-lm.html">the BERT lesson (M6.2)</a>).
+  </p>
+  <p>
+    In short: average the token vectors, skip the filler tokens, and scale the result to length 1.
+    That part is easy. The harder part is that the model must also be <em>trained</em> so that
+    similar texts end up close together.
   </p>
 
-  <h2>The collapse: three pooling strategies</h2>
+  <h2>Pooling: three ways to turn many vectors into one</h2>
 
   <p>
-    Pooling means combining n token vectors into one vector. There are three standard ways:
+    Pooling means combining n token vectors into one vector. For a text with 5 tokens, 5 vectors of
+    384 numbers become 1 vector of 384 numbers. There are three standard ways:
   </p>
   <ul>
-    <li><strong>CLS pooling</strong> takes the vector of the special [CLS] token. That
-      token sits where a summary could form (M6.2), but only if training taught it to summarize.</li>
-    <li><strong>Mean pooling</strong> averages all token vectors, so every token gets an
-      equal vote. all-MiniLM uses this.</li>
-    <li><strong>Max pooling</strong> takes the largest value in each dimension. Each
-      dimension then answers "did ANY token activate this feature?"</li>
+    <li><strong>CLS pooling</strong> takes the vector of one special token, [CLS], and ignores the
+      rest. BERT-style models add [CLS] at the start of every text. It can hold a summary of the
+      whole text (M6.2), but only if training taught it to summarize.</li>
+    <li><strong>Mean pooling</strong> averages all token vectors, so every token counts
+      equally. all-MiniLM uses this.</li>
+    <li><strong>Max pooling</strong> takes the largest value in each dimension (each position in the
+      vector). The three vectors [1, 5], [4, 2] and [3, 3] become [4, 5]. Each dimension then
+      answers "did ANY token have a high value here?"</li>
   </ul>
   <p>
-    For similarity models, mean pooling usually works best. One detail matters: padding
-    tokens must be left out of the average. Padding is filler added for batching, not content.
+    For models that compare texts, mean pooling usually works best. One detail matters: padding
+    tokens must be left out of the average. Padding is filler, not content. It is added so that
+    several texts can be processed together in one batch. The section after the animation explains why.
   </p>
 
   <figure class="anim" id="fig-pool">
@@ -88,35 +104,36 @@
         svg: "#fig-pool svg",
         caption: "#fig-po-cap",
         steps: [
-          { caption: "The encoder returns five contextual vectors, one per token, including [CLS]. Your vector DB wants exactly one." },
-          { caption: "Option 1, CLS pooling: use the summary token. This works only if training taught [CLS] to summarize. Fine-tuned classifiers: yes. Raw BERT used for similarity: no (the M6.2 caveat).", show: ["#route-cls"], holdMs: 5800 },
-          { caption: "Option 2, mean pooling: every real token gets an equal vote, and padding is masked out. It is robust and easy to implement. Your embedding model uses it.", show: ["#route-mean"] },
-          { caption: "Option 3, max pooling: each dimension asks 'did any token fire here?' It helps in a few cases, but for sentences it is mostly historical.", show: ["#route-max"] },
-          { caption: "Out come the 384 numbers you have sent to production many times. The choice of pooling matters less than the next problem: the shape of the space those vectors live in.", show: ["#final9"], holdMs: 5800 }
+          { caption: "The encoder returns five vectors, one per token, including [CLS]. They are contextual: each one also reflects the words around it. Your vector DB wants exactly one." },
+          { caption: "Option 1, CLS pooling: take only the vector of the [CLS] token. This works only if training taught [CLS] to summarize the text. A BERT fine-tuned as a classifier has learned this. Plain BERT used to compare sentences has not.", show: ["#route-cls"], holdMs: 5800 },
+          { caption: "Option 2, mean pooling: average the vectors of all real tokens and leave out the padding. It is reliable and easy to implement. all-MiniLM uses it.", show: ["#route-mean"] },
+          { caption: "Option 3, max pooling: for each dimension, keep the largest value found in any token. It helps in a few cases, but few modern sentence models use it.", show: ["#route-max"] },
+          { caption: "The result is 384 numbers for the whole sentence. This is what a vector DB stores. The choice of pooling matters less than the next problem: how the vectors of different sentences are spread out.", show: ["#final9"], holdMs: 5800 }
         ]
       });
     });
   </script>
 
-  <h2>Mean pooling done right: the attention mask</h2>
+  <h2>Mean pooling done right: use the attention mask to skip padding</h2>
 
   <p>
-    "Average all token vectors" hides a detail. That detail separates correct batched
-    encoders from subtly broken ones. To process texts in a batch, the tokenizer pads every
-    text to the longest length with [PAD] tokens. A naive mean includes those padding vectors.
-    The padding count depends on the other texts in the batch. So the same sentence gets a
-    different embedding depending on its <em>batchmates</em>. The correct operation is the
-    <strong>masked mean</strong>:
+    "Average all token vectors" hides a detail that causes a real bug. All texts in a batch must
+    have the same length. So the tokenizer, the step that splits text into tokens, fills up every
+    shorter text with [PAD] tokens. A plain average includes the vectors of those [PAD] tokens.
+    How many there are depends on the longest text in the batch. So the same sentence gets a
+    different embedding depending on <em>which other texts</em> it was processed with. The fix is
+    to average only the real tokens. This is called the <strong>masked mean</strong>:
   </p>
 
   <div class="formula">
     <div class="math">v = Σᵢ maskᵢ · hᵢ &nbsp;/&nbsp; Σᵢ maskᵢ</div>
     <div class="plain">
-      <b>In plain words:</b> multiply each token vector by its attention-mask bit
-      (1 = real token, 0 = padding). Sum the results. Divide by the number of
-      <em>real</em> tokens. You average only the actual content. Every
-      sentence-transformers model card shows this exact function in its usage snippet.
-      Now you can read it.
+      <b>In plain words:</b> hᵢ is the vector of token i. maskᵢ is 1 for a real token and 0 for
+      padding. The tokenizer returns these 1s and 0s as the <em>attention mask</em>. Multiply each
+      token vector by its mask value, so padding becomes zero. Sum the results (Σ means "sum").
+      Divide by the number of <em>real</em> tokens. The result v is the average of the actual
+      content. The model cards (documentation pages) in the sentence-transformers library, a popular
+      Python library for these models, often show this same function.
     </div>
   </div>
 
@@ -169,35 +186,40 @@
         caption: "#fig-mk9-cap",
         steps: [
           { caption: "A short text in a batch is padded to length 6. The encoder processes the [PAD] positions like any other token, so they produce vectors too." },
-          { caption: "The naive mean divides by 6 and mixes four filler vectors into the meaning. Worse, the padding count depends on the BATCH. The same text then embeds differently on different calls. Nothing errors, so this bug is hard to find.", show: ["#mp9-naive"], holdMs: 6000 },
+          { caption: "A plain mean divides by 6 and mixes four filler vectors into the meaning. Worse, the amount of padding depends on the BATCH. So the same text gets a different embedding on different calls. No error is raised, so this bug is hard to find.", show: ["#mp9-naive"], holdMs: 6000 },
           { caption: "The fix is already in the tokenizer output: the attention mask. It holds 1 for real tokens and 0 for padding. Multiply by it, and padding drops out of the sum.", show: ["#mp9-mask"] },
           { caption: "Divide by the count of REAL tokens (2, not 6). The result is the correct vector, computed only from content.", show: ["#mp9-div"] },
-          { caption: "Determinism is restored. You can now read the pooling function in every sentence-transformers model card, because it does exactly this.", show: ["#mp9-punch"], holdMs: 5600 }
+          { caption: "The same text now gives the same embedding every time, whatever else is in the batch. The mean pooling code in sentence-transformers model cards does exactly this.", show: ["#mp9-punch"], holdMs: 5600 }
         ]
       });
     });
   </script>
 
-  <h2>The anisotropy scandal: raw BERT is a terrible embedder</h2>
+  <h2>Why plain BERT gives bad sentence embeddings (anisotropy)</h2>
 
   <p>
-    This fact surprises most people. Take vanilla BERT, mean-pool its outputs, and compute
-    cosine similarities. <strong>Every sentence scores 0.85–0.99 against every other
-    sentence</strong>. "The cat sat on the mat" vs "Quarterly revenue declined" scores
-    ~0.92. The cause is geometric. BERT's training task, Masked Language Modeling (MLM),
-    packs vectors into a narrow <strong>cone</strong> of the space. Word-frequency
-    information dominates that cone. The vectors do not spread over the whole sphere.
-    Inside a cone, all directions roughly agree. Cosine similarity measures direction
-    agreement (M1.2), so it stops telling sentences apart.
+    Take plain BERT, with no extra training, and mean-pool its outputs. Then compare sentences with
+    <strong>cosine similarity</strong>. That score is near 1 when two vectors point the same way,
+    and near 0 when their directions are unrelated (<a href="../01-math/dot-product-similarity.html">dot product and similarity (M1.2)</a>). The
+    result surprises most people. <strong>Every sentence scores 0.85–0.99 against every other
+    sentence</strong>. "The cat sat on the mat" vs "Quarterly revenue declined" scores ~0.92.
   </p>
   <p>
-    This uneven use of directions is called <em>anisotropy</em>. It is why "use plain BERT
-    for search" failed for years. The model understands sentences well. Its raw geometry
-    does not <em>expose</em> that understanding to a dot product.
+    The cause is where the vectors point. BERT was trained to fill in hidden words, a task called
+    Masked Language Modeling (MLM). That task never asks for similar sentences to get similar
+    vectors. As a side effect of it, all vectors point into one narrow <strong>cone</strong>
+    instead of spreading out in all directions. How often words occur, not what they mean,
+    has a strong effect on that cone. Inside a cone, all directions are roughly the same. Cosine
+    similarity compares only directions, so it can no longer tell sentences apart.
+  </p>
+  <p>
+    This uneven use of directions is called <em>anisotropy</em>. It is why "use plain BERT for search"
+    failed for years. BERT does capture a lot about what a sentence means. But that information is
+    hidden in small differences between vectors, where a cosine score does not show it.
   </p>
 
   <figure class="anim" id="fig-cone">
-    <div class="fig-title">Animation · The cone problem, and the fix's preview</div>
+    <div class="fig-title">Animation · Vectors crowded in a cone, and the same vectors after training</div>
     <svg viewBox="0 0 640 360" aria-labelledby="fig-cn-t">
       <title id="fig-cn-t">Anisotropic cone of raw BERT embeddings versus spread contrastive space</title>
       <!-- left: cone -->
@@ -233,19 +255,19 @@
         svg: "#fig-cone svg",
         caption: "#fig-cn-cap",
         steps: [
-          { caption: "Raw BERT's sentence vectors crowd into a narrow cone. The MLM objective causes this, because it never needed cosine to mean anything. Inside the cone, every vector points roughly the same way." },
-          { caption: "A better pooling formula does NOT fix this. You must retrain the geometry: pull similar sentences together and push different ones apart. The space then spreads out, and cosine carries meaning. Pages 9.2–9.3 cover that training. It is word2vec's mechanism (M2.3) applied to whole sentences.", show: ["#spread-side"], holdMs: 7000 }
+          { caption: "Plain BERT's sentence vectors crowd into a narrow cone. BERT was trained to fill in hidden words, and that task never needed the cosine between sentences to mean anything. Inside the cone, every vector points roughly the same way." },
+          { caption: "A better pooling formula does NOT fix this. You must train the model further: pull the vectors of similar sentences together and push different ones apart. The vectors then spread out, and cosine carries meaning. The next two pages (9.2–9.3) cover that training. word2vec trained word vectors with the same idea (M2.3).", show: ["#spread-side"], holdMs: 7000 }
         ]
       });
     });
   </script>
 
-  <h2>Reading modules.json: the pipeline you've been importing</h2>
+  <h2>The full pipeline, as written in modules.json</h2>
 
   <p>
-    Open the all-MiniLM-L6-v2 repo. Next to config.json (M5.6) sits
-    <code>modules.json</code>. This file defines the sentence-transformers pipeline, and
-    you can now read all of it:
+    Models are shared as repositories of files on the Hugging Face website. The
+    all-MiniLM-L6-v2 repository has a file named <code>modules.json</code>. It lists the steps
+    that the sentence-transformers library runs, in order:
   </p>
 
 <pre><code>[
@@ -256,8 +278,8 @@
 </code></pre>
 
   <p>
-    The pipeline has three stages, and each maps to an earlier part of the course.
-    <code>model.encode()</code> runs these steps:
+    The file lists three stages. The first one includes splitting the text into tokens. So
+    <code>model.encode()</code> does four things:
   </p>
   <ol>
     <li>Tokenize the text (5.1).</li>
@@ -266,48 +288,56 @@
     <li>Normalize to unit length (1.1).</li>
   </ol>
   <p>
-    Nothing in the pipeline is hidden anymore. One question remains: how were its weights
-    <em>trained</em> so that this pipeline produces useful geometry?
+    That is the whole path from text to vector. One question remains. How were the model's weights
+    <em>trained</em> so that similar texts get similar vectors?
   </p>
 
   <div class="realnum callout">
     <div class="co-head">Real numbers</div>
     <p>
-      Illustrative measurement on 500 random unrelated sentence pairs: raw BERT-base with
-      mean pooling gives a mean cosine of <strong>0.87</strong>, with a minimum of 0.71.
-      That is the cone, in numbers. all-MiniLM-L6-v2 on the same pairs gives a mean of
-      <strong>0.11</strong>. For related pairs, raw BERT scores 0.94, which is almost the
-      same as for unrelated pairs. MiniLM scores <strong>0.68</strong>. That gap is a usable
-      signal, from a model about one-fifth the size of BERT-base (~22M vs ~110M parameters).
-      Geometry, not scale, made your vector DB work.
+      Illustrative average cosine scores. The first row uses 500 random pairs of unrelated
+      sentences:
+    </p>
+    <table>
+      <tr><th>Pairs</th><th>Plain BERT-base + mean pooling</th><th>all-MiniLM-L6-v2</th></tr>
+      <tr><td>Unrelated sentences</td><td><strong>0.87</strong> (minimum 0.71)</td><td><strong>0.11</strong></td></tr>
+      <tr><td>Related sentences</td><td>0.94</td><td><strong>0.68</strong></td></tr>
+    </table>
+    <p>
+      For BERT, related and unrelated pairs get almost the same score. That is the cone, in
+      numbers. For MiniLM there is a wide gap, so you can tell them apart. MiniLM is only about
+      one-fifth the size of BERT-base (~22M vs ~110M parameters, the learned numbers inside a
+      model). So the improvement comes from how it was trained, not from its size.
     </p>
     <p>
-      One storage number for M9.6: a 384-dimensional vector in 32-bit floats (fp32) takes
-      <strong>1.536 KB</strong>. A million chunks take ~1.5 GB before the index adds its
-      own overhead.
+      A storage number to remember: a 384-dimensional vector in 32-bit floats (fp32, 4 bytes each)
+      takes <strong>1.536 KB</strong>. Documents are usually cut into short pieces called chunks,
+      with one vector per chunk. A million chunks take ~1.5 GB, before the search index adds its own
+      overhead. <a href="../09-sentence-embeddings/embeddings-in-production.html">Embeddings in production (M9.6)</a> uses this number.
     </p>
   </div>
 
   <div class="connect callout">
     <div class="co-head">Connect the dots</div>
     <p>
-      Two production facts follow from this page:
+      Two practical facts follow from this page:
     </p>
     <ol>
-      <li><code>normalize_embeddings=True</code> is the third pipeline stage. Unit-length
-        vectors let your DB use plain dot products instead of cosine (M1.2).</li>
-      <li>You cannot use any Hugging Face (HF) encoder as an embedder. A model card that says
-        "BERT-based" promises language understanding, not usable geometry. Only
-        similarity-trained models have had their cone fixed. Examples are the
-        sentence-transformers family, bge and e5.</li>
+      <li><code>normalize_embeddings=True</code> in the library turns on the last step. When all
+        vectors have length 1, the dot product and the cosine are the same number. So a vector DB
+        can use the dot product, which is cheaper to compute (M1.2).</li>
+      <li>You cannot take an arbitrary encoder from Hugging Face and expect good embeddings. A
+        model card that says "BERT-based" does not promise useful similarity scores. Look for a
+        model that was trained for similarity. Examples are the sentence-transformers models, and
+        the bge and e5 model families.</li>
     </ol>
     <p>
-      Knowing this stops you from picking an encoder whose cosine scores carry no signal.
+      This stops you from picking an encoder whose cosine scores tell you nothing.
     </p>
   </div>
 
   <div class="build callout">
-    <div class="co-head">Build: witness the cone yourself</div>
+    <div class="co-head">Build: see the cone problem yourself</div>
 <pre><code>import torch
 from transformers import AutoTokenizer, AutoModel
 from sentence_transformers import SentenceTransformer, util
@@ -333,47 +363,47 @@ E = mini.encode(sents, normalize_embeddings=True)
 print("MiniLM:\n", util.cos_sim(E, E).round(decimals=2))
 </code></pre>
     <p>
-      Raw BERT scores every pair at about 0.8–0.95. "Cat" scores almost the same against
-      "revenue" as against "feline". That is the cone, in numbers. MiniLM scores cat↔feline
-      high and everything else low. This is the M1.2 similarity matrix working as promised.
-      Both models share an architecture family. The next two pages explain the entire difference.
+      Plain BERT scores every pair at about 0.8–0.95. "Cat" scores almost the same against
+      "revenue" as against "feline". That is the cone problem. MiniLM scores the cat and feline
+      sentences high against each other, and everything else low. Both models are transformer
+      encoders of the same kind. The difference is the training, which the next two pages explain.
     </p>
   </div>
 
   <h2>If you remember one thing</h2>
   <p>
-    A sentence vector is <strong>masked mean pooling plus normalization</strong> over the
-    encoder's token vectors. Pooling is the easy 10%. Raw MLM models are
-    <strong>anisotropic</strong>: their vectors crowd into a cone where cosine says almost
-    nothing. Usable embedding geometry must be <em>trained in</em>. The rest of this module
-    shows how.
+    To get a sentence vector, average the encoder's token vectors without the padding, then scale
+    the result to length 1 (<strong>masked mean pooling plus normalization</strong>). Pooling is
+    the easy 10%. Models trained only to fill in hidden words are <strong>anisotropic</strong>:
+    their vectors crowd into a cone, where cosine says almost nothing. Useful similarity scores
+    must be <em>trained</em> into the model. The rest of this module shows how.
   </p>
 
   <div class="interview">
     <h2>Interview questions</h2>
     <details>
       <summary>Compare CLS, mean, and max pooling. Which should you use?</summary>
-      <div><p>CLS pooling uses the summary token's vector. It is meaningful only if training gave [CLS] that role: yes for fine-tuned classifiers, no for raw MLM models. Mean pooling is a masked average of all token vectors. It is the robust default, used by all-MiniLM and most sentence embedders. Max pooling takes the per-dimension maximum, which detects whether a feature is present. It is rarely best for sentences. Practical answer: use the pooling the model was TRAINED with (check modules.json). Pooling and training are coupled. Swapping the pooling after training degrades a tuned model.</p></div>
+      <div><p>CLS pooling uses the vector of the special [CLS] token. It is meaningful only if training taught [CLS] to summarize the text: yes for fine-tuned classifiers, no for models trained only with MLM (filling in hidden words). Mean pooling averages all real token vectors and skips padding. It is the reliable default, used by all-MiniLM and most sentence embedders. Max pooling takes the largest value in each dimension, which detects whether a feature is present anywhere. It is rarely best for sentences. Practical answer: use the pooling the model was TRAINED with (check modules.json). The model learned its weights with one kind of pooling, so another kind gives worse vectors.</p></div>
     </details>
     <details>
       <summary>Why does raw BERT produce poor sentence embeddings despite understanding language well?</summary>
-      <div><p>The cause is anisotropy. MLM training packs representations into a narrow cone, partly driven by word frequency. All sentence vectors then share a direction, so cosine similarities are uniformly high. The model's understanding lives in the fine structure of its representations. Similarity search needs that understanding in the COARSE geometry. Better pooling does not fix this. Similarity-oriented training does (contrastive learning, 9.3). That insight is the basis of sentence-transformers.</p></div>
+      <div><p>The cause is anisotropy: the vectors do not spread evenly over all directions. MLM training (filling in hidden words) packs them into a narrow cone, partly driven by word frequency. All sentence vectors then point roughly the same way, so all cosine similarities are high. The model does hold information about meaning, but in small differences between vectors. Similarity search needs meaning to show in the large differences, meaning the overall direction. Better pooling does not fix this. Training for similarity does (contrastive learning, 9.3: pull matching texts together, push others apart). That insight is the basis of sentence-transformers.</p></div>
     </details>
     <details>
       <summary>Why is padding masked out of mean pooling, and what bug does forgetting cause?</summary>
-      <div><p>Batching pads short texts with padding tokens up to the batch's longest length. Without a mask, the padding vectors dilute the average. The SAME text then embeds differently depending on how long its batchmates are, because the padding count changes. The symptom is similarity scores that change with batch composition, which is hard to debug. The fix is the attention-mask-weighted average shown in the build. sentence-transformers does this internally.</p></div>
+      <div><p>Batching pads short texts with padding tokens up to the batch's longest length. Without a mask, the padding vectors are mixed into the average. The amount of padding depends on the other texts in the batch. So the SAME text gets a different embedding in a different batch. The symptom is similarity scores that change with the contents of the batch, which is hard to debug. The fix is the average weighted by the attention mask, as in the build code above. sentence-transformers does this internally.</p></div>
     </details>
     <details>
       <summary>How would you detect anisotropy in five lines of numpy?</summary>
-      <div><p>Embed a few hundred RANDOM, unrelated sentences and normalize them. Compute the pairwise cosine matrix (E @ E.T). Report the mean of the off-diagonal entries. Well-spread (isotropic) embeddings give a mean near 0, because random directions barely agree in high dimensions. An anisotropic cone gives 0.5–0.9. Roughly: <code>E = normalize(model(sents)); S = E @ E.T; print(S[~eye].mean())</code>. Two refinements are worth mentioning. First, compare the score DISTRIBUTIONS for related and unrelated pairs. Usable geometry means separated distributions: the gap matters, not the absolute numbers. Second, check how much variance the top principal component explains. A dominant component is the cone's axis. Run this check before you trust any new embedder in production.</p></div>
+      <div><p>Embed a few hundred RANDOM, unrelated sentences and normalize them. Compute the cosine of every pair as a matrix (E @ E.T). Take the mean of all entries off the diagonal, because the diagonal only compares each sentence with itself. Well-spread (isotropic) embeddings give a mean near 0, because two random directions have little in common when there are hundreds of dimensions. An anisotropic cone gives 0.5–0.9. Roughly: <code>E = normalize(model(sents)); S = E @ E.T; print(S[~eye].mean())</code>. Two refinements are worth mentioning. First, compare the score DISTRIBUTIONS for related and unrelated pairs. A useful embedder scores the two groups differently: the gap matters, not the absolute numbers. Second, run a principal component analysis (PCA), which finds the directions along which the vectors vary most. If one direction explains most of the variation, the vectors are not well spread. Run this check before you trust any new embedder in production.</p></div>
     </details>
     <details>
       <summary>Why normalize embeddings before storing them in a vector DB?</summary>
-      <div><p>With unit-length vectors, dot product, cosine and Euclidean distance give the same ranking (M1.2). The DB can then use the cheapest metric with no change in results. Scores also land in a fixed [-1, 1] range, which keeps thresholds stable. Normalization is stage 3 of MiniLM's own pipeline. If you normalize at query time, make sure the index was built from normalized vectors too. A mismatch changes rankings without raising any error.</p></div>
+      <div><p>With unit-length vectors, dot product, cosine and Euclidean distance give the same ranking (M1.2). Each of them orders the search results in the same way. The DB can then use the cheapest one with no change in results. Scores also land in a fixed [-1, 1] range, which makes a cut-off such as "accept above 0.6" easier to choose. Normalization is stage 3 of MiniLM's own pipeline. If you normalize at query time, make sure the index was built from normalized vectors too. A mismatch changes rankings without raising any error.</p></div>
     </details>
     <details>
-      <summary>A teammate proposes using your fine-tuned BERT classifier's [CLS] vectors for semantic search. Assess.</summary>
-      <div><p>This will likely work poorly. That [CLS] vector was trained to separate CLASSES with a linear boundary. It was not trained to place semantically similar texts near each other. Texts of the same class will cluster. Similarity within a class and across classes is uncontrolled, and some anisotropy remains. Search may work for queries that match a class and fail for everything else. The right tool is a contrastively trained embedder (MiniLM, bge). You can fine-tune it on domain pairs (9.5). A strong answer separates "trained for class separation" from "trained for similarity geometry".</p></div>
+      <summary>A teammate proposes using your fine-tuned BERT classifier's [CLS] vectors for semantic search (search by meaning). Is that a good idea?</summary>
+      <div><p>This will likely work poorly. That [CLS] vector was trained to separate CLASSES, for example "billing" from "technical". It was not trained to place texts with similar meaning near each other. Texts of the same class will sit together. But two billing questions about different problems may look almost the same, and some anisotropy remains. Search may work for queries that match a class and fail for everything else. The right tool is an embedder trained for similarity (MiniLM, bge). You can fine-tune it on domain pairs (9.5). A strong answer names this difference: "trained to separate classes" against "trained to place similar texts close together".</p></div>
     </details>
   </div>
 

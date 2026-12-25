@@ -13,21 +13,25 @@
   <h1>Evaluating &amp; Tuning Embeddings</h1>
 
   <p>
-    This page is the payoff of the module. You know how your embedding model was built
-    (9.1–9.4). On this capstone page you <strong>measure it on your own data and make it
-    better</strong>. It covers three things:
+    An embedding model turns texts into vectors (lists of numbers), so that you can search
+    documents by meaning. The documents are usually split into short pieces called chunks. How do
+    you know if the model finds the right chunks for <em>your</em> documents? And how do you make
+    it better? This page shows both, using the small all-MiniLM model as the example. It covers:
   </p>
   <ul>
-    <li>the retrieval metrics;</li>
-    <li>how to read the MTEB leaderboard without being misled;</li>
-    <li>the fine-tune that typically adds 10–25 recall points on domain corpora for about
-      an hour of GPU time.</li>
+    <li>the metrics that measure search quality;</li>
+    <li>how to read MTEB, the public ranking of embedding models, without being misled;</li>
+    <li>how to fine-tune the model (train it a little further) on your own data. This typically adds
+      10–25 points of recall, the share of queries for which the right chunk is found. It
+      takes about an hour of GPU time.</li>
   </ul>
   <p>
-    This is the most portfolio-worthy skill in the course.
+    It is also a good project to show in a portfolio, because you get a before/after number.
+    Read first: <a href="../09-sentence-embeddings/contrastive-training-mnr.html">contrastive training (M9.3)</a>, the training method used here, and
+    <a href="../09-sentence-embeddings/siamese-networks-sbert.html">siamese networks (M9.2)</a>, how such a model is built.
   </p>
 
-  <h2>The three retrieval metrics, animated once, used forever</h2>
+  <h2>Three metrics for search quality: recall@k, MRR and nDCG</h2>
 
   <figure class="anim" id="fig-metrics">
     <div class="fig-title">Animation · recall@k, MRR, nDCG</div>
@@ -75,111 +79,117 @@
         svg: "#fig-metrics svg",
         caption: "#fig-mt-cap",
         steps: [
-          { caption: "One test query, the retriever's ranked top 5, and the ground truth: the ★ chunk answers the query. Each retrieval metric reads this list differently." },
-          { caption: "<b>recall@k</b>: is ★ anywhere in the top k? It is 1 or 0 per query, averaged over your test set. This is the RAG metric. If ★ is not in what you pass the LLM, the LLM cannot use it to answer.", show: ["#m-recall"], holdMs: 6000 },
-          { caption: "<b>MRR</b> (Mean Reciprocal Rank): 1 ÷ the rank of the first relevant hit. It rewards putting ★ FIRST. Use it when position matters, as in top-1 UIs and re-ranker evaluations (M3.6's precision idea, applied to rank).", show: ["#m-mrr"], holdMs: 5800 },
-          { caption: "<b>nDCG</b> (normalized Discounted Cumulative Gain): the general metric. It handles graded relevance (perfect, partial, irrelevant) and discounts lower positions logarithmically. It is standard in search teams and MTEB, and more than most RAG evaluations need.", show: ["#m-ndcg"] },
-          { caption: "How to choose: for a RAG retriever, use recall@k at YOUR k. For a re-ranker, use MRR or nDCG@10.", show: ["#which"], holdMs: 5800 }
+          { caption: "One test query and the top 5 results of the search. We know the correct result: the ★ chunk answers the query. Each metric scores this list in a different way." },
+          { caption: "<b>recall@k</b>: is ★ anywhere in the top k? It is 1 or 0 per query, averaged over your test set. It is the main metric for RAG (Retrieval-Augmented Generation), where the found chunks are given to an LLM. If ★ is not among them, the LLM cannot use it to answer.", show: ["#m-recall"], holdMs: 6000 },
+          { caption: "<b>MRR</b> (Mean Reciprocal Rank): 1 ÷ the rank of the first relevant hit. It rewards putting ★ FIRST. Rank 1 scores 1, rank 2 scores 0.5, rank 3 scores 0.33. The score is averaged over all queries. Use it when the position matters, for example when users see only the first answer.", show: ["#m-mrr"], holdMs: 5800 },
+          { caption: "<b>nDCG</b> (normalized Discounted Cumulative Gain): the most general metric. Results can be perfect, partly relevant or irrelevant, and a good result counts less the lower it stands in the list. Search teams and MTEB use it. Most RAG evaluations do not need this much detail.", show: ["#m-ndcg"] },
+          { caption: "How to choose: for the search step of a RAG system, use recall@k, with k = the number of chunks you pass to the LLM. For a re-ranker, a second model that re-orders the results, use MRR or nDCG@10.", show: ["#which"], holdMs: 5800 }
         ]
       });
     });
   </script>
 
-  <h2>Building the eval set from your own corpus</h2>
+  <h2>Building a test set from your own documents</h2>
 
   <p>
-    The metrics need (query, relevant chunk) pairs from <em>your</em> domain. 50–200
-    pairs are enough to start. There are three sources, best first:
+    To compute these metrics you need test pairs: a query, and the chunk that answers it. They
+    must come from <em>your</em> own subject area (your domain). 50–200 pairs are enough to start. There are three sources, best first:
   </p>
   <ol>
     <li><strong>Real user queries</strong> from your logs, matched by hand to the chunk
       that answers them. This takes about an hour and is the gold standard.</li>
     <li><strong>Synthetic queries</strong>. For each sampled chunk, an LLM writes 2–3
-      questions that the chunk answers. This scales instantly. Scores come out slightly
-      too high, because generated questions reuse the chunk's wording.</li>
-    <li><strong>Held-out FAQ or doc-title pairs</strong>, if your corpus has them.</li>
+      questions that the chunk answers. You get many pairs quickly. Scores come out slightly
+      too high, because generated questions reuse the chunk's wording and are easier to match.</li>
+    <li><strong>Pairs that already exist</strong>, such as FAQ questions with their answers, or document
+      titles with their text. Set them aside for testing only.</li>
   </ol>
   <p>
-    Three rules carry over from M3.3 and M8.2:
+    Three rules keep the test honest (<a href="../03-neural-nets/gradient-descent-training-loop.html">the training loop (M3.3)</a> and
+    <a href="../08-fine-tuning/the-finetune-recipe.html">the fine-tune recipe (M8.2)</a> explain them for all models):
   </p>
   <ul>
-    <li>keep this set <em>sealed</em>: none of it may appear in fine-tuning data;</li>
+    <li>keep this set <em>sealed</em>: none of it may appear in the training data. Otherwise the
+      model can score well by remembering the answers;</li>
     <li>remove near-identical queries;</li>
     <li>include awkward real-world queries (misspelled, vague, one word), because
       production traffic looks like that.</li>
   </ul>
 
-  <h2>Reading MTEB without being fooled</h2>
+  <h2>How to use the MTEB leaderboard, and three mistakes to avoid</h2>
 
   <p>
     The Massive Text Embedding Benchmark (MTEB) ranks embedding models across many
-    tasks. Task types include retrieval, clustering, classification and Semantic Textual
-    Similarity (STS). The original English benchmark has 56 tasks. The 2025 multilingual
+    tasks. Task types include retrieval (search), clustering (grouping similar texts), classification
+    and Semantic Textual Similarity (STS, rating how similar two sentences are). The original English benchmark has 56 tasks. The 2025 multilingual
     version (MMTEB) has over 500. Use MTEB to <strong>build a shortlist, not to
-    decide</strong>. Keep three cautions in mind (M3.6):
+    decide</strong>. Three things can mislead you:
   </p>
   <ol>
     <li><strong>Task mismatch.</strong> The leaderboard average mixes tasks you do not
       have. For RAG, open the per-task columns and read only the Retrieval scores.</li>
     <li><strong>Cost is not in the ranking.</strong> Top models are often 7B+ parameter
-      LLM-based embedders. They cost ~100× more per embedding than MiniLM (recall 9.4's
-      triangle). The top 10 may differ by only ~3 points. Check model size and vector
-      dimension, which drives storage, next to the score.</li>
-    <li><strong>Contamination and overfitting to the benchmark.</strong> This is M3.3's
-      leakage problem at the scale of a whole field. Newer models are partly tuned
-      <em>toward</em> MTEB.</li>
+      LLM-based embedders. They cost ~100× more per embedding than MiniLM, which has 22M parameters. The top 10 may
+      differ by only ~3 points. So next to the score, check the model size. Also check the vector
+      dimension (how many numbers per vector), because it decides how much storage you need.</li>
+    <li><strong>Models that have practiced for the test.</strong> The test data is public, so parts of
+      it can end up in training data (contamination). Newer models are also partly tuned
+      <em>toward</em> MTEB. Their scores can then be higher than their quality on new data.</li>
   </ol>
   <p>
-    The professional loop: shortlist 2–3 plausible models from MTEB Retrieval. Run YOUR
-    recall@k evaluation on them. Decide with your own numbers.
+    A good process: pick 2–3 models with good MTEB Retrieval scores. Test them with recall@k
+    on your own test set. Decide with your own numbers.
   </p>
 
-  <h2>The fine-tune: MNR on your pairs</h2>
+  <h2>Fine-tuning the model on your own pairs (MNR loss)</h2>
 
   <p>
-    Here the module comes together. Take your (query, chunk) pairs from the training
-    split, never the sealed evaluation set. Run 9.3's exact loss on 9.2's towers with
-    M8.2's training recipe. MiniLM has 22M parameters. So you can update all weights
-    (full fine-tuning) without Low-Rank Adaptation (LoRA), at a few minutes per epoch on
-    any GPU.
+    Take more (query, chunk) pairs, this time for training. They must never come from the sealed test
+    set. The training method is Multiple Negatives Ranking (MNR) loss from page 9.3. In each batch,
+    the model must match every query to its own chunk and reject the chunks of the other
+    queries. MiniLM is small (22M parameters), so you can update all its weights. Bigger models
+    often need Low-Rank Adaptation (LoRA), a cheaper method that trains only a few added weights.
+    Here one pass over the data (an epoch) takes a few minutes on any GPU.
   </p>
   <p>
-    Why it works so well: a generic embedder spreads its capacity over all of language.
-    Your corpus lives in a narrow slice. That slice has domain vocabulary, product names
-    and question styles that the generic geometry treats as noise. A few hundred pairs
-    teach the space what "similar" means <em>in your domain</em>. This is M8.1's
-    transfer learning, applied to geometry.
+    Why it works so well: the original model learned from general internet text. Your documents
+    use their own terms, product names and question styles, and the model does not know which of
+    them belong together. Suppose your users say "the blue screen issue" and the document
+    says "error E-104". Only your pairs can teach the model that these match. A few hundred pairs are often enough,
+    because the model already knows the language. This reuse of existing knowledge is called
+    transfer learning (<a href="../08-fine-tuning/transfer-learning-and-heads.html">transfer learning (M8.1)</a>).
   </p>
 
-  <h2>The two regressions every embedding fine-tune must check</h2>
+  <h2>Two things that can get worse after fine-tuning</h2>
 
   <p>
-    Fine-tuning brings two failure modes that a domain-only evaluation never shows.
+    Fine-tuning can cause two problems that a test on your own domain never shows.
   </p>
   <p>
-    <strong>Regression 1: general drift.</strong> Aggressive domain tuning can distort the
-    space for everything <em>outside</em> the domain. This is M8.1's catastrophic
-    forgetting, applied to geometry. Keep a small general-purpose evaluation set. Use 50
+    <strong>Problem 1: the model gets worse at everything else.</strong> With too much training on
+    one domain, texts <em>outside</em> that domain are no longer placed well. A model that loses
+    old skills while learning new ones shows catastrophic forgetting (M8.1). Keep a second,
+    small test set with general questions. Use 50
     generic query-chunk pairs, or a slice of a public retrieval set. Require its score to
     stay flat while domain recall rises.
   </p>
   <p>
-    <strong>Regression 2: the operational one.</strong> By M1.1's rule, a re-tuned
-    embedder is <em>a different model</em>. The old geometry placed every vector in your
-    index. If you query that index with new-model vectors, similarities become noise, and
-    nothing raises an error. So the fine-tune requires a <strong>full re-embed and an
-    atomic index swap</strong>. Version the model and the index together so they can
-    never mismatch.
+    <strong>Problem 2: the old search index no longer fits.</strong> After fine-tuning, you have
+    <em>a different model</em>, and vectors from different models cannot be compared. All vectors
+    in your index were made by the old model. If you search them with a query vector from the new
+    model, the scores become unreliable, and no error appears. So you must <strong>embed all
+    documents again, build a new index, and switch to it in one step</strong>. Store the model
+    version together with the index, so they always match.
   </p>
   <p>
-    Neither regression is a reason to skip tuning. Both show that the evaluation harness,
-    not the training script, is the real deliverable. One statistics note: with 200
-    evaluation pairs, recall@5 changes of ±3–4 points are within sampling noise. Measure
-    gains against that bar, not against zero.
+    Neither problem is a reason to skip fine-tuning. But they show that your tests matter more
+    than the training script. One note on statistics: with 200 test pairs, recall@5 can change
+    by ±3–4 points by chance alone, because another 200 queries would give a slightly different
+    score. Only trust a gain that is larger than that.
   </p>
 
   <figure class="anim" id="fig-evalloop">
-    <div class="fig-title">Animation · The tune-evaluate loop</div>
+    <div class="fig-title">Animation · Create pairs, split, fine-tune, test, repeat</div>
     <svg viewBox="0 0 640 400" aria-labelledby="fig-ev-t">
       <title id="fig-ev-t">Corpus to synthetic pairs to a walled train/eval split to measured recall gains</title>
       <g id="ev-corpus">
@@ -230,12 +240,12 @@
         svg: "#fig-evalloop svg",
         caption: "#fig-ev-cap",
         steps: [
-          { caption: "Start where your data lives. Sample a few hundred chunks from the real RAG corpus, messy ones included." },
-          { caption: "An LLM writes 2–3 questions that each chunk answers. This gives synthetic (query, chunk) pairs at scale. A human spot-checks a sample.", show: ["#ev-gen"] },
-          { caption: "Split FIRST, before anything trains: pairs go into a train set and a sealed eval set. These sets never mix. This is M3.3's rule, and it has no exceptions.", show: ["#ev-wall"], holdMs: 5800 },
-          { caption: "The train set feeds the Multiple Negatives Ranking (MNR) fine-tune: 9.3's loss with M8.2's recipe. At MiniLM's size it takes minutes on one GPU.", show: ["#ev-tune"] },
-          { caption: "The sealed set gives the verdict (illustrative numbers): domain recall rises, and the general holdout stays flat. One screen checks both regressions.", show: ["#ev-meters"], holdMs: 5800 },
-          { caption: "Then close the loop: read the remaining failures, turn them into hard negatives and new pairs, and repeat. Production embedding quality comes from this loop, not from a model choice.", show: ["#ev-punch"], holdMs: 6000 }
+          { caption: "Start with your own data. Pick a few hundred chunks at random from your real documents, messy ones included." },
+          { caption: "An LLM writes 2–3 questions that each chunk answers. This quickly gives many synthetic (query, chunk) pairs. A person checks a sample of them.", show: ["#ev-gen"] },
+          { caption: "Split FIRST, before anything trains: pairs go into a train set and a sealed eval set. These sets never mix. If they did, the test would measure memory, not quality.", show: ["#ev-wall"], holdMs: 5800 },
+          { caption: "The train set is used for fine-tuning with the Multiple Negatives Ranking (MNR) loss from page 9.3. MiniLM is small, so this takes minutes on one GPU.", show: ["#ev-tune"] },
+          { caption: "The sealed set gives the result (illustrative numbers): recall on your domain rises. A second test set with general questions (the general holdout) stays the same, so the model has not forgotten its general skills.", show: ["#ev-meters"], holdMs: 5800 },
+          { caption: "Then repeat. Read the queries that still fail. Turn them into new pairs, and into hard negatives (wrong answers that look right). This repeated work improves search quality more than choosing another model.", show: ["#ev-punch"], holdMs: 6000 }
         ]
       });
     });
@@ -248,40 +258,39 @@
       The pattern is widely reported; your exact numbers will differ.
     </p>
     <ul>
-      <li>General-domain corpora: recall@5 <strong>0.82 → 0.85</strong>. The gain is small
+      <li>General text: recall@5 <strong>0.82 → 0.85</strong>. The gain is small
         because the base model already knows general English.</li>
-      <li>Technical or product corpora (your case): <strong>0.61 → 0.79</strong>.</li>
+      <li>Technical or product documentation: <strong>0.61 → 0.79</strong>.</li>
       <li>Jargon-heavy niches (legal, medical, internal tools): <strong>0.45 → 0.72</strong>.</li>
     </ul>
     <p>
-      The rule: <strong>the further your domain is from Reddit-and-Wikipedia English, the
-      bigger the gain</strong>. Training takes under an hour on a T4 GPU. Inference cost
-      afterward is identical: same architecture, same 384 dimensions. Only the geometry
-      changed.
+      The rule: <strong>the more your texts differ from the everyday English of Reddit and
+      Wikipedia, the bigger the gain</strong>. Training takes under an hour on a T4, a common
+      low-cost cloud GPU. Using the model afterward costs the same as before: same
+      architecture, same 384 dimensions. Only the values of the weights changed.
     </p>
   </div>
 
   <div class="connect callout">
     <div class="co-head">Connect the dots</div>
     <p>
-      Map this exercise onto the whole course:
+      This exercise uses ideas from many lessons:
     </p>
     <ul>
-      <li>harvesting pairs is M2.2's self-supervision;</li>
-      <li>MNR loss (9.3) combines M2.3's pull/push with M3.2's softmax;</li>
-      <li>the training loop is M3.3;</li>
-      <li>watching loss curves and running several seeds is M8.2;</li>
-      <li>recall@k belongs to M3.6's metric family, measured on a sealed set (M3.3);</li>
-      <li>the towers (9.2) are built from blocks (M5.6) whose parameters you can count (M1.3).</li>
+      <li>making training pairs from existing data is self-supervision, as in
+        <a href="../02-embeddings/word2vec-skip-gram.html">word2vec (M2.2)</a>;</li>
+      <li>MNR loss (9.3) pulls true pairs together and pushes others apart, as in
+        <a href="../02-embeddings/negative-sampling.html">negative sampling (M2.3)</a>, and it uses <a href="../03-neural-nets/softmax-and-cross-entropy.html">softmax (M3.2)</a>;</li>
+      <li>the training loop, and the sealed test set, come from M3.3;</li>
+      <li>watching the loss and repeating the run with several random seeds come from M8.2;</li>
+      <li>recall@k is related to the metrics in <a href="../03-neural-nets/measuring-models.html">measuring models (M3.6)</a>;</li>
+      <li>the encoder inside the model (9.2) is a stack of <a href="../05-transformer/the-encoder-block-and-stacking.html">encoder blocks (M5.6)</a>, made of
+        <a href="../01-math/matrices-transform.html">matrices (M1.3)</a> whose parameters you can count.</li>
     </ul>
-    <p>
-      One exercise depends on eleven modules. This is what "the missing middle, filled
-      in" looks like as a git commit.
-    </p>
   </div>
 
   <div class="build callout">
-    <div class="co-head">Build (MODULE CAPSTONE): fine-tune YOUR retriever, measure the jump</div>
+    <div class="co-head">Build (final project of the module): fine-tune an embedding model on your data and measure the gain</div>
 <pre><code>from sentence_transformers import (SentenceTransformer, InputExample,
                                    losses, evaluation)
 from torch.utils.data import DataLoader
@@ -320,15 +329,15 @@ model.save("my-domain-minilm")     # drop-in replacement: same dims, same speed
       Then add three checks:
     </p>
     <ul>
-      <li>run 3 random seeds (M8.2);</li>
-      <li>read the failures that remain. They feed your next data round and your hard
+      <li>run the training with 3 random seeds (different random starting values), to see how much the
+        result varies (M8.2);</li>
+      <li>read the queries that still fail. Use them for the next round of training pairs and hard
         negatives (9.3);</li>
-      <li>confirm that general queries did not get worse (M8.1's forgetting, applied to
-        geometry).</li>
+      <li>confirm that general queries did not get worse (M8.1).</li>
     </ul>
     <p>
-      Re-embed your corpus with the saved model. Your production RAG is now measurably
-      better, and you have a before/after number for your portfolio.
+      Then embed all your documents again with the saved model. If the "after" score is higher, your search is
+      measurably better, and you have a before/after number to show.
       <code>model.fit</code> still works in sentence-transformers v3+. It wraps the newer
       <code>SentenceTransformerTrainer</code>, which you can use directly for more control.
     </p>
@@ -336,34 +345,34 @@ model.save("my-domain-minilm")     # drop-in replacement: same dims, same speed
 
   <h2>If you remember one thing</h2>
   <p>
-    Evaluate retrievers with <strong>recall@k on your own sealed (query, chunk)
-    pairs</strong>. MTEB builds the shortlist; your evaluation decides. Then fine-tune with
-    MNR on a few hundred domain pairs. When your domain differs from generic English, an
-    hour of compute often buys double-digit recall gains. You can now audit, explain and
-    improve the model you used without inspection for years.
+    Test a search model with <strong>recall@k on your own sealed (query, chunk)
+    pairs</strong>. Use MTEB to choose a few candidates, and your own test to decide. Then
+    fine-tune with MNR loss on a few hundred pairs from your domain. When your texts differ from
+    everyday English, an hour of compute often raises recall by ten points or more. Always embed
+    all documents again afterward, because the old vectors no longer match.
   </p>
 
   <div class="interview">
     <h2>Interview questions</h2>
     <details>
-      <summary>Define recall@k, MRR and nDCG, and match each to its use case.</summary>
-      <div><ul><li>recall@k: the fraction of queries whose relevant item appears in the top k. It measures what RAG feeds the LLM, so set k to your retrieval top-k.</li><li>MRR (Mean Reciprocal Rank): the mean of 1/rank of the first relevant item. It rewards rank-1 placement. Use it for top-answer UIs and re-ranker evaluations.</li><li>nDCG@k (normalized Discounted Cumulative Gain): sums graded relevance with logarithmic position discounts, normalized by the ideal ranking. It is the general search metric when relevance is not binary.</li></ul><p>Interviewers want the mapping, not only the definitions: "did we retrieve it" vs "did we rank it first" vs "how good is the whole ordered page".</p></div>
+      <summary>Define recall@k, MRR and nDCG. When do you use each?</summary>
+      <div><ul><li>recall@k: the fraction of queries whose relevant item appears in the top k. It tells you whether the LLM in a RAG system receives the answer, so set k to the number of chunks you pass on.</li><li>MRR (Mean Reciprocal Rank): the mean of 1/rank of the first relevant item. It rewards putting the right item first. Use it when users see only the top answer, and to test re-rankers.</li><li>nDCG@k (normalized Discounted Cumulative Gain): adds up how relevant each result is, and counts lower positions less (divided by a logarithm of the rank). The sum is then divided by the best possible sum, so a perfect order scores 1. Use it when results can be partly relevant.</li></ul><p>Interviewers want to hear what each one answers. recall@k: did we find it? MRR: how close to the top is it? nDCG: how good is the order of the whole list?</p></div>
     </details>
     <details>
       <summary>How would you build an evaluation set for a RAG retriever with no labeled data?</summary>
-      <div><p>Best option: take real user queries from logs and annotate the answering chunks by hand for 100–200 of them. Scalable option: synthetic generation. Sample chunks and have an LLM write 2–3 questions that each chunk answers. The catch: generated questions reuse the chunk's words, so scores come out too high. Paraphrase them, or use a different model, to make them harder. Add pairs from existing structure, such as FAQ pairs and ticket-to-doc links. Then seal the set from training data, remove duplicates, include messy real-world queries and version it. It is your regression suite. M12.3 extends it to whole-pipeline evaluation.</p></div>
+      <div><p>Best option: take real user queries from logs and annotate the answering chunks by hand for 100–200 of them. Scalable option: synthetic generation. Sample chunks and have an LLM write 2–3 questions that each chunk answers. The catch: generated questions reuse the chunk's words, so scores come out too high. Paraphrase them, or use a different model, to make them harder. Add pairs from existing structure, such as FAQ pairs and ticket-to-doc links. Then keep the set out of the training data, remove duplicates, include messy real-world queries and version it. Run it after every change, like regression tests for code. <a href="../12-your-stack/rag-evaluation.html">RAG evaluation (M12.3)</a> extends it to the whole pipeline.</p></div>
     </details>
     <details>
       <summary>Why does fine-tuning an embedder help so much on domain data, and when does it NOT?</summary>
-      <div><p>Why it helps: generic contrastive training (9.3) defined "similar" using general internet pairs. Domain corpora have vocabulary, entities and query styles that this geometry handles poorly. A few hundred domain pairs reshape the space where it matters. This is transfer learning applied to geometry. Gains grow with distance from generic text: illustratively +3 points on general corpora and +20 or more on jargon-heavy ones.</p><p>When it does not help:</p><ul><li>retrieval is already near its ceiling (recall@5 above 0.9), so the errors are elsewhere;</li><li>failures come from chunking or ambiguous queries (M12.1/12.2);</li><li>there are too few pairs, or noisy ones, which damage the geometry.</li></ul><p>Diagnose before tuning: first inspect WHERE recall fails.</p></div>
+      <div><p>Why it helps: the original training (9.3) taught the model what "similar" means using general internet text. Domain documents have words, names and question styles that the model does not know well. A few hundred domain pairs teach it which of them belong together. This is transfer learning: the model keeps its general knowledge and adds yours. The more your texts differ from general text, the bigger the gain: illustratively +3 points on general text and +20 or more on text full of specialist terms.</p><p>When it does not help:</p><ul><li>retrieval is already near its ceiling (recall@5 above 0.9), so the errors are elsewhere;</li><li>the cause is bad chunking or ambiguous queries (M12.1/12.2);</li><li>there are too few pairs, or wrong ones, which teach the model wrong matches.</li></ul><p>So first look at WHICH queries fail, and why. Then decide whether to fine-tune.</p></div>
     </details>
     <details>
-      <summary>How do you use the MTEB leaderboard responsibly?</summary>
-      <div><p>Use it as a shortlist filter. Sort by the RETRIEVAL task family, not the blended average. Then weigh factors the ranking ignores:</p><ul><li>parameter count and latency (7B embedders cost ~100× more per call than MiniLM);</li><li>embedding dimension (storage and search cost grow with it);</li><li>maximum sequence length;</li><li>license.</li></ul><p>Assume some top entries were tuned toward the benchmark or saw its data (the M11.4 skepticism). Make the final decision only from your own recall@k on your corpus. Leaderboard gaps of 2–3 points often reverse on specific domains. "Shortlist globally, decide locally."</p></div>
+      <summary>How do you use the MTEB leaderboard (the public ranking of embedding models) without being misled?</summary>
+      <div><p>Use it only to choose a few candidates. For a search system, sort by the RETRIEVAL tasks, not by the average over all tasks. Then weigh factors the ranking ignores:</p><ul><li>parameter count and latency (7B embedders cost ~100× more per call than MiniLM);</li><li>embedding dimension (storage and search cost grow with it);</li><li>maximum sequence length;</li><li>license.</li></ul><p>Assume some top entries were tuned toward the benchmark or saw its data during training. Make the final decision only from your own recall@k on your corpus. A model that is 2–3 points ahead on the leaderboard is often behind on a specific domain.</p></div>
     </details>
     <details>
       <summary>After fine-tuning your embedder, what must change operationally in the RAG system?</summary>
-      <div><p>Re-embed and re-index the ENTIRE corpus. Old and new vectors live in different geometries and cannot be mixed. Fine-tuning made it a different model (M1.1's cross-model rule). Plan for versioned indexes and a dual-write or blue-green swap. Re-run the evaluation suite against the new index before cutover. Version the model artifact together with the index it built. If you forget, new-model query vectors search an old index. Results get worse without any error, and this is a classic postmortem cause. Mentioning it unprompted is a strong production signal.</p></div>
+      <div><p>Re-embed and re-index the ENTIRE corpus. Fine-tuning made a different model, and vectors from different models cannot be compared. So build a second index with the new vectors while the old one keeps serving. Test the new index, then switch all traffic at once (a blue-green swap). Store the model version together with the index it built. If you forget this, query vectors from the new model search an old index. Results get worse without any error, so the cause is hard to find. Interviewers like to hear this without having to ask.</p></div>
     </details>
   </div>
 

@@ -13,46 +13,51 @@
   <h1>Mixture of Experts &amp; the Modern Decoder</h1>
 
   <p>
-    A model card says <strong>"8×7B: 46.7B parameters, 12.9B active."</strong>
-    That sounds like a contradiction.
-    How can a model have 47 billion parameters and also not use them?
-    This page explains how.
-    It then closes the course's architecture thread by reading a real flagship config file line by line.
-    Every line maps to a page you have already studied.
-  </p>
-
-  <h2>Specialize the FFN, route per token</h2>
-
-  <p>
-    Recall where a transformer keeps most of its weights.
-    M5.5 showed that the feed-forward network (FFN) holds roughly <strong>two-thirds of each block's parameters</strong>.
-    It also suggested the FFN acts as a key-value memory: it recognizes patterns and writes facts back into the token.
+    The description of a language model says <strong>"8×7B: 46.7B parameters, 12.9B active."</strong>
+    Parameters are the learned numbers inside a model, so this sounds like a contradiction.
+    How can a model have 47 billion parameters and use only 13 billion of them?
+    The answer is <strong>Mixture of Experts (MoE)</strong>: some layers contain several sub-networks, and each token (a word or a piece of a word) uses only a few of them.
+    This page explains how that works, what it saves and what it does not save.
+    Then it reads the config file of a real model, Mixtral, line by line.
   </p>
   <p>
-    <strong>Mixture of Experts (MoE)</strong> asks: if the FFN is memory, why should every token read <em>all</em> of it?
-    MoE replaces each block's single FFN with <strong>N parallel FFNs, called "experts"</strong>.
-    It adds a small <strong>router</strong>: a linear layer that scores every expert for the current token.
-    The router picks the top-k experts, typically <strong>2 of 8</strong>, and sends the token through only those.
+    Read first: <a href="../05-transformer/residuals-layernorm-ffn.html">residuals, LayerNorm and FFN (M5.5)</a> and <a href="../07-compute-and-scale/model-memory-math.html">model memory math (M7.2)</a>.
+  </p>
+
+  <h2>Several experts per layer, and each token uses only a few</h2>
+
+  <p>
+    A transformer is a stack of blocks. Each block has two parts.
+    Attention moves information between the tokens of a text. The feed-forward network (FFN) then processes each token on its own.
+    The FFN holds roughly <strong>two-thirds of each block's parameters</strong> (M5.5).
+    Research suggests that it works like a memory: it recognizes patterns and adds stored facts to the token.
+  </p>
+  <p>
+    If the FFN is a memory, does every token need <em>all</em> of it?
+    MoE says no. It replaces the single FFN of a block with <strong>N FFNs side by side, called "experts"</strong>.
+    It adds a small <strong>router</strong>: one layer that gives every expert a score for the current token.
+    The k experts with the highest scores process the token, for example <strong>2 of 8</strong>. The others do nothing for this token.
   </p>
   <p>
     Attention does not change.
-    Every token still attends over the full sequence, using shared, dense attention weights (M5.3 to M5.4).
-    Only the memory half of the block is split into specialists.
+    Every token can still look at the text before it, and all tokens use the same attention weights (<a href="../05-transformer/self-attention-qkv.html">self-attention (M5.3)</a>).
+    Weights that every token uses are called dense.
+    Only the FFN part of the block is split into experts.
   </p>
 
   <div class="formula">
     <div class="math">y &nbsp;=&nbsp; Σ<sub>i ∈ top-2</sub> g<sub>i</sub> · E<sub>i</sub>(x),
       &nbsp;&nbsp; g = softmax(W<sub>router</sub> · x)</div>
     <div class="plain">
-      <b>In plain words:</b> a small linear layer scores all the experts for this token.
-      Only the two highest-scoring experts run.
-      Their outputs are mixed, weighted by the scores.
-      The rest of the block is a normal transformer block.
+      <b>In plain words:</b> x is the vector of the token. The router multiplies it by a matrix W<sub>router</sub>,
+      and softmax turns the results into one score g<sub>i</sub> per expert.
+      Only the two experts E<sub>i</sub> with the highest scores run.
+      Each output is multiplied by its score, and the two are added (Σ means "sum"). That is the output y.
     </div>
   </div>
 
   <figure class="anim" id="fig-moeroute">
-    <div class="fig-title">Animation · One token meets eight experts</div>
+    <div class="fig-title">Animation · One token, eight experts, two of them run</div>
     <svg viewBox="0 0 640 420" aria-labelledby="fig-mr-t">
       <title id="fig-mr-t">A token routed through two of eight experts by a learned router, then the next token routed differently</title>
       <g id="mr-base">
@@ -126,51 +131,51 @@
       svg: "#fig-moeroute svg",
       caption: "#fig-moeroute-cap",
       steps: [
-        { caption: "A token arrives at an MoE layer. Instead of one FFN, <b>eight expert FFNs</b> wait. Each is a full-size feed-forward network from M5.5.",
+        { caption: "A token arrives at an MoE layer. Instead of one FFN there are <b>eight expert FFNs</b>. Each one is a complete feed-forward network.",
           show: [], hide: ["#mr-router", "#mr-top2", "#mr-flow", "#mr-blend", "#mr-next", "#mr-punch"] },
-        { caption: "The <b>router</b>, one small linear layer, scores all eight experts for this token. That is the whole routing mechanism: one matrix multiply and a softmax.",
+        { caption: "The <b>router</b>, one small linear layer, scores all eight experts for this token. This takes one matrix multiplication and a softmax, which turns the scores into shares that add up to 1.",
           show: ["#mr-router"] },
         { caption: "<b>Top-2 selection</b>: E3 (.61) and E7 (.27) win. The other six experts do not run for this token.",
           show: ["#mr-top2"] },
         { caption: "The token flows through the two winners only. That is <b>2/8 of the FFN compute</b>, even though all 8 experts' parameters sit in memory.",
           show: ["#mr-flow"] },
-        { caption: "The two outputs <b>blend, weighted by the gate scores</b>. From outside, the block behaves like one FFN whose contents changed for this token.",
+        { caption: "The two outputs are <b>added, weighted by the router scores</b>. The two scores are first scaled so that they add up to 1 (renormalized). For the rest of the network, the result looks like the output of one normal FFN.",
           show: ["#mr-blend"] },
-        { caption: "The <b>next</b> token routes to a different pair. Routing is <b>per token, not per sequence</b>. So 46.7B parameters are stored, and 12.9B are active per token. Memory pays for the total; compute pays for the active part.",
+        { caption: "The <b>next</b> token goes to a different pair. The choice is made <b>for each token, not once per text</b>. So 46.7B parameters are stored, and 12.9B are active per token. Memory depends on the total, computing time on the active part.",
           show: ["#mr-next", "#mr-punch"], holdMs: 6000 }
       ]
     });
   });
   </script>
 
-  <h2>The router: a learned traffic cop with problems</h2>
+  <h2>The router can overuse a few experts, and how training prevents it</h2>
 
   <p>
-    The router learns by ordinary backpropagation.
-    Gradients flow through the gate weights of whichever experts ran.
-    That creates a well-known failure: <strong>rich-get-richer collapse</strong>.
+    The router is trained together with the rest of the model (<a href="../03-neural-nets/backprop-intuition.html">backpropagation (M3.4)</a>).
+    But an expert only learns from the tokens it receives.
+    That causes a well-known problem. The experts that already get many tokens get more and more of them (<strong>rich-get-richer collapse</strong>):
   </p>
   <ol>
     <li>One expert starts slightly better by chance.</li>
     <li>The router sends it more tokens, so it gets more training.</li>
     <li>It improves faster, so the router sends it even more tokens.</li>
-    <li>Eventually one or two experts take all the traffic, and the rest sit idle.</li>
+    <li>In the end, one or two experts process almost all tokens, and the rest do nothing.</li>
   </ol>
   <p>
-    The result behaves like a smaller dense model, while the idle experts still use memory.
-    The standard fix is a <strong>load-balancing auxiliary loss</strong>: a small penalty when expert traffic in a batch is uneven.
-    It nudges the router to spread tokens without dictating assignments.
-    DeepSeek-V3 instead adjusts a per-expert bias on the router scores to balance traffic (auxiliary-loss-free balancing).
+    The model then works like a much smaller normal model, but the unused experts still take memory.
+    The standard fix is a <strong>load-balancing loss</strong>. It is an extra training penalty that grows when some experts get many more tokens than others.
+    So the router learns to spread the tokens, but it can still choose which expert gets which token.
+    DeepSeek-V3 does it without an extra penalty. It adds a small number to the score of each expert: higher for experts with too few tokens, lower for those with too many.
   </p>
   <p>
-    Many training systems also set a <strong>capacity factor</strong>: a maximum number of tokens per expert per batch.
-    It keeps the batched matrix multiplies rectangular.
-    Tokens that overflow a popular expert get <strong>dropped</strong>: they skip the layer through the residual connection (M5.5).
-    Newer "dropless" MoE kernels avoid dropping tokens at all.
+    Many training systems also limit how many tokens one expert may get per batch (the <strong>capacity factor</strong>).
+    GPUs work best on tables of fixed size, and with a limit every expert gets a table of the same size.
+    If too many tokens choose the same expert, the extra ones are <strong>dropped</strong>. They are not lost: they skip this layer and continue unchanged through the residual connection, a path around the layer (M5.5).
+    Newer "dropless" implementations do not need to drop tokens.
   </p>
 
   <figure class="anim" id="fig-moebalance">
-    <div class="fig-title">Animation · Why routers need balancing</div>
+    <div class="fig-title">Animation · Why the router needs balancing</div>
     <svg viewBox="0 0 640 400" aria-labelledby="fig-mb-t">
       <title id="fig-mb-t">Rich-get-richer routing collapse and the load-balancing loss that prevents it</title>
       <g id="mb-base">
@@ -248,11 +253,11 @@
       steps: [
         { caption: "Early in training, traffic is roughly even. E1 happens to be <b>slightly better</b> than the others, by random chance.",
           show: [], hide: ["#mb-loop", "#mb-collapse", "#mb-balance", "#mb-punch"] },
-        { caption: "The router sends E1 <b>more tokens</b>. E1 trains more, improves more, and wins even more routing. The loop feeds itself.",
+        { caption: "The router sends E1 <b>more tokens</b>. E1 trains more, gets better, and then receives even more tokens. The effect grows by itself.",
           show: ["#mb-loop"] },
-        { caption: "<b>Collapse</b>: two experts take nearly all the traffic, and six sit idle. You now pay GPU memory for 8 experts and get a dense model's behavior.",
+        { caption: "<b>Collapse</b>: two experts process nearly all tokens, and six do nothing. You need GPU memory for 8 experts but get the quality of a small model.",
           show: ["#mb-collapse"] },
-        { caption: "The fix: a <b>load-balancing auxiliary loss</b>. It adds a small penalty for uneven traffic in each batch. That flattens the distribution without dictating which expert gets which token.",
+        { caption: "The fix: a <b>load-balancing loss</b>. It adds a small penalty when the tokens in a batch are spread unevenly. The router then spreads them, but still chooses which expert gets which token.",
           show: ["#mb-balance"] },
         { caption: "Every production MoE trains with some form of balancing. Without it, the model <b>pays the memory cost of all experts but gets the quality of two</b>.",
           show: ["#mb-punch"], holdMs: 5800 }
@@ -261,43 +266,43 @@
   });
   </script>
 
-  <h2>Params ≠ FLOPs anymore</h2>
+  <h2>Memory depends on all parameters, speed on the active ones</h2>
 
   <p>
-    Until now, the course relied on one rule: parameter count predicts both memory <em>and</em> compute.
-    MoE breaks that rule.
+    For a normal model, one number tells you both how much memory it needs <em>and</em> how much computing it does: the parameter count.
+    For MoE you need two numbers.
   </p>
   <ul>
     <li>
-      <strong>Memory pays for the total.</strong>
-      All 46.7B parameters must sit in GPU memory (VRAM), because any token might route to any expert.
-      M7.2's memory math uses the big number.
+      <strong>Memory depends on the total.</strong>
+      All 46.7B parameters must be in GPU memory (VRAM), because the next token might need any expert.
+      To estimate memory (M7.2), use the big number.
     </li>
     <li>
-      <strong>Compute pays for the active part.</strong>
+      <strong>Computing depends on the active part.</strong>
       Each token uses 12.9B parameters.
-      So the floating-point operations (FLOPs) per token behave like a ~13B model.
-      M7.5's cost math uses the small number.
+      So the number of calculations per token (FLOPs, floating-point operations) is that of a ~13B model.
+      To estimate the cost per token (<a href="../07-compute-and-scale/inference-economics.html">inference economics (M7.5)</a>), use the small number.
     </li>
   </ul>
   <p>
-    This split explains how MoE behaves in serving:
+    This explains when MoE works well in production:
   </p>
   <ul>
     <li>
-      <strong>At high batch sizes it does well.</strong>
-      Many tokens spread across all experts, so every loaded parameter does useful work.
+      <strong>With many users at the same time (large batches), it does well.</strong>
+      Together their tokens use all experts, so all the parameters in memory do useful work.
     </li>
     <li>
-      <strong>At batch size 1 it disappoints.</strong>
-      You pay the full memory bill for one user.
-      Decode is limited by memory bandwidth (M7.1).
-      Across layers and steps, different experts fire, so each step still reads a large share of the weights.
+      <strong>With one user (batch size 1), it disappoints.</strong>
+      You need the full memory for one user.
+      Generating text is limited by how fast weights can be read from memory (<a href="../07-compute-and-scale/tensors-gpus-and-batching.html">GPUs and batching (M7.1)</a>).
+      Different experts run across layers and steps, so each step still reads a large share of the weights.
     </li>
     <li>
-      <strong>At large scale, experts are split across GPUs (expert parallelism).</strong>
-      Every MoE layer then sends tokens to their experts' GPUs and back (an all-to-all exchange).
-      M7.3's lesson applies: using many GPUs' memory always costs communication time.
+      <strong>Very large models put different experts on different GPUs (expert parallelism).</strong>
+      In every MoE layer, tokens then travel to the GPU of their expert and back (an all-to-all exchange).
+      This communication takes time, as always when a model is split over several GPUs (<a href="../07-compute-and-scale/training-at-scale.html">training at scale (M7.3)</a>).
     </li>
   </ul>
 
@@ -305,48 +310,47 @@
     <div class="math">active ≈ attention + shared &nbsp;+&nbsp; k · params<sub>expert</sub>
       &nbsp;&nbsp;(Mixtral: ≈ 12.9B of 46.7B with k = 2 of 8)</div>
     <div class="plain">
-      <b>In plain words:</b> per token, you pay for attention (always dense), the shared layers, and k experts' worth of FFN.
-      The other N−k experts cost memory, not compute.
+      <b>In plain words:</b> each token uses the attention weights, the other shared layers, and the parameters of k experts.
+      The other N−k experts take memory but no computing time.
     </div>
   </div>
 
   <div class="realnum callout">
     <div class="co-head">Real numbers</div>
     <ul>
-      <li>Mixtral 8×7B: 46.7B total, 12.9B active. It matched or beat Llama-2-70B on most reported benchmarks, with about 6× faster inference.</li>
+      <li>Mixtral 8×7B: 46.7B total, 12.9B active. (The total is below 8 × 7B, because the experts share everything except the FFN.) It matched or beat Llama-2-70B on most reported benchmarks, with about 6× faster inference.</li>
       <li>DeepSeek-V3: 671B total, 37B active. It has 256 small routed experts and picks 8 per token, plus one shared expert that every token uses.</li>
       <li>Many open-weight frontier models released since 2025 are MoE, including DeepSeek-V3, Qwen3, Llama 4 and gpt-oss.</li>
-      <li>GPT-4 is widely reported to be an MoE. OpenAI has never confirmed this, so label it as a report when you repeat it.</li>
+      <li>GPT-4 is widely reported to be an MoE. OpenAI has never confirmed this, so say "reported" when you repeat it.</li>
     </ul>
   </div>
 
-  <h2>What experts actually learn</h2>
+  <h2>What the experts learn: mostly kinds of tokens, not topics</h2>
 
   <p>
-    The name "expert" promises more than it delivers.
-    Analyses of trained MoEs mostly do <em>not</em> find a "biology expert" or a "law expert".
-    Routing choices correlate with <strong>token-level features</strong> instead:
+    The name "expert" is misleading.
+    Studies of trained MoE models mostly do <em>not</em> find a "biology expert" or a "law expert".
+    Instead, the choice of expert depends mostly on <strong>what kind of token it is</strong>:
   </p>
   <ul>
     <li>punctuation;</li>
     <li>numbers;</li>
-    <li>code tokens;</li>
-    <li>whitespace patterns;</li>
-    <li>particular syntactic positions.</li>
+    <li>words from program code;</li>
+    <li>spaces and line breaks;</li>
+    <li>certain positions in the grammar of a sentence.</li>
   </ul>
   <p>
-    The router sees only one token's hidden state.
-    So it specializes on what that state shows, which is mostly surface form and syntax rather than topic.
-    M5.4 found the same about attention heads.
-    The specialization is real and measurable, but it rarely matches the human-friendly story in diagrams.
-    The engineering benefit holds either way: quality per FLOP improves.
+    The router sees only the vector of one token (its hidden state).
+    This shows mostly the form of the token and its role in the sentence, not the topic of the text.
+    So the experts do specialize, and you can measure it. But they rarely match the neat labels in diagrams.
+    The benefit does not depend on that: you get more quality for the same amount of computing.
   </p>
 
-  <h2>The rest of the modern decoder, in one config</h2>
+  <h2>Reading the config file of a modern model, line by line</h2>
 
   <p>
-    Mixtral's <code>config.json</code> is the course's final exam.
-    You can now read every line, the same way you read the encoder config in M5.6.
+    Every model on Hugging Face has a file named <code>config.json</code> that describes its architecture. Here are the main lines for Mixtral.
+    The numbers in brackets are the lessons that explain each line, for example 5.5 for the residual stream.
   </p>
 
 <pre><code>{
@@ -364,27 +368,28 @@
 </code></pre>
 
   <p>
-    Every line maps to a page.
+    Some of these terms, in short:
   </p>
   <ul>
-    <li><strong>RMSNorm</strong> is M5.5's LayerNorm without the mean-centering step.</li>
-    <li><strong>SwiGLU</strong> is an FFN with a learned gate that multiplies the expanded activations. It gives a few percent better quality per FLOP, so most new models adopted it.</li>
-    <li><strong>RoPE</strong> (Rotary Position Embedding) and <strong>GQA</strong> (Grouped-Query Attention) you met earlier.</li>
+    <li><strong>RMSNorm</strong> keeps the numbers in a vector in a good range. It is LayerNorm without the step that subtracts the mean (M5.5). <strong>Pre-norm</strong> means that this happens before each part of a block, not after it.</li>
+    <li><strong>SwiGLU</strong> is an FFN with a learned gate: it multiplies each value by a number that says how much of it to let through. It gives a few percent better quality for the same amount of computing, so most new models use it.</li>
+    <li><strong>RoPE</strong> (Rotary Position Embedding) tells the model where each token stands in the text, by rotating its vectors (<a href="../05-transformer/embeddings-and-positional-encoding.html">positional encoding (M5.2)</a>).</li>
+    <li><strong>GQA</strong> (Grouped-Query Attention) lets several attention heads share keys and values. This saves memory when generating text (<a href="../11-llm-era/context-windows-and-kv-cache.html">the KV cache (M11.2)</a>).</li>
   </ul>
   <p>
-    A "modern decoder" is not a new architecture.
-    It is the 2017 transformer with five well-chosen substitutions: RMSNorm, pre-norm, SwiGLU, RoPE and GQA.
-    MoE is one more, and you now understand it too.
+    So a modern language model (a decoder) is not a completely new architecture.
+    It is the transformer of 2017 with five changes: RMSNorm, pre-norm, SwiGLU, RoPE and GQA.
+    MoE is one more.
   </p>
 
   <div class="connect callout">
-    <div class="co-head">Connect it to your stack</div>
+    <div class="co-head">Connect the dots</div>
     <p>
-      This explains why pricing pages keep offering near-flagship quality at low prices.
-      An MoE delivers quality tied to its total parameters, at a per-token compute cost tied to its active parameters.
-      It also explains why two dashboards disagree about the same model.
-      VRAM usage reflects the 47B total (M7.2).
-      Tokens per second reflect the 13B active (M7.5).
+      MoE is one reason why API providers can offer strong models at low prices.
+      The quality comes closer to that of a model with the total number of parameters, while the computing cost per token depends only on the active ones.
+      It also explains why two numbers for the same model seem to disagree.
+      The GPU memory it uses looks like a 47B model (M7.2).
+      The tokens per second look like a 13B model (M7.5).
       Both are correct; they measure different costs.
     </p>
   </div>
@@ -392,31 +397,30 @@
   <div class="build callout">
     <div class="co-head">Build it: a router in numpy</div>
     <ol>
-      <li>Make 8 small two-layer MLPs (the experts) and one 8-way linear router.</li>
-      <li>For a batch of random "tokens", softmax the router scores and keep the top 2.</li>
-      <li>Run only the chosen experts, and blend their outputs by gate weight.</li>
-      <li>Count multiply-adds and compare with running all 8. You will see the 2/8 compute ratio.</li>
-      <li>Train on a toy task. Print traffic per expert with and without a load-balance penalty (<code>penalty = var(traffic)</code> works).</li>
+      <li>Make 8 small networks with two layers each (the experts), and one matrix that gives 8 scores (the router).</li>
+      <li>For a batch of random vectors (the "tokens"), apply softmax to the router scores and keep the top 2.</li>
+      <li>Run only the chosen experts, and add their outputs, weighted by the scores.</li>
+      <li>Count the multiplications and compare with running all 8. You will see the ratio 2/8.</li>
+      <li>Train on a small invented task. Print the number of tokens per expert with and without a load-balance penalty (<code>penalty = var(traffic)</code> works).</li>
     </ol>
     <p>
-      Without the penalty you should see collapse. With it, traffic stays spread out.
+      Without the penalty, a few experts usually get most of the tokens (collapse). With it, the tokens stay spread out.
     </p>
   </div>
 
   <h2>If you remember one thing</h2>
 
   <p>
-    MoE splits one number you used to trust into two.
+    In an MoE model, one parameter count is not enough. You need two:
   </p>
   <ul>
     <li><strong>Total parameters</strong> are what you store: memory, VRAM and download size.</li>
     <li><strong>Active parameters</strong> are what each token runs: FLOPs, latency and per-token cost.</li>
   </ul>
   <p>
-    A learned router picks the top-k experts per token.
-    A load-balancing loss stops it from collapsing onto a few favorites.
-    Attention stays dense throughout.
-    A model card that says "8×7B, 13B active" quotes both numbers.
+    A learned router picks the top-k experts for each token.
+    A load-balancing loss stops it from using only a few of them.
+    All tokens still share the same attention weights.
     Is a 47B MoE "bigger" than a 13B dense model?
     It is bigger in memory and usually better in quality, but the same size in compute.
   </p>
@@ -424,24 +428,24 @@
   <div class="interview">
     <h2>Interview questions</h2>
     <details>
-      <summary>Total vs active parameters — which predicts memory, which latency, which quality?</summary>
-      <div><p>Memory follows total parameters. All experts must stay in VRAM because any token may route to any of them. So a 47B-total MoE needs storage for ~47B parameters (M7.2's math on the big number). Latency and per-token cost follow active parameters. Each token runs attention plus k experts, so FLOPs and decode speed are in the ~13B class. One caveat: decode at batch size 1 is bandwidth-bound, and different experts fire across layers. So small-batch latency is somewhat worse than a true 13B dense model. Quality sits between the two and is usually closer to what the total buys. Mixtral (46.7B total, 12.9B active) matched Llama-2-70B on most benchmarks with ~6× faster inference. Interviewers want this split stated in one sentence each. Bonus: point out that a VRAM dashboard and a tokens-per-second dashboard tell different, equally true stories.</p></div>
+      <summary>In an MoE model, what do total and active parameters tell you about memory, latency and quality?</summary>
+      <div><ul><li>Memory depends on the total. All experts must stay in GPU memory (VRAM), because any token may need any of them. So a model with 47B total parameters needs memory for ~47B (M7.2).</li><li>Latency and cost per token depend on the active parameters. Each token uses attention plus k experts, so the number of calculations and the speed are similar to a ~13B model. One exception: with a single user (batch size 1), speed is limited by reading weights from memory, and different experts run across layers. So it is somewhat slower than a real 13B model.</li><li>Quality is between the two, usually closer to a model with the total size. Mixtral (46.7B total, 12.9B active) matched Llama-2-70B on most benchmarks with ~6× faster inference.</li></ul></div>
     </details>
     <details>
       <summary>Why does MoE need a load-balancing loss, and what happens without it?</summary>
-      <div><p>The router trains on the same gradients as everything else, which creates a feedback loop. An expert that starts slightly better receives more tokens. It then gets more gradient updates, improves faster and wins even more routing. Left alone, traffic collapses onto one or two experts. The rest become idle parameters that still use VRAM, and the model behaves like a smaller dense network. The load-balancing auxiliary loss adds a small penalty for uneven traffic per batch. That keeps all experts in the training signal without hard-assigning tokens. DeepSeek-V3 reaches the same goal with a per-expert bias on the router scores instead of an extra loss. Related machinery: a capacity factor caps tokens per expert per batch, so batched matrix multiplies stay rectangular. Overflow tokens get dropped: they pass through the residual connection and skip the layer. Newer dropless MoE implementations avoid this.</p></div>
+      <div><p>An expert only learns from the tokens it receives. An expert that starts slightly better gets more tokens, so it learns more and then gets even more tokens. Without a correction, one or two experts end up with almost all tokens. The others do nothing but still use GPU memory, and the model is only as good as a much smaller one. The load-balancing loss adds a small penalty when the tokens in a batch are spread unevenly. So all experts keep learning, but the router still decides which token goes where. DeepSeek-V3 reaches the same goal without an extra loss: it adds a correction (a bias) to each expert's router score.</p><p>A related term is the capacity factor, a limit on the tokens per expert and batch. It gives every expert a table of the same size, which GPUs need to work fast. Tokens above the limit are dropped: they skip the layer through the residual connection. Newer "dropless" implementations avoid this.</p></div>
     </details>
     <details>
       <summary>Why put the experts in the FFN but keep attention dense?</summary>
-      <div><p>Three reasons. (1) Capacity: the FFN holds roughly two-thirds of each block's parameters (M5.5). Splitting it into experts multiplies capacity where most of the parameters already are. (2) Function: the FFN acts as a per-token key-value memory for pattern lookup and fact storage, which splits naturally into specialists. Attention's job is to move information between tokens. Splitting it would break up the mechanism that lets tokens communicate, and a per-token expert choice fits poorly with an operation defined across the whole sequence. (3) Practicality: the FFN runs independently on each token, so sending different tokens to different experts parallelizes easily. Research has tried sparse per-token attention variants, but they add complexity for less gain. In short: specialize the memory, and share the communication layer.</p></div>
+      <div><p>Three reasons:</p><ol><li>Size: the FFN holds roughly two-thirds of each block's parameters (M5.5). So extra experts add capacity where most of the parameters already are.</li><li>Function: the FFN works like a memory of patterns and facts, and it treats each token alone. Such a memory is easy to split. Attention moves information between tokens. If different tokens used different attention weights, it would be harder for them to exchange information.</li><li>Speed: the FFN handles each token independently. So it is easy to send different tokens to different experts in parallel.</li></ol><p>Researchers have also tried experts in attention, but this is more complex and gains less. In short: split the memory, and share the part where tokens communicate.</p></div>
     </details>
     <details>
-      <summary>Why does MoE shine at high batch sizes but disappoint at batch 1?</summary>
-      <div><p>At high batch sizes, each step has many tokens spread across all experts. Every parameter held in VRAM does useful work, and per-token compute stays at the cheap "active" rate. You get large-model quality at small-model FLOPs, with the memory cost shared across many users. At batch size 1, decode is limited by memory bandwidth (M7.1, M7.5). Each step reads weights from VRAM, and different experts fire across layers and steps. So you read a large share of a 47B model's weights to serve one user. You pay the full memory cost but share it with no one. At scale, experts are split across GPUs, which adds an all-to-all communication step in every MoE layer. That adds more latency for a single stream. Result: MoE is a throughput architecture. API providers benefit most; single-user local inference benefits much less.</p></div>
+      <summary>Why does MoE work well with many users at once (large batches) but less well with one user (batch size 1)?</summary>
+      <div><p>With large batches, each step has many tokens, and together they use all experts. So every parameter in GPU memory does useful work, and each token still needs only the computing of the active part. The quality is that of a larger model, and many users share the cost of the memory.</p><p>With batch size 1, generating text is limited by how fast weights can be read from memory (M7.1, M7.5). Each step reads weights from VRAM, and different experts run across layers and steps. So you read a large share of a 47B model's weights to serve one user. You pay for the full memory, but nobody shares the cost.</p><p>In very large systems, the experts are on different GPUs. Then every MoE layer must send tokens between GPUs, and a single user waits longer. Result: MoE is best for serving many users at once. API providers benefit most, a single user on a local machine much less.</p></div>
     </details>
     <details>
-      <summary>Is a 47B-total MoE "bigger" than a 13B dense model? Give the honest comparison.</summary>
-      <div><p>It depends which cost you measure. Storage and memory: yes, bigger. You download and hold ~47B parameters and size VRAM for that. Per-token compute: no. With ~13B active, FLOPs, decode speed and marginal cost are in the dense-13B class. Quality: usually better than a dense 13B by a margin you can measure, because different tokens use different parameters, which gives more capability per FLOP. It typically falls short of a dense 47B trained on the same data. So the honest answer has three parts: memory of a 47B, compute of a 13B, and quality in between, usually much nearer the top. A single-number answer, in either direction, ignores one of the two costs. The "8×7B" naming invites exactly that confusion.</p></div>
+      <summary>Is an MoE with 47B total parameters "bigger" than a normal (dense) 13B model?</summary>
+      <div><p>It depends on what you measure:</p><ul><li>Memory and download size: yes. You need space for ~47B parameters.</li><li>Computing per token: no. With ~13B active, the calculations, the speed and the cost of each extra token are similar to a dense 13B model.</li><li>Quality: usually better than a dense 13B, because different tokens can use different parameters. It is typically below a dense 47B trained on the same data, but much closer to it than to the 13B.</li></ul><p>So one number is not enough. It has the memory of a 47B, the computing of a 13B, and a quality in between. The name "8×7B" makes this easy to misunderstand.</p></div>
     </details>
   </div>
 

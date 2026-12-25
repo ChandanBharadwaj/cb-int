@@ -13,45 +13,47 @@
   <h1>Reranking &amp; Retrieval Quality</h1>
 
   <p>
-    M9.2 left a trade-off open.
-    Bi-encoders embed the query and each document separately, which is fast but coarse.
-    Cross-encoders read both together, which is accurate but slow.
-    Re-ranking resolves this by using each model where it is strong, instead of choosing one.
-    It is the highest-leverage upgrade that most Retrieval-Augmented Generation (RAG) systems lack.
-    You already have every part:
+    In Retrieval-Augmented Generation (RAG), a system searches your documents and gives the best pieces (chunks) to a Large Language Model (LLM), which answers from them (<a href="../12-your-stack/rag-internals.html">RAG internals (M12.1)</a>).
+    If the right chunk is not among the first few results, the LLM cannot give the right answer.
+    <strong>Re-ranking</strong> fixes many of these cases: a second, more accurate model sorts the first results again.
+  </p>
+  <p>
+    Two kinds of models work together (<a href="../09-sentence-embeddings/siamese-networks-sbert.html">siamese networks (M9.2)</a> explains both):
   </p>
   <ul>
-    <li>the bi-encoder from M9;</li>
-    <li>the cross-encoder from M9.2;</li>
-    <li>the retrieval metrics from M9.5.</li>
+    <li>a <strong>bi-encoder</strong> turns the query and each chunk into a vector separately, and compares the vectors. This is fast but less accurate;</li>
+    <li>a <strong>cross-encoder</strong> reads the query and one chunk together and gives a score. This is accurate but slow.</li>
   </ul>
+  <p>
+    This page also covers how to merge two result lists, and how to improve the question itself.
+  </p>
 
-  <h2>Two-stage retrieval: recall fast, then rank smart</h2>
+  <h2>Two stages: find 50 candidates fast, then sort them carefully</h2>
 
   <p>
     The key point: you do not need high accuracy on all million chunks.
-    You need it only on the few chunks you show the Large Language Model (LLM).
+    You need it only for the few chunks that you give to the LLM.
     So split the job into two stages.
   </p>
   <ol>
     <li>
-      <strong>Stage 1 (retrieve)</strong>: the bi-encoder scans your pre-embedded index and returns the top ~50 candidates.
-      Its job is <em>recall</em>: get the right chunk somewhere in those 50, cheaply.
+      <strong>Stage 1 (retrieve)</strong>: the bi-encoder compares the query with all stored chunk vectors and returns the top ~50 candidates.
+      Its job is <em>recall</em>: the right chunk must be somewhere in those 50.
     </li>
     <li>
-      <strong>Stage 2 (re-rank)</strong>: a cross-encoder reads the query <em>together with</em> each of those 50 (full cross-attention, M9.2).
-      It re-scores them and moves the truly relevant ones into the top ~5.
-      Its job is <em>precision</em> at the top.
+      <strong>Stage 2 (re-rank)</strong>: a cross-encoder reads the query <em>together with</em> each of those 50.
+      It gives each one a new score, and the best ~5 go to the LLM.
+      Its job is <em>precision</em>: the first few results must be the right ones.
     </li>
   </ol>
   <p>
-    Fifty slow, accurate passes are cheap.
-    Fifty <em>million</em> would be impossible, which is why stage 1 filters down to 50 first.
-    The funnel makes the expensive model affordable.
+    The cross-encoder must run once per chunk.
+    On a GPU, 50 runs take a fraction of a second. Running it on millions of chunks for every question would take far too long.
+    So stage 1 reduces the work, and stage 2 can use the slow, accurate model.
   </p>
 
   <figure class="anim" id="fig-funnel">
-    <div class="fig-title">Animation · The retrieve-then-re-rank funnel</div>
+    <div class="fig-title">Animation · From one million chunks to 50, then to the best 5</div>
     <svg viewBox="0 0 640 400" aria-labelledby="fig-funnel-t">
       <title id="fig-funnel-t">Millions of chunks narrowed to 50 by a bi-encoder then reordered to top 5 by a cross-encoder</title>
       <!-- corpus -->
@@ -101,61 +103,59 @@
         svg: "#fig-funnel svg",
         caption: "#fig-funnel-cap",
         steps: [
-          { caption: "A million chunks. A cross-encoder that reads the query with each one would need a million slow forward passes per question. That is impossible in real time." },
-          { caption: "Stage 1: the bi-encoder scans all million chunks using pre-computed vectors and cheap cosine scores. It is fast and tuned for RECALL: the right chunk only has to land somewhere in the top 50.", show: ["#f-s1"], holdMs: 5800 },
-          { caption: "Out comes a shortlist of 50. Recall is high, but the ORDER is rough. Bi-encoders compress each side separately, so subtle relevance signals get lost.", show: ["#f-50"], holdMs: 5600 },
-          { caption: "Stage 2: the cross-encoder reads the query TOGETHER with each of the 50 (full cross-attention, M9.2). 50 slow passes are cheap. It re-scores each chunk for real relevance.", show: ["#f-s2"], holdMs: 5800 },
-          { caption: "The payoff: a chunk that cosine ranked #37 moves to #1, because the cross-encoder read it against the query (positions are illustrative). Only the top 5 go to the LLM.", show: ["#f-5", "#f-reorder"], holdMs: 6000 },
-          { caption: "Each model does what it is good at. The bi-encoder recalls cheaply over everything. The cross-encoder ranks precisely over the survivors. That is re-ranking.", show: ["#f-punch"], holdMs: 6000 }
+          { caption: "A million chunks. A cross-encoder would have to read the query together with each one: a million slow runs of the model per question. Nobody can wait that long." },
+          { caption: "Stage 1: the bi-encoder searches all million chunks. Their vectors were computed ahead of time, so only cheap cosine comparisons are left. Its goal is RECALL: the right chunk only has to be somewhere in the top 50.", show: ["#f-s1"], holdMs: 5800 },
+          { caption: "The result is a list of 50 candidates. The right chunk is probably in it, but the ORDER is not reliable. A bi-encoder compresses each text into one vector on its own, so fine details get lost.", show: ["#f-50"], holdMs: 5600 },
+          { caption: "Stage 2: the cross-encoder reads the query TOGETHER with each of the 50 chunks, word by word. It gives each chunk a new, more accurate score. For only 50 chunks, this is fast enough.", show: ["#f-s2"], holdMs: 5800 },
+          { caption: "The result: a chunk that was at position 37 moves to position 1, because the cross-encoder saw that it answers the question (positions are illustrative). Only the top 5 go to the LLM.", show: ["#f-5", "#f-reorder"], holdMs: 6000 },
+          { caption: "Each model does what it is good at. The bi-encoder quickly finds candidates among all chunks. The cross-encoder sorts these few candidates accurately. That is re-ranking.", show: ["#f-punch"], holdMs: 6000 }
         ]
       });
     });
   </script>
 
-  <h2>Why the cross-encoder is worth the wait</h2>
+  <h2>Why a cross-encoder is more accurate, and why it is slow</h2>
 
   <p>
-    Recall M9.2's core distinction.
-    A bi-encoder compresses the query into one vector and each document into another, <em>before</em> they meet.
-    So it cannot notice that "not" in the query flips the document's meaning.
-    It also cannot link a pronoun in the query to a term in the document.
+    A bi-encoder compresses the query into one vector and each document into another, <em>before</em> they are compared.
+    So small but important details can get lost. "Hotels that do not allow pets" and "hotels that allow pets" get similar vectors.
   </p>
   <p>
     A cross-encoder feeds <code>[query] [SEP] [document]</code> through the transformer as one sequence.
-    Every query token attends to every document token (M5.3).
-    So it catches negation, references between the texts (coreference) and fine relevance differences that a compressed vector loses.
+    (<code>[SEP]</code> is a special token that separates the two texts.)
+    Through attention, every word of the query can be compared with every word of the document (<a href="../05-transformer/self-attention-qkv.html">self-attention (M5.3)</a>).
+    So it can notice a "not", or see which name in the document a word in the query refers to (coreference).
   </p>
   <p>
-    The catch: nothing can be precomputed.
-    The score depends on the query, so you cannot embed documents ahead of time.
-    That is why a cross-encoder can only run on a small candidate set, and why stage 1 exists to produce one.
+    The disadvantage: you cannot compute anything ahead of time.
+    The score depends on the query, and you do not know the query before the user asks.
+    So a cross-encoder can only be used on a small number of candidates, and stage 1 must find these.
   </p>
 
-  <h2>Rank fusion: merging rankers that speak different scores</h2>
+  <h2>Merging two result lists with Reciprocal Rank Fusion (RRF)</h2>
 
   <p>
-    Hybrid search (M12.1's dense retrieval plus BM25) raises a practical question.
-    <em>How do you merge two ranked lists whose scores are not comparable?</em>
-    A cosine of 0.71 and a BM25 score of 14.3 share no scale.
-    Normalizing them is fragile, because score distributions change from query to query.
-    The widely used answer ignores scores entirely.
+    Many systems use hybrid search: vector search, which finds the same meaning, plus BM25, a keyword search that finds exact words (M12.1).
+    That gives two sorted lists. <em>How do you merge them if their scores are not comparable?</em>
+    A cosine of 0.71 and a BM25 score of 14.3 are on different scales.
+    Converting both to one scale is unreliable, because the range of scores changes from query to query.
+    So the common solution ignores the scores.
     <strong>Reciprocal Rank Fusion (RRF)</strong> uses only each document's <em>rank</em> in each list.
   </p>
 
   <div class="formula">
     <div class="math">RRF(d) = Σᵢ 1 / (k + rankᵢ(d)), &nbsp; k ≈ 60</div>
     <div class="plain">
-      <b>In plain words:</b> a document earns 1/(60 + rank) points from every ranker that lists it, and the points add up.
+      <b>In plain words:</b> d is a document, and rankᵢ(d) is its position in list i. It gets 1/(60 + rank) points from every list that contains it, and the points are added (Σ).
       Rank 1 earns ≈ 0.016 points, and rank 50 earns ≈ 0.009.
-      Top placements count more, but no single list dominates.
-      A document that BOTH rankers like beats one that only one ranker loves.
-      It needs no score calibration and no tuning beyond k.
-      That robustness is why many hybrid-search implementations use it as the default.
+      So higher positions count more, but the difference is small. A document that is in BOTH lists usually beats one that is at the top of only one list.
+      The constant k sets how much the top positions count. There is nothing else to tune, and the scores do not have to be comparable.
+      That is why many hybrid search systems use RRF by default.
     </div>
   </div>
 
   <figure class="anim" id="fig-fusion">
-    <div class="fig-title">Animation · Hybrid retrieval + RRF, one query</div>
+    <div class="fig-title">Animation · One query, two searches, one merged list</div>
     <svg viewBox="0 0 640 400" aria-labelledby="fig-fu-t">
       <title id="fig-fu-t">Dense and BM25 lists with complementary failures merged by reciprocal rank fusion</title>
       <text x="320" y="34" text-anchor="middle" font-size="17" class="sv-ink" font-weight="700">query: "error QX-411 refund policy"</text>
@@ -197,21 +197,21 @@
         svg: "#fig-fusion svg",
         caption: "#fig-fu-cap",
         steps: [
-          { caption: "This query mixes a literal error code with a concept people phrase in many ways. The dense retriever gets the meaning right. It misses 'QX-411', because its embedding treats the rare code as noise (M5.1's rare-token problem)." },
-          { caption: "BM25's exact-term matching finds the code at once. It misses every document that says 'returns' instead of 'refund'. The two failures mirror each other.", show: ["#fu-bm25"], holdMs: 5600 },
-          { caption: "RRF merges by RANK, not by score: each list awards 1/(60 + rank) points (scores shown are illustrative). The runbook (BM25's #1) and the policy (dense's #1) both reach the top, with no score calibration.", show: ["#fu-rrf"], holdMs: 6000 },
-          { caption: "Then the cross-encoder, this page's main tool, re-scores the fused top-10 with full attention to set the final order.", show: ["#fu-cross"] },
-          { caption: "The complete retrieval stack: two cheap wide nets with opposite blind spots, one rank-based merge and one expensive fine net. Each stage exists because of a failure mode you can now name.", show: ["#fu-punch"], holdMs: 6200 }
+          { caption: "This query contains an exact error code, and also an idea that people express in many ways. Vector search (dense) finds the right topic. It misses 'QX-411', because the embedding model has hardly ever seen this rare code." },
+          { caption: "BM25 looks for exact words and finds the code at once. But it misses documents that say 'returns' instead of 'refund'. So each search misses what the other one finds.", show: ["#fu-bm25"], holdMs: 5600 },
+          { caption: "RRF merges by POSITION, not by score: each list gives 1/(60 + rank) points (scores shown are illustrative). The runbook (first in BM25) and the policy (first in vector search) both reach the top.", show: ["#fu-rrf"], holdMs: 6000 },
+          { caption: "Then the cross-encoder reads the query with each of the top 10 of the merged list and sets the final order.", show: ["#fu-cross"] },
+          { caption: "The complete search: two fast searches that find different things, one merge by position, and one slow, accurate model for the final order.", show: ["#fu-punch"], holdMs: 6200 }
         ]
       });
     });
   </script>
 
-  <h2>Query transformations: fixing the question, not only the ranking</h2>
+  <h2>Improving the question before the search</h2>
 
   <p>
-    Sometimes retrieval fails because the <em>query</em> is the problem.
-    Three cheap rewrites help:
+    Sometimes the search fails because the <em>question</em> is short, vague or worded differently from the documents.
+    An LLM can rewrite it before the search. There are three common ways:
   </p>
   <ul>
     <li>
@@ -221,61 +221,59 @@
     </li>
     <li>
       <strong>HyDE (Hypothetical Document Embeddings)</strong>: an LLM writes a fake <em>answer</em>, and you search with that answer's embedding.
-      A hypothetical answer sits closer to the real answer in embedding space than the short question does.
-      This turns asymmetric search (M9.2) to your advantage.
+      The invented answer may be wrong, but it looks like the text you want to find: same length, same style, similar words.
+      So its vector is often closer to the real answer than the vector of the short question. The invented text itself is never shown to the user.
     </li>
     <li>
-      <strong>Decomposition</strong>: split a multi-part question into sub-questions, retrieve for each, then combine.
-      It is the retrieval version of chain-of-thought (M11.5).
+      <strong>Decomposition</strong>: split a question with several parts into smaller questions, search for each, then combine the results.
+      "Which of our plans is cheaper, and does it include support?" becomes one question about prices and one about support.
     </li>
   </ul>
   <p>
-    All three spend extra LLM calls to gain recall.
-    Measure whether the trade pays off on your data.
+    All three need extra LLM calls, which cost time and money, but they can find more of the right chunks.
+    Measure on your own data whether it is worth it.
   </p>
 
   <div class="realnum callout">
     <div class="co-head">Real numbers</div>
     <ul>
       <li>
-        A cross-encoder re-ranker over the top 50, such as <code>bge-reranker</code> or <code>ms-marco-MiniLM</code>, often lifts <strong>recall@5 and MRR (mean reciprocal rank) by 10–25 points</strong> on domain data.
-        It needs no retraining.
-        Hosted re-rank APIs and LLM-based re-rankers fill the same slot.
+        A cross-encoder re-ranker over the top 50, such as <code>bge-reranker</code> or <code>ms-marco-MiniLM</code>, often raises <strong>recall@5 and MRR by 10–25 points</strong> on data from a specific field.
+        Recall@5 is how often the right chunk is in the top 5. MRR (mean reciprocal rank) is higher the closer it is to first place (<a href="../09-sentence-embeddings/evaluating-and-tuning-embeddings.html">evaluating embeddings (M9.5)</a>).
+        You do not have to train anything.
+        You can also use a re-ranking API, or let an LLM do the sorting.
       </li>
       <li>
         Latency: a small cross-encoder re-ranks 50 pairs in <strong>~50–150 ms</strong> on a GPU, and longer on a CPU.
         The LLM generation call that follows usually takes much longer.
       </li>
       <li>
-        The settings: retrieve more in stage 1 (top 50 → 100) to raise the recall ceiling.
-        Keep fewer in stage 2 (top 5 → 3) to save context tokens (M11.2).
+        The settings: take more candidates in stage 1 (top 50 → 100), so that the right chunk is more often among them.
+        Keep fewer after stage 2 (top 5 → 3) to save tokens in the prompt (<a href="../11-llm-era/context-windows-and-kv-cache.html">context windows (M11.2)</a>).
       </li>
       <li>
-        Public benchmark example (MS MARCO passage ranking, MRR@10, representative figures): BM25 alone ≈ <strong>0.18</strong>, a dense bi-encoder ≈ <strong>0.33</strong>, plus a cross-encoder re-rank ≈ <strong>0.39</strong>.
-        Each stage of this page's pipeline is one step up that ladder.
+        Public benchmark example (MS MARCO passage ranking, MRR@10, representative figures): BM25 alone ≈ <strong>0.18</strong>, a bi-encoder ≈ <strong>0.33</strong>, a bi-encoder plus a cross-encoder for re-ranking ≈ <strong>0.39</strong>.
       </li>
     </ul>
     <p>
-      Rule of thumb: re-rank when bi-encoder recall@5 is mediocre but recall@50 is high.
-      Re-ranking recovers exactly that gap.
+      Rule of thumb: add re-ranking when the bi-encoder has the right chunk often in the top 50 but not often in the top 5.
+      Then the chunk is found but stands too low, and re-ranking fixes exactly that.
     </p>
   </div>
 
   <div class="connect callout">
     <div class="co-head">Connect the dots</div>
     <p>
-      This page turns M9.2's abstract trade-off into an architecture decision you will ship.
-      The bi-encoder is the twin-tower model you can pre-embed, which is why RAG scales.
-      The cross-encoder is the joint-attention reader you cannot pre-embed, which is why it is accurate.
-      GLiNER (M10.2) made the same move: it read labels and text together in one pass.
-      That was affordable because the "corpus", your label list, was tiny.
-      Re-ranking does the same thing: pay for joint attention only on a set small enough to afford it.
-      M9.5's metrics prove it worked, as the build shows.
+      The same idea appears in another lesson.
+      GLiNER is a model that finds names, places and other entities in a text. It reads the text together with the list of labels you are looking for (<a href="../10-ner/gliner-architecture.html">GLiNER (M10.2)</a>).
+      Reading two things together is accurate but expensive. It is affordable there because the list of labels is short.
+      Re-ranking does the same: it reads query and chunk together, but only for a small number of chunks.
+      The build below uses the metric from M9.5 to check whether it helps.
     </p>
   </div>
 
   <div class="build callout">
-    <div class="co-head">Build: add a re-ranker, measure the jump</div>
+    <div class="co-head">Build: add a re-ranker and measure the improvement</div>
 <pre><code>from sentence_transformers import SentenceTransformer, CrossEncoder
 import numpy as np
 
@@ -303,50 +301,48 @@ print("bi-encoder recall@5 :", recall_at_5(lambda q: retrieve(q, 5)))
 print("+ reranker recall@5 :", recall_at_5(lambda q: rerank(q, retrieve(q, 50))))
 </code></pre>
     <p>
-      Run it on the eval set you built in 9.5, and compare the two numbers.
-      Then test the trade-off.
-      Does retrieving 100 in stage 1 raise re-ranked recall further?
-      At what latency cost?
-      You are now tuning a two-stage retriever with real metrics.
-      That skill separates a demo RAG from a production one.
+      You need a test set: real questions, each with the ID of the chunk that answers it (9.5 shows how to build one).
+      Run the code and compare the two numbers.
+      Then try 100 candidates in stage 1 instead of 50.
+      Does the recall after re-ranking get better?
+      How much slower is it?
     </p>
   </div>
 
   <h2>If you remember one thing</h2>
   <p>
-    Re-ranking resolves M9.2's trade-off by <strong>splitting the work into stages.
-    A fast bi-encoder recalls the top ~50 from millions.
-    Then a slow cross-encoder reads the query with each of those 50 and reorders them into a precise top ~5.</strong>
-    It is the highest-return RAG upgrade that needs no retraining, often +10–25 recall points.
-    It is affordable only because stage 1 shrinks the candidate set.
-    Query rewrites such as multi-query and HyDE fix the other half of the problem: the question itself.
+    Re-ranking <strong>splits the search into two stages.
+    A fast bi-encoder finds the top ~50 among millions of chunks.
+    Then a slow, accurate cross-encoder reads the query with each of those 50 and picks the best ~5.</strong>
+    It needs no training and often adds 10–25 points of recall@5, so it is one of the best improvements for a RAG system.
+    It only works if stage 1 finds the right chunk. If it does not, improve stage 1, or let an LLM rewrite the question (multi-query, HyDE).
   </p>
 
   <div class="interview">
     <h2>Interview questions</h2>
     <details>
       <summary>Why use two stages instead of only the more accurate model everywhere?</summary>
-      <div><p>The accurate model, the cross-encoder, cannot precompute anything. Its score depends on the query and document together, so it needs one full forward pass per candidate at query time. Running it over a million-chunk corpus per query is not feasible: millions of passes and seconds to minutes of latency. The bi-encoder precomputes every document vector offline, so query-time work is cheap dot products. It can scan everything, but compressing each text separately loses fine relevance signals. Two stages let each model work where it is strong. The bi-encoder does cheap, high-recall filtering over the full corpus. The cross-encoder does precise re-ranking over the few dozen survivors. It is the classic cascade: cheap recall first, expensive precision second.</p></div>
+      <div><p>The accurate model, the cross-encoder, cannot precompute anything. Its score depends on the query and the document together. So it must run once for every candidate, after the user has asked. With a million chunks, that is a million runs per question, which is far too slow. The bi-encoder computes all document vectors ahead of time. At search time only cheap dot products are left, so it can search everything. But it compresses each text separately and loses fine details. With two stages, each model does what it is good at. The bi-encoder quickly reduces all documents to a few dozen candidates. The cross-encoder sorts these accurately.</p></div>
     </details>
     <details>
-      <summary>What specifically can a cross-encoder capture that a bi-encoder cannot, and why?</summary>
-      <div><p>It captures token-level interactions between query and document. Examples: negation ("side effects NOT including nausea" vs a document that lists nausea); coreference, meaning which entity a query pronoun refers to in the document; exact term alignment; and fine relevance differences between passages on the same topic. The mechanism: the bi-encoder pools each text into one fixed vector BEFORE the two interact. Any signal that needs tokens from both texts to attend to each other is gone at scoring time; the two vectors only get a dot product. The cross-encoder joins query and document into one sequence and runs full self-attention (M5.3). Every query token can attend to every document token, so those interactions survive. The price is that same joint processing: nothing can be precomputed.</p></div>
+      <summary>What can a cross-encoder notice that a bi-encoder misses, and why?</summary>
+      <div><p>It can compare single words of the query with single words of the document. Examples:</p><ul><li>negation: "side effects NOT including nausea" vs a document that lists nausea;</li><li>references: which name in the document a word in the query refers to (coreference);</li><li>exact terms that must match;</li><li>small differences between two passages on the same topic.</li></ul><p>The reason: a bi-encoder compresses each text into one vector BEFORE the two are compared. After that, only a dot product of two vectors is left, and the single words are gone. A cross-encoder joins query and document into one sequence and runs self-attention (M5.3), so every word can look at every other word. The price: nothing can be computed ahead of time.</p></div>
     </details>
     <details>
       <summary>How do you decide whether reranking is worth adding, and how do you tune the two k values?</summary>
-      <div><p>Diagnostic: measure recall@5 and recall@50 with the bi-encoder alone on a labeled eval set (M9.5). If recall@50 is high but recall@5 is mediocre, the right chunks ARE retrieved but ranked poorly. Re-ranking recovers exactly that gap, so add it. If recall@50 is already low, re-ranking cannot help, because it only reorders what stage 1 found. Fix stage 1 first: a better embedding model, hybrid search or better chunking. Tuning: k1 (stage-1 depth) sets the recall ceiling. Raise it (50 → 100) until re-ranked recall stops improving or latency hurts. k2 (final count) trades context tokens and lost-in-the-middle risk (M11.2) against coverage; 3–5 is typical. Always weigh latency, although re-ranker time is usually small next to LLM generation.</p></div>
+      <div><p>First measure recall@5 and recall@50 with the bi-encoder alone, on a test set with known answers (M9.5).</p><ul><li>If recall@50 is high but recall@5 is not, the right chunks ARE found but stand too low. Re-ranking fixes exactly that, so add it.</li><li>If recall@50 is already low, re-ranking cannot help, because it only reorders what stage 1 found. Improve stage 1 first: a better embedding model, hybrid search or better chunking.</li></ul><p>Then choose the two numbers. k1 is how many candidates stage 1 returns. Raise it (50 → 100) until recall after re-ranking stops improving or the search becomes too slow. k2 is how many chunks go to the LLM; 3–5 is typical. With more chunks, the answer is more likely to be included, but the prompt costs more, and the model may miss facts in the middle (M11.2). Re-ranking usually takes little time compared with the LLM's answer.</p></div>
     </details>
     <details>
-      <summary>Explain HyDE and why generating a fake answer to search with can beat searching with the question.</summary>
-      <div><p>HyDE (Hypothetical Document Embeddings): an LLM writes a plausible hypothetical answer to the query. You embed THAT answer and use it as the search vector. It works because of asymmetry (M9.2). Questions and answers differ in style and vocabulary, so a short question often sits far from its answering document in embedding space. A hypothetical answer looks like a document, so it lands near the real ones. It bridges the query-document gap without a specially trained asymmetric embedding model. Trade-offs: one extra LLM call per query, adding latency and cost. On unusual queries, the LLM may invent a wrong hypothetical answer that steers retrieval to the wrong place. So compare it against plain retrieval and multi-query on your eval set instead of assuming it helps.</p></div>
+      <summary>What is HyDE, and why can searching with an invented answer work better than searching with the question?</summary>
+      <div><p>HyDE (Hypothetical Document Embeddings): an LLM writes a possible answer to the question. You turn THAT answer into a vector and search with it. Questions and answers use different words and style. So the vector of a short question is often far from the vector of the document that answers it. An invented answer looks like a document, so its vector is closer to the real ones. This helps when your embedding model was not specially trained to match questions with answers (asymmetric search, M9.2). Disadvantages: one more LLM call per question, so it is slower and costs more. For unusual questions, the invented answer may be wrong and lead the search to the wrong place. So compare it with normal search and with multi-query on your test set.</p></div>
     </details>
     <details>
       <summary>Why does reciprocal-rank fusion use ranks instead of raw scores?</summary>
-      <div><p>The scores are not comparable. Cosine similarities are bounded, and their distribution depends on the embedding model. BM25 scores are unbounded and depend on corpus statistics. They share no scale, and per-query normalization is fragile. A query with one strong BM25 hit and a query with ten mediocre ones produce very different score distributions. Ranks are the one thing both rankers express the same way. The 1/(k + rank) form adds two useful properties. Top ranks count more, but smoothly, with no cliff between rank 1 and rank 2. And k ≈ 60 limits any single ranker's influence, so documents both rankers agree on win. The trade-off: rank-only fusion throws away confidence. A #1 with score 0.99 and a #1 with score 0.51 count the same. That is one reason a cross-encoder re-scoring stage afterwards still pays off.</p></div>
+      <div><p>The scores are not comparable. Cosine scores lie between -1 and 1, and their typical range depends on the embedding model. BM25 scores have no upper limit and depend on the words in your documents. Converting them to one scale for each query is unreliable: a query with one very strong BM25 result and a query with ten average ones give very different score ranges. But a position in a list means the same in both.</p><p>The formula 1/(k + rank) has two good properties. Higher positions count more, but there is no big jump between rank 1 and rank 2. And with k ≈ 60, no single list has too much influence, so documents that are in both lists win. The disadvantage: RRF ignores how sure a search was. A first place with score 0.99 and a first place with score 0.51 count the same. That is one reason to let a cross-encoder score the merged list again.</p></div>
     </details>
     <details>
-      <summary>Your RAG answers are wrong but manual inspection shows the right chunk is in the top 50, but not in the top 5. What do you change?</summary>
-      <div><p>This is the textbook case for re-ranking. Recall@50 is high and recall@5 is low: retrieval found the chunk, and ranking buried it. Add a cross-encoder re-ranker over the top 50, and pass its top 5 to the LLM. Expect a large jump in recall@5 and MRR without retraining. If re-ranking is not enough, try secondary changes. (1) Pass more chunks to the generator (5 → 8) if the context budget allows. (2) Check for lost-in-the-middle (M11.2), and move the best chunks to the edges of the prompt. (3) Consider hybrid search if exact-term queries are ranked badly because the dense embedding model blurs them. (4) Check that chunking is not splitting the answer across chunks. Confirm each change on the eval set. The point is that you can now measure the fix instead of guessing.</p></div>
+      <summary>Your RAG answers are wrong. You see that the right chunk is in the top 50 but not in the top 5. What do you change?</summary>
+      <div><p>This is exactly the case for re-ranking: the search found the chunk but put it too low. Add a cross-encoder that sorts the top 50 again, and pass its top 5 to the LLM. Recall@5 and MRR usually rise a lot, without any training. If that is not enough:</p><ol><li>Pass more chunks to the LLM (5 → 8), if the prompt has room.</li><li>Put the best chunks at the start or the end of the prompt, because models can miss facts in the middle (M11.2).</li><li>Add keyword search (hybrid search) if questions with exact terms, such as error codes, are ranked badly.</li><li>Check that chunking does not split the answer into two chunks.</li></ol><p>Test each change on your test set, so that you know whether it helped.</p></div>
     </details>
   </div>
 

@@ -13,35 +13,40 @@
   <h1>Context Windows &amp; the KV Cache</h1>
 
   <p>
-    If you use a Large Language Model (LLM) every day, you have seen three puzzles.
-    One mechanism explains all of them.
+    This page answers three questions about Large Language Models (LLMs):
   </p>
   <ul>
     <li>Why is there a limit on how much text the model can read at once (the context window)?</li>
-    <li>Why does the first token take seconds, while the rest stream fast? (M5.7 promised this answer.)</li>
+    <li>Why does the first word of an answer sometimes take seconds, while the rest appears fast?</li>
     <li>Why do long conversations get slower and more expensive as they grow?</li>
   </ul>
   <p>
-    The answers, in order: <strong>attention cost grows with the square of the
-    length, so the model keeps a Key-Value (KV) cache, and that cache is very
-    large</strong>.
+    The answers are connected. In attention, every token (a word or a piece of a word) is compared with
+    every other token. So <strong>the work grows with the square of the text length</strong>.
+    To avoid repeating work, the model stores results in a <strong>Key-Value (KV)
+    cache</strong>. Filling it takes time, which delays the first word. And it <strong>grows with every
+    token</strong>, so long conversations need a lot of GPU memory.
+  </p>
+  <p>
+    Read first: <a href="../05-transformer/self-attention-qkv.html">self-attention (M5.3)</a>, and <a href="../05-transformer/decoder-masking-and-generation.html">decoder, masking and generation (M5.7)</a>.
   </p>
 
-  <h2>Why context is finite: the n² wall</h2>
+  <h2>Why context is limited: attention cost grows with n²</h2>
 
   <p>
     In self-attention, every token looks at every other token (M5.3).
     That is its strength, and it is also its cost.
-    With n tokens, each attention head in each layer builds an n×n table of scores (the attention matrix).
-    Double the context and the attention work goes up 4×.
+    A model has many layers, and each layer runs attention several times in parallel (the attention heads).
+    With n tokens, each head in each layer builds an n×n table of scores (the attention matrix).
+    Double the text and the attention work goes up 4×.
     At 128k tokens, each of those tables has about 16 <em>billion</em> cells.
-    So the context window is not an arbitrary setting in a config file.
-    It marks the point where quadratic compute, plus cache memory (next section), stops being worth paying for.
+    So the limit is not an arbitrary number in a config file.
+    Beyond some length, the compute and the memory for the cache (next section) cost too much to be useful.
   </p>
   <p>
-    Frontier models in late 2026 advertise windows of roughly 200k to over 1M tokens.
-    Optimized kernels such as FlashAttention compute attention without storing the full table.
-    That keeps memory linear in length, but the compute still grows with n².
+    The strongest models in late 2026 advertise windows of roughly 200k to over 1M tokens.
+    One thing that helps is better GPU code such as FlashAttention. It computes attention without storing the full table.
+    Then memory grows only in proportion to the length, but the compute still grows with n².
   </p>
 
   <figure class="anim" id="fig-quad">
@@ -96,37 +101,38 @@
         svg: "#fig-quad svg",
         caption: "#fig-quad-cap",
         steps: [
-          { caption: "4 tokens give a 4×4 attention matrix: 16 query-key scores (the grid from M5.3). That is cheap." },
+          { caption: "4 tokens give a 4×4 attention matrix: 16 scores, one for each pair of tokens. That is cheap." },
           { caption: "Double the tokens: 8×8 = 64 scores. Twice the text means 4× the attention work, in every head of every layer.", show: ["#q-m2"], holdMs: 5200 },
-          { caption: "Double again: 16×16 = 256 scores. Compute grows with the square of the context length. A naive implementation also stores the whole grid.", show: ["#q-m3"], holdMs: 5200 },
+          { caption: "Double again: 16×16 = 256 scores. Compute grows with the square of the context length. A simple implementation also stores the whole grid in memory.", show: ["#q-m3"], holdMs: 5200 },
           { caption: "At production scale, 8k context means 64 million cells per head per layer. 128k means 16 billion. A bigger context window costs real compute.", show: ["#q-real"], holdMs: 5800 },
-          { caption: "So the window size is where quadratic compute plus cache memory (next section) stop being worth the price. It is a cost decision.", show: ["#q-note"], holdMs: 5600 }
+          { caption: "So the window size is a cost decision. At some length, the compute and the cache memory (next section) are no longer worth the price.", show: ["#q-note"], holdMs: 5600 }
         ]
       });
     });
   </script>
 
-  <h2>The KV cache: never compute the past twice</h2>
+  <h2>The KV cache: store past results instead of computing them again</h2>
 
   <p>
-    Recall how generation works (M5.7).
-    The model runs one forward pass, produces one new token, appends it, and repeats.
-    A naive version would re-process all 1,000 earlier tokens to produce token 1,001.
-    That re-computes their Key (K) and Value (V) vectors, which have not changed.
-    They cannot change, because the causal mask stops past tokens from seeing new ones.
+    An LLM writes one token at a time (M5.7).
+    It runs the whole network once (a forward pass), produces one new token, adds it to the text, and repeats.
+    In each layer, every token gets three vectors. The query (Q) says what the token looks for. The key (K) says what it offers. The value (V) is the information it passes on.
+    A simple version would process all 1,000 earlier tokens again to produce token 1,001.
+    That computes their K and V again, but these have not changed.
+    They cannot change, because a token may only look at tokens before it, never at later ones (the causal mask).
   </p>
   <p>
     The fix is a cache.
     <strong>Store every token's K and V the first time you compute them.
     At each new step, compute Q, K and V for the new token only.</strong>
     The new token's query (Q) then scores against all the cached keys and values.
-    This cuts the work per new token from quadratic to linear in the context length.
-    Chat would be too slow to use without it.
-    The catch is memory, as the next figure shows.
+    Without the cache, each new token would need the full n×n table again. With it, each new token needs only one row of n scores.
+    Without it, chat would be too slow to use.
+    The disadvantage is memory, as the next figure shows.
   </p>
 
   <figure class="anim" id="fig-kv">
-    <div class="fig-title">Animation · The cache that makes chat possible, and its memory bill</div>
+    <div class="fig-title">Animation · The KV cache, and how much memory it needs</div>
     <svg viewBox="0 0 640 400" aria-labelledby="fig-kv-t">
       <title id="fig-kv-t">KV cache storing keys and values per token, memory bar growing with sequence length</title>
       <text x="320" y="30" text-anchor="middle" font-size="18" class="sv-ink" font-weight="700">generating token by token</text>
@@ -182,12 +188,12 @@
         svg: "#fig-kv svg",
         caption: "#fig-kv-cap",
         steps: [
-          { caption: "Past tokens' K and V vectors never change, because the causal mask hides the future from them. So the model computes them once and stores them. That store is the KV cache." },
+          { caption: "The K and V vectors of past tokens never change, because a token cannot look at the tokens after it (the causal mask). So the model computes them once and stores them. That store is the KV cache." },
           { caption: "To generate 'interest', the model computes q, k and v for the NEW token only. Without the cache, it would re-process every past token at every step.", show: ["#kv-new"], holdMs: 5400 },
-          { caption: "The new query scores against all cached keys. That is one row of attention, not the whole matrix. Then the new k and v join the cache. Cost per token grows linearly.", show: ["#kv-arrows"], holdMs: 5600 },
-          { caption: "Now the bill. Llama-3.1-8B stores K and V for every token in every layer: about 128 KiB per token. 1k tokens take 128 MB. 8k tokens take 1 GB of GPU memory, for one conversation.", show: ["#kv-mem"], holdMs: 5800 },
-          { caption: "At 128k tokens the cache reaches 16 GB. That equals the 16-bit model weights. In practice, this memory, not compute, usually caps the context you can serve.", show: ["#kv-mem2"], holdMs: 5800 },
-          { caption: "This explains the two latencies. Prefill builds the whole prompt's cache in one parallel pass, so the first token is slow. Decode reuses the cache, so streaming is fast. The server holds that memory for your whole conversation.", show: ["#kv-punch"], holdMs: 6200 }
+          { caption: "The new query is compared with all cached keys. That is one row of attention, not the whole matrix. Then the new k and v are added to the cache. If the text is twice as long, a new token needs only twice the attention work, not 4×.", show: ["#kv-arrows"], holdMs: 5600 },
+          { caption: "Now the memory. Llama-3.1-8B, an open model with 8 billion weights, stores K and V for every token in every layer: about 128 KiB per token. 1k tokens take 128 MB. 8k tokens take 1 GB of GPU memory, for one conversation.", show: ["#kv-mem"], holdMs: 5800 },
+          { caption: "At 128k tokens the cache reaches 16 GB. That is as much as the model's own weights in 16-bit format. In practice, this memory, not compute, usually limits how long a context you can offer.", show: ["#kv-mem2"], holdMs: 5800 },
+          { caption: "This explains the slow start. First the model must read your whole prompt and fill the cache (prefill), so the first token takes time. Then it writes token by token and reuses the cache (decode), which is fast. While it works on your request, the server must hold all that memory.", show: ["#kv-punch"], holdMs: 6200 }
         ]
       });
     });
@@ -196,96 +202,94 @@
   <div class="formula">
     <div class="math">KV bytes = 2 · layers · kv_heads · head_dim · 2 bytes · n_tokens</div>
     <p class="plain">
-      In words: the cache holds two vectors per token (K and V).
-      It holds them for every layer and every KV head.
+      In words: the cache holds two vectors per token (K and V), which gives the first 2.
+      It holds them for every layer and every KV head (an attention head with its own K and V).
       Each vector has head_dim numbers, and each number takes 2 bytes in 16-bit floating point (fp16).
-      The formula is for one sequence, so multiply by batch size for concurrent requests.
+      The formula is for one conversation. For several at the same time, multiply by their number.
       For Llama-3.1-8B: 2 × 32 layers × 8 KV heads × 128 dims × 2 bytes =
       <strong>131,072 bytes (128 KiB) per token</strong>.
-      Multiply by your context length.
-      The result is GPU memory that someone pays for while your chat stays open.
+      Multiply by your context length to get the GPU memory for one conversation.
     </p>
   </div>
 
-  <h2>How long contexts became possible anyway</h2>
+  <h2>Four techniques that make long contexts possible</h2>
 
   <p>
-    Four techniques do most of the work. Each one fits in a short explanation.
+    The first two make the cache smaller. The third lets the model handle longer texts. The fourth reduces the attention work.
   </p>
   <ul>
     <li>
-      <strong>Grouped-Query Attention (GQA)</strong>: several query heads share one K/V head.
+      <strong>Grouped-Query Attention (GQA)</strong>: several attention heads have their own queries but share the same keys and values.
       Llama-3.1-8B has 32 query heads but only 8 KV heads.
       That shrinks the cache 4× with little quality loss.
-      The "kv_heads = 8" in the formula above is GQA at work.
+      That is why the formula above uses 8 KV heads.
       Multi-Query Attention (MQA) is the extreme case: all query heads share one KV head.
     </li>
     <li>
-      <strong>Compressed KV (latent attention)</strong>: DeepSeek's Multi-head Latent Attention (MLA) caches one small compressed vector per token.
-      The model rebuilds K and V from it when needed.
+      <strong>Compressed KV (latent attention)</strong>: DeepSeek's Multi-head Latent Attention (MLA) stores one small compressed vector per token in each layer.
+      The model computes K and V from it when needed.
     </li>
     <li>
-      <strong>RoPE scaling</strong>: Rotary Position Embedding (RoPE) encodes relative position as rotation angles (M5.2).
-      After training, you can stretch that angle schedule to cover positions the model never saw.
-      Most long-context fine-tunes start here.
+      <strong>RoPE scaling</strong>: A model must know where each token stands in the text. Rotary Position Embedding (RoPE) does this by rotating the vectors: the later the token, the larger the angle (<a href="../05-transformer/embeddings-and-positional-encoding.html">positional encoding (M5.2)</a>).
+      A model trained on 8k tokens has never seen the angles of position 50,000. After training, you can make the angle steps smaller, so that long texts fit into the known range.
+      Many long-context models are made this way, plus some extra training.
     </li>
     <li>
       <strong>Sliding-window attention</strong>: each token attends only to its last w neighbors.
       Mistral 7B used w = 4,096.
-      Cost becomes linear in length.
-      Information still travels far, because each layer passes it one window further, like a relay.
+      Twice the text then means twice the work, not 4×.
+      Information can still travel further, because each layer passes it on by one more window.
     </li>
   </ul>
 
-  <h2>Lost in the middle: big windows ≠ even attention</h2>
+  <h2>Lost in the middle: models can miss facts in long contexts</h2>
 
   <p>
-    Be careful before you trust a long window.
-    Researchers test this with "needle in a haystack" tests: they hide one fact at different depths in a long context.
-    Older models showed a U-shaped recall curve.
-    They recalled facts near the <em>beginning</em> and <em>end</em> well, and missed more in the middle.
+    A model that accepts a long text does not always use all of it well.
+    Researchers check this with "needle in a haystack" tests. They hide one fact at different places in a long text and ask for it.
+    Older models found facts near the <em>beginning</em> and <em>end</em> well, and missed more in the middle.
+    On a chart, the results form a U shape. The effect is called <strong>lost in the middle</strong>.
     Two causes are likely.
-    Attention spreads thin over thousands of tokens.
-    Training data also put useful content at the start and end more often than in the middle.
+    Attention is divided over thousands of tokens, so each one gets little.
+    Also, in the training texts, useful content stood at the start and end more often than in the middle.
   </p>
   <p>
-    Frontier models now pass simple single-needle tests almost perfectly.
-    Harder tests still show drops: several needles at once, or reasoning that combines facts spread across the context.
-    The practical rule for Retrieval-Augmented Generation (RAG) prompts stays the same.
-    Put the highest-ranked retrieved chunks first, or first and last.
-    Do not bury them in the middle in retrieval order.
-    Good placement costs nothing and often improves accuracy.
+    The best current models pass simple tests with one fact almost perfectly.
+    Harder tests still show problems: several facts at once, or questions that need facts from different parts of the text.
+    This matters for Retrieval-Augmented Generation (RAG), where a search finds text pieces (chunks) and puts them into the prompt.
+    Put the best chunks first, or first and last. Do not leave them in the middle.
+    This costs nothing and often improves accuracy.
   </p>
 
   <div class="realnum callout">
     <div class="co-head">Real numbers</div>
     <p>
-      Llama-3.1-8B in fp16, 8k context, one request: weights take <strong>16 GB</strong>.
+      Llama-3.1-8B in 16-bit format (fp16), 8k context, one request: weights take <strong>16 GB</strong>.
       The KV cache takes <strong>~1 GB</strong>.
       Serve 24 chats at once, and the caches alone need <strong>~25 GB</strong>, more than the model.
     </p>
     <ul>
-      <li>This arithmetic is why GQA exists. Without it, the cache would be 4× larger: ~100 GB.</li>
-      <li>It is why vLLM's PagedAttention manages KV memory in fixed-size pages, like an operating system's virtual memory. This completes M7.5's continuous batching.</li>
-      <li>It is why API providers charge more for long context. A 100k-token conversation holds ~13 GB of memory on someone's H100 (an NVIDIA data-center GPU).</li>
-      <li>It is why providers offer prompt caching: they keep the KV cache of a repeated prompt prefix and bill reused tokens at a discount.</li>
+      <li>This is why GQA exists. Without it, the cache would be 4× larger: ~100 GB.</li>
+      <li>It is why vLLM, a popular program for serving LLMs, splits KV memory into pages of fixed size (PagedAttention). This works like virtual memory in an operating system and wastes less space.</li>
+      <li>It is one reason why long contexts cost more. A 100k-token conversation holds ~13 GB of memory on an H100 (an NVIDIA data-center GPU).</li>
+      <li>It is why providers offer prompt caching. If many requests start with the same text, they keep the KV cache of that text and charge less for those tokens.</li>
     </ul>
   </div>
 
   <div class="connect callout">
     <div class="co-head">Connect the dots</div>
     <p>
-      This page combines three earlier modules:
+      This page builds on three earlier lessons:
     </p>
     <ul>
-      <li>M5.7's autoregressive loop explains why a cache helps.</li>
-      <li>M5.2's RoPE explains why context can stretch.</li>
-      <li>M7.2's memory math tells you what it costs.</li>
+      <li>M5.7: the model writes one token at a time, so a cache helps.</li>
+      <li>M5.2: RoPE marks positions, and it can be stretched for longer texts.</li>
+      <li><a href="../07-compute-and-scale/model-memory-math.html">model memory math (M7.2)</a>: how to compute what the cache costs.</li>
     </ul>
     <p>
-      It also gives you two production habits.
-      Your RAG system exists partly because stuffing whole document sets into context is expensive and loses facts in the middle.
-      Retrieval is the fix, and where you place chunks in the prompt is part of that fix.
+      It also shows one reason to use RAG.
+      Putting all your documents into the prompt is expensive, and the model can miss facts in the middle.
+      RAG puts only the few best chunks into the prompt. Where you place them still matters.
     </p>
   </div>
 
@@ -305,43 +309,43 @@ print(kv_cache_gb(80, 8, 128, 128_000))   # Llama-3.1-70B, 128k → ~42 GB
       Next, open any model's <code>config.json</code> on Hugging Face.
       Read <code>num_hidden_layers</code> and <code>num_key_value_heads</code>.
       Take <code>head_dim</code> if present, or else hidden_size ÷ number of heads.
-      Then price the cache at the context length you actually use.
-      Compare <code>num_attention_heads</code> with <code>num_key_value_heads</code>.
-      That ratio is the GQA sharing factor in a real model.
+      Then compute the cache size for the context length you use.
+      Also divide <code>num_attention_heads</code> by <code>num_key_value_heads</code>.
+      The result tells you how many heads share one set of keys and values (GQA).
     </p>
   </div>
 
   <h2>If you remember one thing</h2>
   <p>
-    Attention cost grows with the square of the context, so models compute past tokens' K and V once and cache them.
-    <strong>Prefill fills the cache (slow first token).
-    Decode reuses it (fast streaming).
+    Attention cost grows with the square of the text length. So models compute the K and V vectors of each token once and store them.
+    <strong>Reading the prompt fills the cache (prefill: slow first token).
+    Writing the answer reuses it (decode: fast after that).
     The cache's size, ~128 KiB per token for an 8B model, is the main reason long context is expensive.</strong>
-    GQA shrinks the cache, and RoPE scaling stretches the position range.
-    Facts in the middle of a long context are the easiest to miss, so put your best chunks at the edges.
+    GQA makes the cache smaller, and RoPE scaling lets a model handle longer texts.
+    Facts in the middle of a long text are the easiest to miss, so put the most important content at the start or the end.
   </p>
 
   <div class="interview">
     <h2>Interview questions</h2>
     <details>
       <summary>What exactly is stored in the KV cache, and why not Q?</summary>
-      <div><p>The cache stores each layer's K and V vectors, per KV head, for every token so far (prompt and generated). Q is not cached because each query is used only once. Token i's query attends to the past at step i and never again. Future tokens use their OWN queries against everyone's keys. K and V, in contrast, are needed at every future step. The causal mask makes caching safe: past tokens cannot attend to the future, so their K and V never change once computed.</p></div>
+      <div><p>The cache stores the K and V vectors of every token so far (prompt and generated text), for each layer and each KV head. Q is not cached because each query is used only once. A token uses its query when it is processed, to look at the tokens before it, and never again. Later tokens use their OWN queries and compare them with all stored keys. So K and V are needed at every later step. Caching is safe because of the causal mask: a token cannot look at later tokens, so its K and V never change once computed.</p></div>
     </details>
     <details>
-      <summary>Explain prefill vs decode, and why time-to-first-token scales with prompt length but streaming speed doesn't.</summary>
-      <div><p>Prefill processes the whole prompt in one parallel pass and builds the full KV cache. It is limited by compute, and its cost grows with prompt length (quadratically in the attention terms). That cost is the time-to-first-token you feel. Decode then generates one token per pass. Each pass computes Q, K and V for the new token only, plus one attention row against the cache. Decode is limited by memory bandwidth, because each step reads the weights and the cache from GPU memory. So per-token latency stays roughly constant with prompt length, though it grows slowly as the cache gets bigger. This matches M7.5's economics: input tokens are cheap parallel work, and output tokens are serial, bandwidth-bound work.</p></div>
+      <summary>What are prefill and decode? Why does a longer prompt delay the first token, but hardly slow down the rest?</summary>
+      <div><p>Prefill is the first phase. The model processes the whole prompt in one parallel pass and fills the KV cache. Its cost grows with the prompt length (the attention part grows with the square). This is the time you wait for the first token. It is limited by how fast the GPU computes.</p><p>Decode is the second phase. The model generates one token per pass. Each pass computes Q, K and V for the new token only, plus one row of attention against the cache. Each step must read all weights and the cache from GPU memory. So it is limited by how fast that memory can be read (memory bandwidth). Reading the weights takes most of the time, and it is the same for any prompt. So the time per token stays roughly constant, though it grows slowly as the cache gets bigger. This is also why output tokens cost more than input tokens (<a href="../07-compute-and-scale/inference-economics.html">inference economics (M7.5)</a>). Input is processed in parallel, output one token at a time.</p></div>
     </details>
     <details>
       <summary>Compute the KV cache size for a 32-layer model with 8 KV heads of dimension 128 at 32k context, fp16. What would it be without GQA (32 KV heads)?</summary>
-      <div><p>Per token: 2 (K and V) × 32 layers × 8 heads × 128 dims × 2 bytes = 131,072 bytes (128 KiB). At 32k tokens that is ~4.3 GB per sequence. Without GQA (32 KV heads) it is 4× larger: 512 KiB per token and ~17 GB per sequence. That likely exceeds the GPU memory left after loading the weights. This 4× saving is why grouped-query attention became standard. Diverse queries matter more than diverse keys and values, so sharing KV heads costs little quality and buys a lot of serving capacity.</p></div>
+      <div><p>Per token: 2 (K and V) × 32 layers × 8 heads × 128 dims × 2 bytes = 131,072 bytes (128 KiB). At 32k tokens that is ~4.3 GB per sequence. Without GQA (32 KV heads) it is 4× larger: 512 KiB per token and ~17 GB per sequence. That may be more than the GPU memory left after loading the weights. This 4× saving is why Grouped-Query Attention (GQA) became standard. For quality, it matters more that heads have different queries than different keys and values. So sharing keys and values costs little quality, and the same GPU can serve many more conversations.</p></div>
     </details>
     <details>
-      <summary>What is "lost in the middle," and how does it change how you build RAG prompts?</summary>
-      <div><p>Needle-in-a-haystack tests showed that recall of a fact depends on where it sits in the context. Recall was high at the start and end and lower in the middle: a U-curve. Newer models pass simple single-needle tests, but harder long-context tests (several facts, or reasoning across them) still show drops. Likely causes are attention spreading thin over thousands of positions, and training data that put useful content at the start and end. For RAG: do not dump chunks in arbitrary order. Put the top-ranked chunks first, and optionally repeat key ones at the end near the question. Do not assume that "fits in context" means "will be used". Retrieval plus a modest window often beats stuffing the context, on both accuracy and cost.</p></div>
+      <summary>What is "lost in the middle," and how does it change how you place retrieved chunks in a RAG prompt?</summary>
+      <div><p>Whether a model finds a fact in a long text depends on where the fact stands. Tests that hide one fact in a long text ("needle in a haystack") showed this. Models found facts at the start and end well, and fewer in the middle: a U-shaped curve. Newer models pass simple tests with one fact, but harder ones (several facts, or reasoning across them) still show drops. There are two likely causes. Attention is divided over thousands of positions. And training texts often have useful content at the start and end. For RAG: do not put chunks into the prompt in random order. Put the top-ranked chunks first, and optionally repeat key ones at the end near the question. Do not assume that "fits in context" means "will be used". A few well-chosen chunks often beat a very full prompt, in both accuracy and cost.</p></div>
     </details>
     <details>
       <summary>How do sliding-window attention and RoPE scaling each extend usable context, and what do they trade away?</summary>
-      <div><p>Sliding window: each token attends only to the previous w tokens. Attention cost drops from O(n²) to O(n·w), and per-token cache reads are capped. Long-range information must relay across layers: layer 1 sees w tokens back, layer 2 effectively 2w, and so on. So precise recall of very distant tokens weakens; you trade recall for compute. RoPE scaling: RoPE encodes relative position as rotation angles. Methods such as position interpolation, NTK-aware scaling and YaRN rescale those frequencies so unseen long positions map into the trained angle range. They usually need a short long-context fine-tune. The trade is resolution: positions get squeezed together, which can blur fine positional distinctions. Production models combine these: GQA for cache size, RoPE scaling for range, and strong long-context training data.</p></div>
+      <div><p>Sliding window: each token looks only at the previous w tokens. The attention cost drops from O(n²) to O(n·w), and each new token reads at most w cached entries. Information from further back must be passed on from layer to layer: layer 1 sees w tokens back, layer 2 effectively 2w, and so on. The trade-off: exact details from far back get weaker.</p><p>RoPE scaling: RoPE marks positions with rotation angles. Methods such as position interpolation, NTK-aware scaling and YaRN rescale the angles, so that long positions fit into the range known from training. They usually need a short extra training on long texts. The trade-off: neighboring positions get more similar angles, so the model may tell them apart less well.</p><p>Models in production combine methods: GQA for a smaller cache, RoPE scaling for longer texts, and good training data with long texts.</p></div>
     </details>
   </div>
 
