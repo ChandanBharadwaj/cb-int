@@ -1,0 +1,505 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Graph Neural Networks · cb-ml</title>
+  <meta name="description" content="Graph neural networks for beginners: message passing by hand, GCN, GraphSAGE and GAT, graph features in Postgres, splitting without leakage, and when boosted trees are enough.">
+  <script>(function(){try{var t=localStorage.getItem('cbml-theme');if(t)document.documentElement.setAttribute('data-theme',t);}catch(e){}})();</script>
+  <link rel="stylesheet" href="assets/styles.css">
+  <link rel="stylesheet" href="assets/viz/viz.css">
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/styles/github-dark.min.css">
+  <script defer src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js"></script>
+  <script defer src="assets/app.js"></script>
+  <script src="assets/viz/viz.js"></script>
+</head>
+<body>
+  <a class="skip" href="#main">Skip to content</a>
+
+  <header class="topbar">
+    <button id="menuBtn" class="iconbtn" aria-label="Open navigation" aria-expanded="false">☰</button>
+    <a class="topbar__brand" href="index.html"><span class="logo">ml</span> cb-ml</a>
+    <span class="topbar__spacer"></span>
+    <button id="themeBtn" class="iconbtn" aria-label="Toggle theme">☾</button>
+  </header>
+
+  <aside id="drawer" class="drawer" aria-label="Site navigation">
+    <div class="drawer__head">
+      <span class="logo">ml</span>
+      <div><div class="drawer__title">cb-ml</div><div class="drawer__sub">AI/ML · GenAI interview prep</div></div>
+    </div>
+    <nav id="drawerNav"></nav>
+  </aside>
+  <div id="scrim" class="scrim"></div>
+
+  <main id="main">
+    <span class="eyebrow">Part 3 · Deep Learning Beyond Text</span>
+    <h1>Graph Neural Networks</h1>
+    <p class="lede">
+      An account looks harmless: normal amounts, normal hours. But it shares a phone with four accounts that were closed for fraud. The useful information is not in the row. It is in the
+      <em>connections</em> between rows. This page shows how to use connections: first with plain SQL, then with a <strong>graph neural network (GNN)</strong>, which learns what to take from the neighbors.
+      You will calculate one round by hand with five accounts.
+    </p>
+    <div class="prereq"><b>Read first</b> <a href="p1-neural-networks.html">Neural Networks &amp; Deep Learning</a> <span>·</span> <a href="ml-boosting.html">Boosted Trees</a> <span>·</span> <a href="p3-metrics-evaluation.html">Metrics &amp; Evaluation</a></div>
+
+    <div class="callout ladder">
+      <div class="callout__title">Where this sits on the ladder</div>
+      <strong>Rung 3: deep learning.</strong> Try the step below first: boosted trees with a few graph columns from SQL. They train in seconds and are easy to serve. A GNN becomes interesting with many millions of connections, or
+      when you do not know which pattern to count.
+      <div class="chips"><span class="chip cpu">graph columns: CPU</span><span class="chip gpu">large GNN: GPU</span><span class="chip">e.g. fraud rings, recommendations, molecules</span></div>
+    </div>
+
+    <div class="keyterms" aria-label="Key terms on this page">
+      <div class="keyterms__title">Key terms on this page</div>
+      <dl>
+        <div><dt>Graph</dt><dd>Things and the connections between them.</dd></div>
+        <div><dt>Node</dt><dd>One thing, such as an account or a product.</dd></div>
+        <div><dt>Edge</dt><dd>One connection, such as a payment from one account to another.</dd></div>
+        <div><dt>Hop</dt><dd>One step along an edge. A partner of your partner is two hops away.</dd></div>
+        <div><dt>Message passing</dt><dd>Every node collects the numbers of its neighbors and combines them with its own.</dd></div>
+        <div><dt>Graph Neural Network <span class="abbr">(GNN)</span></dt><dd>A network that repeats message passing with learned weights.</dd></div>
+        <div><dt>Over-smoothing</dt><dd>After too many rounds, all nodes have nearly the same numbers.</dd></div>
+        <div><dt>Transductive and inductive</dt><dd>Predicting for nodes that were already in the graph during training, or for new ones.</dd></div>
+      </dl>
+    </div>
+
+    <nav class="toc" aria-label="On this page">
+      <div class="toc__title">On this page</div>
+      <ol>
+        <li><a href="#graphs">Graphs in your own database</a></li>
+        <li><a href="#features">First step: graph columns with SQL</a></li>
+        <li><a href="#message-passing">Message passing by hand</a></li>
+        <li><a href="#variants">GCN, GraphSAGE and GAT</a></li>
+        <li><a href="#split">Split the data without leakage</a></li>
+        <li><a href="#code">Code: finding fraud rings</a></li>
+        <li><a href="#mistakes">Common mistakes</a></li>
+        <li><a href="#when">When a GNN is worth it</a></li>
+        <li><a href="#qa">Interview Q&amp;A</a></li>
+      </ol>
+    </nav>
+
+    <h2 id="graphs">Graphs in your own database</h2>
+    <p>You already have graphs. Every table with two foreign keys is one.</p>
+    <div class="tablewrap">
+      <table>
+        <thead><tr><th>Data</th><th>Nodes</th><th>Edges</th><th>Typical question</th></tr></thead>
+        <tbody>
+          <tr><td>Payments</td><td>Accounts</td><td>“A paid B”, with amount and time</td><td>Is this account part of a fraud ring?</td></tr>
+          <tr><td>Logins</td><td>Users and devices</td><td>“User used device”</td><td>Do two accounts belong to one person?</td></tr>
+          <tr><td>Shop orders</td><td>Customers and products</td><td>“Customer bought product”</td><td>What will this customer buy next?</td></tr>
+          <tr><td>Chemistry</td><td>Atoms</td><td>Chemical bonds</td><td>Is this molecule poisonous?</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>
+      Nodes have <strong>features</strong>, which are columns such as account age. Edges can have them too, such as the amount. An edge can have a direction (A paid B) or not (A and B share a device). If there are several kinds of nodes, such as
+      users and devices, the graph is called heterogeneous.
+    </p>
+    <div class="ig" role="group" aria-label="Three kinds of graph tasks">
+      <div class="ig-cards">
+        <div class="ig-card t-1"><div class="ig-h"><i class="ig-i i-user" aria-hidden="true"></i>About a node</div><div class="ig-d">Is this account fraud? One answer per node.</div></div>
+        <div class="ig-card t-2"><div class="ig-h"><i class="ig-i i-split" aria-hidden="true"></i>About an edge</div><div class="ig-d">Will this customer buy this product? One answer per pair.</div></div>
+        <div class="ig-card t-3"><div class="ig-h"><i class="ig-i i-tree" aria-hidden="true"></i>About a whole graph</div><div class="ig-d">Is this molecule poisonous? One answer per graph.</div></div>
+      </div>
+    </div>
+    <p>
+      Why not give the graph to a normal network? A table row has a fixed number of columns in a fixed order. Neighbors have neither: one account has 2 partners, another has 5,000, and no order among them means anything.
+      You need a method that accepts any number of neighbors in any order.
+    </p>
+
+    <h2 id="features">First step: graph columns with SQL</h2>
+    <p>The simplest method is to turn the connections into ordinary columns and give them to boosted trees. Four that often help:</p>
+    <ul>
+      <li><strong>Degree:</strong> how many partners does the account have?</li>
+      <li><strong>Shared things:</strong> how many other accounts use the same device, address or bank card?</li>
+      <li><strong>Triangles:</strong> how many of my partners also trade with each other? Rings have many, normal customers few.</li>
+      <li><strong>PageRank:</strong> a node is important if important nodes point to it. It is calculated by repeating this rule until the numbers settle. Libraries such as NetworkX have it built in.</li>
+    </ul>
+    <div class="codewrap">
+      <div class="codewrap__bar"><span class="codewrap__lang">sql</span><span>accounts that share a device</span><button class="copybtn" type="button">Copy</button></div>
+<pre data-lang="sql"><code class="language-sql">-- How many other accounts used the same device in the last 90 days?
+WITH used AS (
+  SELECT DISTINCT account_id, device_id
+  FROM   logins
+  WHERE  at &gt;= now() - interval '90 days'
+)
+SELECT a.account_id,
+       count(DISTINCT a.device_id)  AS devices,
+       count(DISTINCT b.account_id) AS linked_accounts
+FROM   used a
+LEFT   JOIN used b ON b.device_id = a.device_id
+                  AND b.account_id &lt;&gt; a.account_id
+GROUP  BY a.account_id;</code></pre>
+    </div>
+    <p>
+      Say accounts 1 and 2 share a phone, 2 and 3 share a tablet, and 3 and 4 share a laptop. Then accounts 2 and 3 each have 2 linked accounts, 1 and 4 have one. A
+      <strong>recursive</strong> query goes further. It answers: how many hops is each account away from a confirmed fraud case?
+    </p>
+    <div class="codewrap">
+      <div class="codewrap__bar"><span class="codewrap__lang">sql</span><span>distance to the nearest fraud case, up to 3 hops</span><button class="copybtn" type="button">Copy</button></div>
+<pre data-lang="sql"><code class="language-sql">-- links(src, dst) holds each pair of linked accounts, in both directions.
+WITH RECURSIVE near AS (
+  SELECT account_id, 0 AS hops
+  FROM   confirmed_fraud
+  UNION                              -- UNION, not UNION ALL: drops repeated rows
+  SELECT l.dst, n.hops + 1
+  FROM   near n
+  JOIN   links l ON l.src = n.account_id
+  WHERE  n.hops &lt; 3                  -- always set a limit, graphs contain loops
+)
+SELECT account_id, min(hops) AS hops_to_fraud
+FROM   near
+GROUP  BY account_id;</code></pre>
+    </div>
+    <p>
+      If account 1 is confirmed fraud, the result is 1 → 0, 2 → 1, 3 → 2 and 4 → 3. Two catches. A device used by thousands (a library computer, a shared company address) links everyone with everyone: 10,000 users
+      give 100 million rows in the join. Leave out devices with too many users. And use only links and fraud reports that were known at the time of the prediction, as in every feature
+      (<a href="ml-feature-engineering.html">Feature Engineering</a>).
+    </p>
+
+    <h2 id="message-passing">Message passing by hand</h2>
+    <p>
+      Hand-made columns only count what you thought of. A GNN learns what to collect. Its basic step is <strong>message passing</strong>: every node combines its own numbers with those of its neighbors. Here are five accounts with one number each, for
+      example how many complaints arrived. A trades with B and C, B with C, C with D, and D with E. We take the average of a node and its partners:
+    </p>
+    <div class="tablewrap">
+      <table>
+        <thead><tr><th>Account</th><th>Partners</th><th>Start</th><th>Round 1</th><th>Round 2</th><th>Round 3</th></tr></thead>
+        <tbody>
+          <tr><td>A</td><td>B, C</td><td>6</td><td>(6 + 6 + 0) / 3 = 4</td><td>3.67</td><td>3.36</td></tr>
+          <tr><td>B</td><td>A, C</td><td>6</td><td>(6 + 6 + 0) / 3 = 4</td><td>3.67</td><td>3.36</td></tr>
+          <tr><td>C</td><td>A, B, D</td><td>0</td><td>(0 + 6 + 6 + 0) / 4 = 3</td><td>2.75</td><td>2.77</td></tr>
+          <tr><td>D</td><td>C, E</td><td>0</td><td>(0 + 0 + 0) / 3 = 0</td><td>1</td><td>1.25</td></tr>
+          <tr><td>E</td><td>D</td><td>0</td><td>(0 + 0) / 2 = 0</td><td>0</td><td>0.50</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>
+      C had no complaints, but after one round its number is 3, because both of its suspicious partners count. D hears about A and B only in round 2, through C. E needs three rounds. So <strong>the number of rounds is the number of hops</strong> a node can see. In a GNN one
+      round is one <strong>layer</strong>.
+    </p>
+    <div class="viz" id="passing" data-viz="passing"></div>
+    <p>
+      Two things turn this into a neural network. Each node has many numbers, not one. And in every layer the numbers are multiplied by a table of weights that training adjusts, followed by a ReLU, which replaces negative values by 0. The weights are the same for
+      all nodes, so the model works for a graph of any size. After the last layer, each node has a vector that describes it <em>and</em> its surroundings. A normal last layer turns the vector into a prediction.
+    </p>
+
+    <h2 id="variants">GCN, GraphSAGE and GAT</h2>
+    <p>The well-known variants differ in how a node combines the messages:</p>
+    <div class="ig" role="group" aria-label="GCN, GraphSAGE and GAT compared">
+      <div class="ig-cards">
+        <div class="ig-card t-1"><div class="ig-h">GCN</div><ul><li>Graph Convolutional Network.</li><li>A weighted average. Partners with many connections count less.</li><li>Simple and a good first model.</li><li>Catch: a node’s own numbers are mixed in like any other.</li></ul></div>
+        <div class="ig-card t-2"><div class="ig-h">GraphSAGE</div><ul><li>Keeps “own numbers” and “summary of the neighbors” side by side.</li><li>Uses a random sample of neighbors.</li><li>Made for large graphs and new nodes.</li><li>Catch: sampling makes results vary a little.</li></ul></div>
+        <div class="ig-card t-3"><div class="ig-h">GAT</div><ul><li>Graph Attention Network.</li><li>Learns how much each neighbor counts.</li><li>Useful when most neighbors are irrelevant.</li><li>Catch: more computation and easier to overfit.</li></ul></div>
+      </div>
+    </div>
+    <p>
+      The GCN weight for a pair is 1 / √(size of i × size of j), where size is the number of partners plus one for the node itself. For C (size 4) and A (size 3) it is 1 / √12 = 0.29. A node with 10,000 partners sends only faint messages.
+      In a GAT, a small network scores each neighbor. The scores are turned into shares that add up to 1. With scores 2.0 and 0.5 the first neighbor gets 82% and the second 18%. This is the idea of attention from
+      <a href="p1-transformers.html">transformers</a>, limited to direct neighbors.
+    </p>
+    <p>
+      The choice between average, sum and largest value matters too. An average cannot tell 2 suspicious partners out of 2 from 200 out of 200. A sum can. The largest value answers “is there at least one?”
+    </p>
+    <h3>Why not many layers? Over-smoothing</h3>
+    <p>
+      Press “Next round” about fifteen times in the chart. With averages, all five accounts approach the same value, 2.4. After enough rounds every node has mixed with everyone, and nothing tells them apart. This is
+      <strong>over-smoothing</strong>. It is why many GNNs have only two to four layers. Residual connections (<a href="dl-computer-vision.html#layers">Computer Vision</a>) and keeping the results of all layers allow more.
+    </p>
+    <h3>Large graphs: sample the neighbors</h3>
+    <p>
+      If each account has 100 partners, two layers touch up to 100 × 100 = 10,000 accounts for one prediction. One popular shop in between can bring in millions. So take a random sample in training, such as 10 partners per node and layer. Then one
+      prediction needs at most 1 + 10 + 100 = 111 nodes. The model never sees all neighbors at once, but over many rounds it sees most of them.
+    </p>
+
+    <h2 id="split">Split the data without leakage</h2>
+    <p>Rows in a graph are not independent, so a random split needs care. First decide which situation you are in:</p>
+    <ul>
+      <li><strong>Transductive:</strong> all nodes are already in the graph, and only some labels are missing. Example: 50,000 known accounts, 2,000 of them checked by hand. The test nodes may pass messages in training, but their labels must stay hidden.</li>
+      <li><strong>Inductive:</strong> the model must judge nodes that did not exist in training, such as tomorrow’s new accounts. Then test nodes <em>and their edges</em> must be absent in training.</li>
+    </ul>
+    <p>
+      Most production systems are inductive, but many tutorials show transductive scores. For fraud, split by time: train on the graph as it was on June 30, and test on accounts opened in July, with only the edges that existed at each prediction. For edge tasks
+      there is one more trap. If you want to predict “A will pay B”, remove that edge from the graph first. Otherwise the model reads the answer.
+    </p>
+
+    <h2 id="code">Code: finding fraud rings</h2>
+    <p>
+      Now a test with 3,000 simulated accounts. 150 are fraud, in 25 rings of six that trade with each other. Their own columns look almost normal. We score with average precision: 1.0 is a perfect ranking, and
+      random guessing gives about the fraud share, 0.05.
+    </p>
+    <div class="codewrap">
+      <div class="codewrap__bar"><span class="codewrap__lang">python</span><span>simulated accounts and payments</span><button class="copybtn" type="button">Copy</button></div>
+<pre data-run><code class="language-python">import numpy as np
+import torch
+from torch import nn
+from sklearn.ensemble import HistGradientBoostingClassifier
+from sklearn.metrics import average_precision_score
+
+torch.set_num_threads(1)
+rng = np.random.default_rng(0)
+
+# Simulated payments: 3,000 accounts, of which 150 are fraud, in 25 rings of 6.
+n, rings, size = 3000, 25, 6
+ring = np.full(n, -1)                                    # -1 = honest account
+ring[:rings * size] = np.repeat(np.arange(rings), size)
+fraud = ring &gt;= 0
+X = rng.normal(0, 1, (n, 5))                             # 5 columns per account
+X[fraud, :2] += 0.8                                      # two of them are slightly higher for fraud
+pairs = []
+for i in range(n):
+    if fraud[i]:                                         # 2 partners in the ring, 1 honest one
+        friends = np.flatnonzero((ring == ring[i]) &amp; (np.arange(n) != i))
+        pairs += [(i, j) for j in rng.choice(friends, 2, replace=False)]
+        pairs.append((i, rng.integers(rings * size, n)))
+    else:                                                # 2 random honest partners
+        pairs += [(i, j) for j in rng.integers(rings * size, n, 2) if j != i]
+A = np.zeros((n, n), dtype="float32")                    # A[i, j] = 1 if i and j traded
+for i, j in pairs:
+    A[i, j] = A[j, i] = 1
+
+train = rng.random(n) &lt; 0.5                              # half of the labels are known
+test = ~train
+def score(prediction, rows=test):                        # 1 is perfect, the fraud share is luck
+    return average_precision_score(fraud[rows], prediction[rows])
+print(f"fraud share in the test rows: {fraud[test].mean():.3f}")
+#&gt; fraud share in the test rows: 0.049</code></pre>
+    </div>
+    <p>The GCN needs no special library. The table <code>mix</code> holds the GCN weight for each pair, so one multiplication does the message passing for all nodes at once.</p>
+    <div class="codewrap">
+      <div class="codewrap__bar"><span class="codewrap__lang">python</span><span>a GCN in plain torch against boosted trees</span><button class="copybtn" type="button">Copy</button></div>
+<pre data-run><code class="language-python">class GCN(nn.Module):
+    def __init__(self, columns, layers, width=16):
+        super().__init__()
+        sizes = [columns] + [width] * (layers - 1) + [1]
+        self.steps = nn.ModuleList(nn.Linear(a, b) for a, b in zip(sizes, sizes[1:]))
+
+    def forward(self, h, mix):
+        for k, step in enumerate(self.steps):
+            h = step(h)                                  # learned weights, the same for every node
+            h = torch.sparse.mm(mix, h)                  # weighted sum over the node and its partners
+            if k &lt; len(self.steps) - 1:
+                h = torch.relu(h)
+        return h[:, 0]                                   # one score per node
+
+def mixing_weights(A):
+    A = torch.tensor(A) + torch.eye(len(A))              # each node also keeps its own value
+    d = A.sum(1) ** -0.5
+    return (d[:, None] * A * d).to_sparse()              # 1 / sqrt(size_i * size_j) per edge
+
+def train_gcn(X, A, y, known, layers, rounds=200):
+    torch.manual_seed(0)
+    net = GCN(X.shape[1], layers)
+    h, mix = torch.tensor(X, dtype=torch.float32), mixing_weights(A)
+    y, known = torch.tensor(y, dtype=torch.float32), torch.tensor(known)
+    optimizer = torch.optim.Adam(net.parameters(), lr=0.01, weight_decay=5e-4)
+    for _ in range(rounds):                              # all nodes go in, only known labels count
+        loss = nn.functional.binary_cross_entropy_with_logits(net(h, mix)[known], y[known])
+        optimizer.zero_grad(); loss.backward(); optimizer.step()
+    return net
+
+def predict(net, X, A):
+    with torch.no_grad():
+        return net(torch.tensor(X, dtype=torch.float32), mixing_weights(A)).numpy()
+
+def trees(columns):
+    model = HistGradientBoostingClassifier(max_iter=60, random_state=0)
+    return model.fit(columns[train], fraud[train]).predict_proba(columns)[:, 1]
+
+print(f"trees, own columns only: {score(trees(X)):.2f}")
+for layers in (2, 4, 16):
+    net = train_gcn(X, A, fraud, train, layers)
+    print(f"GCN with {layers} layers: {score(predict(net, X, A)):.2f}")
+
+partners = A.sum(axis=1, keepdims=True)
+partner_mean = A @ X / np.maximum(partners, 1)           # average columns of the partners
+triangles = ((A @ A) * A).sum(axis=1, keepdims=True)     # partners who also trade with each other
+print(f"trees + partner averages: {score(trees(np.hstack([X, partners, partner_mean]))):.2f}")
+print(f"trees + triangles: {score(trees(np.hstack([X, partners, partner_mean, triangles]))):.2f}")
+#&gt; trees, own columns only: 0.12
+#&gt; GCN with 2 layers: 0.54
+#&gt; GCN with 4 layers: 0.78
+#&gt; GCN with 16 layers: 0.04
+#&gt; trees + partner averages: 0.32
+#&gt; trees + triangles: 0.93</code></pre>
+    </div>
+    <p>Read the results in order:</p>
+    <div class="ig" role="group" aria-label="Average precision of six models on the simulated fraud data">
+      <p class="ig-title">Average precision on the test accounts (simulated data)</p>
+      <div class="ig-bars">
+        <div class="ig-bar" style="--v:12"><span>Boosted trees, own columns only</span><b>0.12</b></div>
+        <div class="ig-bar" style="--v:32"><span>Boosted trees + averages of the partners</span><b>0.32</b></div>
+        <div class="ig-bar t-3" style="--v:54"><span>GCN, 2 layers</span><b>0.54</b></div>
+        <div class="ig-bar t-3" style="--v:78"><span>GCN, 4 layers</span><b>0.78</b></div>
+        <div class="ig-bar t-3" style="--v:4"><span>GCN, 16 layers</span><b>0.04</b></div>
+        <div class="ig-bar t-2" style="--v:93"><span>Boosted trees + number of triangles</span><b>0.93</b></div>
+      </div>
+      <p class="ig-note">One run with one random seed. In four other simulated graphs, the 2-layer GCN varied by about 0.12 up and down, so do not read small differences as real.</p>
+    </div>
+    <ul>
+      <li><strong>The connections matter.</strong> Without them, even boosted trees are barely better than luck.</li>
+      <li><strong>Deeper helped, then failed.</strong> Four layers beat two here, because messages keep going around inside a closed ring. With 16 plain layers the model learned nothing. Over-smoothing is one reason, and the training signal that fades in deep networks is another.</li>
+      <li><strong>One good hand-made column won.</strong> We built the data, so we knew that rings make triangles. The GCN found much of the pattern without being told. In reality you may not know the pattern, and fraudsters change it.</li>
+    </ul>
+    <p>The test so far was transductive. Now the harder case, with whole rings that appear only after training:</p>
+    <div class="codewrap">
+      <div class="codewrap__bar"><span class="codewrap__lang">python</span><span>the honest test for new accounts</span><button class="copybtn" type="button">Copy</button></div>
+<pre data-run><code class="language-python"># Whole rings go to one side, and the training graph does not contain any test account.
+new_ring = ring &gt;= 15                                    # rings 15 to 24 appear only later
+seen = np.where(fraud, ~new_ring, train)
+later = ~seen
+net = train_gcn(X[seen], A[np.ix_(seen, seen)], fraud[seen], np.ones(seen.sum(), bool), 4)
+print(f"GCN with 4 layers, new accounts and new rings: {score(predict(net, X, A), later):.2f}")
+#&gt; GCN with 4 layers, new accounts and new rings: 0.65</code></pre>
+    </div>
+    <p>The score falls from 0.78 to 0.65. In the first test, members of the same ring were in training, which helped. (The fraud share is also a little lower here, 0.04, which costs some points.) Report the number that matches your real use.</p>
+
+    <h2 id="mistakes">Common mistakes</h2>
+    <div class="ig" role="group" aria-label="Common mistakes with graph models">
+      <div class="ig-cards">
+        <div class="ig-card t-bad"><div class="ig-h"><i class="ig-i i-x" aria-hidden="true"></i>No baseline with graph columns</div><div class="ig-d">Comparing a GNN only with a model that sees no connections makes it look better than it is.</div></div>
+        <div class="ig-card t-bad"><div class="ig-h"><i class="ig-i i-x" aria-hidden="true"></i>Edges from the future</div><div class="ig-d">The payment that revealed the fraud is in the training graph. Build the graph as of the prediction time.</div></div>
+        <div class="ig-card t-bad"><div class="ig-h"><i class="ig-i i-x" aria-hidden="true"></i>Hubs that link everyone</div><div class="ig-d">A public Wi-Fi address connects thousands of strangers. Remove such nodes or limit their edges.</div></div>
+        <div class="ig-card t-bad"><div class="ig-h"><i class="ig-i i-x" aria-hidden="true"></i>Forgetting the serving side</div><div class="ig-d">A prediction needs the neighbors’ data too, within milliseconds. Often you calculate node vectors at night and look them up.</div></div>
+      </div>
+    </div>
+
+    <h2 id="when">When a GNN is worth it</h2>
+    <div class="ig" role="group" aria-label="When to use graph columns and when a graph neural network">
+      <ul class="ig-decide">
+        <li><div><div class="ig-h">You can describe the pattern</div><div class="ig-d">Shared devices, short loops, distance to fraud.</div></div><span class="ig-pick"><i class="ig-i i-data" aria-hidden="true"></i>SQL columns + boosted trees</span></li>
+        <li><div><div class="ig-h">Rich connections, unknown pattern, many labels</div><div class="ig-d">Millions of accounts, rules stop improving.</div></div><span class="ig-pick"><i class="ig-i i-tree" aria-hidden="true"></i>GraphSAGE, compared with the trees</span></li>
+        <li><div><div class="ig-h">The graph itself is the example</div><div class="ig-d">Molecules, circuits, road networks.</div></div><span class="ig-pick"><i class="ig-i i-check" aria-hidden="true"></i>GNN from the start</span></li>
+        <li><div><div class="ig-h">Neighbors tell you nothing new</div><div class="ig-d">Two connected nodes are no more alike than two random ones.</div></div><span class="ig-pick"><i class="ig-i i-x" aria-hidden="true"></i>No graph</span></li>
+      </ul>
+    </div>
+    <p>
+      A good middle way: train a GNN, store its node vectors in Postgres, and give them to the boosted trees as extra columns. For products and customers, compare with the simpler methods in
+      <a href="ml-recommenders.html">Recommenders &amp; Ranking</a>. In practice, use a library such as PyTorch Geometric or DGL, which has sampling and all variants built in.
+    </p>
+
+    <h2 id="qa">Interview Q&amp;A</h2>
+    <details class="qa">
+      <summary class="qa__q"><span class="badge core">core</span>Explain message passing in a GNN.</summary>
+      <div class="qa__a">
+        <p>Each layer does three things for every node. It takes the vectors of its neighbors, combines them with a function that does not depend on order or number (sum, average, maximum or attention), and updates its own vector from the result with learned weights and a ReLU. The weights are shared by all
+          nodes.</p>
+        <p>After k layers, a node’s vector depends on everything within k hops. For a node task you put a classifier on this vector. For an edge you combine the two node vectors. For a whole graph you add up or average all node vectors.</p>
+      </div>
+    </details>
+    <details class="qa">
+      <summary class="qa__q"><span class="badge core">core</span>How do GCN, GraphSAGE and GAT differ?</summary>
+      <div class="qa__a">
+        <p>In how they combine neighbors. GCN uses a fixed weighted average, 1 / √(degree i × degree j), including the node itself. GraphSAGE summarizes a sample of the neighbors and joins the result with the node’s own vector, so its own information stays separate, and it is made for new nodes. GAT learns a weight for each
+          neighbor with attention.</p>
+        <p>All three can handle new nodes if the features exist for them, since the weights do not belong to single nodes. The classic GCN setup trains on the full graph at once, which is why it is often called transductive.</p>
+      </div>
+    </details>
+    <details class="qa">
+      <summary class="qa__q"><span class="badge core">core</span>What is over-smoothing, and what can you do about it?</summary>
+      <div class="qa__a">
+        <p>Each layer averages over neighbors. After many layers, the nodes in a connected part have almost the same vector, so a classifier cannot separate them. Remedies: use two to four layers, add residual connections, combine the outputs of all layers (jumping knowledge), normalize, or drop random edges in training.</p>
+        <p>A related but different problem is <em>over-squashing</em>: information from very many distant nodes must fit into one vector through a few edges. Extra edges or a global node help there.</p>
+      </div>
+    </details>
+    <details class="qa">
+      <summary class="qa__q"><span class="badge trap">trap</span>Your GNN scores 0.95 in the test and poorly in production. What went wrong?</summary>
+      <div class="qa__a">
+        <p>I suspect the split. With a random node split, neighbors of the test nodes, even members of the same fraud ring, are in training. If new accounts are the real task, I would test inductively: split by time, remove later nodes and edges from the training graph, and rebuild features as of that time.</p>
+        <p>I would also check for edges that contain the answer (a chargeback link that is created after the fraud is confirmed), for labels that arrive weeks later, and for features that the serving system calculates differently, for example with a neighbor list that is a day old.</p>
+      </div>
+    </details>
+    <details class="qa">
+      <summary class="qa__q"><span class="badge trap">trap</span>A GNN beats XGBoost by ten points. Do you ship it?</summary>
+      <div class="qa__a">
+        <p>First I ask what XGBoost was given. If it only saw the node’s own columns, the comparison shows that connections matter, not that a GNN is needed. I would add degree, neighbor averages, shared devices, triangles and distance to known fraud. In the experiment on this page, one such column took the trees from 0.12 to 0.93, above the GCN’s 0.78.</p>
+        <p>If the GNN still wins by enough, I look at cost: neighbor lookups at prediction time, explaining a decision to a customer, and retraining. Sometimes the best answer is to use the GNN’s node vectors as columns for XGBoost.</p>
+      </div>
+    </details>
+    <details class="qa">
+      <summary class="qa__q"><span class="badge senior">senior</span>Design a system that scores payments for fraud with graph information in under 100 ms.</summary>
+      <div class="qa__a">
+        <p>I split it into slow and fast parts. Slow: a job builds the graph from payments, devices and addresses with a time limit, removes hubs, trains the model, and writes a vector and a few graph columns per account into a store, nightly or every hour. Fast: when a payment arrives, the service reads the stored values for both
+          accounts, adds columns that must be fresh (payments in the last ten minutes, a new shared device), and a boosted-tree model gives the score.</p>
+        <p>This avoids walking the graph at request time. The catch is delay: a ring that forms within an hour is not in the vectors. So I keep a few live counters and rules for that. For training I store the values as they were at the time of each payment, and I evaluate by time, with precision at the number of cases the team can check
+          per day.</p>
+      </div>
+    </details>
+    <details class="qa">
+      <summary class="qa__q"><span class="badge senior">senior</span>How is a transformer related to a GNN?</summary>
+      <div class="qa__a">
+        <p>Self-attention is message passing on a graph in which every token is connected to every other token, with learned edge weights. A GAT does the same but only along existing edges. The transformer gives up the known structure, so it needs position information and more data, and its cost grows with the square of the number
+          of nodes. For a graph with a million nodes, that is impossible without tricks. For small graphs such as molecules, graph transformers that add the structure as extra input work well.</p>
+      </div>
+    </details>
+
+    <div class="callout">
+      <div class="callout__title">Remember</div>
+      In a GNN, each layer lets a node collect numbers from one hop further away. Build graph columns with SQL first, compare fairly, and test on new accounts if new accounts are your task. Next,
+      <a href="dl-reinforcement-learning.html">Reinforcement Learning Basics</a> covers models that learn from the results of their own actions.
+    </div>
+
+    <nav class="pagenav" id="pageNav" aria-label="Page navigation"></nav>
+    <div class="sitefoot">cb-ml · Part 3 · Deep Learning Beyond Text</div>
+  </main>
+  <script>
+  /* Message passing on five accounts, one round at a time. */
+  (function () {
+    var NAMES = ['A', 'B', 'C', 'D', 'E'], EDGE = [[0, 1], [0, 2], [1, 2], [2, 3], [3, 4]], START = [6, 6, 0, 0, 0];
+    var POS = [[1.1, 4.6], [1.1, 1], [3.6, 2.8], [6.2, 2.8], [8.8, 2.8]], NB = NAMES.map(function () { return []; });
+    EDGE.forEach(function (e) { NB[e[0]].push(e[1]); NB[e[1]].push(e[0]); });
+    function step(h, how) {
+      return h.map(function (own, i) {
+        var all = [own].concat(NB[i].map(function (j) { return h[j]; }));
+        if (how === 'max') return Math.max.apply(null, all);
+        if (how === 'gcn') return NB[i].concat(i).reduce(function (s, j) { return s + h[j] / Math.sqrt((NB[i].length + 1) * (NB[j].length + 1)); }, 0);
+        var sum = all.reduce(function (a, b) { return a + b; }, 0); return how === 'sum' ? sum : sum / all.length;
+      });
+    }
+    function num(x) { return x >= 1000 ? x.toLocaleString('en-US', { maximumFractionDigits: 0 }) : x.toFixed(x === Math.round(x) ? 0 : 2); }
+    function restart(ui) { ui.state.h = [ui.state.start.slice()]; }
+    CBViz.define('passing', {
+      title: 'Pass messages between five accounts',
+      sub: 'Each circle shows one number: how suspicious the account looks. In every round, all accounts combine their own number with those of their partners. The letter buttons choose whose calculation is shown below. Click a circle to switch its starting value between 0 and 6.',
+      init: function (ui) { ui.state.start = START.slice(); ui.state.look = 2; restart(ui); },
+      controls: [
+        { id: 'how', type: 'select', label: 'How to combine the numbers', value: 'mean', change: restart, options: [{ value: 'mean', text: 'Average' }, { value: 'sum', text: 'Sum' }, { value: 'max', text: 'Largest' }, { value: 'gcn', text: 'GCN weights' }] },
+        { id: 'look', type: 'buttons', label: 'Show the calculation for', value: 2, items: NAMES.map(function (n, i) { return { text: n, value: i }; }) },
+        { type: 'buttons', items: [
+          { text: 'Next round', run: function (ui) { var s = ui.state.h; if (s.length < 31) s.push(step(s[s.length - 1], ui.values.how)); } },
+          { text: 'Start again', run: function (ui) { ui.state.start = START.slice(); restart(ui); } }
+        ] }
+      ],
+      plots: [{ h: function (w) { return w < 460 ? 230 : 280; }, label: 'Graph of five accounts with their current numbers', x: { min: 0, max: 10, hide: true }, y: { min: 0, max: 5.6, hide: true },
+        click: function (x, y, ui) { POS.forEach(function (q, i) { if (Math.hypot(q[0] - x, q[1] - y) < 0.9) { ui.state.start[i] = ui.state.start[i] ? 0 : 6; restart(ui); } }); } }],
+      draw: function (v, ui) {
+        var p = ui.plot(), s = ui.state.h, now = s[s.length - 1], before = s[s.length - 2], i = v.look, top = Math.max.apply(null, now) || 1, big = p.w > 460;
+        EDGE.forEach(function (e) { var a = POS[e[0]], b = POS[e[1]], hot = e[0] === i || e[1] === i; p.seg(a[0], a[1], b[0], b[1], { width: hot ? 4 : 2, color: hot ? 'acc' : 'ink2', opacity: hot ? 0.9 : 0.4 }); });
+        POS.forEach(function (q, k) {
+          p.dots([q], { r: big ? 31 : 23, color: 'card' }); p.dots([q], { r: big ? 30 : 22, color: 2, opacity: 0.12 + 0.6 * now[k] / top });
+          p.dots([q], { r: big ? 30 : 22, shape: 'ring', color: k === i ? 'acc' : 'ink2' });
+          p.text(q[0], q[1], num(now[k]), { anchor: 'middle', dy: 5, size: big ? 15 : 12, bold: true, halo: false });
+          p.text(q[0], q[1], NAMES[k], { anchor: 'middle', dy: (big ? 38 : 29) * (k === 1 ? 1 : -1) + (k === 1 ? 11 : 0), size: 14, bold: true, color: k === i ? 'acc' : 'ink' });
+        });
+        var lo = Math.min.apply(null, now), hi = Math.max.apply(null, now), n = s.length - 1;
+        ui.read({ 'Round': n, 'Smallest and largest number': num(lo) + ' to ' + num(hi) });
+        var t = n ? NAMES[i] + ' = ' : '';
+        if (n) {
+          var ids = [i].concat(NB[i]), list = ids.map(function (j) { return num(before[j]); });
+          t += v.how === 'mean' ? '(' + list.join(' + ') + ') / ' + list.length : v.how === 'sum' ? list.join(' + ') : v.how === 'max' ? 'largest of ' + list.join(', ') :
+            ids.map(function (j) { return num(before[j]) + ' × ' + (1 / Math.sqrt(ids.length * (NB[j].length + 1))).toFixed(2); }).join(' + ');
+          t += ' = ' + num(now[i]) + '. ';
+        }
+        var on = ui.state.start.filter(function (x) { return x; }).length;
+        ui.say(!on ? 'All numbers are 0, so there is nothing to pass on. Click a circle to give it the value 6.' :
+          n === 0 ? 'Only the marked accounts look suspicious at the start. C itself has 0, but look at its partners. Press “Next round”.' :
+          v.how === 'sum' && n > 4 ? t + 'With sums, the numbers grow in every round. Real networks scale them down between layers.' :
+          v.how === 'max' && lo === hi ? t + 'All accounts now have the same number. It says “somewhere there was a 6”, but no longer where.' :
+          v.how === 'mean' && hi - lo < 0.25 * 6 / 5 ? t + 'After ' + n + ' rounds all accounts have nearly the same number. The differences are gone. This is over-smoothing.' :
+          t + (n === 1 ? 'Each account now knows about its direct partners.' : n < 4 ? 'Now each account has heard from accounts up to ' + n + ' hops away.' : 'Every account has heard from every other one, and the numbers keep changing.'));
+      }
+    });
+  })();
+  </script>
+</body>
+</html>
