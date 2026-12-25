@@ -119,18 +119,22 @@
       <summary>[Intermediate] 2 million messages a day need a category. Do the cost arithmetic for an LLM API versus a self-hosted encoder.</summary>
       <div>
         <p>I write the arithmetic down with prices as parameters, because list prices change every quarter.</p>
-<pre><code># illustrative prices; replace with your contract rates
+<pre data-run><code>import math
+
+# illustrative prices; replace with your contract rates
 msgs_per_day = 2_000_000
 in_tokens, out_tokens = 350, 5            # prompt with label list, enum answer
 price_in, price_out = 0.15, 0.60          # USD per 1M tokens, small hosted model
 
 llm_per_day = msgs_per_day * (in_tokens * price_in + out_tokens * price_out) / 1e6
-print(round(llm_per_day), round(llm_per_day * 30))   # 111 3330 (USD/day, USD/month)
+print(f"{llm_per_day:.0f} USD per day, {llm_per_day * 30:.0f} USD per month")
+#&gt; 111 USD per day, 3330 USD per month
 
 # encoder on CPU: ~50 msgs/s per core at 128 tokens (measure yours)
 peak_rps = msgs_per_day / 86_400 * 3      # 3x peak-to-average
-cores = peak_rps / 50
-print(round(peak_rps), round(cores))      # 69 1  -&gt; two small nodes for redundancy
+cores = math.ceil(peak_rps / 50)
+print(f"{peak_rps:.0f} messages per second at peak, {cores} CPU cores")     # use two servers, in case one fails
+#&gt; 69 messages per second at peak, 2 CPU cores
 </code></pre>
         <p>At these example prices, the LLM costs a few thousand dollars a month. The encoder runs on two small CPU servers for a few hundred. But the encoder needs labeled data, a training pipeline and somebody who maintains it. Other points often matter more than cost. An API call takes hundreds of milliseconds and has rate limits, the data leaves the company, and the provider can change the model. A common plan:</p>
         <ol>
@@ -178,7 +182,7 @@ print(round(peak_rps), round(cores))      # 69 1  -&gt; two small nodes for redu
     <details>
       <summary>[Basic] A review can be about price, delivery and quality at the same time. What changes in the model, loss, thresholds and metric compared with single-label classification?</summary>
       <div>
-        <p>This is multilabel classification: each label is an independent yes/no decision. With one label per text, softmax shares a total of 1 between all labels. Here, each label gets its own probability from 0 to 1 (a sigmoid). The loss is binary cross-entropy, which scores each yes/no decision, summed over labels. In Hugging Face Transformers you set <code>problem_type="multi_label_classification"</code>. Each target is a list of 0.0 and 1.0, with a 1.0 for every label that applies.</p>
+        <p>This is multilabel classification: each label is an independent yes/no decision. With one label per text, softmax shares a total of 1 between all labels. Here, each label gets its own probability from 0 to 1 (a sigmoid). The loss is binary cross-entropy, which scores each yes/no decision and takes the average over all labels. In Hugging Face Transformers you set <code>problem_type="multi_label_classification"</code>. Each target is a list of 0.0 and 1.0, with a 1.0 for every label that applies.</p>
         <p>Prediction needs a threshold per label instead of picking the top class. The default of 0.5 is usually wrong for rare labels, so I tune each label's threshold on a validation set. A review can also have no label at all, which softmax does not allow. For metrics I report:</p>
         <ul>
           <li>precision and recall for each label;</li>
@@ -209,7 +213,7 @@ print(round(peak_rps), round(cores))      # 69 1  -&gt; two small nodes for redu
           <li>An LLM prompted with the intent names, one-line descriptions and a few examples each. Its output can only be one of the 30 labels or "other".</li>
           <li>A natural language inference (NLI) model. It checks whether the message supports a sentence such as "The user wants to cancel an order". It is cheaper, but weaker with 30 similar classes.</li>
         </ul>
-        <p>In parallel, the product team and I write 10 to 16 examples per intent. I train SetFit on them, a method made for very few examples. It is often as good as the LLM and far cheaper to run. Before launch, two people label 300 to 500 real messages as a test set, so I can compare the options with numbers. After launch I log predictions and send the uncertain ones for labeling. I move to a fine-tuned encoder once each intent has a few hundred examples.</p>
+        <p>In parallel, the product team and I write 10 to 16 examples per intent. I train SetFit on them, a method made for very few examples. It often comes close to the LLM and is far cheaper to run. Before launch, two people label 300 to 500 real messages as a test set, so I can compare the options with numbers. After launch I log predictions and send the uncertain ones for labeling. I move to a fine-tuned encoder once each intent has a few hundred examples.</p>
         <p>Lesson: <a href="../04-classification/zero-shot-nli-and-llm.html">M4.5 Zero-Shot: NLI &amp; LLM Classifiers</a></p>
       </div>
     </details>
@@ -286,7 +290,7 @@ from pydantic import BaseModel, Field, field_validator
 from openai import OpenAI
 
 class Invoice(BaseModel):
-    supplier_name: Optional[str] = Field(None, description="Verbatim, or null if absent")
+    supplier_name: Optional[str] = Field(None, description="Copied exactly, or null if absent")
     invoice_number: Optional[str] = None
     total_amount: Optional[float] = Field(None, ge=0)
     currency: Optional[str] = Field(None, pattern="^[A-Z]{3}$")
@@ -306,7 +310,7 @@ resp = client.chat.completions.create(
     temperature=0)
 inv = Invoice.model_validate_json(resp.choices[0].message.content)
 if inv.supplier_name and inv.supplier_name not in doc_text:
-    flag_for_review(inv)          # value not grounded in the source text
+    flag_for_review(inv)          # the value does not occur in the text
 </code></pre>
         <p>Lesson: <a href="../05-extraction/structured-extraction-with-llms.html">M5.2 Structured Extraction with LLMs</a></p>
       </div>
@@ -401,6 +405,7 @@ if inv.supplier_name and inv.supplier_name not in doc_text:
         <p>Before running the SQL, I parse it. I reject anything that is not a single SELECT over tables and views on my list. Then I add a row limit.</p>
 <pre><code>import sqlglot
 from sqlglot import exp
+from sqlglot.optimizer.scope import traverse_scope
 
 ALLOWED = {"v_orders", "v_customers_masked", "v_products"}
 
@@ -411,11 +416,16 @@ def validate(sql: str) -&gt; str:
     tree = trees[0]
     if not isinstance(tree, (exp.Select, exp.Union)):
         raise ValueError("only SELECT allowed")
-    tables = {t.name for t in tree.find_all(exp.Table)}
-    if not tables &lt;= ALLOWED:
-        raise ValueError(f"tables not allowed: {tables - ALLOWED}")
+    if tree.find(exp.Insert, exp.Update, exp.Delete, exp.Merge, exp.Into):
+        raise ValueError("no writes, also not inside a WITH part")
+    for scope in traverse_scope(tree):                  # one scope per SELECT, also nested ones
+        for t in scope.sources.values():                # an exp.Table is a real table, not a WITH name
+            if isinstance(t, exp.Table) and (t.db or t.name not in ALLOWED):
+                raise ValueError(f"table not allowed: {t.sql()}")
     return f"SELECT * FROM ({tree.sql(dialect='postgres')}) AS q LIMIT 1000"
 </code></pre>
+        <p>One trap: a query can give a <code>WITH</code> part the name of a forbidden table, as in <code>WITH users AS (SELECT * FROM users) SELECT * FROM users</code>. The inner <code>users</code> is the real table. If the check skips every name defined by <code>WITH</code>, this query gets through. So I use <code>traverse_scope</code>, which works out what each name means at its place in the query.</p>
+        <p>This check is only a second line of defense. For example, it does not look at function calls, and some Postgres functions can read files. So the rights of the database role matter most.</p>
         <p>For good answers, the prompt needs a short description of each table and column, plus a few example queries for similar questions. To test it, I collect a few hundred real questions with a correct query for each. I compare the results of the two queries, not their text, because the same result can come from different SQL (execution accuracy). Finally, I show the SQL next to the result, so analysts can see a wrong join. A wrong number that looks right is the most dangerous error.</p>
         <p>Lesson: <a href="../06-text-to-text/text-to-sql-and-decoding-control.html">M6.5 Text-to-SQL &amp; Decoding Control</a></p>
       </div>
@@ -444,7 +454,7 @@ def validate(sql: str) -&gt; str:
       <div>
         <p>Hybrid search gives two result lists: one from keyword search (BM25), one from vector search. A BM25 score may be 12, a cosine similarity 0.8, and the ranges change with each query. So you cannot add them. RRF ignores the scores and uses only the positions. In each list, a document gets 1 / (k + rank) points, with k = 60 by convention. First place gives 1/61, tenth place 1/70. The points from both lists are added. So a document that is high in both lists comes first, and a document that is high in only one list still gets a good place.</p>
         <p>RRF needs no tuning or training data. That is why Elasticsearch, OpenSearch and most vector databases offer it built in. The disadvantage is that it does not see how large the score differences are. If people have marked relevant documents for many queries, you can tune a weighted sum of scaled scores, and that can be better.</p>
-<pre><code>from collections import defaultdict
+<pre data-run><code>from collections import defaultdict
 
 def rrf(rankings: list[list[str]], k: int = 60, top_n: int = 100) -&gt; list[str]:
     """rankings: one list of doc ids per retriever, best first."""
@@ -454,7 +464,9 @@ def rrf(rankings: list[list[str]], k: int = 60, top_n: int = 100) -&gt; list[str
             scores[doc_id] += 1.0 / (k + rank)
     return sorted(scores, key=scores.get, reverse=True)[:top_n]
 
-fused = rrf([bm25_ids, dense_ids])      # then re-rank fused[:100] with a cross-encoder
+bm25_ids, dense_ids = ["a", "b", "c"], ["c", "a", "d"]
+print(rrf([bm25_ids, dense_ids]))        # then re-rank the first 100 with a cross-encoder
+#&gt; ['a', 'c', 'b', 'd']
 </code></pre>
         <p>Lesson: <a href="../07-similarity-search/hybrid-search-and-reranking.html">M7.2 Hybrid Search &amp; Reranking</a></p>
       </div>

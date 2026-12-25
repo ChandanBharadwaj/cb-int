@@ -34,6 +34,22 @@
     They cover the model side of these calls.
   </p>
 
+  <div class="keyterms" aria-label="Key terms on this page">
+    <div class="keyterms__title">Key terms on this page</div>
+    <dl>
+      <div><dt>Model service</dt><dd>A separate process that runs the model and answers over HTTP or gRPC.</dd></div>
+      <div><dt>Open Neural Network Exchange <span class="abbr">(ONNX)</span></dt><dd>A model file format that many languages can load. ONNX Runtime is the engine that runs it, also inside Java.</dd></div>
+      <div><dt>Bulkhead</dt><dd>A limit on how many calls to one service may run at the same time.</dd></div>
+      <div><dt>Circuit breaker</dt><dd>A guard that stops calling a failing service for a while, so callers do not wait for nothing.</dd></div>
+      <div><dt>Fallback</dt><dd>What the code returns when the model cannot answer, for example "send to a person".</dd></div>
+      <div><dt>Tokenizer</dt><dd>Splits a text into pieces and turns each piece into a number. Java and Python must use the same file for it.</dd></div>
+      <div><dt>Parity test</dt><dd>A test that runs the same texts through Java and Python and checks that labels and scores match.</dd></div>
+      <div><dt>Idempotent</dt><dd>Safe to repeat. Doing it twice has the same effect as doing it once.</dd></div>
+      <div><dt>Dead-letter topic</dt><dd>A Kafka topic for messages that still fail after all retries.</dd></div>
+      <div><dt>pgvector</dt><dd>A Postgres extension that stores vectors and finds the closest ones.</dd></div>
+    </dl>
+  </div>
+
   <h2>Pipeline at a glance</h2>
 
   <div class="flow-title">Pattern 1: Spring calls a model service</div>
@@ -94,7 +110,7 @@
     </div>
   </div>
 
-  <div class="flow-title">Pattern 3 in a pipeline: Kafka enrichment</div>
+  <div class="flow-title">The same patterns in a pipeline: Kafka enrichment</div>
   <div class="flow" role="list" aria-label="Kafka enrichment pipeline">
     <div class="stage in" role="listitem">
       <span class="st-name">Text events</span>
@@ -163,58 +179,90 @@
     an email, are not.
   </p>
 
-<p>
-    The Java code below calls TEI, Hugging Face's ready-made server for encoder models. It sends up to 64 texts per call. If classification fails, the fallback sends the tickets to a person.
-    The configuration after it sets the limits.
+  <p>
+    The Java code below calls TEI, Hugging Face's ready-made server for encoder models. It sends up to 64 texts per call. One TEI server runs one model.
+    So there are two clients: one for the embedding model and one for the classifier. If classification fails, the fallback sends the tickets to a person.
+    The configuration after it sets the limits. All Java on this page was compiled against Spring Boot 4.2, Spring AI 2.1 and Resilience4j 2.4.
   </p>
 
-<pre data-lang="java"><code>// HTTP client: a RestClient per model service, with explicit timeouts
+  <p>
+    Look at the shape of the <code>/predict</code> request. Each text sits in its own small list: <code>[["first text"], ["second text"]]</code>.
+    TEI reads a flat list of two strings as <em>one</em> input that has two parts. It would then return one answer instead of two.
+  </p>
+
+<pre data-lang="java"><code>// HTTP client: one RestClient per model service, each with timeouts
 @Configuration
 class ModelClientsConfig {
 
     @Bean
-    RestClient teiClient(RestClient.Builder builder,
-                         @Value("${nlp.tei.base-url}") String baseUrl) {
+    RestClient teiEmbed(RestClient.Builder builder, @Value("${nlp.tei.embed-url}") String url) {
+        return client(builder, url);
+    }
+
+    @Bean
+    RestClient teiClassify(RestClient.Builder builder, @Value("${nlp.tei.classify-url}") String url) {
+        return client(builder, url);
+    }
+
+    private static RestClient client(RestClient.Builder builder, String url) {
         HttpClient http = HttpClient.newBuilder()
                 .connectTimeout(Duration.ofMillis(500))
                 .executor(Executors.newVirtualThreadPerTaskExecutor())
                 .build();
         JdkClientHttpRequestFactory factory = new JdkClientHttpRequestFactory(http);
-        factory.setReadTimeout(Duration.ofSeconds(2));          // embed/predict SLO + headroom
-        return builder.baseUrl(baseUrl).requestFactory(factory).build();
+        factory.setReadTimeout(Duration.ofSeconds(2));          // a bit above the slowest normal call
+        return builder.baseUrl(url).requestFactory(factory).build();
     }
 }
 
 record EmbedRequest(List&lt;String&gt; inputs, boolean normalize, boolean truncate) {}
-record PredictRequest(List&lt;String&gt; inputs, boolean truncate) {}
+record PredictRequest(List&lt;List&lt;String&gt;&gt; inputs, boolean truncate) {}   // one inner list per text
 record LabelScore(String label, double score) {}
 
 @Service
-class TeiEmbeddingClient {
-    private final RestClient tei;
-    TeiEmbeddingClient(RestClient teiClient) { this.tei = teiClient; }
+class TeiClient {
+    private static final ParameterizedTypeReference&lt;List&lt;float[]&gt;&gt; VECTORS = new ParameterizedTypeReference&lt;&gt;() {};
+    private static final ParameterizedTypeReference&lt;List&lt;List&lt;LabelScore&gt;&gt;&gt; SCORES = new ParameterizedTypeReference&lt;&gt;() {};
+
+    private final RestClient teiEmbed;
+    private final RestClient teiClassify;
+
+    TeiClient(RestClient teiEmbed, RestClient teiClassify) {      // Spring matches the beans by name
+        this.teiEmbed = teiEmbed;
+        this.teiClassify = teiClassify;
+    }
 
     // Batching: one HTTP call for up to 64 texts (TEI's --max-client-batch-size)
     @Bulkhead(name = "tei")
     @CircuitBreaker(name = "tei")
     @Retry(name = "tei")
     public List&lt;float[]&gt; embed(List&lt;String&gt; texts) {
-        return tei.post().uri("/embed")
-                .body(new EmbedRequest(texts, true, true))
-                .retrieve()
-                .body(new ParameterizedTypeReference&lt;List&lt;float[]&gt;&gt;() {});
+        return teiEmbed.post().uri("/embed")
+                .body(new EmbedRequest(texts, true, true)).retrieve().body(VECTORS);
     }
 
+    // For requests where a user waits: always give an answer
     @Bulkhead(name = "tei")
     @CircuitBreaker(name = "tei", fallbackMethod = "classifyFallback")
     public List&lt;List&lt;LabelScore&gt;&gt; classify(List&lt;String&gt; texts) {
-        return tei.post().uri("/predict")
-                .body(new PredictRequest(texts, true))
-                .retrieve()
-                .body(new ParameterizedTypeReference&lt;List&lt;List&lt;LabelScore&gt;&gt;&gt;() {});
+        return predict(texts);
     }
 
-    // Degrade, do not fail: route to the human queue when the model is down
+    // For Kafka: no fallback, so an error reaches the listener and the event is retried
+    @Bulkhead(name = "tei")
+    @CircuitBreaker(name = "tei")
+    @Retry(name = "tei")
+    public List&lt;List&lt;LabelScore&gt;&gt; classifyOrThrow(List&lt;String&gt; texts) {
+        return predict(texts);
+    }
+
+    private List&lt;List&lt;LabelScore&gt;&gt; predict(List&lt;String&gt; texts) {
+        var inputs = texts.stream().map(List::of).toList();        // ["a","b"] -&gt; [["a"],["b"]]
+        return teiClassify.post().uri("/predict")
+                .body(new PredictRequest(inputs, true)).retrieve().body(SCORES);
+    }
+
+    // When the model is down, send the ticket to a person
     List&lt;List&lt;LabelScore&gt;&gt; classifyFallback(List&lt;String&gt; texts, Throwable t) {
         return texts.stream().map(x -&gt; List.of(new LabelScore("human_review", 0.0))).toList();
     }
@@ -227,7 +275,8 @@ spring:
       enabled: true              # Java 21+: Tomcat and @Async use virtual threads
 nlp:
   tei:
-    base-url: http://tei-classify.nlp.svc:8080
+    embed-url: http://tei-embed.nlp.svc:8080
+    classify-url: http://tei-classify.nlp.svc:8080
 resilience4j:
   bulkhead:
     instances:
@@ -242,6 +291,7 @@ resilience4j:
         slowCallRateThreshold: 50
         waitDurationInOpenState: 20s
         permittedNumberOfCallsInHalfOpenState: 5
+        ignoreExceptions: [ io.github.resilience4j.bulkhead.BulkheadFullException ]
   retry:
     instances:
       tei:
@@ -251,15 +301,24 @@ resilience4j:
         enableRandomizedWait: true
         retryExceptions: [ org.springframework.web.client.ResourceAccessException ]</code></pre>
 
+  <p>
+    Three details here cause most of the mistakes:
+  </p>
+
+  <ul>
+    <li><strong>Order.</strong> By default, Resilience4j puts the retry outside, then the circuit breaker, then the bulkhead, then your method. A fallback on the circuit breaker returns a normal answer. The retry outside it then sees no error and never repeats the call. So never combine a fallback on <code>@CircuitBreaker</code> with <code>@Retry</code> on the same method. If you need both, put the fallback on <code>@Retry</code>.</li>
+    <li><strong>A full bulkhead is not a sick service.</strong> The bulkhead throws an exception when too many calls are running. Without the <code>ignoreExceptions</code> line, the circuit breaker counts it as a failure and may stop all calls to a healthy model.</li>
+    <li><strong>The annotations need two dependencies.</strong> For Spring Boot 4 these are <code>resilience4j-spring-boot4</code> and <code>spring-boot-starter-aspectj</code>. They work only when another bean calls the method. A call from inside the same class skips them.</li>
+  </ul>
+
   <div class="connect callout">
-    <div class="co-head">Virtual threads change the bulkhead, not the model</div>
+    <div class="co-head">Virtual threads: you now need the bulkhead</div>
     <p>
       Virtual threads (Java 21+) are lightweight JVM threads that make blocking calls cheap. With a normal pool of 200 threads,
       at most 200 requests can call the model at once. With virtual threads, 10,000 can. The model service cannot process that many,
       so its queue grows and every request becomes slow. The bulkhead now sets the limit: it allows only as many calls at once as the model can serve. Spring Framework
       7's <code>@ConcurrencyLimit</code> does the same job. Spring Framework 7 also has a built-in
-      <code>@Retryable</code>. Resilience4j is still the tool for circuit breakers. Use the Resilience4j
-      starter that matches your Spring Boot version line.
+      <code>@Retryable</code>. Both need <code>@EnableResilientMethods</code> on a configuration class. Resilience4j is still the tool for circuit breakers.
     </p>
   </div>
 
@@ -274,7 +333,14 @@ resilience4j:
     is done.
   </p>
 
-<pre data-lang="java"><code>@RestController
+  <p>
+    The endpoint below sends each piece as a small JSON object, not as bare text. The reason is a rule in the SSE format: the browser removes one space at the
+    start of each message. LLM pieces often start with a space, as in <code>" refund"</code>. Sent as bare text, "a refund" would arrive as "arefund".
+  </p>
+
+<pre data-lang="java"><code>record Delta(String text) {}
+
+@RestController
 class SummaryStreamController {
     private final WebClient llm;
     private final ObjectMapper json;
@@ -287,7 +353,7 @@ class SummaryStreamController {
     }
 
     @PostMapping(path = "/summaries/stream", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
-    Flux&lt;String&gt; stream(@RequestBody String transcript) {
+    Flux&lt;Delta&gt; stream(@RequestBody String transcript) {
         Map&lt;String, Object&gt; req = Map.of(
                 "model", "summary-small", "stream", true, "max_tokens", 300, "temperature", 0,
                 "messages", List.of(Map.of("role", "system", "content", "Summarize the call in 5 bullets."),
@@ -295,19 +361,25 @@ class SummaryStreamController {
         return llm.post().uri("/v1/chat/completions").bodyValue(req)
                 .retrieve()
                 .bodyToFlux(new ParameterizedTypeReference&lt;ServerSentEvent&lt;String&gt;&gt;() {})
-                .timeout(Duration.ofSeconds(10))                 // idle timeout between chunks
-                .map(ServerSentEvent::data)
-                .takeWhile(d -&gt; d != null &amp;&amp; !"[DONE]".equals(d))
-                .mapNotNull(this::deltaText);
+                .timeout(Duration.ofSeconds(10))                 // longest wait for the next chunk
+                .mapNotNull(ServerSentEvent::data)               // keep-alive events have no data
+                .takeWhile(d -&gt; !"[DONE]".equals(d))
+                .mapNotNull(this::deltaText)
+                .map(Delta::new);
     }
 
     private String deltaText(String chunk) {
         try {
             JsonNode delta = json.readTree(chunk).path("choices").path(0).path("delta").path("content");
-            return delta.isMissingNode() || delta.isNull() ? null : delta.asText();
+            return delta.isMissingNode() || delta.isNull() ? null : delta.asString();
         } catch (Exception e) { return null; }
     }
 }</code></pre>
+
+  <p>
+    Spring Boot 4 uses Jackson 3 for JSON. Its classes are in the package <code>tools.jackson.databind</code>, and <code>asText()</code> is now called <code>asString()</code>.
+    On Spring Boot 3, use <code>com.fasterxml.jackson.databind</code> and <code>asText()</code>.
+  </p>
 
   <h2>Pattern 2: run the model in the JVM</h2>
 
@@ -331,9 +403,9 @@ class SummaryStreamController {
   </p>
 
 <pre data-lang="xml"><code>&lt;properties&gt;
-  &lt;!-- pin to current releases from Maven Central; record them in the release manifest --&gt;
-  &lt;onnxruntime.version&gt;1.2x.y&lt;/onnxruntime.version&gt;
-  &lt;djl.version&gt;0.3x.y&lt;/djl.version&gt;
+  &lt;!-- current in December 2026; check Maven Central for newer ones --&gt;
+  &lt;onnxruntime.version&gt;1.32.0&lt;/onnxruntime.version&gt;
+  &lt;djl.version&gt;0.41.0&lt;/djl.version&gt;
 &lt;/properties&gt;
 &lt;dependencies&gt;
   &lt;dependency&gt;
@@ -348,7 +420,7 @@ class SummaryStreamController {
   &lt;/dependency&gt;
 &lt;/dependencies&gt;</code></pre>
 
-<p>
+  <p>
     The class below does all the steps of the second diagram. It tokenizes a batch of texts and copies the ids into tensors, the arrays that ONNX Runtime reads. Then it runs the model and picks the
     label with the highest probability. Tensors use memory outside the Java heap, so the code closes them with try-with-resources.
   </p>
@@ -431,7 +503,7 @@ class InProcessModelConfig {
     OnnxTextClassifier ticketIntent(@Value("${nlp.model.dir}") Path dir, ObjectMapper json) throws Exception {
         JsonNode id2label = json.readTree(dir.resolve("config.json").toFile()).path("id2label");
         List&lt;String&gt; labels = new ArrayList&lt;&gt;();
-        for (int i = 0; i &lt; id2label.size(); i++) labels.add(id2label.path(String.valueOf(i)).asText());
+        for (int i = 0; i &lt; id2label.size(); i++) labels.add(id2label.path(String.valueOf(i)).asString());
         int threads = Math.max(1, Runtime.getRuntime().availableProcessors() / 2);  // leave cores for the app
         return new OnnxTextClassifier(dir, labels, threads);
     }
@@ -485,7 +557,7 @@ try (ZooModel&lt;String, Classifications&gt; model = criteria.loadModel();
 
   <p>
     vLLM and most gateways offer the same HTTP API as OpenAI. So set the base URL of Spring AI's OpenAI starter to your own server or gateway, and the same code works with
-    self-hosted models. Below are the dependencies, then the configuration.
+    self-hosted models. Include the <code>/v1</code> at the end of the URL. Spring AI 1.x added it for you, and version 2 does not. Below are the dependencies, then the configuration.
   </p>
 
 <pre data-lang="xml"><code>&lt;dependencyManagement&gt;
@@ -493,7 +565,7 @@ try (ZooModel&lt;String, Classifications&gt; model = criteria.loadModel();
     &lt;dependency&gt;
       &lt;groupId&gt;org.springframework.ai&lt;/groupId&gt;
       &lt;artifactId&gt;spring-ai-bom&lt;/artifactId&gt;
-      &lt;version&gt;2.0.1&lt;/version&gt;              &lt;!-- or the latest 2.0.x --&gt;
+      &lt;version&gt;2.1.1&lt;/version&gt;              &lt;!-- current in December 2026 --&gt;
       &lt;type&gt;pom&lt;/type&gt;&lt;scope&gt;import&lt;/scope&gt;
     &lt;/dependency&gt;
   &lt;/dependencies&gt;
@@ -501,14 +573,16 @@ try (ZooModel&lt;String, Classifications&gt; model = criteria.loadModel();
 &lt;dependencies&gt;
   &lt;dependency&gt;&lt;groupId&gt;org.springframework.ai&lt;/groupId&gt;&lt;artifactId&gt;spring-ai-starter-model-openai&lt;/artifactId&gt;&lt;/dependency&gt;
   &lt;dependency&gt;&lt;groupId&gt;org.springframework.ai&lt;/groupId&gt;&lt;artifactId&gt;spring-ai-starter-vector-store-pgvector&lt;/artifactId&gt;&lt;/dependency&gt;
-  &lt;dependency&gt;&lt;groupId&gt;org.springframework.ai&lt;/groupId&gt;&lt;artifactId&gt;spring-ai-advisors-vector-store&lt;/artifactId&gt;&lt;/dependency&gt;
+  &lt;dependency&gt;&lt;groupId&gt;org.springframework.ai&lt;/groupId&gt;&lt;artifactId&gt;spring-ai-vector-store-advisor&lt;/artifactId&gt;&lt;/dependency&gt;  &lt;!-- 1.x: spring-ai-advisors-vector-store --&gt;
 &lt;/dependencies&gt;</code></pre>
 
 <pre data-lang="yaml"><code>spring:
   ai:
     openai:
-      base-url: http://llm-gateway.llm.svc:4000      # LiteLLM / vLLM: OpenAI-compatible
+      base-url: http://llm-gateway.llm.svc:4000/v1   # LiteLLM or vLLM, same API as OpenAI
       api-key: ${LLM_GATEWAY_KEY}
+      timeout: 10s
+      max-retries: 0                                 # default 3; retry in one place only, here the gateway
       chat:
         model: triage-small                          # Spring AI 1.x used chat.options.model
         temperature: 0
@@ -519,11 +593,12 @@ try (ZooModel&lt;String, Classifications&gt; model = criteria.loadModel();
         index-type: HNSW
         distance-type: COSINE_DISTANCE
         dimensions: 768
-        initialize-schema: false                     # own the DDL with Flyway instead</code></pre>
+        initialize-schema: false                     # create the table with Flyway instead</code></pre>
 
-<p>
+  <p>
     The service below shows three uses. <code>triage</code> gets the answer as a Java record. <code>answerFromPolicies</code> finds the 4 most similar documents of the tenant and lets the LLM answer from them (RAG).
-    <code>index</code> stores a document with its vector.
+    <code>index</code> stores a document with its vector. The tenant filter is built with <code>FilterExpressionBuilder</code>. Putting the tenant into a filter
+    string yourself would allow the same kind of attack as SQL injection.
   </p>
 
 <pre data-lang="java"><code>// ChatClient + structured output + RAG advisor + EmbeddingModel + VectorStore
@@ -549,20 +624,23 @@ class TicketAi {
         return chat.prompt()
                 .user(u -&gt; u.text("Ticket:\n{ticket}").param("ticket", ticket))
                 .call()
-                .entity(Triage.class);         // JSON schema derived from the record, parsed back
+                .entity(Triage.class);         // builds a JSON schema from the record, parses the reply
     }
 
     String answerFromPolicies(String question, String tenant) {
         var retrieval = QuestionAnswerAdvisor.builder(store)
                 .searchRequest(SearchRequest.builder().topK(4).similarityThreshold(0.75)
-                        .filterExpression("tenant == '" + tenant + "'")   // validate tenant upstream
+                        .filterExpression(new FilterExpressionBuilder().eq("tenant", tenant).build())
                         .build())
                 .build();
-        return chat.prompt().advisors(retrieval).user(question).call().content();
+        return chat.prompt()
+                .system("Answer only from the given policies. If they do not cover it, say so.")
+                .advisors(retrieval).user(question).call().content();
     }
 
+    // id must be a UUID string: PgVectorStore uses a uuid column by default
     void index(String id, String text, String tenant) {
-        store.add(List.of(new Document(id, text, Map.of("tenant", tenant))));   // embeds via EmbeddingModel
+        store.add(List.of(new Document(id, text, Map.of("tenant", tenant))));   // calls the EmbeddingModel
     }
 
     float[] embed(String text) { return embeddings.embed(text); }
@@ -623,22 +701,22 @@ record TicketEnriched(String ticketId, String queue, double score, String modelV
 @Component
 class TicketEnrichmentListener {
     private static final String MODEL_VERSION = "ticket-intent@14";
-    private final TeiEmbeddingClient models;
+    private final TeiClient models;
     private final JdbcTemplate jdbc;
     private final KafkaTemplate&lt;String, TicketEnriched&gt; out;
 
-    TicketEnrichmentListener(TeiEmbeddingClient models, JdbcTemplate jdbc,
+    TicketEnrichmentListener(TeiClient models, JdbcTemplate jdbc,
                              KafkaTemplate&lt;String, TicketEnriched&gt; out) {
         this.models = models; this.jdbc = jdbc; this.out = out;
     }
 
     @KafkaListener(id = "ticket-enrichment", topics = "ticket-events", batch = "true", concurrency = "3")
     void onBatch(List&lt;TicketEvent&gt; events) {
-        // Idempotency: skip events already processed by this model version (redelivery after rebalance)
+        // Skip events this model version already processed: Kafka may deliver an event twice
         List&lt;TicketEvent&gt; todo = events.stream().filter(e -&gt; !alreadyDone(e.eventId())).toList();
         if (todo.isEmpty()) return;
 
-        List&lt;List&lt;LabelScore&gt;&gt; preds = models.classify(todo.stream().map(TicketEvent::text).toList());
+        List&lt;List&lt;LabelScore&gt;&gt; preds = models.classifyOrThrow(todo.stream().map(TicketEvent::text).toList());
         for (int i = 0; i &lt; todo.size(); i++) {
             TicketEvent e = todo.get(i);
             LabelScore top = preds.get(i).get(0);
@@ -665,14 +743,21 @@ class TicketEnrichmentListener {
 class KafkaErrorHandlingConfig {
     @Bean
     DefaultErrorHandler errorHandler(KafkaTemplate&lt;Object, Object&gt; template) {
-        // 3 retries 2 s apart, then publish to ticket-events.DLT with the exception in headers
+        // 3 retries, 2 s apart, then publish to ticket-events-dlt with the error in the headers
         return new DefaultErrorHandler(new DeadLetterPublishingRecoverer(template), new FixedBackOff(2000L, 3));
     }
 }</code></pre>
 
+  <p>
+    The listener calls <code>classifyOrThrow</code>, the version without a fallback. With the fallback, a model outage would store "human_review" for every
+    ticket. The unique key would then keep that wrong result for good, and no event would be retried.
+  </p>
+
   <ul>
     <li><strong>Back-pressure.</strong> <code>max.poll.records</code> sets the batch size. Match it to the model's batch limit, for example 64. Keep batch processing time well below <code>max.poll.interval.ms</code>. Otherwise Kafka removes the consumer from the group and redelivers the batch. When the circuit breaker opens, the model is down, so retries only fail. Pause the listener instead: <code>KafkaListenerEndpointRegistry.getListenerContainer("ticket-enrichment").pause()</code>.</li>
     <li><strong>Idempotency.</strong> Kafka delivers each message at least once, so duplicates happen. A unique key on <code>(event_id, model_version)</code> plus <code>ON CONFLICT DO NOTHING</code> makes reprocessing safe. The model version in the key also lets you re-enrich everything after a model upgrade by replaying the topic.</li>
+    <li><strong>A result can still get lost.</strong> The code writes to Postgres first and then sends to Kafka. If the process stops between the two, the row exists, so the next delivery skips the event, and the result is never published. The usual fix is a transactional outbox: write the outgoing message to a second table in the same database transaction. A separate job then sends it.</li>
+    <li><strong>One bad event can block its batch.</strong> When a batch listener throws, Kafka retries the whole batch, and after the last retry the whole batch goes to the dead-letter topic. If you know which event failed, throw <code>BatchListenerFailedException</code> with its position. Then only that event goes there.</li>
     <li><strong>Ordering and partitions.</strong> Key messages by ticket id so updates to one ticket stay in order. Kafka gives each partition to one consumer in a group. So consumers beyond the number of partitions do nothing.</li>
   </ul>
 
@@ -691,7 +776,7 @@ CREATE TABLE kb_chunk (
   doc_id        text        NOT NULL,
   content       text        NOT NULL,
   embedding     vector(768) NOT NULL,
-  model_version text        NOT NULL,                 -- re-embed when the embedding model changes
+  model_version text        NOT NULL,                 -- a new embedding model means new vectors
   updated_at    timestamptz NOT NULL DEFAULT now()
 );
 CREATE INDEX kb_chunk_hnsw ON kb_chunk USING hnsw (embedding vector_cosine_ops)
@@ -724,7 +809,7 @@ interface KbChunkRepository extends JpaRepository&lt;KbChunk, Long&gt; {
                           @Param("q") String queryVector, @Param("k") int k);
 }
 // queryVector is the float[] rendered as "[0.012,-0.034,...]"; with JdbcTemplate you can bind
-// com.pgvector.PGvector directly (pgvector-java), which avoids the string round trip.</code></pre>
+// com.pgvector.PGvector directly (pgvector-java), so you do not have to build that string.</code></pre>
 
   <p>
     Be careful when you combine vector search with a <code>WHERE</code> filter. The query may return fewer
@@ -752,7 +837,7 @@ class ObservedClassifier {
         this.registry = registry;
         this.latency = Timer.builder("nlp.inference")
                 .tag("model", "ticket-intent@14")
-                .publishPercentileHistogram()            // p95/p99 in Prometheus via histogram_quantile
+                .publishPercentileHistogram()            // lets Prometheus compute p95 and p99
                 .register(registry);
     }
 
@@ -797,36 +882,39 @@ class EnrichmentIntegrationTest {
     @Container
     static GenericContainer&lt;?&gt; tei = new GenericContainer&lt;&gt;(
             DockerImageName.parse("ghcr.io/huggingface/text-embeddings-inference:cpu-1.10"))
-            .withCommand("--model-id", "BAAI/bge-small-en-v1.5")     // tiny model, CPU, pinned in CI cache
+            .withCommand("--model-id", "BAAI/bge-small-en-v1.5")     // small model; cache the download in CI
             .withExposedPorts(80)
             .waitingFor(Wait.forHttp("/health").forStatusCode(200))
             .withStartupTimeout(Duration.ofMinutes(3));
 
     @DynamicPropertySource
     static void props(DynamicPropertyRegistry r) {
-        r.add("nlp.tei.base-url", () -&gt; "http://" + tei.getHost() + ":" + tei.getMappedPort(80));
+        r.add("nlp.tei.embed-url", () -&gt; "http://" + tei.getHost() + ":" + tei.getMappedPort(80));
     }
 
-    @Autowired TeiEmbeddingClient client;
+    @Autowired TeiClient client;
 
     @Test
-    void embedsAndSearchesSimilarTickets() {
+    void returnsOneVectorPerText() {
         List&lt;float[]&gt; v = client.embed(List.of("refund for duplicate charge", "parcel not delivered"));
         assertThat(v).hasSize(2);
         assertThat(v.get(0)).hasSize(384);
     }
 }
 
-// Parity: Python writes parity.jsonl = {"text": ..., "logits": [...]} from the SAME exported files
+// Parity: Python writes one {"text", "label", "score"} per line, from the SAME exported files
 class ParityTest {
+    static final List&lt;String&gt; LABELS = List.of("billing", "shipping", "technical", "account");   // order of id2label
+
     @Test
     void javaMatchesPython() throws Exception {
-        var classifier = new OnnxTextClassifier(Path.of("src/test/resources/model"), LABELS, 1);
-        for (String line : Files.readAllLines(Path.of("src/test/resources/parity.jsonl"))) {
-            JsonNode row = new ObjectMapper().readTree(line);
-            var p = classifier.classify(List.of(row.get("text").asText())).get(0);
-            assertThat(p.label()).isEqualTo(row.get("label").asText());
-            assertThat((double) p.score()).isCloseTo(row.get("score").asDouble(), within(1e-4));
+        try (var classifier = new OnnxTextClassifier(Path.of("src/test/resources/model"), LABELS, 1)) {
+            for (String line : Files.readAllLines(Path.of("src/test/resources/parity.jsonl"))) {
+                JsonNode row = new ObjectMapper().readTree(line);
+                var p = classifier.classify(List.of(row.get("text").asString())).get(0);
+                assertThat(p.label()).isEqualTo(row.get("label").asString());
+                assertThat((double) p.score()).isCloseTo(row.get("score").asDouble(), within(1e-4));
+            }
         }
     }
 }</code></pre>

@@ -26,6 +26,22 @@
     decide the hardest cases, and a log records every decision.
   </p>
 
+  <div class="keyterms" aria-label="Key terms on this page">
+    <div class="keyterms__title">Key terms on this page</div>
+    <dl>
+      <div><dt>Policy</dt><dd>A written rule about what is not allowed, such as the hate policy or the spam policy.</dd></div>
+      <div><dt>Cascade</dt><dd>A chain of checks from cheap to expensive. Each step sees only what the steps before could not settle.</dd></div>
+      <div><dt>Multilabel</dt><dd>One item can get several labels at once, for example both hate and threat.</dd></div>
+      <div><dt>Precision</dt><dd>Of the items the system removed, the share that really broke a rule.</dd></div>
+      <div><dt>Recall</dt><dd>Of the items that break a rule, the share that the system finds.</dd></div>
+      <div><dt>Uncertain band</dt><dd>Scores between the low and the high threshold of a policy. The system does not act on them alone.</dd></div>
+      <div><dt>Adjudication</dt><dd>A second, more careful decision on an uncertain item, by an LLM or a person.</dd></div>
+      <div><dt>Guard model</dt><dd>An LLM trained to judge texts against a safety policy.</dd></div>
+      <div><dt>Robustness gap</dt><dd>How much recall falls when people disguise their text.</dd></div>
+      <div><dt>Prevalence</dt><dd>The share of content views in which users saw something that breaks the rules.</dd></div>
+    </dl>
+  </div>
+
   <h2>Scenario and requirements</h2>
 
   <div class="realnum callout">
@@ -132,7 +148,7 @@
     </div>
     <div class="stage out" role="listitem">
       <span class="st-name">Monitor</span>
-      <span class="st-lib">prevalence sampling · overturn rate</span>
+      <span class="st-lib">prevalence sampling · successful appeals</span>
       <span class="st-note">new tricks trigger a retrain</span>
     </div>
   </div>
@@ -156,27 +172,43 @@
     explains the Unicode forms used here, such as Normalization Form KC (NFKC), which replaces special variants of a character with the plain one.
   </p>
 
-<pre><code>import re
+  <p>
+    Look-alike letters need care. A real Russian word also contains Cyrillic letters, and replacing them with Latin ones would ruin it for the classifier. So the code
+    replaces letters only inside a word that mixes both alphabets. Real words almost never do that, but disguised words do.
+  </p>
+
+<pre data-run><code>import re
 import unicodedata
 
-ZERO_WIDTH = dict.fromkeys(map(ord, "​‌‍⁠﻿­"), None)
-# Load the full table from Unicode's confusables.txt (UTS #39) at startup; a few entries shown.
+ZERO_WIDTH = dict.fromkeys(map(ord, "\u200b\u200c\u200d\u2060\ufeff\u00ad"), None)   # invisible characters
+# Cyrillic letter -&gt; the Latin letter it looks like. The full table is Unicode's confusables.txt (UTS #39).
 CONFUSABLES = {"а": "a", "е": "e", "о": "o", "р": "p", "с": "c", "х": "x", "і": "i", "ѕ": "s"}
 LEET = str.maketrans({"0": "o", "1": "i", "3": "e", "4": "a", "5": "s", "7": "t", "@": "a", "$": "s"})
-SEPARATED = re.compile(r"\b(?:\w[\s.\-_*]){2,}\w\b")    # k.i.l.l, f u c k
+SEPARATED = re.compile(r"\b(?:\w[.\-_*]){2,}\w+|\b(?:\w ){2,}\w\b")    # k.i.l.l and k i l l
+
+def undo_lookalikes(m: re.Match) -&gt; str:
+    word = m.group()
+    if not re.search("[a-z]", word):                       # no Latin letter: a normal Cyrillic word
+        return word
+    return "".join(CONFUSABLES.get(ch, ch) for ch in word)
 
 def normalise(text: str) -&gt; dict:
     display = unicodedata.normalize("NFC", text)
-    t = unicodedata.normalize("NFKC", display).translate(ZERO_WIDTH)   # fullwidth, ligatures
-    t = "".join(CONFUSABLES.get(ch, ch) for ch in t).casefold()
-    t = SEPARATED.sub(lambda m: re.sub(r"[\s.\-_*]", "", m.group()), t)
+    t = unicodedata.normalize("NFKC", display).translate(ZERO_WIDTH).casefold()
+    t = re.sub(r"\w+", undo_lookalikes, t)
+    t = SEPARATED.sub(lambda m: re.sub(r"[ .\-_*]", "", m.group()), t)
     t = re.sub(r"(.)\1{2,}", r"\1\1", t)                   # sooooo -&gt; soo
     leet = t.translate(LEET)                               # only for matching, not for the model
     return {"display": display, "match": t, "match_leet": leet}
 
-# normalise("you are a k.i.l.l​er")["match"] -&gt; 'you are a killer'</code></pre>
+print(normalise("You are a k.i.l.l\u200ber")["match"])
+#&gt; you are a killer
+print(normalise("I will k1ll you")["match_leet"])
+#&gt; i will kill you
+print(normalise("хорошая погода")["match"])               # Russian for "good weather": not changed
+#&gt; хорошая погода</code></pre>
 
-  <h3>Fast path: blocklists, patterns, hashes</h3>
+  <h3>Fast path: word lists, patterns and hashes</h3>
 
   <p>
     Much forbidden content repeats: known scam links, the same spam text, and exact copies
@@ -186,8 +218,7 @@ def normalise(text: str) -&gt; dict:
   </p>
 
   <p>
-    The fast path acts only when it is certain. Some words are offensive in one post and fine in another, for example in a news report that quotes them. Such words do not block an item. They are passed on as a hint (a <em>feature</em>) for the
-    classifier.
+    The fast path acts only when it is certain. Some words are offensive in one post and fine in another, for example in a news report that quotes them. Such words do not block an item. The code returns them as hints. Later checks and the reviewer can see them.
   </p>
 
 <pre><code>import hashlib
@@ -202,14 +233,15 @@ def build_automaton(terms: dict[str, str]) -&gt; ahocorasick.Automaton:
     return a
 
 BLOCK_AUTOMATON = build_automaton(load_terms("blocklist_v42.tsv"))
-SCAM_URL = re.compile(r"https?://(?:[\w-]+\.)*(?:" + "|".join(load_domains("bad_domains.txt")) + r")\b")
+SCAM_URL = re.compile(r"https?://(?:[\w-]+\.)*(?:" + "|".join(map(re.escape, load_domains("bad_domains.txt"))) + r")\b")
 KNOWN_BAD_HASHES: set[str] = load_hashes("removed_content_hashes")   # refreshed from the audit log
 
-def fast_path(norm: dict) -&gt; dict | None:
+def fast_path(norm: dict) -&gt; dict:
+    hints = []
     h = hashlib.sha256(norm["match"].encode()).hexdigest()
     if h in KNOWN_BAD_HASHES:
         return {"action": "remove", "policy": "repeat_violation", "source": "hash"}
-    if SCAM_URL.search(norm["match"]):
+    if SCAM_URL.search(norm["display"].casefold()):         # the original text: cleaning can break a link
         return {"action": "remove", "policy": "spam_scam", "source": "url_list"}
     for text in (norm["match"], norm["match_leet"]):
         for end, (term, action) in BLOCK_AUTOMATON.iter(text):
@@ -218,7 +250,9 @@ def fast_path(norm: dict) -&gt; dict | None:
                       (end + 1 == len(text) or not text[end + 1].isalnum())
             if word_ok and action == "block":
                 return {"action": "remove", "policy": "blocklist", "source": f"term:{term}"}
-    return None      # not certain: go to the classifier</code></pre>
+            if word_ok:
+                hints.append(term)
+    return {"action": None, "hints": hints}      # not certain: go to the classifier</code></pre>
 
   <h3>Encoder classifier: one score and two thresholds per policy</h3>
 
@@ -243,6 +277,11 @@ def fast_path(norm: dict) -&gt; dict | None:
     Example: hate has the thresholds 0.20 and 0.92. A score of 0.95 leads to action, 0.10 passes, and 0.60 goes to the next stage. A <code>high</code> value of 2.0 can never be reached, so those policies are never handled automatically.
   </p>
 
+  <p>
+    One item can be certain for one policy and uncertain for another. For example, spam may score 0.98 and a threat 0.40. The item is then removed as spam, but somebody must still look at the threat.
+    So <code>decide</code> returns three separate lists: act now, ask the LLM, ask a person.
+  </p>
+
 <pre><code>import numpy as np
 import onnxruntime as ort
 from transformers import AutoTokenizer
@@ -251,9 +290,10 @@ POLICIES = ["hate", "harassment", "sexual", "sexual_minors", "self_harm",
             "violence_threat", "spam_scam", "doxxing"]
 # (low, high) per policy, chosen offline on the gold set; illustrative values
 THRESHOLDS = {"hate": (0.20, 0.92), "harassment": (0.25, 0.95), "sexual": (0.30, 0.93),
-              "sexual_minors": (0.02, 2.0),      # never automatic: always human review
-              "self_harm": (0.10, 2.0),          # never removes: routes to support flow
+              "sexual_minors": (0.02, 2.0),      # never automatic: always a person
+              "self_harm": (0.10, 2.0),          # never removed: goes to the support team
               "violence_threat": (0.15, 0.90), "spam_scam": (0.30, 0.97), "doxxing": (0.20, 0.95)}
+HUMAN_ONLY = {"sexual_minors"}                     # the LLM may not decide these
 
 tok = AutoTokenizer.from_pretrained("models/mod-enc-2026.11")
 sess = ort.InferenceSession("models/mod-enc-2026.11/model.onnx", providers=["CUDAExecutionProvider"])
@@ -261,21 +301,19 @@ sess = ort.InferenceSession("models/mod-enc-2026.11/model.onnx", providers=["CUD
 def score_batch(texts: list[str]) -&gt; np.ndarray:
     enc = tok(texts, truncation=True, max_length=192, padding=True, return_tensors="np")
     logits = sess.run(None, {"input_ids": enc["input_ids"], "attention_mask": enc["attention_mask"]})[0]
-    return 1 / (1 + np.exp(-logits))                     # (batch, 8) independent sigmoids
+    return 1 / (1 + np.exp(-logits))                     # (batch, 8): each score on its own, 0 to 1
 
 def decide(scores: np.ndarray) -&gt; dict:
-    act, uncertain = [], []
+    act, ask_llm, ask_human = [], [], []
     for policy, s in zip(POLICIES, scores):
         low, high = THRESHOLDS[policy]
         if s &gt;= high:
             act.append(policy)
         elif s &gt;= low:
-            uncertain.append(policy)
-    if act:
-        return {"verdict": "act", "policies": act, "scores": dict(zip(POLICIES, scores.round(3)))}
-    if uncertain:
-        return {"verdict": "uncertain", "policies": uncertain, "scores": dict(zip(POLICIES, scores.round(3)))}
-    return {"verdict": "allow", "policies": [], "scores": {}}</code></pre>
+            (ask_human if policy in HUMAN_ONLY else ask_llm).append(policy)
+    verdict = "act" if act else "uncertain" if ask_llm or ask_human else "allow"
+    return {"verdict": verdict, "act": act, "ask_llm": ask_llm, "ask_human": ask_human,
+            "scores": {p: round(float(s), 3) for p, s in zip(POLICIES, scores)}}   # always logged</code></pre>
 
   <p>
     A GPU is fast only when it processes many items at once. So the model server waits
@@ -322,12 +360,12 @@ def adjudicate(item: str, context: str, policies: list[str]) -&gt; dict:
     for policy in policies:                             # usually one or two policies in the band
         resp = judge.chat.completions.create(
             model="openai/gpt-oss-safeguard-20b",
-            messages=[{"role": "system", "content": policy_prompt(policy)},   # static: prefix-cached
+            messages=[{"role": "system", "content": policy_prompt(policy)},   # same text every time: cached
                       {"role": "user", "content": f"CONTEXT:\n{context}\n\nCONTENT:\n{item}"}],
             max_tokens=400, temperature=0,
         )
         try:
-            results[policy] = json.loads(resp.choices[0].message.content)
+            results[policy] = json.loads(resp.choices[0].message.content or "")
         except json.JSONDecodeError:
             results[policy] = {"violation": None, "rule": None, "rationale": "unparseable"}
     return results</code></pre>
@@ -357,7 +395,9 @@ def adjudicate(item: str, context: str, policies: list[str]) -&gt; dict:
     Each decision, by a model or a person, adds one row to an audit log. The log is append-only: rows are never changed or deleted. If an appeal reverses a decision, that is a new row.
   </p>
 
-<pre><code>SEVERITY = {"sexual_minors": 10, "violence_threat": 8, "self_harm": 8, "doxxing": 7,
+<pre data-run><code>import numpy as np
+
+SEVERITY = {"sexual_minors": 10, "violence_threat": 8, "self_harm": 8, "doxxing": 7,
             "hate": 6, "harassment": 5, "sexual": 4, "spam_scam": 2}
 
 def review_priority(policies: list[str], expected_views_1h: int, llm_agrees: bool | None,
@@ -367,9 +407,11 @@ def review_priority(policies: list[str], expected_views_1h: int, llm_agrees: boo
     disagreement = 1.5 if llm_agrees is None or not llm_agrees else 1.0
     return severity * (1 + reach) * disagreement * (1.2 if is_appeal else 1.0)
 
-# a likely threat on a post about to trend jumps ahead of a borderline spam comment
-# review_priority(["violence_threat"], 50_000, None, False) -&gt; ~68.4
-# review_priority(["spam_scam"], 10, True, False)          -&gt; ~4.1</code></pre>
+# a possible threat that many people will see comes long before a spam comment that few will see
+print(round(review_priority(["violence_threat"], 50_000, None, False), 1))
+#&gt; 68.4
+print(round(review_priority(["spam_scam"], 10, True, False), 1))
+#&gt; 4.1</code></pre>
 
 <pre data-lang="sql"><code>CREATE TABLE moderation_decisions (
   decision_id     bigserial PRIMARY KEY,
@@ -382,8 +424,8 @@ def review_priority(policies: list[str], expected_views_1h: int, llm_agrees: boo
   model_version   text,                       -- encoder or LLM id + thresholds version
   scores          jsonb,
   rationale       text,                       -- the statement of reasons shown to the user
-  reviewer_hash   text,                       -- pseudonymous reviewer id
-  supersedes      bigint REFERENCES moderation_decisions(decision_id)   -- appeals overturn by appending
+  reviewer_hash   text,                       -- a code, not the name
+  supersedes      bigint REFERENCES moderation_decisions(decision_id)   -- a successful appeal adds a new row
 );
 REVOKE UPDATE, DELETE ON moderation_decisions FROM moderation_app;</code></pre>
 
@@ -399,14 +441,14 @@ REVOKE UPDATE, DELETE ON moderation_decisions FROM moderation_app;</code></pre>
     <li><code>low</code> is the highest score at which enough violations are still found (recall). Items in the uncertain band count as found, because someone will look at them.</li>
   </ul>
 
-<pre><code>import random
+<pre data-run><code>import random
 from sklearn.metrics import precision_recall_curve
 
 HOMOGLYPH = {"a": "а", "e": "е", "o": "о", "i": "і", "c": "с"}
 
 def obfuscate(text: str, rng: random.Random) -&gt; str:
     ops = [lambda t: "".join(HOMOGLYPH.get(c, c) if rng.random() &lt; 0.3 else c for c in t),
-           lambda t: "​".join(t[i:i + 3] for i in range(0, len(t), 3)),
+           lambda t: "\u200b".join(t[i:i + 3] for i in range(0, len(t), 3)),
            lambda t: t.translate(str.maketrans({"o": "0", "i": "1", "e": "3"})),
            lambda t: " ".join(t)]
     return rng.choice(ops)(text)
@@ -417,7 +459,29 @@ def operating_point(y: np.ndarray, s: np.ndarray, auto_precision: float, recall_
     low = max((th for rec, th in zip(r[:-1], t) if rec &gt;= recall_target), default=0.0)
     return float(min(low, high)), float(high)
 
-# robustness gap: recall(clean) - recall(normalise(obfuscate(x))) per policy; alert if &gt; 0.05</code></pre>
+def found(text: str) -&gt; bool:
+    n = normalise(text)
+    return "kill" in n["match"] or "kill" in n["match_leet"]
+
+rng = random.Random(0)
+print(sum(found(obfuscate("i will kill you", rng)) for _ in range(200)) / 200)   # the four known tricks
+#&gt; 1.0
+print(found("i will ki11 you"))                                                    # a new trick: 1 for l
+#&gt; False
+
+# 10,000 invented items, 5% of them violations, with overlapping scores
+g = np.random.default_rng(0)
+y = g.random(10_000) &lt; 0.05
+s = np.clip(np.where(y, g.normal(0.70, 0.15, y.size), g.normal(0.15, 0.12, y.size)), 0, 1)
+low, high = operating_point(y, s, auto_precision=0.99, recall_target=0.95)
+print(f"low={low:.2f} high={high:.2f} in the band: {((s &gt;= low) &amp; (s &lt; high)).mean():.1%}")
+#&gt; low=0.45 high=0.56 in the band: 1.3%</code></pre>
+
+  <p>
+    The four known tricks no longer work, because the cleaning code was written for them. The new trick works at once: the code reads every <code>1</code> as
+    <code>i</code>, and here it stands for <code>l</code>. This is why the adversarial set must grow with every trick you find.
+    Compute the robustness gap per policy, and raise an alert if it is above, for example, 0.05.
+  </p>
 
   <h2>Model choices</h2>
 

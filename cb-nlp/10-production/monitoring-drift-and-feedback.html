@@ -24,6 +24,22 @@
     Finally, it shows a feedback loop: people check a sample of live predictions, and their corrections become new training data.
   </p>
 
+  <div class="keyterms" aria-label="Key terms on this page">
+    <div class="keyterms__title">Key terms on this page</div>
+    <dl>
+      <div><dt>Drift</dt><dd>Live data moves away from the data the model was trained on.</dd></div>
+      <div><dt>Concept drift</dt><dd>The correct answer for the same text changes, for example because a rule changed.</dd></div>
+      <div><dt>Reference period</dt><dd>Data from a time when the model worked well. You compare today's data with it.</dd></div>
+      <div><dt>Population Stability Index <span class="abbr">(PSI)</span></dt><dd>One number for how much the shares of categories changed. 0 means no change.</dd></div>
+      <div><dt>Domain classifier</dt><dd>A small model that tries to tell old texts from new ones. If it can, the texts have changed.</dd></div>
+      <div><dt>Override rate</dt><dd>The share of predictions that people correct.</dd></div>
+      <div><dt>Proxy metric</dt><dd>A signal that arrives before the true labels and usually moves with real quality.</dd></div>
+      <div><dt>Abstention</dt><dd>The model is not sure enough, so it gives no answer and hands the case to a person or another model.</dd></div>
+      <div><dt>Active learning</dt><dd>Choosing for labeling the examples the model can learn the most from.</dd></div>
+      <div><dt>Runbook</dt><dd>Written steps for handling an incident.</dd></div>
+    </dl>
+  </div>
+
   <h2>Pipeline at a glance</h2>
 
   <div class="flow-title">Monitoring path</div>
@@ -80,7 +96,7 @@
     <div class="stage" role="listitem">
       <span class="st-name">Relabel</span>
       <span class="st-lib">DVC snapshot</span>
-      <span class="st-note">new training rows, gold refresh</span>
+      <span class="st-note">new training rows, updated gold set (test set)</span>
     </div>
     <div class="stage" role="listitem">
       <span class="st-name">Retrain</span>
@@ -115,12 +131,12 @@
     <tr><td>Outcome</td><td>Human overrides (an agent moves the ticket), thumbs up/down, escalations, resolution time, conversion</td><td>Override rate up 3 points over 7 days</td><td>Hours to weeks</td></tr>
   </table>
 
-<p>
+  <p>
     The code below records the data and model signals for every prediction with Prometheus, a monitoring system that collects counters and histograms.
     It also logs one event with personal data removed.
   </p>
 
-<pre><code># Log + Metrics: instrument the prediction path (prometheus_client), log a redacted event
+<pre><code># Log + Metrics: count and time every prediction, log one event without personal data
 import time
 from prometheus_client import Counter, Histogram
 
@@ -134,7 +150,7 @@ CONFIDENCE = Histogram("nlp_confidence", "top-class probability", ["model"],
 ABSTAIN = Counter("nlp_abstain_total", "below threshold, sent to fallback/human", ["model"])
 TRUNCATED = Counter("nlp_truncated_total", "inputs cut at max_length", ["model"])
 
-MODEL = "ticket-intent@14"                         # labels stay low-cardinality: no user ids, no text
+MODEL = "ticket-intent@14"                         # few different values only: no user ids, no text
 
 async def predict_and_record(req_id: str, text: str):
     t0 = time.perf_counter()
@@ -151,6 +167,11 @@ async def predict_and_record(req_id: str, text: str):
     log_prediction(req_id=req_id, model=MODEL, label=label, score=score,
                    n_tokens=len(enc.ids), text=redact(text))      # redact BEFORE it leaves the process
     return label, score</code></pre>
+
+  <p>
+    The Prometheus labels, such as <code>model</code> and <code>label</code>, must have few different values. Prometheus stores one separate series of numbers
+    for every combination. A user id as a label would create a new series for every user and fill up its memory.
+  </p>
 
   <h2>Drift types in text</h2>
 
@@ -176,7 +197,7 @@ async def predict_and_record(req_id: str, text: str):
     </p>
   </div>
 
-  <h2>Drift checks</h2>
+  <h2>Drift checks: comparing today with a good period</h2>
 
   <h3>Categories: PSI, KL and JS divergence</h3>
 
@@ -187,31 +208,48 @@ async def predict_and_record(req_id: str, text: str):
   </p>
 
   <ul>
-    <li><strong>PSI</strong> is the most widely used in companies. As a rough guide, below 0.1 means little change, 0.1 to 0.25 moderate, above 0.25 large.</li>
+    <li><strong>PSI</strong> (Population Stability Index) is the most widely used in companies. For each category, take (share today − share before) × ln(share today / share before), then add up the results. Here ln is the natural logarithm. Example: billing grows from 0.15 to 0.38. It adds 0.23 × ln(2.53) = 0.21. As a rough guide, below 0.1 means little change, 0.1 to 0.25 moderate, above 0.25 large.</li>
     <li><strong>Kullback-Leibler (KL) divergence</strong> gives a different value if you swap today and the reference (it is asymmetric). It becomes infinite when a category appears that the reference never had.</li>
     <li><strong>Jensen-Shannon (JS) divergence</strong> gives the same value in both directions, and it always lies between 0 and 1 (in base 2). That makes it easier to set a threshold.</li>
   </ul>
 
-<pre><code># Drift checks (categorical): PSI and Jensen-Shannon on predicted-label distributions
+  <p>
+    The code below compares 1,000 predictions from a good week with 1,000 from the last 24 hours. The numbers are illustrative: billing jumps from 15% to 38%.
+    Take care with SciPy: its <code>jensenshannon</code> function returns the Jensen-Shannon <em>distance</em>, which is the square root of the divergence. The code squares it.
+  </p>
+
+<pre data-run><code># Drift checks (categories): PSI and Jensen-Shannon on the shares of predicted labels
 import numpy as np
 import pandas as pd
 from scipy.spatial.distance import jensenshannon
 
 def distribution(labels: pd.Series, categories: list[str], eps: float = 1e-4) -&gt; np.ndarray:
     p = labels.value_counts(normalize=True).reindex(categories, fill_value=0).to_numpy()
-    p = p + eps                                       # avoid log(0) for unseen categories
+    p = p + eps                                       # avoid log(0) for a category with no cases
     return p / p.sum()
 
 def psi(ref: np.ndarray, cur: np.ndarray) -&gt; float:
     return float(np.sum((cur - ref) * np.log(cur / ref)))
 
 CATS = ["billing", "shipping", "technical", "account", "other"]
-ref = distribution(reference_df["pred_label"], CATS)     # e.g. validation set or a good week
-cur = distribution(last_24h_df["pred_label"], CATS)
+good_week = pd.Series(np.repeat(CATS, [150, 300, 250, 200, 100]))    # in production: from your log table
+last_24h  = pd.Series(np.repeat(CATS, [380, 220, 180, 140, 80]))
+ref, cur = distribution(good_week, CATS), distribution(last_24h, CATS)
 
-print(f"PSI={psi(ref, cur):.3f}  JS={jensenshannon(ref, cur, base=2):.3f}")
-# PSI=0.271  JS=0.118      (illustrative: billing share jumped from 0.15 to 0.38)
-print(pd.DataFrame({"ref": ref, "cur": cur}, index=CATS).round(3))   # always look at WHICH class moved</code></pre>
+print(f"PSI={psi(ref, cur):.3f}  JS={jensenshannon(ref, cur, base=2) ** 2:.3f}")
+#&gt; PSI=0.287  JS=0.050
+print(pd.DataFrame({"ref": ref, "cur": cur}, index=CATS).round(2))   # always look at WHICH class moved
+#&gt;             ref   cur
+#&gt; billing    0.15  0.38
+#&gt; shipping   0.30  0.22
+#&gt; technical  0.25  0.18
+#&gt; account    0.20  0.14
+#&gt; other      0.10  0.08</code></pre>
+
+  <p>
+    A PSI of 0.287 counts as a large change. The JS value of 0.050 describes the same change on a different scale. So never use the PSI limits for JS.
+    Neither score says which class moved or why, so print the table too.
+  </p>
 
   <h3>Inputs: length, language and vocabulary</h3>
 
@@ -219,12 +257,12 @@ print(pd.DataFrame({"ref": ref, "cur": cur}, index=CATS).round(3))   # always lo
     You can learn a lot about the inputs without any model. The code below computes simple numbers for two sets of texts: length, share of cut-off texts, tokens per word, unknown tokens and share of non-English texts.
   </p>
 
-<pre><code># Drift checks (data): cheap text descriptors that catch many real incidents
+<pre><code># Drift checks (inputs): simple numbers about the texts that catch many real incidents
 import numpy as np
 from lingua import Language, LanguageDetectorBuilder
 from transformers import AutoTokenizer
 
-tok = AutoTokenizer.from_pretrained("model/")           # the SERVING tokenizer
+tok = AutoTokenizer.from_pretrained("model/")           # the same tokenizer as in production
 lang = LanguageDetectorBuilder.from_all_languages().with_preloaded_language_models().build()
 
 def describe(texts: list[str]) -&gt; dict:
@@ -236,7 +274,7 @@ def describe(texts: list[str]) -&gt; dict:
     return {
         "tokens_p50": float(np.median(n_tok)), "tokens_p95": float(np.percentile(n_tok, 95)),
         "truncated_share": float((n_tok &gt; 254).mean()),
-        "fertility": float((n_tok / n_words).mean()),     # tokens per word: rises with new jargon/languages
+        "fertility": float((n_tok / n_words).mean()),     # tokens per word: rises with new words and languages
         "unk_rate": float(np.mean([e.count(unk) / max(len(e), 1) for e in enc])) if unk is not None else 0.0,
         "non_english_share": float(np.mean([l != Language.ENGLISH for l in langs])),
     }
@@ -271,14 +309,14 @@ print(describe(reference_texts)); print(describe(today_texts))
     human reviewer wants to read.
   </p>
 
-<pre><code># Drift checks (embeddings): centroid distance, MMD with an RBF kernel, domain-classifier AUC
+<pre><code># Drift checks (embeddings): centroid distance, MMD, AUC of a domain classifier
 import numpy as np
 from sentence_transformers import SentenceTransformer
 from sklearn.linear_model import LogisticRegression
 from sklearn.model_selection import cross_val_predict
 from sklearn.metrics import roc_auc_score
 
-emb = SentenceTransformer("BAAI/bge-small-en-v1.5")      # fixed, versioned monitoring embedder
+emb = SentenceTransformer("BAAI/bge-small-en-v1.5")      # never change this model between two checks
 R = emb.encode(reference_texts[:2000], normalize_embeddings=True)
 C = emb.encode(today_texts[:2000], normalize_embeddings=True)
 
@@ -288,9 +326,10 @@ def centroid_distance(a, b):
 
 def mmd_rbf(a, b, gamma=None):
     x = np.vstack([a, b])
-    d2 = ((x[:, None, :] - x[None, :, :]) ** 2).sum(-1)          # fine for ~2k x 2k; subsample larger
-    gamma = gamma or 1.0 / np.median(d2[d2 &gt; 0])                  # median heuristic
-    k = np.exp(-gamma * d2)
+    sq = (x ** 2).sum(1)
+    d2 = np.maximum(sq[:, None] + sq[None, :] - 2 * x @ x.T, 0)   # squared distance of every pair
+    gamma = gamma or 1.0 / np.median(d2[d2 &gt; 0])                  # sets which distance counts as "close"
+    k = np.exp(-gamma * d2)                                       # similarity: 1 = same, near 0 = far
     n = len(a)
     return k[:n, :n].mean() + k[n:, n:].mean() - 2 * k[:n, n:].mean()
 
@@ -301,8 +340,8 @@ def domain_auc(a, b):
 
 auc, p = domain_auc(R, C)
 print(f"centroid={centroid_distance(R, C):.4f}  MMD={mmd_rbf(R, C):.4f}  domainAUC={auc:.3f}")
-# centroid=0.0071  MMD=0.0123  domainAUC=0.71         (illustrative; AUC 0.5 = indistinguishable)
-newest = np.argsort(-p[len(R):])[:20]                    # the 20 most "unlike reference" texts
+# centroid=0.0071  MMD=0.0123  domainAUC=0.71         (illustrative; AUC 0.5 = no difference found)
+newest = np.argsort(-p[len(R):])[:20]                    # the 20 texts least like the reference
 for i in newest[:5]:
     print(round(p[len(R) + i], 2), today_texts[i][:80])</code></pre>
 
@@ -316,7 +355,7 @@ for i in newest[:5]:
     Evidently, an open-source Python library, has ready-made drift checks with reports and dashboards:
   </p>
 
-<pre><code># Evidently (0.7+ API): drift report over derived per-request features
+<pre><code># Evidently (0.7+ API): drift report on a few numbers per request
 from evidently import Dataset, DataDefinition, Report
 from evidently.presets import DataDriftPreset
 
@@ -328,7 +367,7 @@ cur = Dataset.from_pandas(last_24h_df, data_definition=definition)
 result = Report([DataDriftPreset()]).run(current_data=cur, reference_data=ref)
 result.save_html("reports/drift_2026-12-02.html")      # attach to the drift ticket</code></pre>
 
-  <h2>Monitoring LLM features</h2>
+  <h2>Monitoring LLM features: trace every call</h2>
 
   <p>
     LLM features need everything above plus a trace for each call. A trace records every step of one
@@ -386,7 +425,7 @@ async def traced_chat(client, model: str, prompt_version: str, messages: list[di
     <li>Redact <em>before</em> anything leaves the process: logs, traces and review queues.</li>
     <li>Keep raw text only where a documented purpose needs it.</li>
     <li>Set retention per store. For example, keep raw review samples for 30 days and aggregated metrics for 13 months.</li>
-    <li>Replace user ids with a hash, so logs do not show who wrote the text.</li>
+    <li>Replace user ids with a keyed hash (HMAC), which mixes a secret key into the hash. Then logs do not show who wrote the text. A plain hash is not enough: anyone with a list of user ids can hash them all and find the match.</li>
   </ul>
 
   <p>
@@ -408,7 +447,7 @@ def redact(text: str) -&gt; str:
                                 operators={"DEFAULT": OperatorConfig("replace", {"new_value": "&lt;PII&gt;"})}).text
 
 print(redact("Hi, I'm Priya, card ending 8812, mail priya@example.com"))
-# Hi, I'm &lt;PII&gt;, card ending 8812, mail &lt;PII&gt;      (card digits "8812" slipped through: add custom recognizers)</code></pre>
+# Hi, I'm &lt;PII&gt;, card ending 8812, mail &lt;PII&gt;      (the card digits "8812" were missed: add your own rule)</code></pre>
 
   <h2>Delayed labels and proxy metrics</h2>
 
@@ -440,6 +479,11 @@ print(redact("Hi, I'm Priya, card ending 8812, mail priya@example.com"))
   </p>
 
   <p>
+    How exact is the random sample? With 100 checked predictions and a true accuracy of 90%, the measured value usually lies within about 6 points of it.
+    So one day says little. Seven days give 700 checks and about 2 points. Look at the weekly number, and do not react to one bad day.
+  </p>
+
+  <p>
     The code below builds a daily batch of 300: 100 random, 100 with the lowest confidence, and 100 where a second model disagrees.
   </p>
 
@@ -459,7 +503,7 @@ def review_batch(preds: pd.DataFrame, n_random=100, n_low_conf=100, n_disagree=1
 
 batch = review_batch(yesterday_df)
 push_to_review_queue(batch)        # e.g. Argilla dataset or Label Studio project, with guidelines
-# Accuracy is estimated ONLY from reason == "random"; the other slices feed training data.</code></pre>
+# Estimate accuracy ONLY from reason == "random". The other rows are for training data.</code></pre>
 
   <p>
     <strong>Active learning</strong> goes one step further. It picks the unlabeled examples the
@@ -469,17 +513,17 @@ push_to_review_queue(batch)        # e.g. Argilla dataset or Label Studio projec
     confusing ticket.
   </p>
 
-<pre><code># Active learning: margin uncertainty + diversity via k-means over embeddings
+<pre><code># Active learning: unsure examples, spread over k-means clusters so they differ
 import numpy as np
 from sklearn.cluster import KMeans
 
 def select_for_labelling(probs: np.ndarray, embeddings: np.ndarray, budget: int = 200, k: int = 20):
     top2 = np.sort(probs, axis=1)[:, -2:]
-    margin = top2[:, 1] - top2[:, 0]                       # small margin = model is torn
-    pool = np.argsort(margin)[: budget * 5]                 # most uncertain 5x budget
+    margin = top2[:, 1] - top2[:, 0]                       # small margin = the model is unsure
+    pool = np.argsort(margin)[: budget * 5]                 # the 5 x budget least certain examples
     clusters = KMeans(n_clusters=k, n_init="auto", random_state=0).fit_predict(embeddings[pool])
     picked = []
-    for c in range(k):                                      # round-robin across clusters
+    for c in range(k):                                      # the same number from every cluster
         members = pool[clusters == c]
         picked.extend(members[np.argsort(margin[members])][: budget // k])
     return np.array(picked[:budget])</code></pre>
@@ -499,13 +543,13 @@ def select_for_labelling(probs: np.ndarray, embeddings: np.ndarray, budget: int 
     traffic first. Add recent examples to the gold set (the fixed, human-labeled test set), so the tests also cover the new kind of input. Keep the old examples too.
   </p>
 
-  <h2>Alert design</h2>
+  <h2>Alerts: what wakes someone up and what opens a ticket</h2>
 
   <p>
     The Prometheus rules below use two severities. <code>page</code> wakes someone up. <code>ticket</code> waits for working hours. Slow responses and a jump in abstentions page. Drift and a rising override rate open a ticket.
   </p>
 
-<pre data-lang="yaml"><code># prometheus rules: page on user-facing symptoms, ticket on statistical drift
+<pre data-lang="yaml"><code># prometheus rules: page for problems users feel, ticket for drift
 groups:
   - name: ticket-intent
     rules:
@@ -513,7 +557,7 @@ groups:
         expr: histogram_quantile(0.99, sum by (le) (rate(nlp_request_seconds_bucket{model=~"ticket-intent.*"}[5m]))) &gt; 0.15
         for: 10m
         labels: { severity: page }
-      - alert: NlpAbstentionSpike                 # model suddenly unsure: often a data or upstream change
+      - alert: NlpAbstentionSpike                 # model suddenly unsure: often the incoming data changed
         expr: sum(rate(nlp_abstain_total[30m])) / sum(rate(nlp_predictions_total[30m])) &gt; 0.25
         for: 30m
         labels: { severity: page }
@@ -564,7 +608,7 @@ groups:
   <ul>
     <li><strong>Reference windows.</strong> Keep two. The training/validation data answers "did we leave the training distribution?". A recent known-good production window answers "did something change this week?".</li>
     <li><strong>Sample sizes.</strong> A drift score on 50 requests changes mostly by chance. Use at least a few hundred requests per window and per segment. For small tenants, widen the window.</li>
-    <li><strong>Cost.</strong> Embedding 2k sampled inputs per hour with a small encoder costs very little. Judging 2% of LLM outputs with a strong model can cost as much as the feature itself. Judge only as many outputs as you need for a stable average.</li>
+    <li><strong>Cost.</strong> Embedding 2k sampled inputs per hour with a small encoder costs very little. Judging 2% of LLM outputs with a strong model can cost as much as the feature itself: if one judge call costs 50 times a normal call, 0.02 × 50 = 1, so the bill doubles. Judge only as many outputs as you need for a stable average.</li>
     <li><strong>Review throughput.</strong> A reviewer labels on the order of a few hundred short texts per day. Match the daily batch to the team. Otherwise the queue grows faster than people can work through it.</li>
     <li><strong>Log the model version on every prediction.</strong> Without it, you cannot tell whether the data changed or your own release caused the change.</li>
   </ul>

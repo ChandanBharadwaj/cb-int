@@ -190,7 +190,7 @@ long[] attention = enc.getAttentionMask();
           <li>Repeated words count less and less. The fifth occurrence of a word adds much less than the first. The parameter <code>k1</code> (typically 1.2 to 2.0) sets how fast this happens.</li>
           <li>Long documents contain more words, so they would match more often by chance. The parameter <code>b</code> (typically 0.75) corrects for length. Setting <code>b=0</code> turns it off.</li>
         </ul>
-        <p>It is still used because it matches words exactly. Search with embeddings (dense retrieval) finds similar meanings, but it often confuses two similar product codes, error messages or names. BM25 also needs no training, so it works on topics no model has seen. On BEIR, a benchmark that tests search on many unfamiliar topics, many dense models failed to beat BM25. You get it from the search engines Elasticsearch and OpenSearch, or from the <code>bm25s</code> Python library inside your own process. Postgres needs a BM25 extension, because plain <code>ts_rank</code> is not BM25. Modern systems combine BM25 with dense retrieval and do not replace it.</p>
+        <p>It is still used because it matches words exactly, so it finds rare terms. Search with embeddings (dense retrieval) finds similar meanings, but it often confuses two similar product codes, error messages or names. BM25 also needs no training, so it works on topics no model has seen. BEIR is a benchmark that tests search on many unfamiliar topics. When it came out in 2021, most dense models failed to beat BM25 on average. Newer ones do, but not on every topic. You get it from the search engines Elasticsearch and OpenSearch, or from the <code>bm25s</code> Python library inside your own process. Postgres needs a BM25 extension, because plain <code>ts_rank</code> is not BM25. Modern systems combine BM25 with dense retrieval and do not replace it.</p>
         <p>Lesson: <a href="../01-text-foundations/classical-features-tfidf-bm25.html">M1.3 Classical Features: BoW, TF-IDF, BM25</a></p>
       </div>
     </details>
@@ -309,7 +309,7 @@ def embed_fixed(texts):
     <details>
       <summary>[Basic] Write scaled dot-product attention and explain each line, including the scaling and the mask.</summary>
       <div>
-<pre><code>import math
+<pre data-run><code>import math
 import torch
 
 def attention(q, k, v, pad_mask):
@@ -318,18 +318,25 @@ def attention(q, k, v, pad_mask):
     scores = scores.masked_fill(pad_mask[:, None, None, :] == 0, float("-inf"))
     weights = torch.softmax(scores, dim=-1)                       # rows sum to 1
     return weights @ v                                            # (B, H, T, d_k)
+
+q, k, v = (torch.randn(1, 2, 4, 8) for _ in range(3))             # 1 text, 2 heads, 4 tokens, d_k = 8
+mask = torch.tensor([[1, 1, 1, 0]])                               # the last token is padding
+out = attention(q, k, v, mask)
+v[:, :, 3] = 99.0                                                 # change only the padding token
+print(tuple(out.shape), torch.equal(out, attention(q, k, v, mask)))
+#&gt; (1, 2, 4, 8) True
 </code></pre>
         <p>Attention lets each token collect information from the other tokens. Each token has three vectors: a query (what it looks for), a key (what it offers) and a value (the information it passes on). First, each query is compared with every key. For T tokens, this gives a T by T table of scores. Softmax turns each row into weights that add up to 1. The output for a token is the weighted sum of the value vectors.</p>
-        <p>The scores are divided by the square root of <code>d_k</code>, the length of the key vectors. Without this, long vectors give large scores. Softmax then puts almost all weight on one token, gradients become almost zero, and the model stops learning. The padding mask sets the score of filler tokens to minus infinity, so they get zero weight. An encoder has no causal mask, which would hide the later tokens. So each token sees both its left and right context.</p>
+        <p>The scores are divided by the square root of <code>d_k</code>, the length of the key vectors. Without this, long vectors give large scores. Softmax then puts almost all weight on one token, gradients become almost zero, and the model stops learning. The padding mask sets the score of filler tokens to minus infinity, so they get zero weight. The last lines of the code show it: changing the padding token does not change the result. An encoder has no causal mask, which would hide the later tokens. So each token sees both its left and right context.</p>
         <p>Multi-head attention runs this several times in parallel, for example with 12 heads of 64 dimensions, and joins the results. Each head can learn a different relation between words. In production you call <code>torch.nn.functional.scaled_dot_product_attention</code>. It uses faster code such as FlashAttention, which never stores the full T by T table. The simple version above does, so its memory grows with the square of the text length.</p>
         <p>Lesson: <a href="../02-encoder-from-scratch/the-encoder-in-pytorch.html">M2.2 The Encoder in PyTorch</a></p>
       </div>
     </details>
 
     <details>
-      <summary>[Intermediate] Attention is permutation-invariant. How do transformers get word order, and why did the field move to RoPE?</summary>
+      <summary>[Intermediate] Attention ignores word order. How do transformers learn it, and why did the field move to RoPE?</summary>
       <div>
-        <p>Attention compares every token with every other token and ignores their order. Without position information, "dog bites man" and "man bites dog" produce the same set of vectors. So the model must be told the positions. The main ways:</p>
+        <p>Attention compares every token with every other token and ignores their order. Without position information, "dog bites man" and "man bites dog" produce the same set of vectors, only in another order (the exact term is permutation-equivariant). So the model must be told the positions. The main ways:</p>
         <ul>
           <li>The original Transformer added a fixed pattern of sine and cosine values to each token embedding, different for each position.</li>
           <li>BERT and RoBERTa learn one vector per position. They learned only 512 of them, so they cannot read longer inputs.</li>
@@ -356,7 +363,7 @@ def attention(q, k, v, pad_mask):
       <div>
         <p>Masked language modeling (MLM) hides some tokens, and the encoder learns to predict them from the words around them. No human labels are needed. The loss counts only the selected positions; all others get the label -100, which PyTorch ignores. BERT selected 15% of tokens. Of those, it replaced 80% with <code>[MASK]</code>, swapped 10% for a random token, and kept 10% unchanged. The reason: later, in real use, there is no <code>[MASK]</code>. If it always marked the position to predict, the model could ignore all normal tokens. With random and unchanged tokens, it must build a good vector for every token. Later work changed the recipe:</p>
         <ul>
-          <li>RoBERTa showed that dynamic masking mattered more than the objective details. It drew a new mask each epoch (as <code>DataCollatorForLanguageModeling</code> does), dropped BERT's second task, next-sentence prediction (NSP), and used more data and bigger batches.</li>
+          <li>RoBERTa kept the MLM task but trained much longer, on about ten times more data and with bigger batches. Most of its gain came from that. It also dropped BERT's second task, next-sentence prediction (NSP). And it drew a new mask each time it saw a text (dynamic masking, as <code>DataCollatorForLanguageModeling</code> does). In the paper, dynamic masking alone gave only a small improvement.</li>
           <li>Whole-word masking hides all subwords of a word together, so neighboring pieces do not give the answer away.</li>
           <li>Higher masking rates help larger models; ModernBERT used 30%.</li>
           <li>ELECTRA uses another task. A small model replaces some tokens, and the main model decides for each token whether it is original or replaced. It learns from every position, not only 15%, so it needs less computing time. DeBERTa-v3 uses this task.</li>
@@ -571,7 +578,7 @@ model.print_trainable_parameters()   # well under 1% of parameters are trainable
     <tr><td>10</td><td>What is tokenizer fertility?</td><td>Average tokens per word. High fertility means longer, costlier and often less accurate inputs.</td></tr>
     <tr><td>11</td><td>Can you mix vectors from two embedding models?</td><td>No; each model places meanings differently. Embed all texts again when the model changes.</td></tr>
     <tr><td>12</td><td>Why is NB's probability output unreliable?</td><td>It treats words that appear together as separate evidence, so it is overconfident.</td></tr>
-    <tr><td>13</td><td>RoBERTa's key changes over BERT?</td><td>Dynamic masking, no NSP, about 10x data, bigger batches, byte-level BPE.</td></tr>
+    <tr><td>13</td><td>RoBERTa's key changes over BERT?</td><td>About 10x data, longer training, bigger batches, no NSP, dynamic masking, byte-level BPE.</td></tr>
     <tr><td>14</td><td>Pre-norm in one line?</td><td>x + f(norm(x)): x passes through unchanged, which keeps deep training stable.</td></tr>
     <tr><td>15</td><td>When is a static embedding enough?</td><td>Fast CPU dedup, rough clustering or a first-stage filter.</td></tr>
   </table>

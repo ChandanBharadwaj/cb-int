@@ -6,6 +6,7 @@
   <title>Support-Ticket Triage &amp; Routing — Applied NLP</title>
   <link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22>📝</text></svg>">
   <link rel="stylesheet" href="../assets/css/site.css">
+  <link rel="stylesheet" href="../../cb-ml/assets/viz/viz.css">
 </head>
 <body data-page="11-pipelines/support-ticket-triage">
 <main id="content">
@@ -26,6 +27,31 @@
     search (<a href="../07-similarity-search/semantic-similarity-and-dedup.html">M7</a>), which finds related texts. Read those first if they are new to you. This page focuses on how the parts connect. It shows
     the data that passes between them, when the system decides alone and when it asks a person, and how agents' corrections become new training data.
   </p>
+
+  <div class="keyterms" aria-label="Key terms on this page">
+    <div class="keyterms__title">Key terms on this page</div>
+    <dl>
+      <div><dt>Intent</dt><dd>What the customer wants, for example "refund request". It is one label from a fixed list.</dd></div>
+      <div><dt>Taxonomy</dt><dd>The full list of labels the system may use, with a version number.</dd></div>
+      <div><dt>P1</dt><dd>The highest of four urgency levels, for example an outage. A missed P1 costs far more than a false alarm.</dd></div>
+      <div><dt>Confidence threshold</dt><dd>The lowest probability at which the system may act alone. Each intent has its own.</dd></div>
+      <div><dt>Calibration</dt><dd>Correcting the model's probabilities, so that 0.95 really means "right about 95% of the time".</dd></div>
+      <div><dt>Coverage</dt><dd>The share of tickets the system routes without a person.</dd></div>
+      <div><dt>Knowledge base <span class="abbr">(KB)</span></dt><dd>The help-center articles that agents and the reply drafts rely on.</dd></div>
+      <div><dt>Macro</dt><dd>A saved reply with an attached action, such as starting a refund.</dd></div>
+      <div><dt>Gold set</dt><dd>A fixed test set labeled with care. It is never used for training.</dd></div>
+      <div><dt>Override rate</dt><dd>How often agents change what the model decided.</dd></div>
+    </dl>
+  </div>
+
+  <div class="ig" role="group" aria-label="The pattern behind all seven pipelines">
+    <p class="ig-title">The pattern behind all seven pipelines</p>
+    <div class="ig-cards">
+      <div class="ig-card t-1"><div class="ig-h"><i class="ig-i i-money" aria-hidden="true"></i><span>Cheap first</span></div><ul><li>Rules and small models handle the easy cases.</li></ul></div>
+      <div class="ig-card t-2"><div class="ig-h"><i class="ig-i i-bulb" aria-hidden="true"></i><span><a href="intent-router-with-llm-fallback.html">Expensive only when unsure</a></span></div><ul><li>An LLM sees the cases the small model is not sure about.</li></ul></div>
+      <div class="ig-card t-3"><div class="ig-h"><i class="ig-i i-user" aria-hidden="true"></i><span><a href="document-extraction.html">People for the rest</a></span></div><ul><li>Low confidence goes to a person.</li><li>Their answers become training data.</li></ul></div>
+    </div>
+  </div>
 
   <h2>Scenario and requirements</h2>
 
@@ -178,9 +204,10 @@ class TriageResult(BaseModel):
     entities: list[Entity]
     similar_ticket_ids: list[str]
     kb_article_ids: list[str]
+    priority: Literal["P1", "P2", "P3", "P4"]   # final urgency, after the P1 rules in the routing step
     decision: Literal["auto_route", "human_triage"]
     queue: str | None
-    reason: str                            # which rule or threshold fired
+    reason: str                            # which rule or threshold decided
     model_version: str                     # e.g. "triage-enc-2026.11.3"
     taxonomy_version: str                  # e.g. "intents-v7"</code></pre>
 
@@ -191,7 +218,8 @@ class TriageResult(BaseModel):
     cleaner strips them first. Then Presidio, an open-source PII library from Microsoft, masks the PII
     (<a href="../05-extraction/pii-detection-and-redaction.html">PII Detection &amp; Redaction, M5.3</a>). The order of the steps matters.
     Order ids are not PII, but some Presidio detectors (recognizers) can mistake them for phone or card numbers and mask them. So the code finds order ids
-    first, and tells the redaction step to keep them. Cleaning itself is
+    first, and tells the redaction step to keep them. Presidio also needs to know the language, and its default setup covers only English. For the other
+    languages, add a spaCy language model for each one. In production, run <code>clean</code>, then the language check from the next section, then <code>redact</code> with that language. Cleaning itself is
     covered in <a href="../01-text-foundations/cleaning-and-normalisation.html">Cleaning &amp; Normalization, M1.1</a>.
   </p>
 
@@ -205,7 +233,7 @@ QUOTE_START = re.compile(r"^(On .+ wrote:|-----Original Message-----|From: .+)$"
 SIGNATURE = re.compile(r"^(--\s*$|Sent from my |Kind regards|Best regards)", re.M | re.I)
 ORDER_ID = re.compile(r"\b[A-Z]-?\d{4,8}\b")
 
-analyzer = AnalyzerEngine()            # backed by spaCy; load once per process
+analyzer = AnalyzerEngine()            # uses spaCy inside; load once per process
 anonymizer = AnonymizerEngine()
 PII = ["EMAIL_ADDRESS", "PHONE_NUMBER", "CREDIT_CARD", "IBAN_CODE", "PERSON"]
 
@@ -221,9 +249,9 @@ def clean(subject: str, body: str) -&gt; str:
     return f"{subject.strip()}. {text}" if subject else text
 
 def redact(text: str, lang: str = "en") -&gt; str:
-    keep = {(m.start(), m.end()) for m in ORDER_ID.finditer(text)}
+    keep = [m.span() for m in ORDER_ID.finditer(text)]
     results = [r for r in analyzer.analyze(text=text, language=lang, entities=PII)
-               if (r.start, r.end) not in keep]
+               if not any(s &lt;= r.start and r.end &lt;= e for s, e in keep)]   # inside an order id: ignore
     return anonymizer.anonymize(
         text=text, analyzer_results=results,
         operators={"DEFAULT": OperatorConfig("replace", {"new_value": "&lt;PII&gt;"})},
@@ -253,7 +281,7 @@ def detect_language(text: str, account_locale: str) -&gt; tuple[str, float]:
     labels, probs = lid.predict(text.replace("\n", " "), k=1)
     lang, p = labels[0].removeprefix("__label__"), float(probs[0])
     if p &lt; 0.6 or len(text) &lt; 20:
-        return account_locale, p           # too short or ambiguous: trust the account
+        return account_locale, p           # too short or unclear: use the account setting
     return lang, p
 
 # detect_language("Mein Paket ist nicht angekommen", "eng_Latn")  -&gt; ('deu_Latn', 0.99)</code></pre>
@@ -322,7 +350,7 @@ from transformers import AutoTokenizer
 tok = AutoTokenizer.from_pretrained("models/triage-enc-2026.11.3")
 sess = ort.InferenceSession("models/triage-enc-2026.11.3/model.int8.onnx",
                             providers=["CPUExecutionProvider"])
-TEMPS = {"intent": 1.42, "urgency": 1.18, "sentiment": 1.05}   # fitted offline
+TEMPS = {"intent": 1.42, "urgency": 1.18, "sentiment": 1.05}   # chosen earlier on labeled examples
 LABELS = {"intent": [...], "urgency": ["P1", "P2", "P3", "P4"],
           "sentiment": ["negative", "neutral", "positive"]}
 
@@ -415,7 +443,7 @@ def retrieve_similar(text: str, lang: str, conn: psycopg.Connection, k: int = 5)
     The system routes a ticket alone only when the model is confident enough. Each intent has its own threshold, because some intents are easier to recognize than others. You choose the
     thresholds offline so that at least 95% of the auto-routed tickets of each intent are correct. Urgency follows a different rule,
     because missing a P1 costs far more than a false alarm. The code assigns P1 as soon as its
-    probability reaches 0.25, even if another level scores higher. Words such as "outage", "data breach" or "legal action"
+    probability reaches 0.25, even if another level scores higher. Example: P1 0.30 and P3 0.55 gives P1. Words such as "outage", "data breach" or "legal action"
     also force P1, whatever the model says.
   </p>
 
@@ -431,17 +459,17 @@ def route(text: str, lang: str, cls: dict, entities: list[dict]) -&gt; dict:
     urgency = "P1" if urgency_probs.get("P1", 0) &gt;= 0.25 or P1_KEYWORDS.search(text) else cls["urgency"]["label"]
 
     if lang not in SUPPORTED:
-        return {"decision": "human_triage", "queue": "multilingual", "urgency": urgency, "reason": "unsupported_language"}
+        return {"decision": "human_triage", "queue": "multilingual", "priority": urgency, "reason": "unsupported_language"}
     if intent == "other":
-        return {"decision": "human_triage", "queue": None, "urgency": urgency, "reason": "out_of_taxonomy"}
+        return {"decision": "human_triage", "queue": None, "priority": urgency, "reason": "out_of_taxonomy"}
     if p_int &lt; INTENT_THRESHOLDS.get(intent, 1.01):          # unknown intent never auto-routes
-        return {"decision": "human_triage", "queue": None, "urgency": urgency,
+        return {"decision": "human_triage", "queue": None, "priority": urgency,
                 "reason": f"low_confidence:{intent}:{p_int:.2f}"}
     if RULES[intent].get("needs_verified_order") and not any(
             e["type"] == "order_id" and e["verified"] for e in entities):
-        return {"decision": "human_triage", "queue": RULES[intent]["queue"], "urgency": urgency,
+        return {"decision": "human_triage", "queue": RULES[intent]["queue"], "priority": urgency,
                 "reason": "order_not_verified"}
-    return {"decision": "auto_route", "queue": RULES[intent]["queue"], "urgency": urgency,
+    return {"decision": "auto_route", "queue": RULES[intent]["queue"], "priority": urgency,
             "reason": f"threshold:{intent}"}</code></pre>
 
   <p>The code around the models can live in an existing application. Here, a Spring Boot consumer reads the ticket event
@@ -460,9 +488,9 @@ public void onTicket(TicketCreated evt) {
 
     ticketRepo.saveTriage(evt.ticketId(), r);      // Postgres, jsonb column + model_version
     if ("auto_route".equals(r.decision())) {
-        queueService.assign(evt.ticketId(), r.queue(), r.urgency());
+        queueService.assign(evt.ticketId(), r.queue(), r.priority());
     } else {
-        queueService.assign(evt.ticketId(), "triage", r.urgency());
+        queueService.assign(evt.ticketId(), "triage", r.priority());
     }
     kafka.send("triage.completed", evt.ticketId(), r);   // the draft worker listens here
 }</code></pre>
@@ -490,7 +518,7 @@ Reply in the ticket's language. Do not invent order details, dates or amounts.""
 def draft_reply(redacted_ticket: str, lang: str, articles: list[str], macro: str | None) -&gt; str:
     context = "\n\n".join(f"[KB {i+1}]\n{a}" for i, a in enumerate(articles))
     resp = llm.chat.completions.create(
-        model="support-drafter",              # gateway alias, pinned to a model version
+        model="support-drafter",              # a gateway alias that points to one model version
         temperature=0.2, max_tokens=350,
         messages=[{"role": "system", "content": SYSTEM},
                   {"role": "user", "content":
@@ -529,7 +557,7 @@ def draft_reply(redacted_ticket: str, lang: str, articles: list[str], macro: str
   closed_at        timestamptz
 );</code></pre>
 
-<pre><code>import pandas as pd
+<pre data-run><code>import pandas as pd
 from sklearn.metrics import precision_recall_curve
 
 def build_training_set(fb: pd.DataFrame, gold_ids: set[str], accept_sample: float = 0.2) -&gt; pd.DataFrame:
@@ -551,7 +579,19 @@ def pick_thresholds(y_true: list[str], probs: pd.DataFrame, target: float = 0.95
         ok = [th for prec, th in zip(p[:-1], t) if prec &gt;= target]
         if ok:
             out[intent] = float(min(ok))
-    return out</code></pre>
+    return out
+
+# 100 labeled tickets that the model predicted as "refund" (illustrative)
+refund = [0.97] * 40 + [0.85] * 40 + [0.60] * 20
+probs = pd.DataFrame({"refund": refund, "other": [1 - p for p in refund]})
+y_true = ["refund"] * 78 + ["other"] * 2 + ["refund"] * 12 + ["other"] * 8
+print(pick_thresholds(y_true, probs))
+#&gt; {'refund': 0.85}</code></pre>
+
+  <p>
+    Check the example by hand. At a threshold of 0.85 the system routes 80 tickets, and 78 are correct: 97.5%. At 0.60 it routes all 100, but only 90 are
+    correct, which is below the 95% target. At 0.97 all 40 are correct, but the system routes half as many. So 0.85 is the best choice.
+  </p>
 
   <h2>Model choices</h2>
 
@@ -568,7 +608,7 @@ def pick_thresholds(y_true: list[str], probs: pd.DataFrame, target: float = 0.95
 
   <ul>
     <li><strong>Gold set.</strong> 2,000 tickets labeled with care, used only for testing. They are picked so that every intent and language is represented (stratified). Two people label each ticket, following a written guide. The set does not change while the list of labels stays the same (<a href="../09-evaluation/eval-design-and-gold-sets.html">Designing an Evaluation &amp; Gold Sets, M9.1</a>).</li>
-    <li><strong>Offline metrics.</strong> For intent: F1 per class, a score that balances missed and wrong labels, and macro-F1, its average over all classes. For urgency: P1 recall, the share of real P1s that are caught. Coverage at 95% precision: the share of tickets the system could route alone while 95% of them are correct. Expected calibration error (ECE) per head: the gap between stated probability and real accuracy (<a href="../09-evaluation/classification-metrics.html">M9.2</a>). For order ids: entity exact-match F1 (<a href="../09-evaluation/extraction-metrics.html">M9.3</a>). For retrieval: Recall@5, meaning the macro that finally closed the ticket appears among the 5 similar tickets.</li>
+    <li><strong>Offline metrics.</strong> For intent: F1 per class, a score that balances missed and wrong labels, and macro-F1, its average over all classes. For urgency: P1 recall, the share of real P1s that are caught. Collect several hundred P1 tickets for this. With only 50, a single miss already moves the result by 2 points. Coverage at 95% precision: the share of tickets the system could route alone while 95% of them are correct. Expected calibration error (ECE) per head: the gap between stated probability and real accuracy (<a href="../09-evaluation/classification-metrics.html">M9.2</a>). For order ids: entity exact-match F1 (<a href="../09-evaluation/extraction-metrics.html">M9.3</a>). For retrieval: Recall@5, meaning the macro that finally closed the ticket appears among the 5 similar tickets.</li>
     <li><strong>Draft quality.</strong> A second LLM scores drafts against written criteria (LLM-as-a-judge). What agents do with the draft counts too: sent as is, edited or discarded (<a href="../09-evaluation/llm-judges-faithfulness-human-eval.html">M9.5</a>).</li>
     <li><strong>Online metrics.</strong> Auto-route rate, re-route rate within 24 hours (a sign of wrong routing), time to first response, agent override rate per intent, and draft acceptance rate. A new model first runs in shadow mode: it scores live tickets, but nobody acts on its output. Then a canary release gives it a share of queues. A significance test compares old and new (<a href="../09-evaluation/significance-online-and-tooling.html">M9.6</a>).</li>
   </ul>

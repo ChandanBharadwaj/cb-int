@@ -31,6 +31,22 @@
     <a href="../05-extraction/ner-and-gliner-pipelines.html">NER &amp; GLiNER Pipelines</a> and <a href="../05-extraction/structured-extraction-with-llms.html">Structured Extraction with LLMs</a>.
   </p>
 
+  <div class="keyterms" aria-label="Key terms on this page">
+    <div class="keyterms__title">Key terms on this page</div>
+    <dl>
+      <div><dt>Schema</dt><dd>The list of fields for one document type, with the data type of each field.</dd></div>
+      <div><dt>Evidence</dt><dd>The exact quote from the document that supports a value, with its position in the text.</dd></div>
+      <div><dt>Span</dt><dd>A piece of the text, given by its start and end position.</dd></div>
+      <div><dt>Substring field</dt><dd>A field whose value can be copied from the text, such as an invoice number.</dd></div>
+      <div><dt>Derived field</dt><dd>A field whose value must be worked out, such as a total after discount.</dd></div>
+      <div><dt>GLiNER</dt><dd>A small model that marks the words matching a description you give it. It copies text and cannot invent a value.</dd></div>
+      <div><dt>Cross-field rule</dt><dd>A check that several fields fit together, for example that the line items add up to the net total.</dd></div>
+      <div><dt>Calibration</dt><dd>Correcting a confidence score with reviewed examples, so that 0.95 really means "right about 95% of the time".</dd></div>
+      <div><dt>Straight-through processing <span class="abbr">(STP)</span></dt><dd>The share of documents that nobody has to touch.</dd></div>
+      <div><dt>Idempotent</dt><dd>Running the job twice gives the same rows as running it once.</dd></div>
+    </dl>
+  </div>
+
   <h2>Scenario and requirements</h2>
 
   <div class="realnum callout">
@@ -85,7 +101,7 @@
     </div>
     <div class="stage alt" role="listitem">
       <span class="st-name">Review UI</span>
-      <span class="st-lib">human-in-the-loop</span>
+      <span class="st-lib">review screen</span>
       <span class="st-note">only doubtful fields, with highlights</span>
     </div>
     <div class="stage out" role="listitem">
@@ -126,7 +142,7 @@
     </div>
     <div class="stage" role="listitem">
       <span class="st-name">Evaluate</span>
-      <span class="st-lib">field-level P/R/F1 · STP@accuracy</span>
+      <span class="st-lib">precision, recall, F1 · STP</span>
       <span class="st-note">per type, per field</span>
     </div>
     <div class="stage" role="listitem">
@@ -160,8 +176,8 @@ from pydantic import BaseModel, Field
 T = TypeVar("T")
 
 class Evidence(BaseModel):
-    quote: str                           # verbatim text the value came from
-    start: int | None = None             # char offsets; None for derived values
+    quote: str                           # exact text the value came from
+    start: int | None = None             # positions in the text; None for derived values
     end: int | None = None
     page: int | None = None
 
@@ -239,7 +255,7 @@ def chunk(text: str, max_tokens: int = 350) -&gt; list[dict]:
         if not section.strip():
             continue
         pos = a
-        for para in re.split(r"(\n\s*\n)", section):          # keep separators for offsets
+        for para in re.split(r"(\n\s*\n)", section):          # keep the separators, so positions stay right
             n = len(tok(para, add_special_tokens=False)["input_ids"])
             if chunks and chunks[-1]["section_start"] == a and chunks[-1]["tokens"] + n &lt;= max_tokens:
                 chunks[-1]["text"] += para
@@ -307,14 +323,21 @@ llm = OpenAI(base_url="http://vllm-extract.docs.svc:8000/v1", api_key="unused")
 
 class LLMField(BaseModel):
     value: str | None
-    quote: str | None          # must be copied verbatim from the document
+    quote: str | None          # must be copied word for word from the document
+
+class LLMLineItem(BaseModel):
+    description: str
+    quantity: str
+    unit_price: str
+    amount: str
+    quote: str                 # the whole line as it stands in the document
 
 class InvoiceLLM(BaseModel):
     currency: LLMField
     net_total: LLMField
     tax_total: LLMField
     gross_total: LLMField
-    line_items: list[dict[str, str]]
+    line_items: list[LLMLineItem]
 
 SYSTEM = ("Extract the requested fields from the DOCUMENT. For each field give the value and a quote "
           "copied exactly from the document that supports it. If a field is absent, use null. "
@@ -327,12 +350,21 @@ def extract_llm(text: str) -&gt; tuple[InvoiceLLM, list[str]]:
                   {"role": "user", "content": f"&lt;document&gt;\n{text}\n&lt;/document&gt;"}],
         response_format={"type": "json_schema",
                          "json_schema": {"name": "invoice", "schema": InvoiceLLM.model_json_schema()}},
+        extra_body={"chat_template_kwargs": {"enable_thinking": False}},     # Qwen3: answer directly
     )
     out = InvoiceLLM.model_validate_json(resp.choices[0].message.content)
     flat = " ".join(text.split())
+    in_text = lambda quote: bool(quote) and " ".join(quote.split()) in flat
     missing_evidence = [name for name, f in out if isinstance(f, LLMField)
-                        and f.value is not None and (not f.quote or " ".join(f.quote.split()) not in flat)]
+                        and f.value is not None and not in_text(f.quote)]
+    if not all(in_text(item.quote) for item in out.line_items):
+        missing_evidence.append("line_items")
     return out, missing_evidence       # fields whose quote is not in the text go to review</code></pre>
+
+  <p>
+    The catch: the check proves that the quote exists. It does not prove that the value follows from it. A model can quote "Subtotal 1,070.00" as evidence for the gross total.
+    Two more checks help. For a copied value, test that the value itself appears inside the quote. For totals, use the rules in the next section.
+  </p>
 
   <h3>Validate and normalize</h3>
 
@@ -348,8 +380,9 @@ def extract_llm(text: str) -&gt; tuple[InvoiceLLM, list[str]]:
   </ul>
   <p>
     Normalization turns the quoted text into the value the database column needs. <code>03/04/2026</code> is 3 April in the United Kingdom and March 4 in the United States, so
-    you must know the country first. <code>€1.234,56</code> becomes <code>Decimal("1234.56")</code>
-    with currency EUR.
+    you must know the country first. <code>€1.234,56</code> becomes <code>Decimal("1234.56")</code>.
+    The library returns the currency as it is written, here <code>€</code>, so map it to the code EUR yourself. Watch out for <code>1.234</code>: without a decimal part,
+    nobody can tell from the text alone whether it means 1234 or 1.234.
   </p>
 
 <pre><code>import dateparser
@@ -369,10 +402,11 @@ def pick_iban(candidates: list[dict]) -&gt; dict | None:
     return max(valid, key=lambda c: c["score"], default=None)
 
 def cross_field_checks(inv: dict) -&gt; list[str]:
+    """inv holds normalized values: Decimal amounts and real dates."""
     errors = []
     items = inv.get("line_items") or []
     if items and inv.get("net_total") is not None:
-        if abs(sum(Decimal(i["amount"]) for i in items) - inv["net_total"]) &gt; Decimal("0.02"):
+        if abs(sum(i["amount"] for i in items) - inv["net_total"]) &gt; Decimal("0.02"):
             errors.append("line_items_sum_mismatch")
     if None not in (inv.get("net_total"), inv.get("tax_total"), inv.get("gross_total")):
         if abs(inv["net_total"] + inv["tax_total"] - inv["gross_total"]) &gt; Decimal("0.02"):
@@ -396,8 +430,34 @@ def cross_field_checks(inv: dict) -&gt; list[str]:
     required field is auto-accepted.
   </p>
 
-<pre><code>FIELD_THRESHOLDS = {"invoice_number": 0.85, "iban": 0.95, "gross_total": 0.90,
-                    "due_date": 0.85, "supplier_name": 0.80}            # from offline calibration
+  <p>
+    Where does the confidence come from? A regex match with a valid checksum can count as almost certain. GLiNER gives a score for each match. For an LLM field, use a
+    signal such as the probability of the value's tokens (many servers return them as <code>logprobs</code>), or ask twice and see whether both answers agree. None of these numbers is a real
+    probability. So calibrate them with fields that reviewers have already checked.
+  </p>
+
+  <p>
+    The example below uses 1,000 reviewed due dates with invented numbers. The method is isotonic regression: it learns a step-by-step curve from raw score to share of correct values, and the curve may only go up.
+  </p>
+
+<pre data-run><code>import numpy as np
+from sklearn.isotonic import IsotonicRegression
+
+raw     = np.repeat([0.50, 0.70, 0.90, 0.97], [200, 200, 400, 200])       # score from the extractor
+correct = np.concatenate([np.arange(200) &lt; 80, np.arange(200) &lt; 110,      # did the reviewer agree?
+                          np.arange(400) &lt; 300, np.arange(200) &lt; 192])
+
+calibrate = IsotonicRegression(out_of_bounds="clip").fit(raw, correct)
+print(calibrate.predict([0.50, 0.70, 0.90, 0.97]).round(2))
+#&gt; [0.4  0.55 0.75 0.96]</code></pre>
+
+  <p>
+    A raw score of 0.90 is right only 75% of the time here. Without calibration, a threshold of 0.85 would accept those values, and one in four would be wrong.
+    The next block uses the calibrated confidence. It makes the decision for one field:
+  </p>
+
+<pre data-run><code>FIELD_THRESHOLDS = {"invoice_number": 0.85, "iban": 0.95, "gross_total": 0.90,
+                    "due_date": 0.85, "supplier_name": 0.80}            # chosen offline
 
 def field_status(name: str, conf: float, has_evidence: bool, failed_rules: set[str],
                  agrees_with_other_extractor: bool) -&gt; str:
@@ -409,7 +469,14 @@ def field_status(name: str, conf: float, has_evidence: bool, failed_rules: set[s
     if not has_evidence:
         return "review"
     threshold = FIELD_THRESHOLDS.get(name, 0.9) - (0.1 if agrees_with_other_extractor else 0.0)
-    return "auto" if conf &gt;= threshold else "review"</code></pre>
+    return "auto" if conf &gt;= threshold else "review"
+
+print(field_status("due_date", 0.80, True, set(), agrees_with_other_extractor=False))
+#&gt; review
+print(field_status("due_date", 0.80, True, set(), agrees_with_other_extractor=True))    # 0.85 - 0.1 = 0.75
+#&gt; auto
+print(field_status("gross_total", 0.99, True, {"totals_mismatch"}, True))               # a rule failed
+#&gt; review</code></pre>
 
   <h3>Review UI and write to Postgres</h3>
 
@@ -418,7 +485,8 @@ def field_status(name: str, conf: float, has_evidence: bool, failed_rules: set[s
     shows the candidate values and the rule that failed. The reviewer confirms a value, picks another
     candidate, or types a value and selects its span. The first block below is a review task as JSON. The second is the database. The result is saved with
     an upsert: insert the row, or update it if this document and schema version already exist. So
-    running the job twice gives the same rows (it is idempotent).
+    running the job twice gives the same rows (it is idempotent). Every value a reviewer confirmed or corrected has the source <code>human</code>. When a newer
+    model runs again on the same document, the upsert keeps those values and replaces only the others.
   </p>
 
 <pre data-lang="json"><code>{
@@ -448,22 +516,27 @@ CREATE TABLE field_reviews (
   PRIMARY KEY (doc_id, field, reviewed_at)
 );
 
-INSERT INTO extracted_documents (doc_id, schema_version, doc_type, fields, stp, extractor_version)
+INSERT INTO extracted_documents AS old (doc_id, schema_version, doc_type, fields, stp, extractor_version)
 VALUES (%(doc_id)s, %(sv)s, %(type)s, %(fields)s, %(stp)s, %(ver)s)
 ON CONFLICT (doc_id, schema_version) DO UPDATE
-  SET fields = EXCLUDED.fields, stp = EXCLUDED.stp,
+  SET fields = EXCLUDED.fields || COALESCE(          -- new values, but keep what a person decided
+        (SELECT jsonb_object_agg(key, value) FROM jsonb_each(old.fields)
+          WHERE value-&gt;&gt;'source' = 'human'), '{}'),
+      stp = EXCLUDED.stp AND NOT jsonb_path_exists(old.fields, '$.*.source ? (@ == "human")'),
       extractor_version = EXCLUDED.extractor_version, updated_at = now();</code></pre>
 
   <h3>Corrections become training data</h3>
 
   <p>
     The span model can only learn from a correction it can locate in the text. If the reviewer selected a
-    span, use it. Otherwise, search for the corrected value, allowing for formatting differences. If the
+    span, use it. Otherwise, search for the corrected value. The code first looks for the exact text. Then it ignores punctuation and spaces, so <code>1284.00</code> matches
+    <code>1,284.00</code>. Last, it allows a few wrong letters. If the
     value is not in the text, for example because it was computed, mark the field as derived. A model that copies text cannot learn from it, so it becomes a test case for the LLM. Fine-tuning token-level extractors is covered in
     <a href="../../cb-ml-transformers/10-ner/fine-tuning-ner-in-practice.html">Fine-tuning NER in practice</a>.
   </p>
 
-<pre><code>from rapidfuzz import fuzz
+<pre><code>import re
+from rapidfuzz import fuzz
 
 def align(text: str, corrected: str, hint: tuple[int, int] | None) -&gt; dict:
     if hint:
@@ -471,12 +544,21 @@ def align(text: str, corrected: str, hint: tuple[int, int] | None) -&gt; dict:
     i = text.find(corrected)
     if i &gt;= 0:
         return {"start": i, "end": i + len(corrected), "kind": "span"}
+    chars = [re.escape(c) for c in corrected if c.isalnum()]
+    m = re.search(r"(?&lt;!\w)" + r"[\W_]{0,2}".join(chars) + r"(?!\w)", text) if chars else None
+    if m:
+        return {"start": m.start(), "end": m.end(), "kind": "span"}
     m = fuzz.partial_ratio_alignment(corrected, text, score_cutoff=92)
     if m:
         return {"start": m.dest_start, "end": m.dest_end, "kind": "fuzzy_span"}
     return {"start": None, "end": None, "kind": "derived"}     # e.g. a computed total
 
 # gliner training example format: {"tokenized_text": [...], "ner": [[tok_start, tok_end, "payment due date"]]}</code></pre>
+
+  <p>
+    The catch: the same value can appear twice, for example as the net total and as a line amount. The search then finds the first one, which may be the wrong place. So make it easy for reviewers to select the span, and
+    check a sample of the automatic matches.
+  </p>
 
   <h2>Model choices</h2>
 
@@ -539,7 +621,7 @@ def align(text: str, corrected: str, hint: tuple[int, int] | None) -&gt; dict:
     <li><strong>Upstream OCR errors.</strong> OCR can read <code>O</code> for <code>0</code> or <code>l</code> for <code>1</code>, which breaks identifiers. Checksums catch most of these. You can also repair many. If an identifier fails its checksum, swap characters that look alike and test again.</li>
     <li><strong>Date formats.</strong> <code>03/04/2026</code> can be March or April. Take the date order from the sender's country and record it. If the country is unknown and both numbers are 12 or less, send the date to review.</li>
     <li><strong>Long documents.</strong> Fields in different chunks can conflict, such as two different totals. Keep all candidates with their positions. Put rules such as "the total on the last page wins" in configuration. Send the remaining conflicts to review.</li>
-    <li><strong>Re-processing.</strong> A schema or model change triggers re-extraction. The upsert key and the stored extractor version keep it idempotent. A re-run never overwrites reviewer corrections.</li>
+    <li><strong>Re-processing.</strong> A schema or model change triggers re-extraction. The upsert key and the stored extractor version keep it idempotent. A re-run keeps the values that a reviewer confirmed or corrected.</li>
   </ul>
 
   <h2>How it evolves</h2>
@@ -620,7 +702,7 @@ def align(text: str, corrected: str, hint: tuple[int, int] | None) -&gt; dict:
     <details>
       <summary>Accuracy dropped for one supplier only. How would you notice and fix it?</summary>
       <div>
-        <p>I monitor how often reviewers correct fields, and how many documents need no review, for each sender separately. The overall average would hide one supplier. I alert on senders whose rates move, and on new senders with high correction rates. A sudden drop for one sender usually means a new template. In the short term, I lower that sender's auto-accept thresholds so its fields go to review. Then I add its corrected documents to the training data. If the layout is very different, I also add a few of its examples to the LLM prompt for that sender.</p>
+        <p>I monitor how often reviewers correct fields, and how many documents need no review, for each sender separately. The overall average would hide one supplier. I alert on senders whose rates move, and on new senders with high correction rates. A sudden drop for one sender usually means a new template. In the short term, I raise that sender's auto-accept thresholds, so more of its fields go to review. Then I add its corrected documents to the training data. If the layout is very different, I also add a few of its examples to the LLM prompt for that sender.</p>
       </div>
     </details>
   </div>

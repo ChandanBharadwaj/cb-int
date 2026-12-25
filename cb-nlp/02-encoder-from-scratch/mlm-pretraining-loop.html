@@ -51,6 +51,22 @@
     GPUs (graphics processing units). The other uses the <code>Trainer</code> class from transformers.
   </p>
 
+  <div class="keyterms" aria-label="Key terms on this page">
+    <div class="keyterms__title">Key terms on this page</div>
+    <dl>
+      <div><dt>Learning rate</dt><dd>A number that sets how big each weight change is.</dd></div>
+      <div><dt>AdamW</dt><dd>The optimizer used here. It picks a step size for every weight and also pulls the weights a little toward zero.</dd></div>
+      <div><dt>Warmup</dt><dd>Raising the learning rate from near zero to its peak during the first steps.</dd></div>
+      <div><dt>Mixed precision</dt><dd>Doing most of the math in 16-bit numbers to save time and memory. The weights stay in 32 bits.</dd></div>
+      <div><dt>Gradient accumulation</dt><dd>Adding up the gradients of several small batches before one weight update.</dd></div>
+      <div><dt>Gradient clipping</dt><dd>Shrinking a gradient that is too large, so that one strange batch cannot ruin the weights.</dd></div>
+      <div><dt>Checkpoint</dt><dd>A saved file with everything needed to continue the run later.</dd></div>
+      <div><dt>Perplexity</dt><dd>The exponential of the loss. It says between how many tokens, on average, the model is undecided.</dd></div>
+      <div><dt>Floating-point operation <span class="abbr">(FLOP)</span></dt><dd>One addition or multiplication. The FLOP count of a run gives an estimate of its time.</dd></div>
+      <div><dt>Model FLOPs utilization <span class="abbr">(MFU)</span></dt><dd>The share of the peak speed of a GPU that your program really reaches.</dd></div>
+    </dl>
+  </div>
+
   <h2>Pipeline at a glance</h2>
 
   <div class="flow" role="list" aria-label="MLM pretraining run">
@@ -230,8 +246,18 @@ def build_optimizer(model: torch.nn.Module, tc: TrainConfig) -&gt; torch.optim.A
     ModernBERT and several recent encoders use warmup-stable-decay (WSD), also called trapezoidal.
     WSD holds the peak for most of training, then decays quickly at the end. The advantage: you do not
     have to fix the total length before you start. You can train longer, or start a decay from any saved checkpoint.
-    The code below has both versions.
+    The code below has both versions. The table shows the learning rate at a few steps of our run, as a share of the peak:
   </p>
+
+  <table class="libs">
+    <tr><th>Step</th><th>Linear</th><th>WSD (decay in the last 10%)</th></tr>
+    <tr><td>1,000</td><td>0.50 (still warming up)</td><td>0.50 (still warming up)</td></tr>
+    <tr><td>2,000</td><td>1.00</td><td>1.00</td></tr>
+    <tr><td>21,000</td><td>0.50</td><td>1.00</td></tr>
+    <tr><td>36,000</td><td>0.11</td><td>1.00</td></tr>
+    <tr><td>37,000</td><td>0.08</td><td>0.50</td></tr>
+    <tr><td>40,000</td><td>0.00</td><td>0.00</td></tr>
+  </table>
 
 <pre><code># train_mlm.py: Learning-rate schedules (multipliers on peak_lr)
 def lr_linear(step: int, tc: TrainConfig) -&gt; float:
@@ -272,6 +298,21 @@ def lr_wsd(step: int, tc: TrainConfig, decay_frac: float = 0.1) -&gt; float:
     multiply the loss by a large factor, so all gradients grow with it, and divide them again before the step.
     <code>torch.amp.GradScaler</code> does that. It lowers the factor when the numbers get too big and
     become inf or NaN (not a number). bf16 does not need any of this.
+    Three numbers show the difference between the formats:
+  </p>
+
+<pre data-run><code>import torch
+
+for x in (1e-8, 70_000.0, 1.001):
+    t = torch.tensor(x)
+    print(x, "| fp16:", t.to(torch.float16).item(), "| bf16:", t.to(torch.bfloat16).item())
+#> 1e-08 | fp16: 0.0 | bf16: 1.0011717677116394e-08
+#> 70000.0 | fp16: inf | bf16: 70144.0
+#> 1.001 | fp16: 1.0009765625 | bf16: 1.0</code></pre>
+
+  <p>
+    fp16 loses the tiny number and the large one. bf16 keeps both, but it rounds more.
+    It cannot tell 1.001 from 1.0. That is why the weights stay in fp32: many updates are that small.
   </p>
 
 <pre><code># train_mlm.py: Mixed precision helpers
@@ -287,8 +328,26 @@ def amp_tools(tc: TrainConfig, device: str):
     <em>Gradient accumulation</em> splits a big batch into small parts (micro-batches). It runs them one after
     another, sums their gradients and only then takes one optimizer step. A batch of 256 then fits in
     the memory needed for 128. Divide each micro-batch loss by the number of micro-batches. The summed
-    gradient then equals the average, as it would for one big batch.
+    gradient then equals the average, as it would for one big batch. A tiny linear model shows it:
   </p>
+
+<pre data-run><code>import torch.nn.functional as F
+
+torch.manual_seed(0)
+toy = torch.nn.Linear(3, 1)
+X, y = torch.randn(4, 3), torch.randn(4, 1)              # 4 examples
+
+def gradient(micro_batches):
+    toy.zero_grad()
+    for rows in micro_batches:
+        loss = F.mse_loss(toy(X[rows]), y[rows])
+        (loss / len(micro_batches)).backward()           # gradients add up in .grad
+    return toy.weight.grad.clone()
+
+full = gradient([[0, 1, 2, 3]])                          # one batch of 4
+accumulated = gradient([[0, 1], [2, 3]])                 # two micro-batches of 2
+print(torch.allclose(full, accumulated))
+#> True</code></pre>
   <p>
     <em>Gradient clipping</em> limits the size of one step. The norm is one number for the size of the
     whole gradient. If it exceeds 1.0, the code shrinks the gradient to 1.0. One strange batch then
@@ -378,7 +437,8 @@ def train(tc: TrainConfig) -&gt; None:
   <ul>
     <li><strong>MLM loss</strong>: the average cross-entropy over masked positions. Cross-entropy is low when the model gives the correct token a high probability.</li>
     <li><strong>Masked-token accuracy</strong>: how often the top prediction is the original token.</li>
-    <li><strong>Perplexity</strong>: the exponential of the loss. It says between how many tokens, on average, the model is undecided.
+    <li><strong>Perplexity</strong>: the exponential of the loss. A loss of 3.0 gives a perplexity of about 20.
+      The model is then as unsure as if it had to pick between 20 equally likely tokens.
       People often report <code>exp(MLM loss)</code>. Do not compare it with the perplexity of a
       text generator (decoder), which only sees the words before the hidden one.</li>
   </ul>
@@ -547,7 +607,7 @@ if __name__ == "__main__":
     can stay at this level for a while (a plateau).
   </p>
   <p>
-    Then the model starts using context, and the loss declines steadily. Progress slows over time: going from 1,000 to 10,000 steps helps about as much as going from 100 to 1,000.
+    Then the model starts using context, and the loss declines steadily. Progress slows over time: each further drop of the same size needs many more steps than the one before.
     Eval loss stays close to train loss, because the corpus is too large for this small model to memorize. Masked accuracy rises as the loss falls. Near the end of
     a linear or WSD decay, the loss often drops a little faster as the learning rate approaches zero.
   </p>
@@ -628,7 +688,7 @@ for s in ["the capital of france is [MASK] .",
     explains where the formula comes from.
   </p>
 
-<pre><code># budget.py: back-of-envelope compute, time and cost (illustrative inputs)
+<pre data-run><code># budget.py: rough estimate of compute, time and cost (illustrative inputs)
 def budget(n_params: float, tokens: float, peak_flops: float, mfu: float, usd_per_hour: float):
     flops = 6 * n_params * tokens
     hours = flops / (peak_flops * mfu) / 3600
@@ -637,9 +697,9 @@ def budget(n_params: float, tokens: float, peak_flops: float, mfu: float, usd_pe
 
 tokens = 40_000 * 256 * 128                     # 1.31e9
 print(budget(17.1e6, tokens, peak_flops=312e12, mfu=0.30, usd_per_hour=2.0))   # A100 bf16 dense peak
-# {'flops': '1.34e+17', 'gpu_hours': 0.4, 'usd': 0.8}
+#> {'flops': '1.34e+17', 'gpu_hours': 0.4, 'usd': 0.8}
 print(budget(17.1e6, tokens, peak_flops=312e12, mfu=0.10, usd_per_hour=2.0))   # pessimistic MFU
-# {'flops': '1.34e+17', 'gpu_hours': 1.2, 'usd': 2.39}
+#> {'flops': '1.34e+17', 'gpu_hours': 1.2, 'usd': 2.39}
 # Measured MFU = 6 * N * tokens_per_s / peak_flops, from the perf/tokens_per_s log line.</code></pre>
 
   <div class="realnum callout">
@@ -725,7 +785,7 @@ if __name__ == "__main__":
 
 <pre data-lang="bash"><code># 4 GPUs on one machine: 4 x 64 sequences x 1 accumulation = global batch 256
 accelerate launch --multi_gpu --num_processes 4 --mixed_precision bf16 train_mlm_accel.py
-# plain PyTorch alternative: torchrun --nproc_per_node 4 train_mlm_ddp.py</code></pre>
+# the same script also starts with torchrun: torchrun --nproc_per_node 4 train_mlm_accel.py</code></pre>
 
   <h2>The same run with Trainer and BertConfig</h2>
 
@@ -785,7 +845,15 @@ trainer = Trainer(
     data_collator=DataCollatorForLanguageModeling(tokenizer, mlm_probability=0.15),
     preprocess_logits_for_metrics=preprocess_logits_for_metrics, compute_metrics=compute_metrics,
 )
+trainer.loss_is_scaled_for_ga = False     # divide each micro-batch loss by 2 (explained below)
 trainer.train()                           # resume later: trainer.train(resume_from_checkpoint=True)</code></pre>
+
+  <p>
+    The line before <code>trainer.train()</code> matters. In transformers 5.27, Trainer assumes that most models divide
+    the loss themselves during gradient accumulation. <code>BertForMaskedLM</code> does not. It returns a plain average per micro-batch.
+    Without this line, the gradients come out twice as large, and the logged training loss starts near 19.6 instead of 9.8.
+    A quick test for your own model: the first logged training loss should be close to <code>ln(V)</code>.
+  </p>
 
   <table class="libs">
     <tr><th>Concern</th><th>Hand-written loop</th><th>Trainer</th></tr>
@@ -819,8 +887,8 @@ trainer.train()                           # resume later: trainer.train(resume_f
   <div class="pitfall callout">
     <div class="co-head">Pitfalls</div>
     <p><strong>Saving the compiled model.</strong> <code>torch.compile</code> returns a wrapper whose state-dict keys start with <code>_orig_mod.</code>. Loading those keys into a plain model fails with missing-key and unexpected-key errors. Save <code>raw_model</code>, or strip the prefix.</p>
-    <p><strong>Not dividing the loss by the accumulation steps.</strong> Gradients become <code>grad_accum</code> times too large. That acts like a larger learning rate and can destabilize training, with loss spikes or NaN.</p>
-    <p><strong>Clipping fp16 gradients before unscaling.</strong> The norm you measure is still multiplied by the loss scale, which starts at 65,536 by default. Clipping then shrinks every gradient by roughly that factor, and training barely moves. Call <code>scaler.unscale_(opt)</code> first, or use bf16.</p>
+    <p><strong>Not dividing the loss by the accumulation steps.</strong> Gradients become <code>grad_accum</code> times too large. With plain SGD (stochastic gradient descent), that acts like a larger learning rate and can cause loss spikes or NaN. Adam divides by the size of past gradients, so most of the factor cancels out. But the logged gradient norm is wrong, and clipping at 1.0 cuts far more steps than you planned.</p>
+    <p><strong>Clipping fp16 gradients before unscaling.</strong> The norm you measure is still multiplied by the loss scale, which starts at 65,536 by default. Clipping then shrinks every gradient by roughly that factor. The optimizer step divides by the loss scale afterwards, so the gradients end up near zero, and training barely moves. Call <code>scaler.unscale_(opt)</code> first, or use bf16.</p>
     <p><strong>Decaying LayerNorm and bias parameters.</strong> Weight decay pulls LayerNorm gains toward zero. That works against the normalization and slightly degrades training. Use parameter groups.</p>
     <p><strong>Evaluating with fresh random masks.</strong> The eval loss then moves up and down by more than the improvement you are trying to measure. Fix the masks once.</p>
   </div>
@@ -851,7 +919,7 @@ trainer.train()                           # resume later: trainer.train(resume_f
     <details>
       <summary>Why do transformers need learning-rate warmup?</summary>
       <div>
-        <p>Adam sets the step size of each weight from running averages of past gradients (moments). Early in training these averages rest on very few gradients, so the step sizes are unreliable. The randomly initialized network also produces large and uneven gradients. A full learning rate at that point can push the weights to values where the numbers inside the model blow up. Post-norm models are most at risk, because every update passes through LayerNorm on the residual path. Warmup ramps the learning rate up over the first few percent of steps, so the optimizer statistics settle first. Pre-norm models tolerate shorter warmup, but nearly every recipe keeps some.</p>
+        <p>Adam sets the step size of each weight from running averages of past gradients (moments). Early in training these averages rest on very few gradients, so the step sizes are unreliable. The randomly initialized network also produces large and uneven gradients. A full learning rate at that point can push the weights to values where the numbers inside the model blow up. Post-norm models are most at risk, because their LayerNorms sit on the residual path. Gradients must pass through all of them, and their size can change at each one. Warmup ramps the learning rate up over the first few percent of steps, so the optimizer statistics settle first. Pre-norm models tolerate shorter warmup, but nearly every recipe keeps some.</p>
       </div>
     </details>
 

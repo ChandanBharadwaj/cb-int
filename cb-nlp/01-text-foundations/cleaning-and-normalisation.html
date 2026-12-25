@@ -36,6 +36,22 @@
     You do not need to know Unicode in detail. Each term is explained in its section.
   </p>
 
+  <div class="keyterms" aria-label="Key terms on this page">
+    <div class="keyterms__title">Key terms on this page</div>
+    <dl>
+      <div><dt>Mojibake</dt><dd>Garbled text from decoding bytes with the wrong encoding. <code>café</code> becomes <code>cafÃ©</code>.</dd></div>
+      <div><dt>Boilerplate</dt><dd>Text around the real content of a web page: menus, footers, cookie banners.</dd></div>
+      <div><dt>Unicode normalization</dt><dd>Rewriting text so that the same visible character is always stored the same way. NFC is the gentle form. NFKC also merges styled variants such as <code>²</code> and <code>2</code>.</dd></div>
+      <div><dt>Confusables</dt><dd>Different characters that look the same, such as Cyrillic <code>а</code> and Latin <code>a</code>.</dd></div>
+      <div><dt>Shingle</dt><dd>A short run of neighboring words or characters. Two texts that share many shingles are near-copies.</dd></div>
+      <div><dt>Jaccard similarity</dt><dd>Shared shingles divided by all different shingles. It runs from 0 (nothing shared) to 1 (same set).</dd></div>
+      <div><dt>MinHash</dt><dd>A short list of numbers per text. Comparing two lists estimates the Jaccard similarity.</dd></div>
+      <div><dt>Locality-Sensitive Hashing <span class="abbr">(LSH)</span></dt><dd>A lookup trick that compares only the texts that are likely to be similar, not every pair.</dd></div>
+      <div><dt>Training-serving skew</dt><dd>Production text is processed differently from training text, so the model gets less accurate without any error.</dd></div>
+      <div><dt>Golden test</dt><dd>A test with fixed inputs and their expected outputs.</dd></div>
+    </dl>
+  </div>
+
   <h2>Pipeline at a glance</h2>
 
   <p>Run the stages in this order. Each stage assumes the earlier ones have run.
@@ -142,11 +158,20 @@ print(ftfy.fix_text(broken))
 # ftfy can explain what it did, which is useful in a data-quality report
 fixed, steps = ftfy.fix_and_explain("cafÃ©")
 print(fixed, steps)
-# café [('encode', 'sloppy-windows-1252'), ('decode', 'utf-8')]
+# café [('encode', 'latin-1'), ('decode', 'utf-8')]
 
 # Keep curly quotes if your model was trained with them
 cfg = ftfy.TextFixerConfig(uncurl_quotes=False, unescape_html=False)
 print(ftfy.fix_text("â€œhiâ€\x9d", config=cfg))   # “hi”</code></pre>
+
+  <p>
+    Read the <code>steps</code> output from left to right.
+    ftfy turned the wrong characters back into bytes (<code>encode</code>), then read those bytes as UTF-8 (<code>decode</code>).
+    It does this only when the result looks far more like normal text, so correct text stays as it is.
+    The catch is in the defaults. <code>fix_text</code> also straightens curly quotes,
+    turns full-width letters into normal ones and splits joined letters such as <code>ﬁ</code>.
+    Switch those repairs off if the exact characters matter to you.
+  </p>
 
   <p>
     Fix encodings at the boundary where bytes enter your system, such as the ingest job or the HTTP handler.
@@ -173,7 +198,7 @@ print(ftfy.fix_text("â€œhiâ€\x9d", config=cfg))   # “hi”</code></pre>
 
 <pre><code>import html
 import trafilatura
-from selectolax.parser import HTMLParser
+from selectolax.lexbor import LexborHTMLParser   # selectolax before 1.0: selectolax.parser.HTMLParser
 from bs4 import BeautifulSoup
 
 page = open("kb_article.html", encoding="utf-8").read()
@@ -184,7 +209,7 @@ main = trafilatura.extract(page, include_comments=False, include_tables=True,
 
 # --- Tag stripping, fast path (selectolax): good for millions of small snippets
 def strip_tags_fast(fragment: str) -&gt; str:
-    tree = HTMLParser(fragment)
+    tree = LexborHTMLParser(fragment)
     for node in tree.css("script, style, noscript"):
         node.decompose()
     return tree.body.text(separator=" ") if tree.body else ""
@@ -264,6 +289,11 @@ print(html.unescape("Tom &amp;amp; Jerry &amp;lt;3"))   # Tom &amp; Jerry &lt;3<
     ZWNJ and ZWJ in the comments are the zero-width non-joiner (U+200C) and zero-width joiner (U+200D).
     They tell the screen whether to join two neighboring characters.
   </p>
+  <p>
+    Use <code>strip_accents</code> on Latin-script text only.
+    It removes every combining mark, and in Hindi some vowels are combining marks.
+    <code>हिन्दी</code> then becomes <code>हिनदी</code>, which is a spelling mistake.
+  </p>
 
 <pre><code>import re
 import unicodedata
@@ -282,7 +312,7 @@ def normalise_unicode(text: str, form: str = "NFC") -&gt; str:
     return text
 
 def strip_accents(text: str) -&gt; str:
-    """For classical features and search keys only: 'Café' -&gt; 'Cafe'."""
+    """For classical features and search keys only: 'Café' -&gt; 'Cafe'. Latin script only."""
     decomposed = unicodedata.normalize("NFD", text)
     return "".join(c for c in decomposed if unicodedata.category(c) != "Mn")
 
@@ -335,6 +365,7 @@ NEWLINES = re.compile(r"\n{3,}")
 def normalise_whitespace(text: str) -&gt; str:
     text = text.replace("\r\n", "\n").replace("\r", "\n")
     text = SPACES.sub(" ", text)
+    text = re.sub(r" ?\n ?", "\n", text)             # no spaces at line starts and ends
     text = NEWLINES.sub("\n\n", text)              # keep paragraph breaks, drop runs
     return text.strip()
 
@@ -348,7 +379,7 @@ def mask_spans(text: str, emoji_mode: str = "keep") -&gt; str:
     return text                                    # "keep": transformers tokenize emoji fine
 
 msg = "Still   broken 😡\r\n\r\n\r\nsee https://status.example.com or mail ops@example.com"
-print(mask_spans(normalise_whitespace(msg), emoji_mode="text"))
+print(normalise_whitespace(mask_spans(msg, emoji_mode="text")))   # mask first: it adds spaces
 # Still broken :enraged_face:
 #
 # see [URL] or mail [EMAIL]</code></pre>
@@ -380,7 +411,7 @@ print(mask_spans(normalise_whitespace(msg), emoji_mode="text"))
       Lingua is noticeably better on short text such as social posts and search queries.
       You can restrict it to the languages you expect, which improves both speed and accuracy. It then has fewer wrong answers to choose from.</li>
     <li><strong>CLD3</strong> (<code>gcld3</code>, Compact Language Detector 3): Google's small neural model from Chromium.
-      It sits between the other two in speed and accuracy, and it returns an <code>is_reliable</code> flag.</li>
+      It is fast and returns an <code>is_reliable</code> flag. Like fastText, it is weak on very short text.</li>
   </ul>
   <p>
     The code shows the first two. It ends with a routing rule: an unsure result becomes <code>und</code> (undetermined), never a guess.
@@ -467,6 +498,7 @@ print(seg.segment(text))
 nlp = spacy.blank("en")
 nlp.add_pipe("sentencizer")
 print([s.text for s in nlp(text).sents])
+# ["Dr. Shah refunded £3.50 on 3 Mar. The U.S. office was cc'd.", 'Thanks!']   misses one break
 
 # --- wtpsplit SaT: small neural model, robust when punctuation is missing (chat, ASR text)
 sat = SaT("sat-3l-sm")
@@ -476,6 +508,12 @@ print(sat.split("hi i was charged twice can you refund it thanks"))
   <p>
     In the code comments, POS means part-of-speech tags and NER means Named Entity Recognition.
     ASR text is output from Automatic Speech Recognition, which usually has no punctuation.
+  </p>
+  <p>
+    The two outputs show the usual trade-off.
+    pysbd has a rule for a month abbreviation that ends a sentence, so it finds all three sentences.
+    The blank spaCy pipeline treats "Mar." as an abbreviation and joins two sentences.
+    No splitter is right every time. Check 100 sentences from your own data before you choose one.
   </p>
 
   <h2>7. Deduplicate: exact, then near-duplicate</h2>
@@ -503,6 +541,26 @@ print(sat.split("hi i was charged twice can you refund it thanks"))
     Two texts are near-duplicates if their shingle sets A and B have high <strong>Jaccard similarity</strong>, |A ∩ B| / |A ∪ B|.
     In words: the number of shingles they share, divided by the number of different shingles in both together.
     Two equal sets score 1, and two sets with nothing in common score 0.
+    The code below computes it for two order messages that differ in one word:
+  </p>
+
+<pre data-run><code>def word_shingles(text: str, n: int = 3) -&gt; set[str]:
+    words = text.lower().split()
+    return {" ".join(words[i:i + n]) for i in range(len(words) - n + 1)}
+
+a = word_shingles("Your order has shipped and will arrive Tuesday")
+b = word_shingles("Your order has shipped and will arrive on Tuesday")
+print(len(a), len(b), "shared:", len(a &amp; b), "all:", len(a | b))
+#> 6 7 shared: 5 all: 8
+print("Jaccard:", len(a &amp; b) / len(a | b))
+#> Jaccard: 0.625</code></pre>
+
+  <p>
+    One extra word breaks every shingle that contains its position.
+    In a text of nine words that costs a lot: the score falls to 0.625.
+    In a text of 500 words the same edit would leave the score near 0.99.
+  </p>
+  <p>
     Comparing every pair takes O(n²) time, which is too slow for large corpora.
     Two techniques fix that:
   </p>
@@ -515,6 +573,17 @@ print(sat.split("hi i was charged twice can you refund it thanks"))
       Documents with an identical band land in the same bucket, like equal keys in a hash map.
       You compare only documents that share at least one bucket.</li>
   </ul>
+
+  <p>
+    LSH can miss real duplicates, because a pair is compared only if a whole band matches.
+    The <code>datasketch</code> library picks the band size from the threshold you give it.
+    Say you ask for 0.8 with 128 numbers. It uses 9 bands of 13 numbers each.
+    One band of a pair with similarity 0.8 matches with probability 0.8<sup>13</sup> ≈ 0.055.
+    The chance that at least one of the 9 bands matches is 1 − (1 − 0.055)<sup>9</sup> ≈ 0.40.
+    So LSH finds only 40% of the pairs that sit exactly at the threshold.
+    The fix is to build the index with a lower threshold, then check the real similarity.
+    With 0.6, it uses 18 bands of 7 numbers and finds 99% of the pairs at 0.8.
+  </p>
 
   <div class="flow-title">Near-duplicate removal</div>
   <div class="flow" role="list" aria-label="MinHash LSH deduplication">
@@ -531,7 +600,7 @@ print(sat.split("hi i was charged twice can you refund it thanks"))
     <div class="stage" role="listitem">
       <span class="st-name">MinHash</span>
       <span class="st-lib">datasketch.MinHash</span>
-      <span class="st-note">set → 128 smallest hash values</span>
+      <span class="st-note">set → 128 numbers, 1 per hash function</span>
     </div>
     <div class="stage" role="listitem">
       <span class="st-name">LSH bands</span>
@@ -580,7 +649,8 @@ def dedup(docs: dict[str, str], threshold: float = 0.8) -&gt; list[str]:
             unique[doc_id] = text
 
     # --- Near-dup pass: MinHash + LSH, then verify with the true Jaccard
-    lsh = MinHashLSH(threshold=threshold, num_perm=128)
+    # index 0.2 below the target: LSH misses many pairs right at its own threshold
+    lsh = MinHashLSH(threshold=threshold - 0.2, num_perm=128)
     sets, keep = {}, []
     for doc_id, text in unique.items():
         sets[doc_id] = shingles(text)
@@ -590,7 +660,12 @@ def dedup(docs: dict[str, str], threshold: float = 0.8) -&gt; list[str]:
         if not dupes:                         # first of its cluster: keep and index it
             lsh.insert(doc_id, sig)
             keep.append(doc_id)
-    return keep</code></pre>
+    return keep
+
+note = ("Your refund for order one has been processed and will reach your card "
+        "within five working days thank you for your patience")
+print(dedup({"a": note, "b": note + " today", "c": note.upper() + " ", "d": "The parcel is broken"}))
+# ['a', 'd']    b: 18 of 19 shingles shared (0.95). c: same key as a after case folding.</code></pre>
 
   <p>
     <strong>SimHash</strong> is the other classic method.
@@ -605,7 +680,7 @@ def dedup(docs: dict[str, str], threshold: float = 0.8) -&gt; list[str]:
     The semantic similarity lesson (<a href="../07-similarity-search/semantic-similarity-and-dedup.html">M7.1</a>) covers semantic deduplication.
     It compares embeddings, which are lists of numbers that represent meaning.
     It catches the same message in different words, as well as copies.
-    The code below shows SimHash on three short messages.
+    The code below shows SimHash on three short messages, two of them nearly equal.
   </p>
 
 <pre><code>from simhash import Simhash, SimhashIndex
@@ -620,10 +695,20 @@ def features(text: str) -&gt; list[str]:
 
 fps = {k: Simhash(features(v)) for k, v in docs.items()}
 print(fps["t1"].distance(fps["t2"]), fps["t1"].distance(fps["t3"]))
-# small (e.g. 3), large (e.g. 30)   -- illustrative
+# 10 25     of 64 bits; two unrelated texts differ in about 32
 
-index = SimhashIndex(list(fps.items()), k=3)       # k = max Hamming distance
-print(index.get_near_dups(fps["t2"]))              # ['t1', 't2'] in some order</code></pre>
+for k in (3, 12):                                  # k = max Hamming distance
+    index = SimhashIndex(list(fps.items()), k=k)
+    print(k, sorted(index.get_near_dups(fps["t2"])))
+# 3 ['t2']            the usual setting for web pages misses the pair
+# 12 ['t1', 't2']</code></pre>
+
+  <p>
+    The usual setting, k = 3, works for long web pages, where a small edit changes few bits.
+    In a short message one extra word changed 10 bits, so k = 3 misses the pair.
+    A larger k finds it, but also lets in more false matches.
+    For short texts, prefer MinHash or an exact comparison.
+  </p>
 
   <div class="pitfall callout">
     <div class="co-head">Deduplicate before you split</div>
@@ -675,12 +760,13 @@ print(index.get_near_dups(fps["t2"]))              # ['t1', 't2'] in some order<
 <pre><code>import re
 import spacy
 
+TAG = re.compile(r"&lt;/?[a-zA-Z][^&lt;&gt;]*&gt;")       # a real tag, not "a &lt; b" or "&lt;3"
 _nlp = spacy.load("en_core_web_sm", disable=["parser", "ner"])
 
 def repair(text: str) -&gt; str:
     """Safe for every model: encoding, markup, Unicode, whitespace."""
     text = ftfy.fix_text(text)
-    text = strip_tags_fast(text) if "&lt;" in text else text
+    text = strip_tags_fast(text) if TAG.search(text) else text
     return normalise_whitespace(normalise_unicode(text, "NFC"))
 
 def reduce_for_classical(text: str) -&gt; str:
@@ -861,7 +947,7 @@ pairs.filter("datasetA.id &lt; datasetB.id").select("datasetA.id", "datasetB.id"
   <ul>
     <li><strong>Cleaning is cheap, but measure it.</strong> Regex, NFC and fastText LID process
       thousands of short texts per second per core.
-      Trafilatura and sentence splitting without an LLM are slower.
+      Trafilatura and neural sentence splitters are much slower.
       Profile a real sample before you add workers.</li>
     <li><strong>Keep the raw text.</strong> Store raw and clean text side by side.
       When you change <code>clean()</code>, you re-derive the clean column.
@@ -870,9 +956,9 @@ pairs.filter("datasetA.id &lt; datasetB.id").select("datasetA.id", "datasetB.id"
       List rows dropped by language, by length, as exact duplicates and as near-duplicates.
       Add the percentage of rows that ftfy changed.
       The summary catches upstream breakage early, and reviewers ask for it first.</li>
-    <li><strong>MinHash memory.</strong> datasketch stores each hash as a 64-bit integer.
-      A signature has 128 of them (called permutations in the library), so it takes about 1&nbsp;KB per document before LSH overhead.
-      10 million documents need roughly 10&nbsp;GB.
+    <li><strong>MinHash memory.</strong> datasketch 2 stores each hash as a 32-bit integer (version 1 used 64 bits).
+      A signature has 128 of them (called permutations in the library), so it takes about 0.5&nbsp;KB per document before LSH overhead.
+      10 million documents need roughly 5&nbsp;GB, plus the LSH index.
       At that size, move to Spark or a dedicated tool.</li>
     <li><strong>Thresholds are task-specific.</strong> A Jaccard threshold of 0.8 on word 5-grams is a common
       starting point for documents.

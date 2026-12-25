@@ -32,13 +32,29 @@
   </ul>
   <p>
     You need this pipeline whenever you pretrain an encoder. You also need it when you continue
-    pretraining an existing encoder on your own text (domain adaptation). The collator logic is a
-    favorite interview topic.
+    pretraining an existing encoder on your own text (domain adaptation).
+    Interviewers often ask how the collator hides tokens.
   </p>
   <p>
     Read first: <a href="../01-text-foundations/tokenization-in-practice.html">Tokenization in Practice</a> (M1.2).
     It explains tokens, ids and special tokens.
   </p>
+
+  <div class="keyterms" aria-label="Key terms on this page">
+    <div class="keyterms__title">Key terms on this page</div>
+    <dl>
+      <div><dt>Corpus</dt><dd>A large collection of text that a model learns from.</dd></div>
+      <div><dt>Masked language modeling <span class="abbr">(MLM)</span></dt><dd>A training task: hide some tokens and ask the model to guess them from the words around them.</dd></div>
+      <div><dt>WordPiece</dt><dd>A way to split words into pieces from a fixed list. A piece that continues a word starts with <code>##</code>.</dd></div>
+      <div><dt>Fertility</dt><dd>The average number of tokens per word.</dd></div>
+      <div><dt>Packing</dt><dd>Joining many texts into one long stream and cutting it into blocks of equal length.</dd></div>
+      <div><dt>Collator</dt><dd>The function that turns a list of examples into one batch.</dd></div>
+      <div><dt>Epoch</dt><dd>One full pass over the training data.</dd></div>
+      <div><dt>Dynamic masking</dt><dd>Choosing new tokens to hide every time a batch is built.</dd></div>
+      <div><dt>Label -100</dt><dd>A marker that tells the loss function to skip this position.</dd></div>
+      <div><dt>Memory-mapped file</dt><dd>A file that is read from disk piece by piece when needed, instead of being loaded whole.</dd></div>
+    </dl>
+  </div>
 
   <h2>Pipeline at a glance</h2>
 
@@ -350,7 +366,7 @@ print(tokenizer.convert_ids_to_tokens(tokenizer("Tokenization is unavoidable.")[
   </p>
   <ul>
     <li><code>[PAD]</code> fills short sequences up to a common length.</li>
-    <li><code>[UNK]</code> (unknown) stands for characters never seen in training.</li>
+    <li><code>[UNK]</code> (unknown) replaces a whole word when some part of it is not in the vocabulary, for example a rare symbol.</li>
     <li><code>[CLS]</code> starts every sequence. Its output vector can stand for the whole text
       when we classify it (heads and fine-tuning, <a href="../02-encoder-from-scratch/heads-finetuning-and-modern-encoders.html">M2.4</a>).</li>
     <li><code>[SEP]</code> ends a segment and marks document boundaries.</li>
@@ -369,8 +385,8 @@ def tokenizer_report(tokenizer, texts):
     n_unk = sum(e.count(tokenizer.unk_token_id) for e in enc)
     return {"fertility": n_tok / words, "unk_rate": n_unk / n_tok}
 
-print(tokenizer_report(tokenizer, clean["validation"]["text"]))
-# {'fertility': 1.3, 'unk_rate': 0.0004}   illustrative: aim for ~1.2-1.5 on English, UNK well under 0.1%
+print(tokenizer_report(tokenizer, clean["validation"]["text"][:]))   # [:] turns the column into a list
+# {'fertility': 1.3, 'unk_rate': 0.0004}   illustrative: aim for 1.2-1.5 on English, [UNK] well under 0.1%
 print([tokenizer.convert_tokens_to_ids(t) for t in ["[PAD]", "[UNK]", "[CLS]", "[SEP]", "[MASK]"]])
 # [0, 1, 2, 3, 4]</code></pre>
 
@@ -389,6 +405,33 @@ print([tokenizer.convert_tokens_to_ids(t) for t in ["[PAD]", "[UNK]", "[CLS]", "
   </ol>
   <p>
     The piece is 126 tokens long, because the two special tokens bring it to 128.
+    The example below packs three tiny documents into blocks of 8 tokens. Each document is a list of ids:
+  </p>
+
+<pre data-run><code>CLS, SEP = 2, 3
+docs = [[11, 12, 13, 14, 15], [21, 22, 23], [31, 32, 33, 34]]
+
+stream = []
+for doc in docs:
+    stream += doc + [SEP]                    # [SEP] after every document
+print(stream)
+#> [11, 12, 13, 14, 15, 3, 21, 22, 23, 3, 31, 32, 33, 34, 3]
+
+body = 8 - 2                                 # room for [CLS] and [SEP]
+full = len(stream) // body * body            # 12 of the 15 tokens fill whole blocks
+for i in range(0, full, body):
+    print([CLS] + stream[i:i + body] + [SEP])
+#> [2, 11, 12, 13, 14, 15, 3, 3]
+#> [2, 21, 22, 23, 3, 31, 32, 3]
+print("dropped:", stream[full:])
+#> dropped: [33, 34, 3]</code></pre>
+
+  <p>
+    The second block holds the whole second document and the start of the third.
+    The last three tokens do not fill a block and are lost.
+    The real code does this for 1,000 documents at a time, so it loses at most 125 tokens per 1,000 documents.
+  </p>
+  <p>
     The function <code>group_texts</code> in the transformers <code>run_mlm.py</code> example does the same.
     The RoBERTa paper, a later version of BERT, calls this format "full sentences". Every block is full,
     so pretraining never sees padding.
@@ -409,7 +452,7 @@ def group_texts(batch, block: int = BLOCK):
     stream = []
     for doc in batch["input_ids"]:
         stream.extend(doc + [SEP_ID])                  # [SEP] marks the document boundary
-    n = (len(stream) // body) * body                   # drop the ragged tail of this map batch
+    n = (len(stream) // body) * body                   # drop the few tokens that do not fill a block
     return {"input_ids": [[CLS_ID] + stream[i : i + body] + [SEP_ID] for i in range(0, n, body)]}
 
 
@@ -424,8 +467,8 @@ print(packed["train"])
 assert all(len(x) == BLOCK for x in packed["train"][:100]["input_ids"])</code></pre>
 
   <p>
-    Packing has one side effect. A block can hold the end of one article and the start of the next,
-    and both are mixed. The step that causes this is attention, in which every token looks at all others
+    Packing has one side effect. A block can hold the end of one article and the start of the next.
+    The model then mixes the two, because in its attention step every token looks at all others
     in its block. BERT-style pretraining accepts this. Newer encoders such as ModernBERT avoid it with
     <em>unpadding</em>. They also join documents of different lengths into one long row. But their GPU
     code knows where each document ends, and keeps tokens from looking across that border. M2.4 covers this.
@@ -518,6 +561,26 @@ class PackedBlocks(Dataset):
     Why not use <code>[MASK]</code> every time? After pretraining, the model never sees <code>[MASK]</code> again.
     With some random and some unchanged tokens, it cannot trust or ignore any visible token.
     It has to learn a useful vector for every position, not only for the masked ones.
+  </p>
+  <p>
+    Here is what the model could get for one short sentence. Three of the nine words were selected:
+  </p>
+
+  <table class="libs">
+    <tr><th>Original</th><th>Selected?</th><th>Model sees</th><th>Label</th></tr>
+    <tr><td>the</td><td>No</td><td>the</td><td>-100 (skip)</td></tr>
+    <tr><td>refund</td><td>Yes, 80% case</td><td><code>[MASK]</code></td><td>refund</td></tr>
+    <tr><td>was</td><td>No</td><td>was</td><td>-100 (skip)</td></tr>
+    <tr><td>sent</td><td>Yes, 10% random</td><td>violin</td><td>sent</td></tr>
+    <tr><td>to my</td><td>No</td><td>to my</td><td>-100 (skip)</td></tr>
+    <tr><td>card</td><td>Yes, 10% unchanged</td><td>card</td><td>card</td></tr>
+    <tr><td>last week</td><td>No</td><td>last week</td><td>-100 (skip)</td></tr>
+  </table>
+
+  <p>
+    The model must repair "violin" to "sent" and confirm that "card" is right.
+    It is not told which visible words are wrong, so it has to check every word against its neighbors.
+    (With a real 15% rate, a nine-word text has only one or two selected words.)
   </p>
   <p>
     The labels hold the original ID at selected positions and <code>-100</code> everywhere else.
@@ -636,7 +699,7 @@ hf_collator = DataCollatorForLanguageModeling(
     mlm_probability=0.15,
     mask_replace_prob=0.8,
     random_replace_prob=0.1,
-    pad_to_multiple_of=8,        # tensor-core friendly lengths when batches need padding
+    pad_to_multiple_of=8,        # when a batch needs padding, use a length that GPUs handle fast
 )
 hf_batch = hf_collator([{"input_ids": train_ds[i]["input_ids"].tolist()} for i in range(4)])
 print({k: tuple(v.shape) for k, v in hf_batch.items()})
@@ -771,7 +834,7 @@ if __name__ == "__main__":
     <details>
       <summary>Why did RoBERTa and later encoders drop next-sentence prediction?</summary>
       <div>
-        <p>NSP asked whether sentence B followed sentence A, using the <code>[CLS]</code> vector. RoBERTa's authors trained with and without NSP and showed that removing it did not hurt. Training on contiguous full-length text instead often helped downstream tasks. A likely reason is that NSP was too easy, because a topic shift gives the answer away. NSP also forced shorter segments. Without NSP there are no sentence pairs and no segment embeddings, which also simplifies the data pipeline. Every major encoder since trains with MLM only, including ModernBERT, NeoBERT and EuroBERT.</p>
+        <p>NSP asked whether sentence B followed sentence A, using the <code>[CLS]</code> vector. RoBERTa's authors trained with and without NSP and showed that removing it did not hurt. Training on contiguous full-length text instead often helped downstream tasks. A likely reason is that NSP was too easy, because a topic shift gives the answer away. NSP also forced shorter segments. Without NSP there are no sentence pairs and no segment embeddings, which also simplifies the data pipeline. Later encoders dropped NSP too. ModernBERT, NeoBERT and EuroBERT train with MLM only. ELECTRA and DeBERTa-v3 use another task instead: a small model swaps some tokens, and the encoder must find the swapped ones (replaced-token detection). ALBERT kept a harder sentence task, in which the model decides whether two neighboring segments were swapped.</p>
       </div>
     </details>
 

@@ -24,6 +24,21 @@
     <li>roll a new version out in small steps, and roll it back in one step</li>
   </ul>
 
+  <div class="keyterms" aria-label="Key terms on this page">
+    <div class="keyterms__title">Key terms on this page</div>
+    <dl>
+      <div><dt>Release bundle</dt><dd>Everything that can change the model's answers, versioned together: data, tokenizer, weights, thresholds, prompts and settings.</dd></div>
+      <div><dt>Model registry</dt><dd>A store that keeps numbered versions of each model, with notes and links to the training run.</dd></div>
+      <div><dt>Alias</dt><dd>A name that points to one model version, such as <code>@champion</code>. You can move it to another version.</dd></div>
+      <div><dt>Champion and challenger</dt><dd>The champion is the live version. The challenger is the candidate that wants to replace it.</dd></div>
+      <div><dt>Golden set</dt><dd>A fixed test set labeled by people. Every candidate is scored on it.</dd></div>
+      <div><dt>CI gate</dt><dd>A set of tests that must pass before a change can be merged or released.</dd></div>
+      <div><dt>Behavioral test</dt><dd>A test that changes the input in a known way and checks how the answer reacts.</dd></div>
+      <div><dt>Shadow and canary</dt><dd>Shadow: the new model sees live traffic, but nobody uses its answers. Canary: a few percent of users get its answers.</dd></div>
+      <div><dt>Lineage</dt><dd>A record of what was made from what: which data, code and settings produced this model.</dd></div>
+    </dl>
+  </div>
+
   <h2>Pipeline at a glance</h2>
 
   <div class="flow-title">From change to production</div>
@@ -36,22 +51,22 @@
     <div class="stage" role="listitem">
       <span class="st-name">Train</span>
       <span class="st-lib">transformers · orchestrator</span>
-      <span class="st-note">pipeline as code, seeded</span>
+      <span class="st-note">a script anyone can run again</span>
     </div>
     <div class="stage" role="listitem">
       <span class="st-name">Track</span>
       <span class="st-lib">mlflow tracking</span>
       <span class="st-note">settings, scores, files, and what was made from what (lineage)</span>
     </div>
-    <div class="stage warn" role="listitem">
-      <span class="st-name">CI gate</span>
-      <span class="st-lib">pytest · promptfoo · GitHub Actions</span>
-      <span class="st-note">quality, behavior, speed and size tests</span>
-    </div>
     <div class="stage" role="listitem">
       <span class="st-name">Register</span>
       <span class="st-lib">MLflow Model Registry</span>
       <span class="st-note">version N, named @challenger (the candidate)</span>
+    </div>
+    <div class="stage warn" role="listitem">
+      <span class="st-name">CI gate</span>
+      <span class="st-lib">pytest · promptfoo · GitHub Actions</span>
+      <span class="st-note">quality, behavior, speed and size tests</span>
     </div>
     <div class="stage" role="listitem">
       <span class="st-name">Package</span>
@@ -87,7 +102,7 @@
     <tr><td>Judge prompt + judge model (an LLM that grades outputs)</td><td>faithfulness judge v3 on model X</td><td>prompt registry</td><td>A new judge grades differently, so old and new scores cannot be compared (<a href="../09-evaluation/llm-judges-faithfulness-human-eval.html">LLM Judges, M9.5</a>)</td></tr>
   </table>
 
-<p>
+  <p>
     A release manifest is a small file that lists every part and its version. Here is one for a ticket classifier:
   </p>
 
@@ -109,7 +124,7 @@
     production?" in one lookup. During an incident, that is the first question.
   </p>
 
-  <h2>Tools for each artifact</h2>
+  <h2>Which tool stores which part</h2>
 
   <ul>
     <li><strong>git</strong> for code, configs, label schemas and (small) prompts. Tag releases.</li>
@@ -119,7 +134,7 @@
     <li><strong>Prompt registries</strong> store numbered versions of prompts: MLflow's prompt registry, Langfuse prompt management, or a <code>prompts/</code> folder in git with the same review process as code.</li>
   </ul>
 
-<p>
+  <p>
     The commands below take a snapshot of the training data and the gold set, and tag it. The last lines restore the same files on any machine.
   </p>
 
@@ -127,7 +142,7 @@
 dvc init
 dvc remote add -d store s3://ml-artifacts/nlp/ticket-intent
 dvc add data/train/tickets-2026-11-01.parquet data/gold/ticket_intent_v7.jsonl
-git add data/train/*.dvc data/gold/*.dvc .gitignore
+git add .dvc data/*/*.dvc data/*/.gitignore      # pointers + "do not commit the data itself"
 git commit -m "data: tickets snapshot 2026-11-01, gold v7"
 dvc push
 git tag data-2026-11-01
@@ -152,12 +167,18 @@ git checkout data-2026-11-01 &amp;&amp; dvc pull</code></pre>
 
   <h2>Track and Register with MLflow</h2>
 
-<p>
+  <p>
     The code below runs one training job and records it. It logs the settings, scores, thresholds and report. Then it registers the model as a new version and
     points the <code>challenger</code> alias at it. The main score is macro-F1: F1 balances missed and wrong labels, and macro averages it over all classes.
   </p>
 
-<pre><code># Track + Register: log everything in the bundle, register a version, point @challenger at it
+  <p>
+    Registering a model does not make it live. It only gives the candidate a name that the CI tests can load. Users get it when somebody
+    moves the <code>champion</code> alias. The catch: all training jobs share the one <code>challenger</code> alias. If two people train on the same day,
+    the second job moves it, and the first pull request then tests the wrong model. In a larger team, let CI use the version number of its own run.
+  </p>
+
+<pre><code># Track + Register: log the whole bundle, register a version, name it @challenger
 import json, subprocess
 import mlflow
 from mlflow import MlflowClient
@@ -193,12 +214,12 @@ client.set_registered_model_alias("ticket-intent", "challenger", version)
 client.update_model_version("ticket-intent", version,
                             description=f"git {git_sha}, data 2026-11-01, macro-F1 {metrics['macro_f1']:.3f}")
 
-# Serving and CI resolve aliases, never 'latest':
+# Serving and CI load a model by its alias, never the 'latest' version:
 champion = mlflow.pyfunc.load_model("models:/ticket-intent@champion")
 # Promotion and rollback are both one call:
 #   client.set_registered_model_alias("ticket-intent", "champion", version)</code></pre>
 
-<p>
+  <p>
     Prompts get the same treatment: a name, a version number, a commit message, and an alias that says which version is live.
   </p>
 
@@ -252,17 +273,17 @@ system_text = prompt.format(company="Acme")</code></pre>
     </div>
   </div>
 
-<p>
+  <p>
     First, ordinary unit tests for the text cleaning code. They are fast, and they catch the common case where someone changes the cleaning and the model gets different input.
   </p>
 
-<pre><code># tests/test_preprocessing.py: the cheapest tests catch the most train/serve skew
+<pre><code># tests/test_preprocessing.py: cheap tests that catch changes in the text cleaning
 import pytest
 from nlp.preprocess import normalise, mask_pii
 
 @pytest.mark.parametrize("raw,expected", [
     ("Café  is OPEN", "café is open"),          # NFC, nbsp, whitespace, case
-    ("Order #A-4471!!", "order #a-4471!!"),                # ids survive
+    ("Order #A-4471!!", "order #a-4471!!"),                # order ids are kept
     ("", ""),
 ])
 def test_normalise(raw, expected):
@@ -271,12 +292,12 @@ def test_normalise(raw, expected):
 def test_pii_masked_before_model():
     assert mask_pii("call me on +44 7700 900123") == "call me on &lt;PHONE&gt;"</code></pre>
 
-<p>
+  <p>
     Next, the golden-set test. It scores both the candidate (challenger) and the live model (champion) on the same labeled texts. The candidate must pass three checks:
     a minimum macro-F1, at most a tiny drop against the live model, and a minimum recall for billing. Recall is the share of real billing tickets that the model finds.
   </p>
 
-<pre><code># tests/regression/test_golden.py: the merge gate (absolute floor + no regression vs champion)
+<pre><code># tests/regression/test_golden.py: a minimum score, and not worse than the champion
 import json
 import mlflow
 import pytest
@@ -284,8 +305,8 @@ from sklearn.metrics import f1_score, recall_score
 
 GOLD = [json.loads(l) for l in open("data/gold/ticket_intent_v7.jsonl", encoding="utf-8")]
 FLOOR_MACRO_F1 = 0.88
-MAX_DROP = 0.005                                   # tolerance for run-to-run noise (see M9.6)
-CRITICAL = {"billing": 0.93}                       # classes with business-critical recall
+MAX_DROP = 0.005                                   # allowed drop; set it from your own data (M9.6)
+CRITICAL = {"billing": 0.93}                       # classes the business cannot afford to miss
 
 @pytest.fixture(scope="session")
 def scores():
@@ -328,7 +349,7 @@ def test_critical_recall(scores, label, min_recall):
 <pre><code># tests/behaviour/test_checklist.py
 import random
 import pytest
-from nlp.serving import classify                   # returns (label, score)
+from nlp.serving import classify, classify_urgency   # (label, score) and a number
 
 NAMES = ["Priya", "John", "Oluwaseun", "Zhang Wei", "María"]
 BASE = ["Hi, I'm {name}. I was charged twice for my order, please refund."]
@@ -347,7 +368,7 @@ def test_invariance_to_typos():
     text = "My parcel never arrived and tracking has not updated for a week"
     base = classify(text)[0]
     flips = sum(classify(typo(text, rng))[0] != base for _ in range(20))
-    assert flips &lt;= 1                               # allow at most 5% flips
+    assert flips &lt;= 1                               # at most 1 of 20 may change (5%)
 
 def test_directional_urgency():
     calm = classify_urgency("The invoice total looks wrong.")
@@ -389,9 +410,9 @@ tests:
     assert:
       - type: not-contains
         value: "You triage support tickets"
-  - vars: file://tests/prompts/golden_tickets.csv   # one row per case, columns become vars</code></pre>
+  - file://tests/prompts/golden_tickets.csv         # one row per case, columns become vars</code></pre>
 
-<p>
+  <p>
     A model can also fail by being too slow or too big. These tests set limits for file size and for p95 latency, the time 95% of calls stay under.
   </p>
 
@@ -402,16 +423,16 @@ import numpy as np
 MODEL = "build/model_optimized_quantized.onnx"
 
 def test_model_size_budget():
-    assert os.path.getsize(MODEL) / 1e6 &lt; 200          # MB; keeps image pulls and cold starts fast
+    assert os.path.getsize(MODEL) / 1e6 &lt; 200          # MB; small images download and start fast
 
 def test_cpu_latency_budget(sample_texts, onnx_classifier):
     times = []
-    for t in sample_texts[:300]:                         # realistic length distribution
+    for t in sample_texts[:300]:                         # real texts, short and long
         t0 = time.perf_counter(); onnx_classifier(t); times.append(time.perf_counter() - t0)
-    assert np.percentile(times, 95) * 1000 &lt; 40         # ms, on the CI runner's pinned CPU type</code></pre>
+    assert np.percentile(times, 95) * 1000 &lt; 40         # ms; always use the same type of CI machine</code></pre>
 
-<p>
-    The GitHub Actions workflow below runs all the layers on each pull request. The last job runs only on <code>main</code>, after all checks pass and a person approves. It builds the image for the candidate.
+  <p>
+    The GitHub Actions workflow below runs all the layers on each pull request. The last job runs only on <code>main</code>, after all checks pass and a person approves. It builds the image for the candidate. The unit tests need no model, so they run first and fail fast. The next job downloads the gold set and the candidate model, then runs the slower tests.
   </p>
 
 <pre data-lang="yaml"><code># .github/workflows/model-ci.yml
@@ -429,7 +450,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v6
       - run: uv sync --frozen                    # pinned lockfile
-      - run: uv run pytest tests/test_preprocessing.py tests/behaviour -q
+      - run: uv run pytest tests/test_preprocessing.py -q
 
   golden-eval:
     needs: unit
@@ -443,9 +464,10 @@ jobs:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v6
       - run: uv sync --frozen
-      - run: uv run dvc pull data/gold
+      - run: uv run dvc pull data/gold/ticket_intent_v7.jsonl
+      - run: uv run python -m nlp.release fetch --alias challenger --out build/   # your script
       - run: uv run pytest tests/regression -m golden --junitxml=reports/golden.xml
-      - run: uv run pytest tests/budgets -q
+      - run: uv run pytest tests/behaviour tests/budgets -q
       - uses: actions/upload-artifact@v4
         if: always()
         with: { name: eval-reports, path: reports/ }
@@ -475,7 +497,9 @@ jobs:
   <div class="keypoint callout">
     <div class="co-head">Do not let chance decide the gate</div>
     <p>
-      On a 500-example gold set, one or two different answers move F1 by about 0.3 points. That can happen by chance, so it does not prove the new model is worse.
+      On a 500-example gold set, one or two different answers move F1 by roughly 0.2 to 0.4 points. That can happen by chance, so it does not prove the new model is worse.
+      Two equally good models can even differ by about 2 points on 500 examples, if they disagree on 5% of them. On 5,000 examples that falls to about 0.6 points.
+      So a <code>MAX_DROP</code> of 0.005, half a point, only makes sense for a gold set of several thousand examples.
       Set the tolerance (<code>MAX_DROP</code>) from a bootstrap confidence interval
       (<a href="../09-evaluation/significance-online-and-tooling.html">Significance, Online Tests &amp; Tooling, M9.6</a>). A bootstrap resamples the
       gold set many times to see how much the score moves by chance. Add fixed minimum scores for critical classes.
@@ -483,7 +507,7 @@ jobs:
     </p>
   </div>
 
-  <h2>Package</h2>
+  <h2>Package: put the model into an image</h2>
 
   <p>
     There are two ways to get weights into a container:
@@ -507,15 +531,15 @@ ARG MODEL_REVISION=3f2a9c1e8b...                 # a commit SHA, never "main"
 RUN hf download ${MODEL_REPO} --revision ${MODEL_REVISION} --local-dir /model
 
 FROM python:3.12-slim
-ARG MODEL_REVISION                               # re-declare: ARGs do not cross stages
+ARG MODEL_REVISION                               # declare again: each stage needs its own ARG
 WORKDIR /app
 COPY uv.lock pyproject.toml ./
-RUN pip install --no-cache-dir uv &amp;&amp; uv sync --frozen --no-dev
+RUN pip install --no-cache-dir uv &amp;&amp; uv sync --frozen --no-dev --no-install-project
 COPY nlp/ ./nlp/
 COPY --from=fetch /model /model
 ENV MODEL_DIR=/model MODEL_REVISION=${MODEL_REVISION}
 LABEL org.opencontainers.image.revision=${MODEL_REVISION}
-CMD ["uv", "run", "uvicorn", "nlp.serving:app", "--host", "0.0.0.0", "--port", "8000"]</code></pre>
+CMD ["uv", "run", "--no-sync", "uvicorn", "nlp.serving:app", "--host", "0.0.0.0", "--port", "8000"]</code></pre>
 
   <p>
     Ship documentation with the model. A <strong>model card</strong> states what the model is for, what it must not be used for,
@@ -524,7 +548,7 @@ CMD ["uv", "run", "uvicorn", "nlp.serving:app", "--host", "0.0.0.0", "--port", "
     process and PII handling. Reviewers, auditors and the next on-call engineer read both.
   </p>
 
-  <h2>Roll out</h2>
+  <h2>Roll out: shadow, canary, then everyone</h2>
 
   <p>
     A model can pass every test and still fail on live traffic. So expose it in steps, and be ready to go back at each one.
@@ -554,7 +578,7 @@ CMD ["uv", "run", "uvicorn", "nlp.serving:app", "--host", "0.0.0.0", "--port", "
     <div class="stage alt" role="listitem">
       <span class="st-name">Rollback</span>
       <span class="st-lib">alias flip / previous image</span>
-      <span class="st-note">minutes, rehearsed</span>
+      <span class="st-note">takes minutes, practiced before</span>
     </div>
   </div>
 
@@ -566,22 +590,22 @@ CMD ["uv", "run", "uvicorn", "nlp.serving:app", "--host", "0.0.0.0", "--port", "
     <li><strong>Rollback</strong> must be one step that the team has practiced: point <code>@champion</code> back, or redeploy the previous image. If the list of labels changed, the systems that read them must handle both versions during the rollout.</li>
   </ul>
 
-  <h2>Reproducibility</h2>
+  <h2>Reproducibility: getting the same model again</h2>
 
   <p>
     Reproducible means that the same code and data give the same model again. Training uses random numbers, for example to shuffle the data. A seed fixes them. The code below sets the seed, asks PyTorch for
     deterministic GPU operations, and logs the exact library versions.
   </p>
 
-<pre><code># Reproducibility: seeds, deterministic kernels where possible, and a record of the environment
+<pre><code># Reproducibility: seeds, deterministic operations where possible, and a record of versions
 import os, platform
 import mlflow
 import torch
 import transformers
 from transformers import set_seed
 
+os.environ["CUBLAS_WORKSPACE_CONFIG"] = ":4096:8"    # needed by some GPU operations; set it first
 set_seed(42)                                         # python, numpy, torch (+ cuda)
-os.environ["CUBLAS_WORKSPACE_CONFIG"] = ":4096:8"    # required for deterministic cuBLAS
 torch.use_deterministic_algorithms(True, warn_only=True)
 
 mlflow.set_tags({
@@ -599,7 +623,7 @@ mlflow.log_artifact("uv.lock")                       # the exact dependency set<
     to recreate it.
   </p>
 
-  <h2>Governance and audit trail</h2>
+  <h2>Governance: who released what, and why</h2>
 
   <p>Governance means you can show who released what, based on which data and which test results.</p>
 

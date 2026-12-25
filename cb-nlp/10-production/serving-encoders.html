@@ -6,6 +6,7 @@
   <title>Serving Encoders — Applied NLP</title>
   <link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22>📝</text></svg>">
   <link rel="stylesheet" href="../assets/css/site.css">
+  <link rel="stylesheet" href="../../cb-ml/assets/viz/viz.css">
 </head>
 <body data-page="10-production/serving-encoders">
 <main id="content">
@@ -31,6 +32,33 @@
     Read first, if encoders are new to you: <a href="../03-model-families/encoder-only-models.html">Encoder-Only: BERT to ModernBERT</a>
     and <a href="../04-classification/fine-tuned-encoder-classifier.html">Fine-Tuned Encoder Classifier</a>.
   </p>
+
+  <div class="keyterms" aria-label="Key terms on this page">
+    <div class="keyterms__title">Key terms on this page</div>
+    <dl>
+      <div><dt>Encoder</dt><dd>A model that reads the whole input in one run and outputs labels or vectors, not new text.</dd></div>
+      <div><dt>Open Neural Network Exchange <span class="abbr">(ONNX)</span></dt><dd>A portable file format for a trained model. ONNX Runtime (ORT) is the engine that runs such a file.</dd></div>
+      <div><dt>Quantization <span class="abbr">(int8)</span></dt><dd>Storing the model's numbers as 8-bit integers instead of 32-bit floats. The model gets smaller and faster, but some answers can change.</dd></div>
+      <div><dt>Gold set</dt><dd>A fixed test set labeled by people. You compare the model before and after each change on it.</dd></div>
+      <div><dt>Thread oversubscription</dt><dd>More busy threads than CPU cores. The container uses up its CPU limit and gets paused, so some requests become slow.</dd></div>
+      <div><dt>Dynamic batching</dt><dd>Holding requests for a few milliseconds and running them through the model together.</dd></div>
+      <div><dt>Padding</dt><dd>Filler tokens added to short texts so that all texts in a batch have the same length.</dd></div>
+      <div><dt>p99 latency</dt><dd>The time that 99% of requests stay under. The slowest 1% take longer.</dd></div>
+      <div><dt>Text Embeddings Inference <span class="abbr">(TEI)</span></dt><dd>A ready-made server from Hugging Face for embedding models, re-rankers and classifiers.</dd></div>
+      <div><dt>Queue depth</dt><dd>How many requests are waiting. It is the signal used here to add or remove pods.</dd></div>
+    </dl>
+  </div>
+
+  <div class="ig" role="group" aria-label="The life of a model in production">
+    <p class="ig-title">The life of a model in production</p>
+    <ol class="ig-flow">
+      <li><div><div class="ig-h">Serve</div><div class="ig-d">Answer requests fast and at a known cost.</div></div></li>
+      <li><div><div class="ig-h"><a href="versioning-ci-and-registry.html">Version</a></div><div class="ig-d">Tie each result to a model, its data and its settings.</div></div></li>
+      <li><div><div class="ig-h"><a href="monitoring-drift-and-feedback.html">Watch</a></div><div class="ig-d">Notice when inputs or results change.</div></div></li>
+      <li><div><div class="ig-h"><a href="monitoring-drift-and-feedback.html">Improve</a></div><div class="ig-d">Turn corrections by users into new training data.</div></div></li>
+    </ol>
+    <p class="ig-note">The circle then starts again. The last lesson calls the model from Java and Spring Boot.</p>
+  </div>
 
   <h2>Pipeline at a glance</h2>
 
@@ -88,7 +116,7 @@
     <div class="stage" role="listitem">
       <span class="st-name">Tokenize</span>
       <span class="st-lib">tokenizers (Rust)</span>
-      <span class="st-note">sort by length, truncate, pad</span>
+      <span class="st-note">cut long texts, pad short ones</span>
     </div>
     <div class="stage" role="listitem">
       <span class="st-name">Inference</span>
@@ -113,7 +141,7 @@
     </p>
   </div>
 
-  <h2>Export</h2>
+  <h2>Export: save the model as an ONNX file</h2>
 
   <p>
     Exporting saves the PyTorch model as a graph: the list of math operations and how they connect.
@@ -123,7 +151,7 @@
 
   <p>
     ORT is faster, because it merges several small operations into one optimized routine (a fused kernel).
-    Without PyTorch, the container image also shrinks from several GB to a few hundred MB.
+    You also no longer need PyTorch in production, so the container image shrinks from several GB to a few hundred MB.
     Hugging Face's exporter now lives in the <code>optimum-onnx</code> package. Older guides say
     <code>optimum[exporters]</code>. The command-line tool is the shortest route. It reads the task from the model's config file.
   </p>
@@ -141,7 +169,7 @@ ls ./onnx/ticket-intent/
 
   <p>You can run the same export from Python, inside a training pipeline. The tokenizer files go in the same folder, because a model works only with the tokenizer it was trained with.</p>
 
-<pre><code># Export: PyTorch checkpoint -&gt; ONNX via optimum's ORTModel classes
+<pre><code># Export: turn the PyTorch checkpoint into an ONNX file with optimum
 from optimum.onnxruntime import ORTModelForSequenceClassification
 from transformers import AutoTokenizer
 
@@ -154,12 +182,12 @@ tokenizer = AutoTokenizer.from_pretrained(src)
 ort_model.save_pretrained(out)
 tokenizer.save_pretrained(out)          # ships tokenizer.json next to model.onnx
 
-# Other heads export the same way:
+# Each task has its own class. They all export the same way:
 #   ORTModelForTokenClassification   (NER)
-#   ORTModelForFeatureExtraction     (embeddings; pool + normalize yourself)
+#   ORTModelForFeatureExtraction     (embeddings: you average the token vectors and normalize yourself)
 #   ORTModelForSequenceClassification with num_labels=1 (cross-encoder re-ranker)</code></pre>
 
-  <h2>Optimize</h2>
+  <h2>Optimize: do the same math in fewer steps</h2>
 
   <p>
     Graph optimization rewrites the ONNX graph so it computes the same result with less work. It does three things:
@@ -177,7 +205,7 @@ tokenizer.save_pretrained(out)          # ships tokenizer.json next to model.onn
     can shift outputs slightly. O4 also uses 16-bit floats (fp16) and runs only on GPU.
   </p>
 
-<pre><code># Optimize: graph fusions with ORTOptimizer (numerically safe at O2)
+<pre><code># Optimize: merge small operations (level 2 keeps the same outputs)
 from optimum.onnxruntime import ORTModelForSequenceClassification, ORTOptimizer
 from optimum.onnxruntime.configuration import OptimizationConfig
 
@@ -192,18 +220,19 @@ config = OptimizationConfig(
 optimizer.optimize(save_dir="./onnx/ticket-intent-o2", optimization_config=config)
 # writes model_optimized.onnx; latency gain on CPU is typically noticeable for BERT-style models</code></pre>
 
-  <h2>Quantize</h2>
+  <h2>Quantize: store the numbers in 8 bits</h2>
 
   <p>
     A model's weights are the numbers it learned in training. Quantization stores them as 8-bit integers (int8) instead of
-    32-bit floats (fp32). The model file gets about 4× smaller. It also runs faster on CPUs with special instructions for 8-bit math, such as
+    32-bit floats (fp32). A 110M-parameter model shrinks from about 440 MB to about 110 MB, so 4× smaller. It also runs faster on CPUs with special instructions for 8-bit math, such as
     x86 chips with Vector Neural Network Instructions (VNNI). The catch: 8 bits hold less detail, so some answers can change.
   </p>
 
   <p>
     Weights are fixed, so you can convert them ahead of time. Activations, the values the model computes for each input,
     are not. Converting them needs a scale: the factor that maps their real range
-    onto the 8-bit range. The two int8 modes below differ in when that scale is computed. The theory is in
+    onto the 8-bit range. Example: if the values run from -6.35 to 6.35, the scale is 6.35 / 127 = 0.05. The value 1.23 is then
+    stored as 25, because 1.23 / 0.05 = 24.6 is rounded to 25. Read back, it is 1.25, so a small error remains. The two int8 modes below differ in when that scale is computed. The theory is in
     <a href="../../cb-ml-transformers/11-llm-era/quantization-and-inference-stack.html">Quantization &amp; the Inference Stack</a>.
   </p>
 
@@ -214,13 +243,13 @@ optimizer.optimize(save_dir="./onnx/ticket-intent-o2", optimization_config=confi
     <tr><td>fp16 / bf16</td><td>Weights and activations stored as 16-bit floats (half precision)</td><td>GPU serving. Almost no accuracy loss, and about 2× smaller than fp32.</td></tr>
   </table>
 
-<p>
+  <p>
     The code shows both int8 modes. The static version first
     runs 300 recent tickets through the model to measure the activation ranges. <code>avx512_vnni</code> names the
     CPU type to target.
   </p>
 
-<pre><code># Quantize: dynamic int8 (no calibration) and static int8 (with calibration)
+<pre><code># Quantize: dynamic int8 (no sample data) and static int8 (with sample data)
 from datasets import load_dataset
 from optimum.onnxruntime import ORTQuantizer
 from optimum.onnxruntime.configuration import AutoQuantizationConfig, AutoCalibrationConfig
@@ -228,12 +257,12 @@ from transformers import AutoTokenizer
 
 tok = AutoTokenizer.from_pretrained("./onnx/ticket-intent-o2")
 
-# --- dynamic: pick the config matching the target CPU (avx512_vnni, avx2, arm64)
+# --- dynamic: pick the config for your CPU type (avx512_vnni, avx2, arm64)
 dq = ORTQuantizer.from_pretrained("./onnx/ticket-intent-o2", file_name="model_optimized.onnx")
 dyn_cfg = AutoQuantizationConfig.avx512_vnni(is_static=False, per_channel=True)
 dq.quantize(save_dir="./onnx/ticket-intent-int8-dyn", quantization_config=dyn_cfg)
 
-# --- static: calibrate activation ranges on ~200-500 real, recent inputs
+# --- static: measure the activation ranges on ~200-500 real, recent inputs
 raw = load_dataset("csv", data_files="calib/recent_tickets.csv", split="train").select(range(300))
 calib = raw.map(lambda b: tok(b["text"], truncation=True, max_length=256, padding="max_length"),
                 batched=True, remove_columns=raw.column_names)
@@ -246,7 +275,7 @@ ranges = sq.fit(dataset=calib,
 sq.quantize(save_dir="./onnx/ticket-intent-int8-static",
             quantization_config=st_cfg, calibration_tensors_range=ranges)</code></pre>
 
-  <h2>Validate</h2>
+  <h2>Validate: check that the answers are still good</h2>
 
   <p>
     Do not rely on "int8 usually loses under 1 point". Your model may lose more, so measure it on
@@ -271,7 +300,7 @@ sq.quantize(save_dir="./onnx/ticket-intent-int8-static",
     The last line is a gate: limits that the int8 model must meet before release.
   </p>
 
-<pre><code># Validate: compare fp32 vs int8 on the gold set before promoting
+<pre><code># Validate: compare fp32 and int8 on the gold set before release
 import numpy as np
 from optimum.onnxruntime import ORTModelForSequenceClassification
 from sklearn.metrics import f1_score
@@ -295,12 +324,13 @@ print("macro-F1 fp32 :", round(f1_score(gold, p32, average="macro"), 4))
 print("macro-F1 int8 :", round(f1_score(gold, p8, average="macro"), 4))
 print("agreement     :", round((p32 == p8).mean(), 4))
 print("per-class F1 delta:", np.round(f1_score(gold, p8, average=None) - f1_score(gold, p32, average=None), 3))
-# Gate (illustrative): drop &lt;= 0.5 pt macro-F1, agreement &gt;= 0.98, no class drops &gt; 2 pts</code></pre>
+# Gate (illustrative): macro-F1 falls by at most 0.5 points, agreement &gt;= 0.98,
+#                      no class falls by more than 2 points</code></pre>
 
   <h2>ONNX Runtime sessions and threads</h2>
 
   <p>
-    An <code>InferenceSession</code> is the ORT object that holds a loaded model. Creating it is slow. Calling <code>run()</code> on it from many threads is safe. So create one session per process
+    The model file is ready. The next sections build the service that runs it. An <code>InferenceSession</code> is the ORT object that holds a loaded model. Creating it is slow. Calling <code>run()</code> on it from many threads is safe. So create one session per process
     at startup and share it.
   </p>
 
@@ -309,7 +339,7 @@ print("per-class F1 delta:", np.round(f1_score(gold, p8, average=None) - f1_scor
     uses to split up its math. A common mistake is oversubscription: more busy threads than cores. Example: a pod has a
     limit of 4 CPUs. It runs 4 uvicorn workers (Python web server processes), and each uses 8 ORT threads.
     That gives 32 busy threads sharing 4 cores. The pod uses up its CPU limit early in each time slice. The Linux
-    Completely Fair Scheduler (CFS) then pauses it until the next slice. Requests caught in a pause are slow.
+    scheduler, the part of the operating system that shares out CPU time, then pauses it until the next slice (CFS throttling). Requests caught in a pause are slow.
     You see this as spikes in p99 latency, the latency that 99% of requests stay under.
     The code below avoids it: one shared session, with as many threads as the pod has cores.
   </p>
@@ -324,7 +354,7 @@ cpu_limit = int(os.environ.get("CPU_LIMIT", "4"))      # set from the pod's reso
 so = ort.SessionOptions()
 so.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
 so.intra_op_num_threads = cpu_limit          # one worker process per pod, all cores to ORT
-so.inter_op_num_threads = 1                  # encoders are a single sequential graph
+so.inter_op_num_threads = 1                  # an encoder runs its operations one after another
 so.execution_mode = ort.ExecutionMode.ORT_SEQUENTIAL
 
 providers = ["CUDAExecutionProvider", "CPUExecutionProvider"] if ort.get_device() == "GPU" \
@@ -354,14 +384,15 @@ def run_batch(input_ids: np.ndarray, attention_mask: np.ndarray) -&gt; np.ndarra
     An encoder forward pass costs roughly <strong>2 × parameters × tokens</strong> floating-point
     operations (FLOPs). Example: a 110M-parameter base model on a 128-token input needs about
     2 × 1.1×10⁸ × 128 ≈ 28 GFLOPs (billion FLOPs). To choose hardware, you also need the measured throughput: how many requests per second (rps) one machine can handle.
-    The code below turns that and an hourly price into a cost per million requests. Utilization is the share of
+    The FLOPs count explains why length matters: a text with twice as many tokens needs at least twice the work.
+    The code below turns the throughput and an hourly price into a cost per million requests. Utilization is the share of
     the capacity you use. You pay for the unused share too. The prices and throughputs are illustrative. Measure your own with the
     load test at the end of this page.
   </p>
 
-<pre><code># Cost per million requests: CPU pod vs GPU node (all inputs illustrative, measure your own)
+<pre data-run><code># Cost per million requests: CPU pod vs GPU node (all inputs illustrative, measure your own)
 def cost_per_million(price_per_hour, sustained_rps, utilisation):
-    """utilisation = average traffic / sustained capacity; idle capacity is still billed."""
+    """utilisation = average traffic / sustained capacity; you also pay for idle capacity."""
     effective_rps = sustained_rps * utilisation
     hours = 1_000_000 / effective_rps / 3600
     return price_per_hour * hours
@@ -372,10 +403,9 @@ gpu = dict(price_per_hour=0.90, sustained_rps=2500)    # one L4-class GPU, fp16,
 for util in (0.05, 0.3, 0.8):
     print(f"util={util:.0%}  CPU ${cost_per_million(**cpu, utilisation=util):6.2f}"
           f"   GPU ${cost_per_million(**gpu, utilisation=util):6.2f}")
-# util=5%   CPU $ 14.81   GPU $  2.00
-# util=30%  CPU $  2.47   GPU $  0.33
-# util=80%  CPU $  0.93   GPU $  0.13
-# But at 20 rps average you need ONE GPU (or ONE-TWO CPU pods): absolute spend, not unit cost, decides.</code></pre>
+#> util=5%  CPU $ 14.81   GPU $  2.00
+#> util=30%  CPU $  2.47   GPU $  0.33
+#> util=80%  CPU $  0.93   GPU $  0.13</code></pre>
 
   <p>
     Read the result in two ways. Per request, a busy GPU is about 7× cheaper in this illustrative example.
@@ -388,7 +418,7 @@ for util in (0.05, 0.3, 0.8):
     <li>On GPU: large encoders, long inputs (512+ tokens), bulk jobs that embed a whole document collection, and re-rankers that score 100 query-document pairs per query.</li>
   </ul>
 
-  <h2>Micro-batch</h2>
+  <h2>Micro-batch: run several requests together</h2>
 
   <p>
     A single input leaves most of a GPU idle. Each call also has a
@@ -410,15 +440,17 @@ for util in (0.05, 0.3, 0.8):
     <li><strong>Latency budget.</strong> p99 ≈ <code>max_wait_ms</code> + time to run a full batch + queueing. Example: your latency target, the service-level objective (SLO), is 50 ms, and a batch of 32 takes 20 ms.
       Start at <code>max_wait_ms=5</code>. That leaves 25 ms for waiting behind earlier batches.</li>
     <li><strong>Sort by length.</strong> Short texts are filled up with empty tokens (padding) to match the longest text in the batch. The model spends time on that padding.
-      So batch texts of similar length together. For offline jobs, sort the whole dataset by length.</li>
-    <li><strong>Truncation limits.</strong> Attention cost grows with the square of the input length. Pick <code>max_length</code>, where texts are cut off, from the lengths of your real inputs. Often 99% of tickets fit in 256 tokens. Reject longer texts in the API, or split them into chunks.</li>
+      Example: one 256-token ticket in a batch with 31 tickets of 32 tokens makes the model process 32 × 256 = 8,192 tokens. Only 1,248 of them are real.
+      So put texts of similar length into the same batch. For offline jobs, sort the whole dataset by length before you cut it into batches. Sorting inside one batch changes nothing, because all its texts are padded to the same length anyway.</li>
+    <li><strong>Truncation limits.</strong> In attention, every token looks at every other token, so that part of the cost grows with the square of the input length. For short texts the rest of the model dominates and the cost grows evenly with length. For long texts the square takes over. Pick <code>max_length</code>, where texts are cut off, from the lengths of your real inputs. Often 99% of tickets fit in 256 tokens. Reject longer texts in the API, or split them into chunks.</li>
     <li><strong>Tokenizing takes time too.</strong> It runs on every request. Use the fast tokenizer written in Rust: <code>tokenizers</code>, or <code>AutoTokenizer</code>, which loads it by default. Tokenize the whole batch in one call. The Rust code then uses several cores at once. Python's Global Interpreter Lock (GIL) does not hold it back.</li>
   </ul>
 
   <p>
     In the service below, each HTTP request puts its text on a queue and waits. One background task takes up
     to 32 texts, tokenizes them and runs the model once. It turns the raw scores (logits) into probabilities
-    (softmax) and hands each request its own answer. If the queue is full, the API returns 503 at once.
+    (softmax) and hands each request its own answer. If the queue is full, the API returns 503 at once. If an answer takes
+    longer than 2 seconds, the caller gets 504. The two small endpoints at the end are for Kubernetes. A later section uses them.
   </p>
 
 <pre><code># Micro-batch + Tokenize + Inference + Post-process: FastAPI service with an asyncio batcher
@@ -434,7 +466,7 @@ tok = Tokenizer.from_file("model/tokenizer.json")
 tok.enable_truncation(max_length=MAX_LEN)
 tok.enable_padding(pad_id=tok.token_to_id("[PAD]") or 0)
 LABELS = ["billing", "shipping", "technical", "account"]
-queue: asyncio.Queue = asyncio.Queue(maxsize=2000)          # bounded: back-pressure, not OOM
+queue: asyncio.Queue = asyncio.Queue(maxsize=2000)          # limited, so overload cannot fill the memory
 
 async def batcher():
     while True:
@@ -445,19 +477,20 @@ async def batcher():
                 items.append(await asyncio.wait_for(queue.get(), left))
             except asyncio.TimeoutError:
                 break
-        items.sort(key=lambda it: len(it[0]))                  # length-sort to reduce padding
         try:
-            encs = tok.encode_batch([t for t, _ in items])      # Rust, releases the GIL
+            encs = tok.encode_batch([t for t, _ in items])      # Rust code, uses several cores
             ids = np.array([e.ids for e in encs], dtype=np.int64)
             mask = np.array([e.attention_mask for e in encs], dtype=np.int64)
             logits = await asyncio.to_thread(run_batch, ids, mask)   # keep the event loop free
             probs = np.exp(logits - logits.max(-1, keepdims=True))
             probs /= probs.sum(-1, keepdims=True)
             for (_, fut), p in zip(items, probs):
-                fut.set_result((LABELS[int(p.argmax())], float(p.max())))
-        except Exception as exc:                                # fail the batch, not the loop
+                if not fut.done():                              # the caller may have timed out
+                    fut.set_result((LABELS[int(p.argmax())], float(p.max())))
+        except Exception as exc:                                # this batch fails, the loop goes on
             for _, fut in items:
-                fut.set_exception(exc)
+                if not fut.done():
+                    fut.set_exception(exc)
 
 @asynccontextmanager
 async def lifespan(app):
@@ -478,12 +511,26 @@ async def classify(req: In):
     try:
         queue.put_nowait((req.text, fut))
     except asyncio.QueueFull:
-        raise HTTPException(503, "overloaded")                  # shed load early, client retries
-    label, score = await asyncio.wait_for(fut, timeout=2.0)
-    return {"label": label, "score": round(score, 4), "model": "ticket-intent@v7-int8"}</code></pre>
+        raise HTTPException(503, "overloaded")                  # refuse early, the client retries later
+    try:
+        label, score = await asyncio.wait_for(fut, timeout=2.0)
+    except asyncio.TimeoutError:
+        raise HTTPException(504, "timed out")
+    return {"label": label, "score": round(score, 4), "model": "ticket-intent@v7-int8"}
+
+@app.get("/livez")
+async def livez():                                              # the process still answers
+    return {"ok": True}
+
+@app.get("/readyz")
+async def readyz():                                             # warmed up, and the queue is short
+    if not getattr(app.state, "ready", False) or queue.qsize() &gt; 500:
+        raise HTTPException(503, "not ready")
+    return {"ok": True}</code></pre>
 
   <p>
-    <code>run_batch</code> is the ORT function from the previous section. Writing your own batcher is fine
+    <code>run_batch</code> is the ORT function from the section on sessions and threads. Note the <code>fut.done()</code> checks. A request that timed out
+    no longer accepts an answer. Without the check, setting one raises an error and stops the background task, and then no request gets an answer. Writing your own batcher is fine
     for one model. For several models, or for heavy GPU traffic, use a server that already does the batching.
   </p>
 
@@ -505,11 +552,12 @@ async def classify(req: In):
   </ul>
 
   <p>
-    For standard embedding, re-ranker and classifier models, TEI means you do not write a service at all. The commands below start TEI, then call two endpoints.
+    For standard embedding, re-ranker and classifier models, TEI means you do not write a service at all. One container serves one model. So
+    the commands below start two: an embedding model on port 8080 and a re-ranker on port 8081. Then they call each one.
   </p>
 
 <pre data-lang="bash"><code># GPU image (CPU: ghcr.io/huggingface/text-embeddings-inference:cpu-1.10)
-docker run --gpus all -p 8080:80 -v $PWD/hf-cache:/data \
+docker run -d --gpus all -p 8080:80 -v $PWD/hf-cache:/data \
   ghcr.io/huggingface/text-embeddings-inference:cuda-1.10 \
   --model-id BAAI/bge-base-en-v1.5 --revision &lt;pinned-commit-sha&gt; \
   --max-batch-tokens 16384 \
@@ -517,13 +565,21 @@ docker run --gpus all -p 8080:80 -v $PWD/hf-cache:/data \
   --max-concurrent-requests 512 \
   --auto-truncate
 
+docker run -d --gpus all -p 8081:80 -v $PWD/hf-cache:/data \
+  ghcr.io/huggingface/text-embeddings-inference:cuda-1.10 \
+  --model-id BAAI/bge-reranker-base --revision &lt;pinned-commit-sha&gt; --auto-truncate
+
 curl -s localhost:8080/embed  -H 'content-type: application/json' \
   -d '{"inputs": ["refund for duplicate charge", "parcel not delivered"], "normalize": true}'
-curl -s localhost:8080/rerank -H 'content-type: application/json' \
+curl -s localhost:8081/rerank -H 'content-type: application/json' \
   -d '{"query": "double charge refund", "texts": ["Refund policy ...", "Shipping times ..."]}'
 # [{"index":0,"score":0.97},{"index":1,"score":0.02}]          (illustrative)</code></pre>
 
-<p>
+  <p>
+    <code>--auto-truncate</code> cuts texts that are longer than the model's limit. Recent TEI versions do this by default. The catch: the end of a long text is then ignored without a warning, so check your input lengths.
+  </p>
+
+  <p>
     From Python, reuse connections and set a short timeout, so a slow model server cannot block your own service.
   </p>
 
@@ -602,7 +658,7 @@ containers:
     readinessProbe:                               # stop routing when overloaded or not warmed
       httpGet: { path: /readyz, port: 8000 }
       periodSeconds: 5
-    livenessProbe:                                # process is wedged: restart it
+    livenessProbe:                                # the process no longer answers: restart it
       httpGet: { path: /livez, port: 8000 }
       periodSeconds: 10
       failureThreshold: 3</code></pre>
@@ -630,18 +686,18 @@ kind: ScaledObject
 metadata: { name: tei-embed }
 spec:
   scaleTargetRef: { name: tei-embed }
-  minReplicaCount: 2                       # never scale a sync dependency to zero
+  minReplicaCount: 2                       # never zero: users wait for this service
   maxReplicaCount: 12
   cooldownPeriod: 300
   triggers:
     - type: prometheus
       metadata:
         serverAddress: http://prometheus.monitoring:9090
-        # TEI exports te_queue_size; target ~32 queued requests per replica
+        # TEI exports te_queue_size; aim for ~32 waiting requests per replica
         query: sum(te_queue_size{service="tei-embed"})
         threshold: "32"
 ---
-# GPU pods land on a dedicated, tainted node pool
+# Run GPU pods on GPU machines. A taint keeps other pods off them; a toleration lets yours in.
 # nodeSelector: { cloud.google.com/gke-accelerator: nvidia-l4 }   (or your cloud's label)
 # tolerations: [ { key: nvidia.com/gpu, operator: Exists, effect: NoSchedule } ]
 # resources.limits: { nvidia.com/gpu: 1 }</code></pre>
@@ -665,26 +721,27 @@ spec:
 
   <p>
     A cache avoids the model call when the same text comes in again. The key below is a
-    hash of the text plus the model version, so a model update never returns old answers.
+    hash of the text plus the model version, so a model update never returns old answers. The function <code>classify_via_batcher</code>
+    stands for the queue code in the service above. The code uses the asyncio version of the Redis client, so waiting for Redis does not block other requests.
   </p>
 
 <pre><code># Cache lookup: exact-match result cache keyed by normalized text + model revision
 import hashlib, json
-import redis
+import redis.asyncio as redis
 
 r = redis.Redis(host="redis", port=6379)
-MODEL_REV = "ticket-intent@v7-int8"            # changing the model invalidates the cache
+MODEL_REV = "ticket-intent@v7-int8"            # a new model version means new keys
 
 def cache_key(text: str) -&gt; str:
-    norm = " ".join(text.split()).lower()        # must match the model's own normalization
+    norm = " ".join(text.split())                # add .lower() only if the model ignores upper case
     return "cls:" + MODEL_REV + ":" + hashlib.sha256(norm.encode()).hexdigest()
 
 async def classify_cached(text: str):
     key = cache_key(text)
-    if (hit := r.get(key)) is not None:
+    if (hit := await r.get(key)) is not None:
         return json.loads(hit)
     result = await classify_via_batcher(text)
-    r.set(key, json.dumps(result), ex=7 * 24 * 3600)
+    await r.set(key, json.dumps(result), ex=7 * 24 * 3600)
     return result</code></pre>
 
   <p>
@@ -727,12 +784,12 @@ class ClassifyUser(HttpUser):
 # locust -f locustfile.py --host http://ticket-intent:8000 -u 200 -r 20 -t 5m --headless --csv out
 # out_stats.csv: Median, 95%, 99% response times and Requests/s per endpoint</code></pre>
 
-<p>
+  <p>
     The second uses k6, a load-testing tool with JavaScript scripts. It sends 300 requests every second, no matter how fast the
     server replies.
   </p>
 
-<pre data-lang="javascript"><code>// k6: open model (constant arrival rate) avoids coordinated omission
+<pre data-lang="javascript"><code>// k6: sends at a constant rate, even when the server gets slow
 import http from 'k6/http';
 export const options = {
   scenarios: { steady: { executor: 'constant-arrival-rate', rate: 300, timeUnit: '1s',
@@ -771,7 +828,7 @@ export default function () {
   <h2>In production</h2>
 
   <ul>
-    <li><strong>Typical numbers (illustrative, measure yours).</strong> Take a quantized base encoder at 128 tokens on a 4 to 8 vCPU pod. Expect single-digit to low tens of milliseconds per request. With batching, expect a few hundred requests per second per pod. A small encoder is several times faster. Embedding a 10M-document corpus is a GPU batch job measured in hours. On CPU it would take days.</li>
+    <li><strong>Typical numbers (illustrative, measure yours).</strong> Take a quantized base encoder at 128 tokens on a 4 to 8 vCPU pod. Expect single-digit to low tens of milliseconds per request. With batching, expect very roughly 100 requests per second per pod. A small encoder is several times faster. Embedding a 10M-document corpus is a GPU batch job measured in hours. On CPU it would take days.</li>
     <li><strong>Memory.</strong> fp32 weights take about 4 bytes × parameters (110M → ~440 MB). int8 takes about a quarter of that. ORT also needs working memory for the intermediate values. It grows with batch × length², because attention compares every token with every other token. Size pod memory from a load test at <code>max_batch</code> × <code>max_length</code>, not from the file size.</li>
     <li><strong>Image size and cold start.</strong> A PyTorch + CUDA image is several GB. An ORT CPU image with an int8 model is a few hundred MB and starts in seconds.</li>
     <li><strong>Record the version of everything that can change the model's outputs.</strong> That means the ORT version, the ONNX opset (its operation list version), the quantization config and the tokenizer file. They belong in the release manifest (<a href="versioning-ci-and-registry.html">Versioning, CI &amp; Registry, M10.3</a>).</li>

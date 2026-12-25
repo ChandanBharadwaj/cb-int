@@ -89,7 +89,7 @@
     <details>
       <summary>[Basic] CPU or GPU for serving a fine-tuned encoder classifier? How do you decide?</summary>
       <div>
-        <p>It depends on three things: how many requests per second, how fast each must be, and how long the texts are. A base-size encoder (about 110M to 150M parameters) runs well on a CPU with short texts. I first make it faster: I export it to ONNX, a portable model format, and store its weights with 8 bits (int8 quantization). Then one request takes tens of milliseconds. With a few hundred requests per second, or with long texts, a GPU becomes cheaper per item. It processes 32 or 64 texts together in roughly the time a CPU takes for a few.</p>
+        <p>It depends on three things: how many requests per second, how fast each must be, and how long the texts are. A base-size encoder (about 110M to 150M parameters) runs well on a CPU with short texts. I first make it faster: I export it to ONNX, a portable model format, and store its weights with 8 bits (int8 quantization). Then one request takes tens of milliseconds. From roughly 100 requests per second per CPU server, or with long texts, I calculate again, because a busy GPU is then often cheaper per item. It processes 32 or 64 texts together in roughly the time a CPU takes for a few.</p>
         <ul>
           <li><strong>A CPU is better</strong> for simple operation. It runs on any server, is cheap to scale, and needs no GPU drivers. The model can even run inside a Java service.</li>
           <li><strong>A GPU is better</strong> for long texts, for larger models such as re-rankers and LLMs, and for constantly high traffic.</li>
@@ -100,7 +100,7 @@
     </details>
 
     <details>
-      <summary>[Intermediate] Explain dynamic batching for a model server. What are the knobs and what goes wrong?</summary>
+      <summary>[Intermediate] Explain dynamic batching for a model server. Which settings matter and what goes wrong?</summary>
       <div>
         <p>Requests arrive one at a time, but a GPU is efficient only if it processes many together. So the server waits a few milliseconds, collects the requests that arrive, and runs them as one batch. NVIDIA's model server Triton calls this dynamic batching. Text Embeddings Inference (TEI), a server for embedding models, and vLLM, a server for LLMs, do it automatically. There are two settings: maximum batch size and maximum waiting time, for example 32 items or 5 ms, whichever comes first. A longer wait gives larger batches, so more requests per second. But with little traffic, every request waits for nothing.</p>
         <p>For encoders, text length matters too. All texts in a batch are filled up to the longest one (padding). One 512-token text among 30-token texts makes the whole batch cost 512 tokens each. So servers put texts of similar length together, or skip the padding. What goes wrong:</p>
@@ -204,7 +204,7 @@ quantizer.quantize(save_dir="serve/onnx-int8", quantization_config=qcfg)
       <summary>[Intermediate] Which kinds of caching help an NLP system, and where can a semantic cache hurt you?</summary>
       <div>
         <ul>
-          <li><strong>Exact-match caching</strong> stores the answer under a hash of the cleaned input plus the model version. The same question gets the same answer, so it is always safe. It works very well for repeated inputs such as search queries, where popular queries repeat constantly. I put it in Redis with a time-to-live (TTL).</li>
+          <li><strong>Exact-match caching</strong> stores the answer under a hash of the cleaned input plus the model version. The same question gets the same answer. This is safe if the answer depends only on the input and the model. If it also depends on the user, the user must be part of the hash. It works very well for repeated inputs such as search queries, where popular queries repeat constantly. I put it in Redis with a time-to-live (TTL).</li>
           <li><strong>Embedding caching</strong> stores vectors per document and per frequent query, so re-indexing and repeat queries skip the model.</li>
           <li><strong>Prompt caching</strong> helps when many prompts start with the same long text, such as instructions and examples. LLM providers and the server vLLM then read this part only once. This cuts both latency and input-token cost. It works only from the start of the prompt, so put the fixed part first and the changing part last.</li>
         </ul>
@@ -232,19 +232,22 @@ quantizer.quantize(save_dir="serve/onnx-int8", quantization_config=qcfg)
       <summary>[Advanced] Self-host an 8B model or use an API? Do the build-versus-buy arithmetic.</summary>
       <div>
         <p>With your own servers, you pay for the GPU every hour, also when nobody uses it. With an API, you pay per token. So I calculate both for one month and look for the volume where they cost the same.</p>
-<pre><code># illustrative numbers; use your own quotes and measured throughput
+<pre data-run><code># illustrative numbers; use your own quotes and measured throughput
 gpu_hour, gpus = 3.00, 2                 # USD per GPU-hour; 2 replicas for availability
 self_host_month = gpu_hour * 24 * 30 * gpus
-print(self_host_month)                   # 4320.0 USD, before engineering time
+print(self_host_month)                   # USD, before engineering time
+#&gt; 4320.0
 
 in_m_day, out_m_day = 30, 3              # million tokens per day (10:1 in:out)
 api_in, api_out = 0.20, 0.80             # USD per 1M tokens, small hosted model
 api_month = 30 * (in_m_day * api_in + out_m_day * api_out)
-print(api_month)                         # 252.0 USD
+print(api_month)                         # USD
+#&gt; 252.0
 
 blended = (10 * api_in + 1 * api_out) / 11          # USD per 1M tokens for this mix
 breakeven_m_day = self_host_month / 30 / blended
-print(round(breakeven_m_day))            # 566 million tokens/day to break even
+print(round(breakeven_m_day))            # million tokens per day where both cost the same
+#&gt; 566
 </code></pre>
         <p>At this volume the API is about 17 times cheaper ($252 against $4,320 a month). My own servers are cheaper only above roughly 566 million tokens a day. That is about 6,500 tokens per second, day and night. I would also have to test whether two GPUs can handle that fast enough. And there are costs that are not in the formula: people who are on call, upgrades and planning. Still, I would host the model myself in four cases:</p>
         <ul>
@@ -267,7 +270,7 @@ print(round(breakeven_m_day))            # 566 million tokens/day to break even
       <div>
         <ul>
           <li><strong>Timeouts:</strong> every call gets a time limit for connecting and one for the whole call. They depend on how long my own caller can wait, not on a library default. If the answer is streamed, a separate limit for the first token finds stuck requests early.</li>
-          <li><strong>Retries:</strong> only for errors that may go away: 429 (too many requests), 5xx and lost connections. I wait longer after each failure, add a random part so clients do not all retry together, and stop after two attempts. If the provider sends a <code>Retry-After</code> header, I follow it. I do not retry other 4xx errors, because the same request will fail again.</li>
+          <li><strong>Retries:</strong> only for errors that may go away: 429 (too many requests), 5xx and lost connections. I wait longer after each failure, add a random part so clients do not all retry together, and stop after two attempts. Only one layer retries. If the client library, my service and the gateway each try three times, one request can become 27 calls. If the provider sends a <code>Retry-After</code> header, I follow it. I do not retry other 4xx errors, because the same request will fail again.</li>
           <li><strong>Circuit breaker:</strong> if many calls fail, stop calling for a while. Otherwise all threads wait for a provider that is down.</li>
           <li><strong>Bulkhead:</strong> each feature may use only a fixed number of parallel calls, so one slow feature cannot block the others.</li>
           <li><strong>Fallback:</strong> it depends on the feature. It can be a second provider, a smaller model of our own, a cached result, or rules. Or the user sees a clear message such as "summary unavailable".</li>
@@ -438,7 +441,7 @@ public void onBatch(List&lt;ConsumerRecord&lt;String, TicketEvent&gt;&gt; record
     ack.acknowledge();
 }
 </code></pre>
-        <p>If the model service fails for a short time, I retry, with longer waits each time. A poison message is one that always fails, for example because it is broken or huge. Kafka reads a partition in order, so this message would block all later ones. After a few attempts, I move it to a separate dead-letter topic, where a person can look at it. In Spring Kafka, <code>DefaultErrorHandler</code> with a <code>DeadLetterPublishingRecoverer</code> does this. With a batch, a <code>BatchListenerFailedException</code> says which record failed, so the others are still saved. <code>@RetryableTopic</code> retries through extra topics, so the main topic does not wait.</p>
+        <p>If the model service fails for a short time, I retry, with longer waits each time. A poison message is one that always fails, for example because it is broken or huge. Kafka reads a partition in order, so this message would block all later ones. After a few attempts, I move it to a separate dead-letter topic, where a person can look at it. In Spring Kafka, <code>DefaultErrorHandler</code> with a <code>DeadLetterPublishingRecoverer</code> does this. With a batch, a <code>BatchListenerFailedException</code> says which record failed, so the others are still saved. <code>@RetryableTopic</code> retries through extra topics, so the main topic does not wait. But it works only for listeners that read one message at a time, not for a batch listener like this one.</p>
         <p>I use the ticket id as the Kafka key, so events of one ticket stay in order. I set an alert on consumer lag, the number of events not yet processed, because it shows how late the results are. To go faster, I add consumers, up to the number of partitions, and scale the model service separately.</p>
         <p>Lesson: <a href="../10-production/nlp-from-java-and-spring.html">M10.5 NLP from Java &amp; Spring Boot</a></p>
       </div>
@@ -453,7 +456,7 @@ ALTER TABLE articles ADD COLUMN embedding_v2 halfvec(768);   -- new model, new c
 CREATE INDEX CONCURRENTLY articles_emb_v2_hnsw
     ON articles USING hnsw (embedding_v2 halfvec_cosine_ops) WITH (m = 16, ef_construction = 64);
 
-SET hnsw.ef_search = 100;                 -- recall vs latency knob
+SET hnsw.ef_search = 100;                 -- higher: finds more, but slower
 SET hnsw.iterative_scan = relaxed_order;  -- keep scanning when filters remove rows
 SELECT id, title
 FROM articles
@@ -476,7 +479,7 @@ LIMIT 20;
     <details>
       <summary>[Advanced] Show how you would call an LLM from Spring for structured classification with resilience, and what you would monitor.</summary>
       <div>
-        <p>I put the call in one service method. Spring AI turns the LLM's answer into a Java record, so the rest of the code works with normal types. The Java library Resilience4j adds a circuit breaker, which stops calling a failing LLM. If the LLM fails, our own small encoder model gives the label. I set the timeouts myself, because defaults are often too long.</p>
+        <p>I put the call in one service method. Spring AI turns the LLM's answer into a Java record, so the rest of the code works with normal types. The Java library Resilience4j adds a circuit breaker, which stops calling a failing LLM. If the LLM fails, our own small encoder model gives the label. I set the timeouts myself, because defaults are often too long. I also turn off the retries of the Spring AI client (<code>spring.ai.openai.max-retries: 0</code>; the default is 3). Otherwise they multiply with my own.</p>
 <pre data-lang="java"><code>record TicketLabel(String queue, String priority, double confidence) {}
 
 @Service
@@ -489,12 +492,12 @@ class TicketClassifier {
         this.encoder = encoder;
     }
 
-    @CircuitBreaker(name = "llm", fallbackMethod = "fallback")
-    @Retry(name = "llm")
+    @Retry(name = "llm", fallbackMethod = "fallback")   // outermost, so the fallback belongs here
+    @CircuitBreaker(name = "llm")
     public TicketLabel classify(String redactedText) {
         TicketLabel out = chat.prompt().user(redactedText).call().entity(TicketLabel.class);
         if (!Queues.ALLOWED.contains(out.queue())) {
-            throw new InvalidModelOutputException(out.queue());   // counted, then fallback
+            throw new InvalidModelOutputException(out.queue());   // no retry, goes to the fallback
         }
         return out;
     }
@@ -504,6 +507,7 @@ class TicketClassifier {
     }
 }
 </code></pre>
+        <p>The place of the fallback matters. By default, Resilience4j puts the retry outside and the circuit breaker inside. If the fallback were on the circuit breaker, it would turn every error into a normal answer. The retry would then never see an error and never repeat the call.</p>
         <p>The retry is configured only for timeouts and for 429 or 5xx responses, not for invalid output. The method runs on virtual threads or in its own thread pool. Otherwise slow LLM calls could use all threads of the web server. I monitor with Micrometer, the metrics library in Spring Boot:</p>
         <ul>
           <li>latency per model, for example p50 and p95;</li>
@@ -782,8 +786,8 @@ class TicketClassifier {
       <span class="st-note">meaning, paraphrase</span>
     </div>
     <div class="stage" role="listitem">
-      <span class="st-name">Fuse and filter</span>
-      <span class="st-lib">RRF · attribute filters · stock</span>
+      <span class="st-name">Fuse</span>
+      <span class="st-lib">reciprocal rank fusion (RRF)</span>
       <span class="st-note">top 100 candidates</span>
     </div>
     <div class="stage" role="listitem">
@@ -801,7 +805,7 @@ class TicketClassifier {
   <p>
     <strong>Components and model choices.</strong> First, the query is read. In "red nike shoes size 10", brand, color and size become filters. A
     small model that finds such words, plus lists of brands and sizes, does this. Then two searches run at the same
-    time. Keyword search (BM25) finds exact words and model numbers. Dense search compares embeddings, vectors that represent meaning, and finds similar products. OpenSearch, Elasticsearch and Vespa can do both, which
+    time, both with these filters. If I filtered only at the end, few of the found products might remain. Keyword search (BM25) finds exact words and model numbers. Dense search compares embeddings, vectors that represent meaning, and finds similar products. OpenSearch, Elasticsearch and Vespa can do both, which
     saves a network call. The embedding model should know all three languages and is best fine-tuned on our own
     queries and products.
   </p>
@@ -1260,7 +1264,7 @@ class TicketClassifier {
     <tr><td>1</td><td>1 million requests a day is how many per second?</td><td>About 12 on average; plan for 3 to 5x at peak.</td></tr>
     <tr><td>2</td><td>What dominates latency for a 5-token LLM output?</td><td>Time to first token: queueing plus prefill of the prompt.</td></tr>
     <tr><td>3</td><td>Typical CPU gain from ONNX int8?</td><td>Commonly around 2 to 3x faster and 4x smaller; measure on your hardware.</td></tr>
-    <tr><td>4</td><td>Two dynamic batching knobs?</td><td>Maximum batch size and maximum queue delay.</td></tr>
+    <tr><td>4</td><td>Two settings of dynamic batching?</td><td>Maximum batch size and maximum queue delay.</td></tr>
     <tr><td>5</td><td>What should GPU autoscaling key on?</td><td>Waiting requests, KV-cache usage or time to first token. Not CPU or GPU usage.</td></tr>
     <tr><td>6</td><td>Typical batch API trade-off?</td><td>About 50% cheaper for completion within up to 24 hours.</td></tr>
     <tr><td>7</td><td>When does prefix caching help?</td><td>When many prompts start with the same long text.</td></tr>

@@ -35,6 +35,22 @@
     You should also have seen a basic PyTorch model (<code>nn.Module</code>, <code>nn.Linear</code>).
   </p>
 
+  <div class="keyterms" aria-label="Key terms on this page">
+    <div class="keyterms__title">Key terms on this page</div>
+    <dl>
+      <div><dt>Tensor</dt><dd>An array with any number of dimensions. Its <strong>shape</strong> lists the size of each one.</dd></div>
+      <div><dt>Embedding</dt><dd>A table with one learned vector per row. A token id picks a row.</dd></div>
+      <div><dt>Self-attention</dt><dd>The step in which every token collects information from the other tokens.</dd></div>
+      <div><dt>Head</dt><dd>One of several attention calculations that run side by side, each on a small part of the vector. (The MLM head is something else: the last layers, which make the predictions.)</dd></div>
+      <div><dt>Feed-forward network <span class="abbr">(FFN)</span></dt><dd>Two linear layers that transform each token vector on its own.</dd></div>
+      <div><dt>Residual connection</dt><dd>Adding the input of a step back to its output.</dd></div>
+      <div><dt>LayerNorm</dt><dd>A step that rescales each token vector to a standard size.</dd></div>
+      <div><dt>Logits</dt><dd>Raw scores, before they are turned into probabilities.</dd></div>
+      <div><dt>Weight tying</dt><dd>Using one matrix both to read tokens in and to score them at the output.</dd></div>
+      <div><dt>Padding mask</dt><dd>A list that marks filler positions, so that attention ignores them.</dd></div>
+    </dl>
+  </div>
+
   <h2>Pipeline at a glance</h2>
 
   <p>The shape comments on this page use these letters:</p>
@@ -48,7 +64,7 @@
   </ul>
   <p>
     So <code>(B, L, d)</code> means: for each text in the batch, and for each token in it, one vector of d numbers.
-    Logits are raw scores, before they are turned into probabilities.
+    With a batch of 4 texts, the input ids have shape (4, 128) and the vectors have shape (4, 128, 384).
   </p>
 
   <div class="flow-title">Forward pass of EncoderForMLM</div>
@@ -131,7 +147,7 @@
     width is 4 × d, the usual choice. The sections below explain each part that a field belongs to.
   </p>
 
-<pre><code># model.py: Config
+<pre data-run><code># model.py: Config
 import math
 from dataclasses import asdict, dataclass
 
@@ -177,7 +193,7 @@ class EncoderConfig:
     does not use NSP, so this model has no segment embeddings.
   </p>
 
-<pre><code># model.py: Embeddings
+<pre data-run><code># model.py: Embeddings
 class Embeddings(nn.Module):
     def __init__(self, cfg: EncoderConfig):
         super().__init__()
@@ -207,6 +223,11 @@ class Embeddings(nn.Module):
     <li>The output for the token is the weighted sum of all the values.</li>
   </ol>
   <p>
+    Take a tiny case with three tokens. Say the scores for "bank" are 0 for "the", 1 for "bank" and 2 for "river".
+    Softmax turns them into the weights 0.09, 0.24 and 0.67.
+    The new vector for "bank" is then 9% of the value of "the", 24% of its own value and 67% of the value of "river".
+  </p>
+  <p>
     The model does this in H parallel copies (heads), each with vectors of size Dh. Each head can learn
     a different relation, such as which noun a pronoun refers to. The math and intuition are on
     <a href="../../cb-ml-transformers/05-transformer/self-attention-qkv.html">Self-Attention: Q, K, V</a>
@@ -214,7 +235,7 @@ class Embeddings(nn.Module):
     Start with the explicit version, so you can see every intermediate tensor:
   </p>
 
-<pre><code># model.py: Self-attention, explicit math (for learning and testing)
+<pre data-run><code># model.py: Self-attention, explicit math (for learning and testing)
 def attention_explicit(q, k, v, mask=None, dropout_p: float = 0.0):
     # q, k, v: (B, H, L, Dh)   mask: (B, 1, 1, L) bool, True = may attend, or None
     scores = q @ k.transpose(-2, -1) / math.sqrt(q.size(-1))      # (B, H, L, L)
@@ -239,7 +260,7 @@ def attention_explicit(q, k, v, mask=None, dropout_p: float = 0.0):
     (<a href="mlm-pretraining-loop.html">M2.3</a>) passes <code>attention_mask=None</code>.
   </p>
 
-<pre><code># model.py: Self-attention module (one fused Q/K/V projection, SDPA by default)
+<pre data-run><code># model.py: Self-attention module (one fused Q/K/V projection, SDPA by default)
 class MultiHeadSelfAttention(nn.Module):
     def __init__(self, cfg: EncoderConfig):
         super().__init__()
@@ -271,7 +292,7 @@ class MultiHeadSelfAttention(nn.Module):
     and every query (broadcasting). Each query can look at every real key and at no padding key. Two
     details often cause bugs. First, SDPA's boolean mask means <em>True = attend</em>. The
     <code>key_padding_mask</code> of <code>nn.MultiheadAttention</code> means the opposite: True = ignore.
-    Second, the padding positions still produce output vectors of their own, and those are meaningless.
+    Second, the padding positions still produce output vectors of their own, and those mean nothing.
     No later step may use them. That is why the loss skips them, with the label <code>-100</code>. The step in
     M2.4 that averages token vectors into one text vector (pooling) skips them too.
   </p>
@@ -289,7 +310,7 @@ class MultiHeadSelfAttention(nn.Module):
     <a href="../../cb-ml-transformers/05-transformer/residuals-layernorm-ffn.html">Residuals, LayerNorm &amp; FFN</a>.
   </p>
 
-<pre><code># model.py: Feed-forward
+<pre data-run><code># model.py: Feed-forward
 class FeedForward(nn.Module):
     def __init__(self, cfg: EncoderConfig):
         super().__init__()
@@ -307,8 +328,9 @@ class FeedForward(nn.Module):
     adds the input back to the output. Each also has a LayerNorm, which rescales every token vector
     to mean 0 and variance 1 (then applies a learned scale and shift). This keeps the numbers in a
     range where training works well. The one real design choice is where the LayerNorm sits. Original BERT
-    is <em>post-norm</em>: it normalizes after adding the residual. Almost every model since 2019 is
-    <em>pre-norm</em>: it normalizes the input to each sublayer and leaves the residual path
+    is <em>post-norm</em>: it normalizes after adding the residual. So are its direct relatives RoBERTa, ELECTRA and DeBERTa.
+    GPT-2 (2019), most text generators after it and today's new encoders are
+    <em>pre-norm</em>: they normalize the input to each sublayer and leave the residual path
     untouched.
   </p>
   <p>
@@ -320,7 +342,7 @@ class FeedForward(nn.Module):
     residual path were never normalized.
   </p>
 
-<pre><code># model.py: EncoderBlock (both variants behind one flag)
+<pre data-run><code># model.py: EncoderBlock (both variants behind one flag)
 class EncoderBlock(nn.Module):
     def __init__(self, cfg: EncoderConfig):
         super().__init__()
@@ -331,10 +353,10 @@ class EncoderBlock(nn.Module):
         self.ffn = FeedForward(cfg)
 
     def forward(self, x: torch.Tensor, mask: torch.Tensor | None = None) -&gt; torch.Tensor:
-        if self.pre_norm:                              # GPT-2, ModernBERT, most models since 2019
+        if self.pre_norm:                              # GPT-2, Llama, ModernBERT
             x = x + self.attn(self.ln1(x), mask)       # (B, L, d)
             x = x + self.ffn(self.ln2(x))              # (B, L, d)
-        else:                                          # original BERT / RoBERTa
+        else:                                          # BERT, RoBERTa, DeBERTa
             x = self.ln1(x + self.attn(x, mask))
             x = self.ln2(x + self.ffn(x))
         return x</code></pre>
@@ -358,7 +380,7 @@ class EncoderBlock(nn.Module):
     explains why stacking works and what different depths learn.
   </p>
 
-<pre><code># model.py: Encoder (the reusable body)
+<pre data-run><code># model.py: Encoder (the reusable body)
 class Encoder(nn.Module):
     def __init__(self, cfg: EncoderConfig):
         super().__init__()
@@ -391,7 +413,7 @@ class Encoder(nn.Module):
     read and when it is predicted. Only one extra number per token (the output bias) stays separate.
   </p>
 
-<pre><code># model.py: MLM head and the full pretraining model
+<pre data-run><code># model.py: MLM head and the full pretraining model
 class MLMHead(nn.Module):
     def __init__(self, cfg: EncoderConfig):
         super().__init__()
@@ -454,7 +476,7 @@ class EncoderForMLM(nn.Module):
     produce those results by <code>1/√(2N)</code>.
   </p>
 
-<pre><code># model.py: Weight initialization
+<pre data-run><code># model.py: Weight initialization
 def init_weights(model: nn.Module, cfg: EncoderConfig, scale_residual: bool = True) -&gt; None:
     std = cfg.initializer_range
     for module in model.modules():
@@ -492,7 +514,7 @@ def init_weights(model: nn.Module, cfg: EncoderConfig, scale_residual: bool = Tr
     <a href="../../cb-ml-transformers/05-transformer/the-encoder-block-and-stacking.html">The Encoder Block &amp; Stacking</a>).
   </p>
 
-<pre><code># model.py: Parameter count, by formula and by PyTorch
+<pre data-run><code># model.py: Parameter count, by formula and by PyTorch
 def count_params(model: nn.Module, trainable_only: bool = False) -&gt; int:
     return sum(p.numel() for p in model.parameters() if p.requires_grad or not trainable_only)
 
@@ -512,8 +534,7 @@ def expected_params(cfg: EncoderConfig) -&gt; dict:
 
 
 print(expected_params(EncoderConfig()))
-# {'embeddings': 6488832, 'per_block': 1774464, 'blocks': 10646784,
-#  'final_norm': 768, 'mlm_head': 164992, 'total': 17301376}
+#> {'embeddings': 6488832, 'per_block': 1774464, 'blocks': 10646784, 'final_norm': 768, 'mlm_head': 164992, 'total': 17301376}
 # 17.3M total. The token embedding is 6.3M (36%) of it. Untied, the total would be 23.6M.</code></pre>
 
   <h2>Test the model before you train it</h2>
@@ -529,10 +550,47 @@ print(expected_params(EncoderConfig()))
     <li>Our own attention code and SDPA give the same result.</li>
     <li>Padding does not change the outputs at real tokens.</li>
   </ul>
+
+<pre data-run><code># model.py: Smoke test: python model.py
+if __name__ == "__main__":
+    torch.manual_seed(0)
+    cfg = EncoderConfig()
+    model = EncoderForMLM(cfg).eval()
+    B, L = 4, 128
+    ids = torch.randint(5, cfg.vocab_size, (B, L))
+    ids[:, 0], ids[:, -1] = 2, 3                                  # [CLS] ... [SEP]
+
+    # 1. shapes and parameter count
+    logits, _ = model(ids)
+    assert logits.shape == (B, L, cfg.vocab_size)
+    assert count_params(model) == expected_params(cfg)["total"] == 17_301_376
+    assert model.head.decoder.weight is model.encoder.embeddings.tok.weight
+
+    # 2. loss at the start is close to ln(V): the model has no preference for any token yet
+    _, loss = model(ids, labels=ids)
+    print(f"init loss {loss.item():.2f} vs ln(V) {math.log(cfg.vocab_size):.2f}")
+    #> init loss 9.81 vs ln(V) 9.70
+
+    # 3. explicit attention == SDPA
+    ref = model.encoder(ids)
+    for layer in model.encoder.layers:
+        layer.attn.use_sdpa = False
+    assert torch.allclose(model.encoder(ids), ref, atol=1e-5)
+    for layer in model.encoder.layers:
+        layer.attn.use_sdpa = True
+
+    # 4. padding changes nothing: 100 real tokens + 28 pads == the same 100 tokens alone
+    short = ids[:1, :100]                                         # (1, 100)
+    padded = torch.cat([short, torch.zeros(1, 28, dtype=torch.long)], dim=1)       # (1, 128)
+    am = torch.cat([torch.ones(1, 100), torch.zeros(1, 28)], dim=1).long()         # (1, 128)
+    assert torch.allclose(model.encoder(short), model.encoder(padded, am)[:, :100], atol=1e-5)
+    print("shape checks passed")
+    #> shape checks passed</code></pre>
+
   <p>
     Finally, the model must be able to memorize one batch (overfit it). If it cannot learn four
-    texts by heart, something is broken, and a million texts will not help. The first block below is
-    the helper for this. The second runs all the checks.
+    texts by heart, something is broken, and a million texts will not help.
+    The helper below trains on the same four texts 300 times and prints the loss on the way:
   </p>
 
 <pre><code># model.py: Overfit one batch (uses MLMCollator from data.py)
@@ -551,44 +609,11 @@ def overfit_one_batch(model: EncoderForMLM, ids: torch.Tensor, steps: int = 300)
         if step % 100 == 0:
             print(step, round(loss.item(), 3))
     return loss.item()
-# 0 9.76   100 2.1   200 0.05      illustrative: the loss must head toward zero</code></pre>
 
-<pre><code># model.py: Smoke test: python model.py
+
 if __name__ == "__main__":
-    torch.manual_seed(0)
-    cfg = EncoderConfig()
-    model = EncoderForMLM(cfg).eval()
-    B, L = 4, 128
-    ids = torch.randint(5, cfg.vocab_size, (B, L))
-    ids[:, 0], ids[:, -1] = 2, 3                                  # [CLS] ... [SEP]
-
-    # 1. shapes and parameter count
-    logits, _ = model(ids)
-    assert logits.shape == (B, L, cfg.vocab_size)
-    assert count_params(model) == expected_params(cfg)["total"] == 17_301_376
-    assert model.head.decoder.weight is model.encoder.embeddings.tok.weight
-
-    # 2. loss at init ~ ln(V): the model starts as a near-uniform guesser
-    _, loss = model(ids, labels=ids)
-    print(f"init loss {loss.item():.2f} vs ln(V) {math.log(cfg.vocab_size):.2f}")  # ~9.7-9.8 vs 9.70
-
-    # 3. explicit attention == SDPA
-    ref = model.encoder(ids)
-    for layer in model.encoder.layers:
-        layer.attn.use_sdpa = False
-    assert torch.allclose(model.encoder(ids), ref, atol=1e-5)
-    for layer in model.encoder.layers:
-        layer.attn.use_sdpa = True
-
-    # 4. padding invariance: 100 real tokens + 28 pads == the same 100 tokens alone
-    short = ids[:1, :100]                                         # (1, 100)
-    padded = torch.cat([short, torch.zeros(1, 28, dtype=torch.long)], dim=1)       # (1, 128)
-    am = torch.cat([torch.ones(1, 100), torch.zeros(1, 28)], dim=1).long()         # (1, 128)
-    assert torch.allclose(model.encoder(short), model.encoder(padded, am)[:, :100], atol=1e-5)
-    print("shape checks passed")
-
-    # 5. memorize one batch (overfit_one_batch is defined above)
-    overfit_one_batch(model, ids)</code></pre>
+    overfit_one_batch(model, ids)                                # model and ids from the smoke test
+# 0 9.83   100 2.1   200 0.05      illustrative: the loss must head toward zero</code></pre>
 
   <h2>Libraries on this page</h2>
 
@@ -605,7 +630,7 @@ if __name__ == "__main__":
   <ul>
     <li><strong>The parameters need little memory.</strong> The optimizer is the code that updates the weights. Training 17.3M parameters in fp32 (32-bit floats) with the common AdamW optimizer needs about 17.3M × 16 bytes ≈ 280&nbsp;MB. The 16 bytes are the weight, its gradient and two running averages that AdamW keeps (moments), at 4 bytes each. Most memory goes to activations, the intermediate results that training must keep for the backward pass. They scale with <code>B × L × d × N</code>. The explicit attention path also stores <code>B × H × L²</code> scores per layer, which SDPA avoids.</li>
     <li><strong>Attention cost grows with the square of sequence length.</strong> Every token is compared with every other token, so twice the length means four times the comparisons. At L = 128, attention scores are about 3% of the forward FLOPs in this model, by a rough count. At L = 8,192 they are about two thirds. That is why encoders for long texts let most layers look only at nearby tokens (local attention) and use Flash kernels (M2.4).</li>
-    <li><strong>Make dimensions GPU-friendly.</strong> Keep hidden size, FFN width and vocabulary at multiples of 64. Matrix multiplies then run on tensor cores, the GPU units built for them. That is why many recent models pick a vocabulary size that is a multiple of 64, unlike BERT's 30,522.</li>
+    <li><strong>Make dimensions GPU-friendly.</strong> Keep hidden size, FFN width and vocabulary at multiples of 64. GPUs work on blocks of fixed size. A dimension that is a multiple of 64 fills these blocks, so no computing time goes to empty space. That is why many recent models pick a vocabulary size that is a multiple of 64, unlike BERT's 30,522.</li>
     <li><strong>Inference cost per text</strong> for a 17M encoder is one forward pass. That takes a few milliseconds on a CPU for short inputs. The serving lesson (<a href="../10-production/serving-encoders.html">M10.1</a>) covers how to run it in production.</li>
   </ul>
 
