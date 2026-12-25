@@ -30,6 +30,20 @@
       point almost the same way, so every pair looks similar.</li>
   </ul>
 
+  <div class="keyterms" aria-label="Key terms on this page">
+    <div class="keyterms__title">Key terms on this page</div>
+    <dl>
+      <div><dt>Contrastive training</dt><dd>Training by comparison: vectors of matching texts move together, others move apart.</dd></div>
+      <div><dt>Anchor and positive</dt><dd>A text and another text that belongs with it, such as a question and its answer.</dd></div>
+      <div><dt>Negative</dt><dd>A text that does not belong to the anchor.</dd></div>
+      <div><dt>Multiple Negatives Ranking loss <span class="abbr">(MNR)</span></dt><dd>Each anchor must pick its own positive among all positives in the batch.</dd></div>
+      <div><dt>In-batch negatives</dt><dd>The positives of the other pairs in the batch, used as wrong answers.</dd></div>
+      <div><dt>Hard negative</dt><dd>A wrong answer that looks right, for example a page on the same topic.</dd></div>
+      <div><dt>False negative</dt><dd>A correct answer that the loss treats as wrong.</dd></div>
+      <div><dt>Temperature <span class="abbr">(τ)</span></dt><dd>A number that divides the scores before softmax. A small value makes differences count more.</dd></div>
+    </dl>
+  </div>
+
   <h2>The data: a billion text pairs that nobody labeled by hand</h2>
 
   <p>
@@ -83,7 +97,7 @@
       <text x="320" y="32" text-anchor="middle" font-size="17" class="sv-ink" font-weight="700">batch of 4 pairs → all questions × all answers similarity grid</text>
       <!-- row labels: questions -->
       <g font-size="17" fill="#1d4ed8" class="mono">
-        <text x="150" y="120" text-anchor="end">"reset pwd?"</text>
+        <text x="150" y="120" text-anchor="end">"reset pw?"</text>
         <text x="150" y="190" text-anchor="end">"refund how?"</text>
         <text x="150" y="260" text-anchor="end">"rate limit?"</text>
         <text x="150" y="330" text-anchor="end">"enable 2FA?"</text>
@@ -119,8 +133,8 @@
       </g>
       <g id="verdict9" class="sp-hide">
         <rect x="60" y="376" width="520" height="52" rx="12" fill="#dbeafe" stroke="#93c5fd"/>
-        <text x="320" y="398" text-anchor="middle" font-size="17" fill="#1d4ed8" font-weight="700">loss per row: softmax + cross-entropy, "correct class" = the diagonal</text>
-        <text x="320" y="420" text-anchor="middle" font-size="17" fill="#1d4ed8">M2.3's pull/push + M3.2's loss + M1.2's grid: one line of code</text>
+        <text x="320" y="398" text-anchor="middle" font-size="17" fill="#1d4ed8" font-weight="700">each row: softmax, then cross-entropy on the diagonal</text>
+        <text x="320" y="420" text-anchor="middle" font-size="17" fill="#1d4ed8">each row is a small search: find your own answer</text>
       </g>
     </svg>
     <p class="sp-caption" id="fig-mn-cap"></p>
@@ -141,7 +155,7 @@
                      "#d3": { fill: "#d1fae5", stroke: "#059669" }, "#d4": { fill: "#d1fae5", stroke: "#059669" } }, holdMs: 6400 },
           { caption: "…and PUSH every off-diagonal cell down. At batch size 32, each anchor gets 31 negatives. There is no need to sample fake pairs, because the batch itself provides them.",
             attrs: { "#o12": { textContent: ".06", fill: "#b91c1c" }, "#o13": { textContent: ".03", fill: "#b91c1c" }, "#o14": { textContent: ".08", fill: "#b91c1c" } }, holdMs: 6000 },
-          { caption: "Repeat this with pairs drawn from a billion examples. The vectors, which first pointed almost the same way, spread out in all directions. Cosine then measures how related two texts are. This is how all-MiniLM learned where to place texts.", show: ["#verdict9"], holdMs: 6600 }
+          { caption: "Repeat this with batches drawn from a collection of a billion pairs. The vectors, which first pointed almost the same way, spread out in all directions. Cosine then measures how related two texts are. This is how all-MiniLM learned where to place texts.", show: ["#verdict9"], holdMs: 6600 }
         ]
       });
     });
@@ -159,6 +173,32 @@
       well for real search.
     </div>
   </div>
+
+  <p>
+    Here is the first row of the animation as a calculation, with τ = 0.05. Before training, the
+    question scores .41 with its own answer and .28, .19 and .33 with the wrong ones. After training
+    the scores are .78, .06, .03 and .08:
+  </p>
+
+<pre data-run><code>import numpy as np
+
+def row_loss(cosines, correct=0, tau=0.05):
+    z = np.array(cosines) / tau               # stretch the small differences
+    p = np.exp(z) / np.exp(z).sum()           # softmax: scores -&gt; probabilities
+    return p.round(3), -np.log(p[correct])    # low loss = correct answer is likely
+
+for name, row in [("before", [.41, .28, .19, .33]),
+                  ("after ", [.78, .06, .03, .08])]:
+    p, loss = row_loss(row)
+    print(name, "p(correct) =", p[0], " loss =", round(loss, 4))
+#&gt; before p(correct) = 0.779  loss = 0.2492
+#&gt; after  p(correct) = 1.0  loss = 0.0
+</code></pre>
+
+  <p>
+    With only three wrong answers, this row is almost solved after training: the loss is near 0, so
+    there is nothing left to learn from it. The next section explains what to do about that.
+  </p>
 
   <h2>What this loss needs: large batches, hard negatives, no duplicates</h2>
 
@@ -184,10 +224,10 @@
     this to your own documents in <a href="../09-sentence-embeddings/evaluating-and-tuning-embeddings.html">evaluating and tuning embeddings (M9.5)</a>.
   </p>
   <p>
-    <strong>3. The loss can punish correct answers (false negatives).</strong> MNR
+    <strong>3. The loss can push correct answers away (false negatives).</strong> MNR
     <em>assumes</em> every pair off the diagonal is unrelated. Suppose two duplicate questions
     from Quora land in one batch. Each question's row now holds a second <em>correct</em>
-    answer, and the loss pushes it away. The model is punished for a right answer. With a billion
+    answer, and the loss pushes it away. The model gets a high loss for a right answer. With a billion
     diverse pairs, this is rare. It is common when you fine-tune on your own data (9.5), because
     a set of support tickets may repeat the same twenty topics. Ways to reduce it:
   </p>
@@ -211,12 +251,13 @@
       <li><strong>1.17B pairs</strong> across 32 datasets: Reddit 727M, S2ORC citations (scientific papers)
         116M, WikiAnswers 77M, Stack Exchange ~68M, and more;</li>
       <li>MNR loss with batch size <strong>1024</strong>, so 1023 negatives per anchor;</li>
-      <li>100k steps, sequence length 128 tokens;</li>
+      <li>100k steps, sequence length 128 tokens. That is 100,000 × 1024 ≈ 102M pairs, so training saw
+        less than a tenth of the collected pairs (sampled with a weight per dataset);</li>
       <li>trained on a TPU v3-8 (a Google chip system for training) during a 2021 community event of
         Hugging Face, the company that hosts these models.</li>
     </ul>
     <p>
-      The whole recipe is public, and you can now read every line of it.
+      The whole recipe is public. After this page you can read every line of it.
     </p>
   </div>
 
@@ -252,9 +293,9 @@ ans = ["Open Settings → Security → Reset Password.",
 Q = torch.tensor(model.encode(qs, normalize_embeddings=True))
 A = torch.tensor(model.encode(ans, normalize_embeddings=True))
 
-sim = Q @ A.T / 0.05                        # the grid, temperature-scaled
+sim = Q @ A.T / 0.05                        # the grid, divided by the temperature
 labels = torch.arange(len(qs))              # correct class = diagonal
-loss = F.cross_entropy(sim, labels)         # this line IS the MNR loss
+loss = F.cross_entropy(sim, labels)         # this line is the MNR loss
 
 print("similarity grid:\n", (Q @ A.T).round(decimals=2))
 print("row argmax == diagonal?", (sim.argmax(1) == labels).all().item())
@@ -303,7 +344,7 @@ print("MNR loss:", round(loss.item(), 4))   # low: MiniLM was trained this way
     </details>
     <details>
       <summary>Where did a billion training pairs come from without labeling?</summary>
-      <div><p>From structure that already existed (self-supervision). Online platforms already record which texts belong together. Examples: (question, accepted answer) from Stack Exchange, duplicate questions from Quora, (comment, reply) from Reddit, abstracts of a paper and a paper it cites, and pairs of captions for one image. Each source adds a different KIND of similarity. The mixture is why "all-" models generalize across tasks. word2vec's windows and GPT's next-token labels use the same principle (M2.2, M6.1): find structure in existing data that already gives you the label, then collect it at scale.</p></div>
+      <div><p>From structure that already existed (self-supervision). Online platforms already record which texts belong together. Examples: (question, accepted answer) from Stack Exchange, duplicate questions from Quora, (comment, reply) from Reddit, abstracts of a paper and a paper it cites, and pairs of captions for one image. Each source adds a different KIND of similarity. The mixture is why "all-" models generalize across tasks. word2vec's windows and GPT's next-token labels use the same principle (M2.2, <a href="../06-model-families/pretraining-the-big-idea.html">M6.1</a>): find structure in existing data that already gives you the label, then collect it at scale.</p></div>
     </details>
   </div>
 

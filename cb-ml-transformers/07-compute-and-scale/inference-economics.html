@@ -19,9 +19,9 @@
     long as the model is in use.</strong> Three facts explain most of its cost:
   </p>
   <ul>
-    <li>an LLM works in two phases, reading the prompt and writing the answer, and each is slowed by a different part of the hardware;</li>
-    <li>output tokens cost more than input tokens (a token is a word or a piece of a word);</li>
-    <li>one serving technique (continuous batching) that decides whether a Graphics
+    <li>An LLM works in two phases, reading the prompt and writing the answer. Each is slowed by a different part of the hardware.</li>
+    <li>Output tokens cost more than input tokens. A token is a word or a piece of a word.</li>
+    <li>One serving technique, continuous batching, decides whether a Graphics
       Processing Unit (GPU) serves 3 users or 40.</li>
   </ul>
   <p>
@@ -30,6 +30,20 @@
     prompt. It helps to have read
     <a href="tensors-gpus-and-batching.html">tensors, GPUs and batching (M7.1)</a> first.
   </p>
+
+  <div class="keyterms" aria-label="Key terms on this page">
+    <div class="keyterms__title">Key terms on this page</div>
+    <dl>
+      <div><dt>Prefill</dt><dd>The first phase. The model reads the whole prompt in one parallel pass.</dd></div>
+      <div><dt>Decode</dt><dd>The second phase. The model writes the answer, one token per pass.</dd></div>
+      <div><dt>Memory bandwidth</dt><dd>How many bytes per second the GPU can read from its own memory. It limits decode.</dd></div>
+      <div><dt>Time To First Token <span class="abbr">(TTFT)</span></dt><dd>The wait before the first word appears: queue time plus prefill.</dd></div>
+      <div><dt>Time Per Output Token <span class="abbr">(TPOT)</span></dt><dd>The time from one output token to the next.</dd></div>
+      <div><dt>Throughput</dt><dd>Tokens per second across all users of one GPU. It sets the cost per token.</dd></div>
+      <div><dt>KV cache</dt><dd>Saved attention results for every earlier token. Each active request holds its own in GPU memory.</dd></div>
+      <div><dt>Continuous batching</dt><dd>Serving many users in one batch and refilling a slot as soon as an answer ends.</dd></div>
+    </dl>
+  </div>
 
   <h2>Two phases: reading the prompt, then writing the answer</h2>
 
@@ -48,12 +62,14 @@
     Decode is <strong>memory-bandwidth-bound</strong>. That means the limit is how fast
     numbers can be read from memory. To produce ONE token, the GPU must read all of an 8B model's ~16 GB of weights from its
     own memory (Video RAM, VRAM) into the compute units. It then does a comparatively tiny matmul. During
-    decode the cores mostly <em>wait for memory</em>. This difference between the phases
+    decode the cores mostly <em>wait for memory</em>. You can calculate the speed limit. An H100, a common data-center GPU, reads
+    3.35 TB per second. Reading 16 GB takes 16 ÷ 3,350 ≈ 4.8 ms, so one user gets at most about 210 tokens per second. A chip
+    with twice the FLOPs and the same memory would not be faster. This difference between the phases
     explains most of the work that goes into serving LLMs.
   </p>
 
   <figure class="anim" id="fig-phase">
-    <div class="fig-title">Animation · Prefill in one burst, decode one token at a time</div>
+    <div class="fig-title">Animation · Prefill in one pass, decode one token at a time</div>
     <svg viewBox="0 0 640 380" aria-labelledby="fig-ph-t">
       <title id="fig-ph-t">Prefill parallel burst then serial decode drip</title>
       <!-- timeline -->
@@ -63,7 +79,7 @@
       <g id="prefill">
         <rect x="40" y="120" width="90" height="80" rx="8" fill="#2563eb"/>
         <text x="85" y="155" text-anchor="middle" font-size="17" fill="#fff" font-weight="700">PREFILL</text>
-        <text x="85" y="178" text-anchor="middle" font-size="17" fill="#bfdbfe">2,000 tokens</text>
+        <text x="85" y="178" text-anchor="middle" font-size="17" fill="#bfdbfe">2k tokens</text>
         <text x="85" y="106" text-anchor="middle" font-size="17" fill="#1d4ed8" font-weight="700">one parallel pass</text>
       </g>
       <!-- decode drips -->
@@ -80,7 +96,7 @@
           <rect x="486" y="160" width="26" height="40" rx="5"/>
           <rect x="528" y="160" width="26" height="40" rx="5"/>
         </g>
-        <text x="360" y="140" text-anchor="middle" font-size="17" fill="#b45309" font-weight="700">DECODE: one full weight read per token, in sequence</text>
+        <text x="360" y="140" text-anchor="middle" font-size="17" fill="#b45309" font-weight="700">DECODE: one full weight read per token</text>
       </g>
       <g id="labels-ph" class="sp-hide">
         <rect x="40" y="258" width="270" height="96" rx="12" fill="#dbeafe" stroke="#93c5fd"/>
@@ -122,9 +138,13 @@
     So providers price input low and output high, typically 3–8× higher.
   </p>
   <p>
-    The design consequence: <strong>long prompts are much cheaper than long outputs</strong>.
-    In a RAG system, adding 10 retrieved passages (chunks) to the prompt often costs less than an answer that is
-    longer than it needs to be.
+    The design consequence: token for token, <strong>long prompts are much cheaper than long outputs</strong>.
+    Say output costs 5× input. In a RAG system, adding 10 retrieved passages (chunks) of 200 tokens then costs as much as
+    400 extra output tokens, which is about 300 words of answer.
+  </p>
+  <p>
+    One catch: many reasoning models write hidden "thinking" tokens before the visible answer. Providers usually bill these as output tokens.
+    So a short visible answer can still be expensive. Check the usage numbers that the API returns.
   </p>
 
   <h2>Three numbers to measure: TTFT, TPOT and throughput</h2>
@@ -142,6 +162,10 @@
     <li><strong>Throughput</strong> is total tokens per second across all users on a GPU.
       It decides how much a provider can earn from each GPU.</li>
   </ul>
+  <p>
+    The first two add up to the total wait: TTFT + output tokens × TPOT. Example: 0.4 s + 300 tokens × 0.03 s ≈ 9.4 s. Without streaming, the user
+    stares at an empty screen for all of it. With streaming, for 0.4 s.
+  </p>
   <p>
     Improving throughput usually makes TPOT a little <em>worse</em>. A bigger batch means more users
     share each read of the weights, so throughput rises. But each step then has more work
@@ -164,16 +188,16 @@
   <figure class="anim" id="fig-ttft">
     <div class="fig-title">Animation · Where the time goes in one API call</div>
     <svg viewBox="0 0 640 380" aria-labelledby="fig-tt-t">
-      <title id="fig-tt-t">A request timeline with queueing, prefill, interleaved decode and cost coloring</title>
+      <title id="fig-tt-t">A request timeline with queue, prefill, decode steps shared with other users, and cost colors</title>
       <g id="tt-axis">
         <line x1="30" y1="120" x2="610" y2="120" stroke="#cbd5e1" stroke-width="2.5"/>
-        <text x="320" y="40" text-anchor="middle" font-size="18" class="sv-ink" font-weight="700">your request's life, on a timeline</text>
+        <text x="320" y="40" text-anchor="middle" font-size="18" class="sv-ink" font-weight="700">one request, on a timeline</text>
         <rect x="30" y="96" width="60" height="48" rx="6" fill="#94a3b8"/>
         <text x="60" y="164" text-anchor="middle" font-size="17" fill="#64748b">queue</text>
       </g>
       <g id="tt-prefill" class="sp-hide">
         <rect x="94" y="96" width="110" height="48" rx="6" fill="#2563eb"/>
-        <text x="149" y="164" text-anchor="middle" font-size="17" fill="#1d4ed8">prefill (∝ prompt)</text>
+        <text x="149" y="164" text-anchor="middle" font-size="17" fill="#1d4ed8">prefill</text>
         <line x1="204" y1="66" x2="204" y2="150" stroke="#dc2626" stroke-width="2.5" stroke-dasharray="6 4"/>
         <text x="210" y="62" font-size="17" fill="#dc2626" font-weight="700">TTFT</text>
       </g>
@@ -181,23 +205,23 @@
         <g fill="#d97706">
           <rect x="212" y="96" width="18" height="48" rx="4"/><rect x="248" y="96" width="18" height="48" rx="4"/><rect x="284" y="96" width="18" height="48" rx="4"/><rect x="320" y="96" width="18" height="48" rx="4"/><rect x="356" y="96" width="18" height="48" rx="4"/><rect x="392" y="96" width="18" height="48" rx="4"/><rect x="428" y="96" width="18" height="48" rx="4"/><rect x="464" y="96" width="18" height="48" rx="4"/><rect x="500" y="96" width="18" height="48" rx="4"/><rect x="536" y="96" width="18" height="48" rx="4"/>
         </g>
-        <text x="380" y="164" text-anchor="middle" font-size="17" fill="#b45309">decode ticks: the gap between them is TPOT</text>
+        <text x="390" y="164" text-anchor="middle" font-size="17" fill="#b45309">decode: one step to the next is TPOT</text>
       </g>
       <g id="tt-inter" class="sp-hide">
         <g fill="#6ee7b7">
-          <rect x="232" y="96" width="12" height="48" rx="3"/><rect x="304" y="96" width="12" height="48" rx="3"/><rect x="376" y="96" width="12" height="48" rx="3"/><rect x="448" y="96" width="12" height="48" rx="3"/><rect x="520" y="96" width="12" height="48" rx="3"/>
+          <rect x="212" y="74" width="18" height="20" rx="4"/><rect x="248" y="74" width="18" height="20" rx="4"/><rect x="284" y="74" width="18" height="20" rx="4"/><rect x="320" y="74" width="18" height="20" rx="4"/><rect x="356" y="74" width="18" height="20" rx="4"/><rect x="392" y="74" width="18" height="20" rx="4"/><rect x="428" y="74" width="18" height="20" rx="4"/><rect x="464" y="74" width="18" height="20" rx="4"/><rect x="500" y="74" width="18" height="20" rx="4"/><rect x="536" y="74" width="18" height="20" rx="4"/>
         </g>
-        <text x="320" y="204" text-anchor="middle" font-size="17" fill="#047857">green slivers: OTHER users' tokens, interleaved by continuous batching on shared weight reads</text>
+        <text x="320" y="204" text-anchor="middle" font-size="17" fill="#047857">green: other users' tokens, made in the SAME step as yours</text>
       </g>
       <g id="tt-cost" class="sp-hide">
         <rect x="30" y="228" width="580" height="56" rx="12" fill="#f1f5f9" stroke="#cbd5e1"/>
-        <text x="320" y="252" text-anchor="middle" font-size="17" class="sv-ink" font-weight="700">cost coloring: blue prefill = parallel &amp; cheap per token</text>
-        <text x="320" y="276" text-anchor="middle" font-size="17" class="sv-ink">amber decode = serial &amp; expensive: the output price premium, drawn</text>
+        <text x="320" y="252" text-anchor="middle" font-size="17" class="sv-ink" font-weight="700">blue prefill: parallel, cheap per token</text>
+        <text x="320" y="276" text-anchor="middle" font-size="17" class="sv-ink">amber decode: one by one, expensive per token</text>
       </g>
       <g id="tt-punch" class="sp-hide">
         <rect x="30" y="300" width="580" height="56" rx="12" fill="#fef3c7" stroke="#fcd34d"/>
-        <text x="320" y="324" text-anchor="middle" font-size="17" fill="#92400e" font-weight="700">to cut TTFT: shorten the prompt · to cut total latency: shorten the OUTPUT</text>
-        <text x="320" y="348" text-anchor="middle" font-size="17" fill="#92400e">max_tokens controls latency, not only safety</text>
+        <text x="320" y="324" text-anchor="middle" font-size="17" fill="#92400e" font-weight="700">faster first token: shorten the prompt</text>
+        <text x="320" y="348" text-anchor="middle" font-size="17" fill="#92400e">faster full answer: shorten the output</text>
       </g>
     </svg>
     <p class="sp-caption" id="fig-tt-cap"></p>
@@ -211,10 +235,10 @@
         steps: [
           { caption: "A request starts in the provider's queue. You cannot see the queue, but it counts toward your time to first token (TTFT). It is why identical calls vary in latency." },
           { caption: "Prefill's width grows with YOUR prompt length. When prefill ends, the first token appears. TTFT is everything left of the red line.", show: ["#tt-prefill"] },
-          { caption: "Then decode starts. Each amber bar is one output token. The spacing between bars is the time per output token (TPOT). It is nearly constant: model bytes ÷ memory bandwidth. Users see it as the streaming speed.", show: ["#tt-decode"] },
-          { caption: "Other users' tokens share the same weight reads as yours. This is continuous batching, explained in the next section. It slows you only slightly and spreads the GPU cost across many users.", show: ["#tt-inter"] },
+          { caption: "Then decode starts. Each amber bar is one output token. The time from one bar to the next is the time per output token (TPOT). It is nearly constant: model bytes ÷ memory bandwidth. Users see it as the streaming speed.", show: ["#tt-decode"] },
+          { caption: "The green blocks are other users' tokens. They sit on top of yours because the GPU computes them in the same step, from the same read of the weights. This is continuous batching, explained in the next section. It slows you only slightly and spreads the GPU cost across many users.", show: ["#tt-inter"] },
           { caption: "Color by cost. Blue prefill is parallel and cheap per token. Each amber bar is a full pass through the model, limited by memory speed. That is why output tokens have a higher price.", show: ["#tt-cost"] },
-          { caption: "The practical summary: TTFT is a PROMPT problem, and total latency is mostly an OUTPUT problem. A lower max_tokens (the setting that caps answer length) and a request for short answers gain more speed than most prompt trimming.", show: ["#tt-punch"], holdMs: 6200 }
+          { caption: "The practical summary: TTFT is a PROMPT problem, and total latency is mostly an OUTPUT problem. Asking for short answers gains more speed than most prompt trimming. The max_tokens setting caps the length, but it cuts the answer off at the cap, so use it as a safety limit.", show: ["#tt-punch"], holdMs: 6200 }
         ]
       });
     });
@@ -224,7 +248,7 @@
 
   <p>
     The simplest server runs one conversation per GPU at a time. Because decode mostly waits
-    for memory, ~95% of the compute sits idle. The fix is the batching idea from M7.1,
+    for memory, more than 95% of the compute sits idle. The fix is the batching idea from M7.1,
     which processes many inputs in one pass:
     <strong>batch many users' decode steps together</strong>. One weight read then produces
     the next token for 40 conversations at once.
@@ -234,11 +258,15 @@
     answer would leave an empty slot until the longest answer is done.
     <em>Continuous batching</em> solves this. It comes from the Orca paper, and vLLM, an open-source LLM server, made it popular.
     When any conversation
-    completes, a waiting request takes its slot at the next step. vLLM also stores the KV cache in
+    completes, a waiting request takes its slot at the next step. Example: user A needs 20 tokens and user B needs 500. With a fixed batch,
+    A's slot stays empty for 480 steps. With continuous batching, a new user starts in it at step 21. vLLM also stores the KV cache in
     small fixed-size blocks, so less memory is wasted
     (PagedAttention). Together they raise GPU throughput ~10–25× versus the simplest server. This is one
-    major reason per-token API prices fell ~100× or more in three years. Smaller models,
-    quantization, newer hardware and competition explain the rest.
+    reason why the API price for a given level of quality fell by 100× or more within a few years. Smaller models,
+    quantization, newer hardware and competition are others.
+  </p>
+  <p>
+    The limit is memory. Each active user holds a KV cache, so long conversations reduce how many users fit in one batch.
   </p>
 
   <div class="realnum callout">
@@ -274,7 +302,7 @@
       <li>Big prompts cause a long pause before the first word. That pause is mostly
       prefill.</li>
       <li>After the pause, streaming is smooth, because decode produces tokens at a steady rate.</li>
-      <li><code>max_tokens</code> caps cost noticeably, while prompt trimming often matters less than you expect.</li>
+      <li>A shorter answer finishes much sooner. A shorter prompt hardly changes the total time, although it does lower the bill.</li>
       <li>In a RAG system, embedding all your documents is cheap. The LLM calls make up
       most of the bill.</li>
     </ul>
@@ -287,7 +315,7 @@
 
   <div class="build callout">
     <div class="co-head">Build: a cost model for your actual pipeline</div>
-<pre><code>def rag_query_cost(input_toks=2000, output_toks=300,
+<pre data-run><code>def rag_query_cost(input_toks=2000, output_toks=300,
                    price_in=0.25, price_out=1.25,      # $ per million tokens
                    queries_per_month=100_000):
     per_query = input_toks/1e6*price_in + output_toks/1e6*price_out
@@ -297,14 +325,27 @@
     print(f"  output share: {output_toks/1e6*price_out/per_query:5.1%}")
 
 rag_query_cost()                                   # baseline
+#> per query: $0.000875  |  monthly: $88
+#>   input share : 57.1%
+#>   output share: 42.9%
 rag_query_cost(input_toks=4000)                    # double the retrieved chunks
+#> per query: $0.001375  |  monthly: $138
+#>   input share : 72.7%
+#>   output share: 27.3%
 rag_query_cost(output_toks=150)                    # shorter answers
-rag_query_cost(price_in=3.0, price_out=15.0)       # illustrative frontier-tier prices
+#> per query: $0.000687  |  monthly: $69
+#>   input share : 72.7%
+#>   output share: 27.3%
+rag_query_cost(price_in=3.0, price_out=15.0)       # illustrative top-tier prices
+#> per query: $0.010500  |  monthly: $1,050
+#>   input share : 57.1%
+#>   output share: 42.9%
 </code></pre>
     <p>
       Put in your real token counts (your API logs have them) and your provider's prices.
-      For most teams the output-share line is the key result, because it shows how much you pay for answer
-      length. Then look at the last call, with prices for a frontier (top-tier) model. The choice of model
+      The two share lines tell you where to save. In this baseline the prompt is 57% of the bill, because there are
+      almost 7 input tokens for each output token. A chatbot with short prompts and long answers would show the opposite.
+      Then look at the last call, with prices for a top-tier (frontier) model: 12 times the baseline. The choice of model
       (<a href="../06-model-families/the-model-zoo-map.html">the model zoo map, M6.5</a>) usually changes the bill more than anything else.
     </p>
   </div>
@@ -339,7 +380,7 @@ rag_query_cost(price_in=3.0, price_out=15.0)       # illustrative frontier-tier 
     <details>
       <summary>Why do output tokens cost more than input tokens? Explain it from how the
       hardware works.</summary>
-      <div><p>Input tokens go through parallel prefill. Thousands share each full weight read, the hardware is fully used, and each extra token costs little. Each output token needs its own serial, bandwidth-bound pass. It also holds the GPU and KV-cache memory for the whole generation, which limits batching. So the provider's cost per output token really is several times higher. Prices (typically 3–8×) reflect that. The design rule: rich context is cheap and long generation is not. Move work into prompts and constrain outputs.</p></div>
+      <div><p>Input tokens go through parallel prefill. Thousands share each full weight read, the hardware is fully used, and each extra token costs little. Each output token needs its own serial, bandwidth-bound pass. It also holds the GPU and KV-cache memory for the whole generation, which limits batching. So the provider's cost per output token really is several times higher. Prices (typically 3–8×) reflect that. The design rule: an extra prompt token is cheap and an extra output token is not. So ask for short outputs.</p></div>
     </details>
     <details>
       <summary>What is continuous batching and why was it such a big
@@ -373,12 +414,12 @@ rag_query_cost(price_in=3.0, price_out=15.0)       # illustrative frontier-tier 
       <p>To diagnose, correlate P99 cases with prompt length, time of day and output length. Each cause leaves a distinct pattern. The fixes follow: cap prompt and output lengths, buy reserved capacity (provisioned throughput), use prefix caching, and limit how many requests enter at once (admission control).</p></div>
     </details>
     <details>
-      <summary>Why does halving max_tokens roughly halve total latency while halving the prompt barely moves it?</summary>
+      <summary>Why does halving the answer length roughly halve total latency, while halving the prompt barely changes it?</summary>
       <div><p>Total latency ≈ TTFT + output_tokens × TPOT. Decode dominates. 300 output tokens at ~30 ms each take ≈ 9 s. A 2,000-token prompt prefills in a few hundred ms. So halving the output removes seconds, while halving the prompt removes tenths of a second. Halving the prompt DOES cut TTFT and cost noticeably. It does not cut the total time much. Practical consequences:</p>
       <ul>
-        <li>Answer length is the main item in the latency budget.</li>
-        <li>A "be concise" instruction and a low max_tokens are real performance
-        improvements.</li>
+        <li>Answer length is the main part of the total wait.</li>
+        <li>A "be concise" instruction is a real performance improvement. Lowering max_tokens alone
+        only cuts long answers off in the middle.</li>
         <li>Streaming exists so users wait only for TTFT, not the full decode.</li>
       </ul></div>
     </details>
