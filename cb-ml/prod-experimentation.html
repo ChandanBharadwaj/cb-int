@@ -1,0 +1,530 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Experiments: A/B Tests, Bandits &amp; Uplift · cb-ml</title>
+  <meta name="description" content="A/B tests for beginners: sample size worked out, reading the confidence interval, why peeking raises false alarms, bandits with Thompson sampling, and uplift models.">
+  <script>(function(){try{var t=localStorage.getItem('cbml-theme');if(t)document.documentElement.setAttribute('data-theme',t);}catch(e){}})();</script>
+  <link rel="stylesheet" href="assets/styles.css">
+  <link rel="stylesheet" href="assets/viz/viz.css">
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/styles/github-dark.min.css">
+  <script defer src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js"></script>
+  <script defer src="assets/app.js"></script>
+  <script src="assets/viz/viz.js"></script>
+</head>
+<body>
+  <a class="skip" href="#main">Skip to content</a>
+
+  <header class="topbar">
+    <button id="menuBtn" class="iconbtn" aria-label="Open navigation" aria-expanded="false">☰</button>
+    <a class="topbar__brand" href="index.html"><span class="logo">ml</span> cb-ml</a>
+    <span class="topbar__spacer"></span>
+    <button id="themeBtn" class="iconbtn" aria-label="Toggle theme">☾</button>
+  </header>
+
+  <aside id="drawer" class="drawer" aria-label="Site navigation">
+    <div class="drawer__head">
+      <span class="logo">ml</span>
+      <div><div class="drawer__title">cb-ml</div><div class="drawer__sub">AI/ML · GenAI interview prep</div></div>
+    </div>
+    <nav id="drawerNav"></nav>
+  </aside>
+  <div id="scrim" class="scrim"></div>
+
+  <main id="main">
+    <span class="eyebrow">Part 6 · Production &amp; Problem-Solving</span>
+    <h1>Experiments: A/B Tests, Bandits &amp; Uplift</h1>
+    <p class="lede">
+      The new ranking model scores better on your test data. Will customers buy more? Does the coupon bring new sales, or do you give a discount to people who would have bought anyway? Only an <strong>experiment</strong> on real
+      users can answer that. This page shows how to plan one, how many people it needs, how to read the result, and how to avoid fooling yourself. No statistics course is needed.
+    </p>
+    <div class="prereq"><b>Read first</b> <a href="p3-metrics-evaluation.html">Metrics &amp; Evaluation</a> <span>·</span> <a href="p4-mlops-production.html">MLOps &amp; Production</a> <span>·</span> for the statistics: <a href="../cb-ml-math/03-statistics/hypothesis-tests.html">Hypothesis Tests &amp; p-Values</a></div>
+
+    <div class="callout ladder">
+      <div class="callout__title">Where this sits on the ladder</div>
+      <strong>Any rung.</strong> The test does not care whether version B is a new button, a boosted-tree model or an LLM. The calculations run in milliseconds. The expensive part is time: most tests need one to four weeks of traffic.
+      <div class="chips"><span class="chip cpu">CPU</span><span class="chip cost">costs time, not hardware</span><span class="chip">e.g. ranking, pricing page, coupon</span></div>
+    </div>
+
+    <div class="keyterms" aria-label="Key terms on this page">
+      <div class="keyterms__title">Key terms on this page</div>
+      <dl>
+        <div><dt>A/B test</dt><dd>Users are split at random. One group gets the current version (A, the control), the other gets the new one (B).</dd></div>
+        <div><dt>Conversion rate</dt><dd>The share of users who do what you hope for, such as buy something.</dd></div>
+        <div><dt>Guardrail</dt><dd>A measure that must not get worse, such as page speed or returns.</dd></div>
+        <div><dt>False alarm</dt><dd>The test says “there is a difference” although there is none. Usually accepted in 5% of tests.</dd></div>
+        <div><dt>Power</dt><dd>The chance that the test finds a real effect of the size you care about. Usually 80%.</dd></div>
+        <div><dt>Confidence interval</dt><dd>A range for the true effect. A method with 95% confidence contains the truth in 95% of tests.</dd></div>
+        <div><dt>Peeking</dt><dd>Checking the result again and again, and stopping as soon as it looks significant.</dd></div>
+        <div><dt>Bandit</dt><dd>A method that sends more and more traffic to the version that seems better, while the test runs.</dd></div>
+        <div><dt>Uplift</dt><dd>How much an action changes one person’s chance to buy, compared with doing nothing.</dd></div>
+      </dl>
+    </div>
+
+    <nav class="toc" aria-label="On this page">
+      <div class="toc__title">On this page</div>
+      <ol>
+        <li><a href="#why">Why offline scores are not enough</a></li>
+        <li><a href="#design">Design the test: who, what, how long</a></li>
+        <li><a href="#size">How many users do you need?</a></li>
+        <li><a href="#read">Read the result</a></li>
+        <li><a href="#peeking">Peeking: why early looks raise false alarms</a></li>
+        <li><a href="#trust">Can you trust the test?</a></li>
+        <li><a href="#cuped">CUPED: the same answer with fewer users</a></li>
+        <li><a href="#other">Two other designs: interleaving and switchback</a></li>
+        <li><a href="#bandits">Bandits</a></li>
+        <li><a href="#uplift">Uplift: whom does the action change?</a></li>
+        <li><a href="#release">Shadow and canary are not experiments</a></li>
+        <li><a href="#mistakes">Common mistakes</a></li>
+        <li><a href="#when">When to use which method</a></li>
+        <li><a href="#qa">Interview Q&amp;A</a></li>
+      </ol>
+    </nav>
+
+    <h2 id="why">Why offline scores are not enough</h2>
+    <p>
+      An offline score, such as precision on test data, asks: how well does the model predict the past? The business asks something else: what will people do <em>if we change this</em>? The two often disagree. The test data was produced by the old system. The better model may answer 200 ms slower.
+      Or it is better exactly where nobody looks.
+    </p>
+    <p>
+      Why not compare this week with last week? Because other things changed as well: a holiday, a campaign, the weather. In an <strong>A/B test</strong> both versions run at the same time, and chance decides who sees which. So the two groups are alike in everything, on average, except the version. If the results differ by more than chance explains, the version is the cause.
+    </p>
+
+    <h2 id="design">Design the test: who, what, how long</h2>
+    <div class="ig" role="group" aria-label="Five decisions before an A/B test starts">
+      <p class="ig-title">Decide this before the test starts</p>
+      <ol class="ig-flow">
+        <li><div><div class="ig-h">The unit</div><div class="ig-d">Who is split? Usually users, not page views.</div></div></li>
+        <li><div><div class="ig-h">One main metric</div><div class="ig-d">For example: share of users who buy within 7 days.</div></div></li>
+        <li><div><div class="ig-h">Guardrails</div><div class="ig-d">Must not get worse: page speed, errors, returns.</div></div></li>
+        <li><div><div class="ig-h">Size and end date</div><div class="ig-d">How many users, so how many days.</div></div></li>
+        <li class="t-good"><div><div class="ig-h">The decision</div><div class="ig-d">What do we do if B wins, loses, or nothing is visible?</div></div></li>
+      </ol>
+    </div>
+    <ul>
+      <li><strong>The unit</strong> of randomization is the thing that gets a version. If you split by page view, one user sees both versions, which confuses the user and mixes the groups. If employees of one company work together, split by company. The catch: fewer units means less information.</li>
+      <li><strong>One main metric.</strong> With 20 metrics and no real effect, about one of them will look significant by chance. Choose one for the decision. Use the others for understanding, or require stronger evidence for them.</li>
+      <li><strong>Guardrails</strong> stop a “win” that hurts elsewhere. More clicks with more returns is not a win.</li>
+    </ul>
+    <p>
+      A service must give the same user the same version every time, without storing it. The usual way is a hash of the experiment name and the user ID. In Java:
+    </p>
+    <div class="codewrap">
+      <div class="codewrap__bar"><span class="codewrap__lang">java</span><span>the same user always gets the same version</span><button class="copybtn" type="button">Copy</button></div>
+<pre data-lang="java"><code class="language-java">static String variant(String experiment, String userId) throws NoSuchAlgorithmException {
+    // The experiment name is part of the key: each test gets its own, independent split.
+    byte[] key = (experiment + ":" + userId).getBytes(StandardCharsets.UTF_8);
+    byte[] hash = MessageDigest.getInstance("SHA-256").digest(key);
+    int bucket = Math.floorMod(ByteBuffer.wrap(hash).getInt(), 100);   // 0 to 99
+    return bucket &lt; 50 ? "A" : "B";
+}</code></pre>
+    </div>
+    <p>
+      Without the experiment name, the same users would be in group B of every test. Also log an <em>exposure</em> event at the moment when a user really sees the changed part. Users who never reach it only add noise.
+    </p>
+
+    <h2 id="size">How many users do you need?</h2>
+    <p>
+      Say 5% of visitors buy today. You want to notice an increase to 5.5%, which is 0.5 percentage points. In a small group, chance alone moves the rate by more than that. In a large group, chance gets smaller. So the question is: how large must the groups be, so that 0.5 points stand out from chance?
+    </p>
+    <p>Two kinds of errors have to be kept small, and you choose how small:</p>
+    <ul>
+      <li><strong>False alarm: 5%.</strong> You report a difference that does not exist. This level gives the number 1.96 in the formula.</li>
+      <li><strong>Missed effect: 20%.</strong> The effect is real, but you do not see it. The other 80% is the <strong>power</strong> of the test. It gives the number 0.84.</li>
+    </ul>
+    <p>Both numbers come from the bell curve, and most tests use these values. The formula for each group is:</p>
+    <p><code>users per group = (1.96 + 0.84)² × (pA × (1 − pA) + pB × (1 − pB)) / difference²</code></p>
+    <p>Here <code>p × (1 − p)</code> measures how much a yes/no value varies. Step by step:</p>
+    <ol>
+      <li>(1.96 + 0.84)² = 2.8² = 7.84.</li>
+      <li>A: 0.05 × 0.95 = 0.0475. B: 0.055 × 0.945 = 0.0520. Together 0.0995.</li>
+      <li>The difference squared: 0.005² = 0.000025.</li>
+      <li>7.84 × 0.0995 / 0.000025 = about <strong>31,200 users per group</strong>, so 62,400 in total.</li>
+    </ol>
+    <p>
+      With 8,000 visitors a day that is 7.8 days. Run it for full weeks, so 14 days, because weekend visitors behave differently. The difference is squared, so <strong>half the effect needs about four times the users</strong>: for 0.25 points you need about 122,000 per group. So a small site cannot test small changes.
+    </p>
+    <p>
+      In the chart, the left curve shows what you would measure if B had no effect. The right one shows what you would measure with the real effect. Start with 5,000 users per group and see how much they overlap.
+    </p>
+    <div class="viz" id="sample-size" data-viz="sample-size"></div>
+    <p>The same in Python:</p>
+    <div class="codewrap">
+      <div class="codewrap__bar"><span class="codewrap__lang">python</span><span>sample size with statsmodels</span><button class="copybtn" type="button">Copy</button></div>
+<pre data-run><code class="language-python">from statsmodels.stats.power import NormalIndPower
+from statsmodels.stats.proportion import proportion_effectsize
+
+for new_rate in (0.0525, 0.055, 0.06):
+    effect = proportion_effectsize(new_rate, 0.05)       # the difference on a standard scale
+    n = NormalIndPower().solve_power(effect, alpha=0.05, power=0.80)
+    print(f"5% to {new_rate:.2%}: {n:,.0f} users per group")
+#> 5% to 5.25%: 122,107 users per group
+#> 5% to 5.50%: 31,217 users per group
+#> 5% to 6.00%: 8,143 users per group</code></pre>
+    </div>
+    <p>
+      The value for 5.5% differs a little from ours, because statsmodels uses a slightly different approximation. Choose the difference by asking: what is the smallest gain that would be worth the work? It is called the <strong>minimum detectable effect</strong>.
+    </p>
+
+    <h2 id="read">Read the result</h2>
+    <p>
+      After two weeks, 31,250 users per group were exposed. In A, 1,562 bought (5.0%). In B, 1,719 bought (5.5%). Is it real?
+    </p>
+    <div class="codewrap">
+      <div class="codewrap__bar"><span class="codewrap__lang">python</span><span>z-test and confidence interval</span><button class="copybtn" type="button">Copy</button></div>
+<pre data-run><code class="language-python">from statsmodels.stats.proportion import confint_proportions_2indep, proportions_ztest
+
+bought_a, bought_b, n = 1562, 1719, 31250
+z, p = proportions_ztest([bought_b, bought_a], [n, n])
+low, high = confint_proportions_2indep(bought_b, n, bought_a, n, method="wald")
+print(f"difference {100 * (bought_b - bought_a) / n:.2f} points, "
+      f"95% range {100 * low:.2f} to {100 * high:.2f}, z = {z:.2f}, p = {p:.3f}")
+#> difference 0.50 points, 95% range 0.15 to 0.85, z = 2.82, p = 0.005</code></pre>
+    </div>
+    <ul>
+      <li><strong>The p-value</strong> is 0.005: if B had no effect, chance would give a gap at least this large in 0.5% of tests. It is <em>not</em> the chance that B is useless.</li>
+      <li><strong>The confidence interval</strong> is more useful: the true gain is plausibly between 0.15 and 0.85 points. Zero is not inside, so the result is <em>statistically significant</em> at the 5% level.</li>
+      <li><strong>Now the business question.</strong> Is it still worth it if the gain is only 0.15 points? With a costly model, maybe not.</li>
+      <li><strong>If zero is inside,</strong> you have not shown “no effect”. From −0.02 to +0.90 means that you know too little. From −0.05 to +0.06 means that any effect is tiny.</li>
+    </ul>
+
+    <h2 id="peeking">Peeking: why early looks raise false alarms</h2>
+    <p>
+      The 5% false-alarm rate holds for <em>one</em> look, at the planned end. A dashboard invites you to look every morning. Each look is another chance to be fooled. This code simulates 20,000 tests where A and B are identical, so every “winner” is a false alarm.
+    </p>
+    <div class="codewrap">
+      <div class="codewrap__bar"><span class="codewrap__lang">python</span><span>20,000 tests without any real difference</span><button class="copybtn" type="button">Copy</button></div>
+<pre data-run><code class="language-python">import numpy as np
+
+rng = np.random.default_rng(0)
+tests, days, per_day = 20000, 14, 2250                   # per_day = users per group and day
+
+def z_scores(rate_a, rate_b):                            # one row per test, one column per day
+    a = rng.binomial(per_day, rate_a, (tests, days)).cumsum(axis=1)
+    b = rng.binomial(per_day, rate_b, (tests, days)).cumsum(axis=1)
+    n = per_day * np.arange(1, days + 1)
+    both = (a + b) / (2 * n)
+    return (b - a) / n / np.sqrt(both * (1 - both) * 2 / n)
+
+same = np.abs(z_scores(0.05, 0.05))
+print(f"one look on day 14: {(same[:, -1] &gt; 1.96).mean():.0%} false alarms")
+print(f"a look every day, stop at the first p &lt; 0.05: {(same &gt; 1.96).any(axis=1).mean():.0%} false alarms")
+
+limit = np.quantile(same.max(axis=1), 0.95)              # exceeded in only 5% of all tests
+print(f"daily looks need |z| &gt; {limit:.2f}, not 1.96")
+
+real = z_scores(0.05, 0.055)                             # now B is really better
+print(f"finds the real effect: one look {(real[:, -1] &gt; 1.96).mean():.0%}, "
+      f"daily looks with the higher limit {(real &gt; limit).any(axis=1).mean():.0%}")
+#> one look on day 14: 5% false alarms
+#> a look every day, stop at the first p &lt; 0.05: 22% false alarms
+#> daily looks need |z| &gt; 2.61, not 1.96
+#> finds the real effect: one look 81%, daily looks with the higher limit 67%</code></pre>
+    </div>
+    <p>
+      Daily peeking raises false alarms from 5% to 22%. If you want to stop early, use a <strong>sequential test</strong>. It sets a stricter limit for each look, so that all looks together stay at 5%. The last lines show the simplest kind, with the same limit every day. The price is power: 67% and not 81% with the same users. Better plans
+      (such as O’Brien-Fleming) are very strict early and almost normal at the end, so they lose little. Many testing tools offer “always valid” p-values, which allow any number of looks.
+    </p>
+    <p>You may always look at guardrails and stop a test that does damage. The rule is about stopping early to declare a <em>winner</em>.</p>
+
+    <h2 id="trust">Can you trust the test?</h2>
+    <ul>
+      <li><strong>Sample ratio mismatch.</strong> You planned 50/50 and got 50,000 and 48,900. That looks close, but with a fair split a gap this large happens in about 1 of 2,000 tests (chi-square test, p = 0.0005). So something is broken: B crashes for some users, or bots are filtered in one group only. Do not read the result. Find the cause first. Many teams alarm at p &lt; 0.001 or so,
+        to avoid false alarms.</li>
+      <li><strong>Novelty effect.</strong> Regular users click on something new because it is new. Plot the daily difference. If it shrinks day by day, run longer, or look at new users only.</li>
+      <li><strong>Interference.</strong> The groups affect each other. If drivers in a ride app get better offers in B, there are fewer drivers left for A. So A gets worse, and B looks better than it is. Split by city or by time (see below).</li>
+      <li><strong>A/A test.</strong> Give both groups the same version. If about 5% of such tests are significant, your setup works. If it is 15%, look for a bug, for example counting page views as independent when they come from the same user.</li>
+    </ul>
+
+    <h2 id="cuped">CUPED: the same answer with fewer users</h2>
+    <p>
+      People differ a lot. Somebody who spent €200 last month will probably spend a lot this month too, in A or in B. This noise hides the effect. <strong>CUPED</strong> (Controlled-experiment Using Pre-Experiment Data) removes the part you could have predicted:
+    </p>
+    <p><code>adjusted value = value − k × (value before the test − average before the test)</code></p>
+    <p>
+      Then compare the averages of the adjusted values. The factor k is the slope of a <a href="ml-regression.html">regression</a> of the value on the earlier value. If the two have a correlation of 0.7, the variance falls to 1 − 0.7² = 0.51 of the original, so you need about half the users. The catch: use only data from <em>before</em> the test. A value that B could have changed would remove part of the
+      real effect. And for new users there is no earlier data.
+    </p>
+
+    <h2 id="other">Two other designs: interleaving and switchback</h2>
+    <ul>
+      <li><strong>Interleaving</strong> is for <a href="ml-recommenders.html">rankings</a>. Each user sees one list that mixes results of ranker A and ranker B, picked in turns. Then count whose results get more clicks. Because the same person compares both, it usually needs far fewer users than an A/B test. The catch: it says which ranker people prefer, not how much revenue it brings.</li>
+      <li><strong>Switchback</strong> is for markets where groups affect each other, such as delivery or ride prices. The whole city uses A for two hours, then B, in random order. The unit is now the time slot. With 14 days of two-hour slots you have 168 units, not a million users. Effects can also carry over from one slot to the next, so leave out the first minutes.</li>
+    </ul>
+
+    <h2 id="bandits">Bandits</h2>
+    <p>
+      An A/B test sends half of the users to the worse version until the end. A <strong>bandit</strong> shifts traffic while it learns. (The name comes from slot machines, “one-armed bandits”: which machine pays best?) It has to balance two things: <strong>exploit</strong>, meaning use what looks best now, and <strong>explore</strong>, meaning keep testing the others in case you are wrong.
+    </p>
+    <ul>
+      <li><strong>Epsilon-greedy.</strong> With a small probability called epsilon, such as 10%, pick a version at random. Otherwise pick the one with the best rate so far. Easy to build. The catch: it keeps wasting that 10% forever.</li>
+      <li><strong>Thompson sampling.</strong> For each version, keep a curve of plausible rates. For each user, draw one random value from each curve and use the version with the highest value. A version with little data has a wide curve, so it still wins sometimes. When the curves separate, the worse version is almost never picked. Exploration ends by itself.</li>
+    </ul>
+    <p>
+      For yes/no results the curve is a Beta distribution with 1 + successes and 1 + failures (see <a href="../cb-ml-math/02-probability/distributions.html">Distributions</a>). Try it. The visitors are simulated.
+    </p>
+    <div class="viz" id="bandit" data-viz="bandit"></div>
+    <p>
+      One run depends on luck. So we ran 1,000 simulated tests with 20,000 visitors each, and rates of 5% and 6%. On average, the even split lost 100 purchases compared with always showing B. Epsilon-greedy (10%) lost 34, and Thompson sampling 26.
+    </p>
+    <div class="callout warn">
+      <div class="callout__title">When not to use a bandit</div>
+      <strong>When you need a measured effect.</strong> A version with an unlucky start gets little traffic afterward, so its low rate is never corrected. In our Thompson runs the worse version measured 4.6% on average, although its true rate was 5%.
+      <strong>When results come late.</strong> If a purchase counts after 14 days, the bandit learns from old news. <strong>When the rates change over time.</strong> If B gets most of the traffic on a strong weekend, it looks better than it is.
+    </div>
+    <p>
+      Good uses: choosing between headlines or pictures that live for a few days, many versions at once, and exploring new items in a <a href="ml-recommenders.html#bias">recommender</a>. A <strong>contextual bandit</strong> also uses features of the user, so it can learn “A for mobile, B for desktop”. It is the simplest form of <a href="dl-reinforcement-learning.html">reinforcement learning</a>.
+    </p>
+
+    <h2 id="uplift">Uplift: whom does the action change?</h2>
+    <p>
+      An A/B test gives the average effect. For a coupon you also want to know <em>who</em> should get one. A model that predicts “will buy” finds the wrong people, because many of them buy anyway. There are four kinds of customers:
+    </p>
+    <div class="ig" role="group" aria-label="Four kinds of customers by their reaction to a coupon">
+      <p class="ig-title">Who should get the coupon?</p>
+      <div class="ig-2x2">
+        <div class="t-good"><div class="ig-h"><i class="ig-i i-check" aria-hidden="true"></i> Persuadables</div><div class="ig-d">Buy only with the coupon. Send it to them.</div></div>
+        <div class="t-warn"><div class="ig-h"><i class="ig-i i-money" aria-hidden="true"></i> Sure things</div><div class="ig-d">Buy either way. The coupon only costs you money.</div></div>
+        <div class="t-1"><div class="ig-h"><i class="ig-i i-user" aria-hidden="true"></i> Lost causes</div><div class="ig-d">Buy in neither case. The coupon has no effect.</div></div>
+        <div class="t-bad"><div class="ig-h"><i class="ig-i i-x" aria-hidden="true"></i> Sleeping dogs</div><div class="ig-d">Would buy or stay, but the message drives them away.</div></div>
+      </div>
+    </div>
+    <p>
+      <strong>Uplift</strong> is the chance to buy with the coupon minus the chance without it. You never see both for the same person. So you need data from a randomized test. The simplest way is the <strong>two-model approach</strong>: train one <a href="ml-boosting.html">classifier</a> on the coupon group and one on the control group. Then predict with both and subtract.
+    </p>
+    <div class="tablewrap">
+      <table>
+        <thead><tr><th>Customer</th><th>With coupon</th><th>Without</th><th>Uplift</th><th>Send it?</th></tr></thead>
+        <tbody>
+          <tr><td>Ana, buys every week</td><td>62%</td><td>60%</td><td>+2 points</td><td>No, she buys anyway</td></tr>
+          <tr><td>Ben, last seen in May</td><td>15%</td><td>5%</td><td>+10 points</td><td>Yes</td></tr>
+          <tr><td>Cem, about to cancel</td><td>20%</td><td>25%</td><td>−5 points</td><td>No, it reminds him to leave</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>
+      (Illustrative numbers.) The catch: both models have errors, and subtracting two uncertain numbers gives a more uncertain one. Uplift models need far more data than an ordinary classifier.
+    </p>
+    <p>
+      You also cannot check a single customer, because the true uplift is unknown. The <strong>Qini curve</strong> checks groups. Sort the customers of a randomized test by predicted uplift. Go down the list and count how many extra purchases the coupon group has over the control group so far (scaled to equal size). A good model collects most extra purchases early.
+      A random order gives a straight line. The area between the two is the Qini score.
+    </p>
+
+    <h2 id="release">Shadow and canary are not experiments</h2>
+    <div class="tablewrap">
+      <table>
+        <thead><tr><th></th><th>Who sees the new version?</th><th>Question</th></tr></thead>
+        <tbody>
+          <tr><th>Shadow</th><td>Nobody. It gets a copy of the traffic, and its answers are only logged.</td><td>Does it run, is it fast enough, how often does it disagree?</td></tr>
+          <tr><th>Canary</th><td>1% to 5% of traffic, then more in steps.</td><td>Does something break? Roll back if errors rise.</td></tr>
+          <tr><th>A/B test</th><td>A random, fixed share for a planned time.</td><td>Is it better for users, and by how much?</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>
+      The usual order is shadow, canary, A/B test, then everyone. A canary with 1% of the traffic is far too small to show a gain of 0.5 points. More in <a href="p4-mlops-production.html#deploy">MLOps &amp; Production</a>. For comparing models on a fixed test set, see
+      <a href="../cb-nlp/09-evaluation/significance-online-and-tooling.html">Significance, Online Tests &amp; Tooling</a>.
+    </p>
+
+    <h2 id="mistakes">Common mistakes</h2>
+    <div class="ig" role="group" aria-label="Common mistakes in experiments and what to do instead">
+      <div class="ig-cards">
+        <div class="ig-card t-bad"><div class="ig-h"><i class="ig-i i-x" aria-hidden="true"></i>Stopping at the first p &lt; 0.05</div><div class="ig-d">Fix the end date before the start, or use a sequential test.</div></div>
+        <div class="ig-card t-bad"><div class="ig-h"><i class="ig-i i-x" aria-hidden="true"></i>“Not significant, so no effect”</div><div class="ig-d">Maybe the test was too small. Look at the confidence interval.</div></div>
+        <div class="ig-card t-bad"><div class="ig-h"><i class="ig-i i-x" aria-hidden="true"></i>Split by user, count by view</div><div class="ig-d">Views of one user are not independent. Count one value per user.</div></div>
+        <div class="ig-card t-bad"><div class="ig-h"><i class="ig-i i-x" aria-hidden="true"></i>Searching for a group where B wins</div><div class="ig-d">Among 20 countries, one often “wins” by chance. Treat it as an idea for the next test.</div></div>
+      </div>
+    </div>
+
+    <h2 id="when">When to use which method</h2>
+    <div class="tablewrap">
+      <table>
+        <thead><tr><th>Your situation</th><th>Use</th><th>The catch</th></tr></thead>
+        <tbody>
+          <tr><td>A lasting change, and you want to know the effect</td><td>A/B test with a fixed end</td><td>Needs enough users and patience.</td></tr>
+          <tr><td>Two rankers, little traffic</td><td>Interleaving first, then an A/B test</td><td>Shows preference, not revenue.</td></tr>
+          <tr><td>Users share drivers, stock or prices</td><td>Switchback, or split by city</td><td>Few units, so less power.</td></tr>
+          <tr><td>Many short-lived versions</td><td>Bandit</td><td>Biased measurement of the losers.</td></tr>
+          <tr><td>An action costs money per person</td><td>Uplift model on randomized data</td><td>Needs a lot of data.</td></tr>
+          <tr><td>A few hundred users in total</td><td>No A/B test. Talk to users, release, watch.</td><td>Only very large effects are visible.</td></tr>
+          <tr><td>A bug fix or a legal duty</td><td>Release it</td><td>The result would not change the decision.</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2 id="qa">Interview Q&amp;A</h2>
+    <details class="qa">
+      <summary class="qa__q"><span class="badge core">core</span>How do you decide how long an A/B test runs?</summary>
+      <div class="qa__a">
+        <p>I calculate it before the start. I need the current rate, the smallest effect worth having, the false-alarm rate (5%) and the power (80%). For 5% and +0.5 points that gives about 31,200 users per group. I divide by the daily traffic and round up to full weeks, at least one or two, because weekdays and weekends differ. I do not stop earlier because it looks good, unless I planned a sequential test.</p>
+      </div>
+    </details>
+    <details class="qa">
+      <summary class="qa__q"><span class="badge core">core</span>Explain power and significance in plain words.</summary>
+      <div class="qa__a">
+        <p>Significance is about false alarms: with a 5% level, a test without a real effect still reports one in 5% of cases. Power is about missed effects: with 80% power, a test finds a real effect of the planned size in 80% of cases. More users raise the power. The significance level is a choice, and it stays the same for any size.</p>
+      </div>
+    </details>
+    <details class="qa">
+      <summary class="qa__q"><span class="badge trap">trap</span>After three days the p-value is 0.03. The product manager wants to ship. What do you say?</summary>
+      <div class="qa__a">
+        <p>Not yet. The 5% holds for one look at the planned end. In our simulation, looking every day for two weeks and stopping at the first p &lt; 0.05 gave 22% false alarms. A test that stops early also tends to overstate the effect, because it stops at a lucky moment. If we need early decisions, we plan a sequential test next time. If we stop now, I would call the result a hint, not a proof.</p>
+      </div>
+    </details>
+    <details class="qa">
+      <summary class="qa__q"><span class="badge trap">trap</span>B wins on mobile and on desktop, but loses in total. How is that possible?</summary>
+      <div class="qa__a">
+        <p>This is Simpson’s paradox. It happens when the mix differs between the groups. Say B got more mobile users, and mobile users buy less in general. Then B’s total is pulled down, although B is better on each device.</p>
+        <p>In a correct 50/50 test the mix should be equal, so I would check the sample ratio per device first. A typical cause is a share that changed during the test, such as 10% for B in week one and 50% in week two. Then compare within each period and combine the differences.</p>
+      </div>
+    </details>
+    <details class="qa">
+      <summary class="qa__q"><span class="badge trap">trap</span>Bandits lose fewer sales. Why not use them for every test?</summary>
+      <div class="qa__a">
+        <p>They answer a different question. A bandit tries to earn the most during the test. An A/B test measures the effect. With a bandit, the losing version has little data, and its measured rate is too low. Late results confuse the bandit, and changes over time can look like a difference between versions. For a decision that lasts for years, two weeks with an even split are cheap. For ten headlines that live one day, a bandit is right.</p>
+      </div>
+    </details>
+    <details class="qa">
+      <summary class="qa__q"><span class="badge senior">senior</span>You have a new recommendation model. Plan the way from offline score to full release.</summary>
+      <div class="qa__a">
+        <p>Offline, split by time and compare with the current model. Then shadow traffic: check speed, errors and whether live features match the training features. Then a canary at 1% to 5% to find technical problems. If there are several candidates, interleaving picks the best one with little traffic.</p>
+        <p>Then an A/B test, split by user with a hash. Main metric: revenue per visitor. Guardrails: page speed, returns, and the share of different products shown. Revenue has a few very large values, so I would use CUPED and cap extreme orders, with the rule written down before the start. I check the sample ratio, read the confidence interval, and then release. I would keep 1% to 5% of users
+          on the old version for some months to see whether the gain lasts.</p>
+      </div>
+    </details>
+    <details class="qa">
+      <summary class="qa__q"><span class="badge senior">senior</span>Your model predicts who will cancel, and the team calls the top 1,000. Cancellations do not fall. Why?</summary>
+      <div class="qa__a">
+        <p>High risk is not the same as “can be changed”. The top of the list may be people who have already decided, so the call has no effect, or people whom the call reminds to cancel. The model answers “who leaves?”, but the team needs “whom does a call change?”.</p>
+        <p>I would call a random half of the top 5,000, and leave the other half alone. That measures the effect of the call. With enough data, I train an uplift model on this experiment and check it with a Qini curve. For the timing question, see <a href="ml-survival.html">Survival Analysis</a>.</p>
+      </div>
+    </details>
+
+    <div class="callout">
+      <div class="callout__title">Remember</div>
+      Choose one metric, calculate the size, fix the end date, and read the confidence interval. Use bandits to earn during a test, and A/B tests to know. A good prediction of what people will do does not tell you what you can change.
+      Next, <a href="prod-fairness-privacy.html">Fairness &amp; Privacy</a> asks whether the model is good for every group of people.
+    </div>
+
+    <nav class="pagenav" id="pageNav" aria-label="Page navigation"></nav>
+    <div class="sitefoot">cb-ml · Part 6 · Production &amp; Problem-Solving</div>
+  </main>
+  <script>
+  /* Chart 1: sample size and power for two conversion rates. */
+  (function () {
+    var ZA = 1.959964, ZB = 0.841621;
+    function cdf(z) { // normal distribution, Abramowitz and Stegun 26.2.17
+      var t = 1 / (1 + 0.2316419 * Math.abs(z)), d = Math.exp(-z * z / 2) / Math.sqrt(2 * Math.PI);
+      var q = d * t * (0.319381530 + t * (-0.356563782 + t * (1.781477937 + t * (-1.821255978 + t * 1.330274429))));
+      return z > 0 ? 1 - q : q;
+    }
+    var round3 = function (n) { var f = Math.pow(10, Math.max(0, Math.floor(Math.log10(n)) - 2)); return Math.round(n / f) * f; };
+    var users = function (s) { return round3(500 * Math.pow(10, s / 25)); }, many = function (n) { return n.toLocaleString('en-US'); };
+    function need(v) { var a = v.base / 100, d = v.eff / 100, b = a + d; return (ZA + ZB) * (ZA + ZB) * (a * (1 - a) + b * (1 - b)) / (d * d); }
+    CBViz.define('sample-size', {
+      title: 'Can this test see the effect?',
+      sub: 'Both curves show the difference you would measure, B minus A, if you repeated the test many times.',
+      controls: [
+        { id: 'base', type: 'range', label: 'Rate today', min: 1, max: 40, step: 1, value: 5, fmt: function (x) { return x + '%'; } },
+        { id: 'eff', type: 'range', label: 'Real gain, in points', min: 0.1, max: 3, step: 0.1, value: 0.5, fmt: function (x) { return '+' + x.toFixed(1); } },
+        { id: 'n', type: 'range', label: 'Users per group', min: 0, max: 100, step: 0.1, value: 25, fmt: function (s) { return many(users(s)); } },
+        { type: 'buttons', items: [
+          { text: 'Use the size for 80% power', run: function (ui) { ui.set('n', Math.min(100, Math.max(0, 25 * Math.log10(need(ui.values) / 500)))); } },
+          { text: 'Start again', run: function (ui) { ui.set('base', 5); ui.set('eff', 0.5); ui.set('n', 25); } }
+        ] }
+      ],
+      legend: [{ color: 'bad', name: 'false alarm: no effect, but significant' }, { color: 'good', name: 'power: the real effect is found' }],
+      plots: [{ h: 260, top: 40, label: 'Two bell curves: measured difference without an effect and with the real effect',
+        x: function (v) { return { min: -2 * v.eff, max: 3 * v.eff, label: 'Measured difference, in points' }; }, y: { min: 0, max: 1.08, hide: true } }],
+      draw: function (v, ui) {
+        var p = ui.plot(), n = users(v.n), a = v.base / 100, d = v.eff / 100, b = a + d, m = (a + b) / 2;
+        var se0 = Math.sqrt(2 * m * (1 - m) / n) * 100, se1 = Math.sqrt((a * (1 - a) + b * (1 - b)) / n) * 100, cut = ZA * se0, lo = -2 * v.eff, hi = 3 * v.eff;
+        function bell(mean, se, from, to) { var o = []; for (var i = 0; i <= 240; i++) { var x = from + (to - from) * i / 240, z = (x - mean) / se; o.push([x, Math.exp(-z * z / 2)]); } return o; }
+        if (cut < hi) p.area(bell(v.eff, se1, cut, hi), { color: 'good', opacity: 0.35 }).area(bell(0, se0, cut, hi), { color: 'bad', opacity: 0.6 });
+        p.area(bell(0, se0, lo, -cut > lo ? -cut : lo), { color: 'bad', opacity: 0.6 });
+        p.line(bell(0, se0, lo, hi), { color: 'ink2', width: 2.5 }).line(bell(v.eff, se1, lo, hi), { color: 1, width: 2.5 });
+        p.text(0, 1.08, 'no effect', { anchor: 'end', dy: -8, dx: 18, bold: true, color: 'ink2' }).text(v.eff, 1.08, 'real gain +' + v.eff.toFixed(1), { anchor: 'start', dy: -8, dx: -14, bold: true, color: 1 });
+        if (cut < hi) p.seg(cut, 0, cut, 1.05, { color: 'ink', dash: '6 4' }).text(cut, 0, 'significant →', { dx: 5, dy: -8, bold: true });
+        var power = 1 - cdf((cut - v.eff) / se1), want = need(v);
+        ui.read({ 'Power: chance to find the gain': Math.round(power * 100) + '%', 'Needed per group for 80%': many(round3(want)), 'Smallest gap that is significant': cut.toFixed(2) + ' points' });
+        ui.say(cut >= hi ? 'The test is so small that only a gap of more than ' + cut.toFixed(1) + ' points would be significant. That is outside this chart.' :
+          power < 0.5 ? 'The curves overlap. A real gain of ' + v.eff.toFixed(1) + ' points would be missed in ' + Math.round(100 - power * 100) + '% of such tests. “Not significant” would mean very little here.' :
+          power < 0.795 ? 'Better, but ' + Math.round(100 - power * 100) + ' of 100 such tests would still miss the gain. The usual target is 80% power.' :
+          power < 0.95 ? 'Enough: the curves are narrow, and most of the right one lies past the limit. The gain is found in ' + Math.round(power * 100) + '% of such tests.' :
+          'More than enough. The gain is found in ' + (power > 0.995 ? 'almost all' : Math.round(power * 100) + '% of') + ' such tests, but you could stop with fewer users or look for a smaller gain.');
+      }
+    });
+  })();
+
+  /* Chart 2: Thompson sampling, epsilon-greedy and an even split on simulated visitors. */
+  (function () {
+    var FIRST = 33;
+    // Beta(a, b) for a, b >= 1, from two gamma draws (Marsaglia and Tsang)
+    function gamma(r, a) { var d = a - 1 / 3, c = 1 / Math.sqrt(9 * d); for (;;) { var x = r.normal(), t = 1 + c * x; if (t <= 0) continue; t = t * t * t; if (Math.log(1 - r()) < 0.5 * x * x + d - d * t + d * Math.log(t)) return d * t; } }
+    function beta(r, a, b) { var x = gamma(r, a); return x / (x + gamma(r, b)); }
+    function fresh(ui, seed) { ui.state = { r: CBViz.rng(seed), seed: seed, n: [0, 0], w: [0, 0], share: [[0, 0.5]] }; }
+    function run(ui, visitors) {
+      var s = ui.state, v = ui.values, rate = [v.a / 100, v.b / 100], r = s.r;
+      if (s.n[0] + s.n[1] + visitors > 40000) return;
+      for (var i = 0, toB = 0; i < visitors; i++) {
+        var pick;
+        if (v.how === 'even') pick = (s.n[0] + s.n[1]) % 2;
+        else if (v.how === 'eps' && r() < 0.1) pick = r.int(2);
+        else {
+          var q = [0, 1].map(function (k) { return v.how === 'ts' ? beta(r, 1 + s.w[k], 1 + s.n[k] - s.w[k]) : s.n[k] ? s.w[k] / s.n[k] : 1; });
+          pick = q[0] === q[1] ? r.int(2) : q[1] > q[0] ? 1 : 0;
+        }
+        s.n[pick]++; toB += pick; if (r() < rate[pick]) s.w[pick]++;
+        if ((i + 1) % 500 === 0) { s.share.push([(s.n[0] + s.n[1]) / 1000, toB / 500]); toB = 0; }
+      }
+    }
+    function again(ui) { fresh(ui, FIRST); run(ui, 1000); }
+    function belief(w, n, lo, hi) { // Beta density, scaled later; computed with logs to avoid overflow
+      var a = w, b = n - w, m = n ? w / n : 0.5, o = [], top = (a ? a * Math.log(m) : 0) + (b && m < 1 ? b * Math.log(1 - m) : 0);
+      for (var i = 0; i <= 200; i++) { var x = lo + (hi - lo) * i / 200, y = (a ? (x > 0 ? a * Math.log(x) : -1e9) : 0) + b * Math.log(1 - x); o.push([x * 100, Math.exp(y - top)]); }
+      return o;
+    }
+    var pct = function (x) { return Math.round(x * 100) + '%'; };
+    CBViz.define('bandit', {
+      title: 'A bandit at work',
+      sub: 'You know the true rates, the method does not. It only sees who bought. The dashed lines are the true rates.',
+      init: again,
+      controls: [
+        { id: 'how', type: 'buttons', label: 'Method', value: 'ts', items: [{ text: 'Thompson', value: 'ts', run: again }, { text: 'Epsilon-greedy', value: 'eps', run: again }, { text: 'Even split', value: 'even', run: again }] },
+        { id: 'a', type: 'range', label: 'True rate of A', min: 2, max: 10, step: 0.5, value: 5, fmt: function (x) { return x.toFixed(1) + '%'; }, change: again },
+        { id: 'b', type: 'range', label: 'True rate of B', min: 2, max: 10, step: 0.5, value: 6, fmt: function (x) { return x.toFixed(1) + '%'; }, change: again },
+        { type: 'buttons', items: [
+          { text: '+1,000 visitors', run: function (ui) { run(ui, 1000); } }, { text: '+10,000 visitors', run: function (ui) { run(ui, 10000); } },
+          { text: 'Other luck', run: function (ui) { var n = ui.state.n[0] + ui.state.n[1]; fresh(ui, ui.state.seed + 1); run(ui, n); } },
+          { text: 'Start again', run: function (ui) { ui.set('how', 'ts'); ui.set('a', 5); ui.set('b', 6); again(ui); } }
+        ] }
+      ],
+      legend: [{ color: 1, name: 'A' }, { color: 2, name: 'B' }],
+      plots: [
+        { id: 'belief', h: 200, label: 'Curves of plausible rates for A and B', x: { min: 1, max: 12, label: 'Plausible rate, in %' }, y: { min: 0, max: 1.15, hide: true } },
+        { id: 'share', h: 210, label: 'Share of visitors sent to B, for each 500 visitors', x: function (v) { return { min: 0, max: Math.max(5, v.kilo || 5), label: 'Visitors, in thousands' }; }, y: { min: 0, max: 1, ticks: [0, 0.5, 1], fmt: pct, label: 'Share sent to B' } }
+      ],
+      draw: function (v, ui) {
+        var s = ui.state, n = s.n[0] + s.n[1];
+        if (v.kilo !== n / 1000) { v.kilo = n / 1000; ui.plot('share').begin(v); }
+        var p = ui.plot('belief'), q = ui.plot('share');
+        [0, 1].forEach(function (k) {
+          var c = belief(s.w[k], s.n[k], 0.01, 0.12); p.area(c, { color: k + 1, opacity: 0.18 }).line(c, { color: k + 1, width: 2.5 });
+          p.seg(k ? v.b : v.a, 0, k ? v.b : v.a, 1.05, { color: k + 1, dash: '4 4' });
+        });
+        q.hline(0.5).line(s.share.slice(1), { color: 2, width: 2.5 });
+        var best = Math.max(v.a, v.b), lost = (s.n[0] * (best - v.a) + s.n[1] * (best - v.b)) / 100, even = n / 2 * Math.abs(v.a - v.b) / 100, m = [0, 1].map(function (k) { return s.n[k] ? 100 * s.w[k] / s.n[k] : 0; });
+        ui.read({ 'Visitors so far': n.toLocaleString('en-US'), 'Sent to B in total': pct(s.n[1] / n), 'Purchases lost to the worse version': lost.toFixed(0), 'Lost with an even split': even.toFixed(0) });
+        var recent = s.share.slice(-2).reduce(function (t, x) { return t + x[1]; }, 0) / Math.min(2, s.share.length - 1), good = v.b > v.a ? recent : 1 - recent, seen = 'Measured so far: A ' + m[0].toFixed(1) + '%, B ' + m[1].toFixed(1) + '%. ';
+        ui.say(v.a === v.b ? seen + 'Both versions are equally good, so nothing is lost. The bandit may still prefer one of them for a while, by chance.' :
+          v.how === 'even' ? seen + 'Half of the visitors always go to the worse version. In return, both rates are measured equally well.' :
+          good > 0.8 ? seen + pct(good) + ' of the last visitors went to the better version. ' + (v.how === 'eps' ? 'With 10% random picks it can never get above about 95%.' : 'In the random draws, its value is nearly always the higher one.') :
+          good < 0.45 ? seen + 'At the moment the method prefers the worse version, because of early luck. Add visitors and see whether it corrects itself.' :
+          seen + 'The method is not sure yet and tries both. Add more visitors.');
+      }
+    });
+  })();
+  </script>
+</body>
+</html>
