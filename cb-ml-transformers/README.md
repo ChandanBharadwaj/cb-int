@@ -8,7 +8,7 @@ It fills the gap between two things you may already know:
 
 The "middle" is what connects them: neural networks, attention, transformers, training, fine-tuning, compute and evaluation.
 
-**Live site:** https://chandanbharadwaj.github.io/cb-ml-transformers/
+**Live site:** https://chandanbharadwaj.github.io/cb-int/cb-ml-transformers/
 
 ## What's inside
 
@@ -45,15 +45,16 @@ Pure static HTML, CSS and vanilla JavaScript. There is no build step and there a
 - `assets/js/stepplayer.js` is the engine that plays the declarative SVG step animations.
 - `assets/css/site.css` is the one mobile-first, light-theme stylesheet.
 
-A GitHub Actions workflow (`.github/workflows/deploy.yml`) deploys the site to GitHub Pages on every push to `main`.
+The site is deployed with all other tracks by `.github/workflows/pages.yml` in the repo root on every push to `main`.
+The writing guide and page checks for all ML tracks are in `tools/ml/`.
 
 ## Local preview
 
 ```bash
+# from the repo root, so that links between tracks work
 python3 -m http.server 8000
-# open http://localhost:8000
+# open http://localhost:8000/cb-ml-transformers/
 ```
 
 You can also open the files directly via `file://`. The scripts are plain scripts, not ES modules, so they load without a server.
 
-<!-- Pages enabled: 2026-08-07T16:56Z -->

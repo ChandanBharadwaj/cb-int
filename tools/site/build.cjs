@@ -23,6 +23,7 @@ const TRACKS = [
   ['cb-ml', 'cb-ml'],
   ['cb-ml-transformers', 'cb-ml-transformers'],
   ['cb-nlp', 'cb-nlp'],
+  ['cb-ml-math', 'cb-ml-math'],
   ['cb-sys-design/docs', 'cb-sys-design'],
   ['dsa-interview', 'dsa-interview'],
   ['lld-interview', 'lld-interview'],
@@ -174,6 +175,7 @@ function frameFor(rel) {
   if (p[0] === 'cb-ml') return one('cbml', 'AI/ML & GenAI', 'cb-ml/index.html');
   if (p[0] === 'cb-ml-transformers') return one('tf', 'Transformers', 'cb-ml-transformers/index.html');
   if (p[0] === 'cb-nlp') return one('nlp', 'Applied NLP', 'cb-nlp/index.html');
+  if (p[0] === 'cb-ml-math') return one('math', 'Math & Statistics', 'cb-ml-math/index.html');
   if (p[0] === 'dsa-interview') return one('dsa', 'DSA Runbook', 'dsa-interview/index.html', 'dsa-interview/index.html#curriculum');
   if (p[0] === 'lld-interview') return one('lld', 'LLD Runbook', 'lld-interview/index.html', 'lld-interview/index.html#curriculum');
   return null;

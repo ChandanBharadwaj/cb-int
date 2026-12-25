@@ -1,71 +1,51 @@
-# cb-ml — Modern AI/ML & GenAI, the pragmatic way
+# cb-ml: AI and machine learning, step by step
 
-A hands-on, **mobile-friendly** learning site for modern AI/ML, Deep Learning, Transformers,
-NLP, Gen AI, LLMs and SLMs — built for engineers who ship. Every topic comes with an
-**animated diagram**, **interview Q&amp;A**, and **fully-commented PyTorch / Hugging Face code**.
+A mobile-friendly learning site for machine learning, deep learning, language models and running them in production.
+It is written for software developers who meet a topic for the first time.
 
-The whole site is organized around one idea — the **escalation ladder**:
+The site is organized around one idea, the **escalation ladder**: use the cheapest tool that works.
 
-> Can a plain **algorithm / rules** solve it? → no → **classical ML**? (cheap, CPU, interpretable)
-> → not enough → **deep learning**? → only then → **LLM / GenAI**?
-> …and at every rung: **CPU or GPU? what's the cost &amp; latency?**
+1. Can plain **rules or code** solve it?
+2. If not, can **classical ML** solve it? It is cheap, runs on a CPU and is easier to explain.
+3. If not, does **deep learning** solve it?
+4. Only then consider a **large language model (LLM)**.
 
-**Use the cheapest tool that actually works.**
+At every step, ask what hardware it needs, what it costs and how fast it answers.
 
-## 🔗 Live site
-
-Once GitHub Pages is enabled, it's here:
-
-**https://chandanbharadwaj.github.io/cb-ml/**
+**Live site:** https://chandanbharadwaj.github.io/cb-int/cb-ml/
 
 ## What's inside
 
-- **Part 1 · Foundations** — What is ML? · When to Use ML (the ladder) · Classical ML · Fitting &amp; Generalization · Neural Networks &amp; Deep Learning · Tokenization, Embeddings &amp; NLP · Transformers &amp; Self-Attention · GenAI, LLMs &amp; SLMs
-- **Part 2 · Building with LLMs** — Prompt Engineering · Vector DBs &amp; Embeddings · RAG · Agents
-- **Part 3 · Train · Tune · Optimize · Evaluate** — Fine-tuning · Inference Optimization · Metrics &amp; Evaluation
-- **Part 4 · Production &amp; Problem-Solving** — MLOps &amp; Production · Problem → Solution · Multimodal
-- **Reference** — Glossary of every abbreviation and term used on the site
+36 lessons in six parts, plus a glossary:
 
-All 18 topic pages are live. Page order lives in one place: `CBML_NAV` in `assets/app.js`.
+- **Part 1 · Foundations & Concepts**: what ML is, when to use it, classical ML overview, overfitting, neural networks, tokens and embeddings, transformers, generative AI
+- **Part 2 · Classical ML in Depth**: regression, feature engineering, boosted trees, validation and tuning, unsupervised learning, explaining predictions, forecasting, recommenders, survival analysis
+- **Part 3 · Deep Learning Beyond Text**: computer vision, autoencoders/VAEs/GANs, graph neural networks, reinforcement learning, multimodal models
+- **Part 4 · Building with LLMs**: prompts, vector databases, RAG, agents, context engineering
+- **Part 5 · Train · Tune · Optimize · Evaluate**: fine-tuning, inference optimization, metrics
+- **Part 6 · Production & Problem-Solving**: MLOps, ML data, serving from Java and Spring, experiments, fairness and privacy, worked business cases
 
-## Writing style
+Related tracks: `cb-ml-math/` (math and statistics), `cb-ml-transformers/` (transformers in depth), `cb-nlp/` (text tasks in production).
 
-Pages are written for an engineer meeting the topic for the first time:
+## How it is built
 
-- One idea per sentence, about 20 words at most. Active voice.
-- Plain words first, then the term in brackets. Spell out every abbreviation on first use, and link it to the glossary.
-- Explain each concept as: what it is → why it exists → a tiny example → the catch.
-- Say exactly what goes wrong; no vague warnings.
-- No filler (“just”, “simply”, “obviously”, “magic”, “huge deal”).
-- One term per concept, US spelling, numbers instead of adjectives.
+Plain HTML, CSS and JavaScript, with no build step for the track. The only outside dependency is
+[highlight.js](https://highlightjs.org/) for code coloring. The site stays readable without it.
 
-## Tech
+- `assets/app.js`: `CBML_NAV` is the one place for page order, titles and card texts.
+- `assets/viz/`: infographics and interactive charts, shared by all ML tracks. See `tools/ml/VISUALS.md`.
+- Page files keep their old names (`p1-…` to `p4-…`), so links from outside still work. The part number shown on the page comes from `CBML_NAV`.
 
-Pure HTML + CSS + vanilla JavaScript. No build step, no framework. The only external
-dependency is [highlight.js](https://highlightjs.org/) (via CDN) for code coloring; the site
-stays readable even if that's blocked.
+## Writing and checking pages
+
+`tools/ml/STYLE.md` is the writing guide. It also lists the three checks: page structure, example code and rendering.
 
 ## Running locally
 
 ```bash
-# from the repo root
+# from the repo root, so that links between tracks work
 python3 -m http.server 8000
-# then open http://localhost:8000
+# then open http://localhost:8000/cb-ml/
 ```
 
-## Enabling GitHub Pages (one-time, ~20 seconds)
-
-The site is plain static files served straight from `main`, so no build/Action is needed
-(a `.nojekyll` file tells GitHub to serve the files as-is). Turn Pages on once:
-
-1. Go to the repo on GitHub → **Settings → Pages**.
-2. Under **Build and deployment → Source**, choose **Deploy from a branch**.
-3. Set **Branch: `main`** and **folder: `/ (root)`**, then **Save**.
-4. Wait ~1 minute, then open **https://chandanbharadwaj.github.io/cb-ml/**.
-
-Every later `git push` to `main` updates the live site automatically. (GitHub can't enable
-Pages via the API for a repo that never had it, which is why this one manual step is required.)
-
----
-
-*A personal, open learning project. Built to be read on a phone.*
+The site is deployed with all other tracks by `.github/workflows/pages.yml` on every push to `main`.
