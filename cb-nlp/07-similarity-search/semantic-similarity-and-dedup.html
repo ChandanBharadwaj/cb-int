@@ -13,17 +13,24 @@
   <h1>Semantic Similarity &amp; Dedup</h1>
 
   <p>
-    Semantic similarity turns two texts into vectors and compares them with one number. That number
+    Semantic similarity turns two texts into vectors (lists of numbers that stand for meaning). It then
+    compares the two vectors with one number: a high number means the texts say similar things. That number
     answers questions such as "is this the same question again?", "have we already answered this
     prompt?" and "which of these 4 million records say the same thing?". This page covers the applied
     side. You will learn how to encode text well and which distance to use. You will also learn how to
     pick a threshold you can defend, and how to find duplicates (dedup) without comparing every pair.
-    Everything is stored in Postgres with the pgvector extension.
+    Everything is stored in Postgres with pgvector, an extension that adds a vector column type and vector search.
+  </p>
+
+  <p>
+    <strong>In short:</strong> an embedding model turns each text into a vector. "Charged twice" and
+    "billed two times" share no words, but their vectors land close together. Above a cut-off value
+    (the threshold), you treat two texts as the same. People label sample pairs so you can choose that value.
   </p>
 
   <h2>Pipeline at a glance</h2>
 
-  <p>Every similarity feature on this page uses this flow. Duplicate tickets, near-duplicate documents and a semantic cache differ only in the action at the end.</p>
+  <p>Every similarity feature on this page uses this flow. Duplicate tickets, near-duplicate documents and a semantic cache (reusing a stored answer for a similar question) differ only in the action at the end.</p>
 
   <div class="flow" role="list" aria-label="Semantic similarity pipeline">
     <div class="stage in" role="listitem">
@@ -39,7 +46,7 @@
     <div class="stage" role="listitem">
       <span class="st-name">Store</span>
       <span class="st-lib">pgvector · HNSW</span>
-      <span class="st-note">vector(n) column + ANN index</span>
+      <span class="st-note">vector(n) column + search index</span>
     </div>
     <div class="stage" role="listitem">
       <span class="st-name">Candidate pairs</span>
@@ -63,8 +70,17 @@
     </div>
   </div>
 
+  <p>
+    Some terms in the diagram:
+  </p>
+  <ul>
+    <li><strong>Cosine</strong> similarity compares the direction of two vectors. 1 means the same direction, 0 means unrelated.</li>
+    <li><strong>ANN</strong> (Approximate Nearest Neighbor) search finds the closest vectors quickly. It may miss a few.</li>
+    <li><strong>HNSW</strong> is the most common ANN index. It links each vector to its near neighbors and walks along those links.</li>
+  </ul>
+
   <div class="connect callout">
-    <div class="co-head">What you already know</div>
+    <div class="co-head">Useful background</div>
     <p>
       <a href="../../cb-ml-transformers/09-sentence-embeddings/from-tokens-to-a-sentence-vector.html">From Tokens to a Sentence Vector</a>
       shows how a sentence becomes one vector. The model averages its token vectors (mean pooling) and
@@ -72,7 +88,7 @@
       <a href="../../cb-ml-transformers/02-embeddings/embedding-properties-and-limits.html">Properties &amp; Limits of Embeddings</a>
       covers what embedding spaces can and cannot represent.
       <a href="../../cb-ml-transformers/09-sentence-embeddings/embeddings-in-production.html">Embeddings in Production</a>
-      covers storage math and index settings. This page uses those ideas without repeating them.
+      covers storage math and index settings. You can follow this page without them. Read them when you want to know why a method works.
     </p>
   </div>
 
@@ -84,13 +100,16 @@
     matter more than the model name:
   </p>
   <ul>
-    <li><strong>Batching</strong> sets throughput: more texts per forward pass means more texts per second.</li>
-    <li><strong>Normalization</strong> scales each vector to length 1, so dot product equals cosine.</li>
-    <li><strong>Prompts</strong> are prefixes such as <code>query:</code> or an instruction. Many models expect one and score lower without it, with no error.</li>
-    <li><strong>Truncation</strong> drops every token past <code>max_seq_length</code> without a warning.</li>
+    <li><strong>Batching</strong> means sending many texts through the model in one run (a forward pass). It sets throughput: a bigger batch means more texts per second, until memory runs out.</li>
+    <li><strong>Normalization</strong> scales each vector to length 1. Cosine is the dot product (multiply matching numbers, then add) divided by the two lengths. With both lengths equal to 1, the dot product alone gives the cosine.</li>
+    <li><strong>Prompts</strong> are short texts added in front of the input, such as <code>query:</code> or an instruction. Many models were trained with one. If you leave it out, quality drops and no error tells you.</li>
+    <li><strong>Truncation</strong> cuts long inputs. The model drops every token (word piece) past <code>max_seq_length</code> without a warning.</li>
   </ul>
-
-<pre><code>from sentence_transformers import SentenceTransformer
+  <p>
+    The code below encodes three tickets and compares each one with the others. The first two mean
+    the same thing, so expect a high score between them and a low score against the third.
+  </p>
+  <pre><code>from sentence_transformers import SentenceTransformer
 
 # Encode: a small, widely deployed English model (384 dims, 512-token limit)
 model = SentenceTransformer("BAAI/bge-small-en-v1.5", device="cuda")
@@ -123,7 +142,8 @@ print(sim.round(decimals=2))
   <p>
     A symmetric task compares like with like, as in duplicate detection or clustering. Both sides get
     the same prompt. An asymmetric task compares different kinds of text, such as a short query
-    against a long passage. Each side often needs its own prefix:
+    against a long passage. Each side often needs its own prefix, so the model knows which kind of text it is reading.
+    Some widely used embedding models show the pattern:
   </p>
   <ul>
     <li>E5 models expect <code>query: </code> on queries and <code>passage: </code> on passages.</li>
@@ -132,7 +152,7 @@ print(sim.round(decimals=2))
   </ul>
   <p>
     Since sentence-transformers v5, <code>encode_query()</code> and <code>encode_document()</code>
-    apply the model's stored prompts for you.
+    apply the model's stored prompts for you. The code also shows a prefix added by hand.
   </p>
 
 <pre><code>from sentence_transformers import SentenceTransformer
@@ -155,13 +175,13 @@ qv = e5.encode(["query: refund a duplicate payment"], normalize_embeddings=True)
 pv = e5.encode(["passage: Refunds for double charges are issued within 5 days."],
                normalize_embeddings=True)</code></pre>
 
-  <h3>Truncation is silent</h3>
+  <h3>Long texts are cut without a warning</h3>
 
   <p>
     Encode a 2,000-token contract with a 512-token model and you get a vector of its first page only.
     For dedup, two documents with the same header can then look identical. Measure token lengths
     before you choose a model. If many inputs exceed the limit, split them into chunks or pick a
-    long-context model.
+    long-context model. The code prints the p95 length and the share of texts that get cut. The p95 is the length that 95% of texts stay under.
   </p>
 
 <pre><code>import numpy as np
@@ -175,16 +195,23 @@ model.max_seq_length = 256   # shorter cap = faster (attention cost grows with l
   <h2>Compress</h2>
 
   <p>
-    Two techniques shrink vectors without changing the model.
+    A vector with 768 dimensions (768 numbers) takes 3 KB. At millions of rows, that fills memory and
+    slows search. Two techniques shrink vectors without changing the model.
   </p>
   <ul>
     <li><strong>Matryoshka</strong> models are trained so the first dimensions carry most of the meaning (Matryoshka Representation Learning, MRL). You can keep the first 256 of 768 dimensions.</li>
-    <li><strong>Quantization</strong> stores each dimension in fewer bits: int8 is 4x smaller and one bit is 32x smaller.</li>
+    <li><strong>Quantization</strong> stores each dimension in fewer bits. A normal float uses 32 bits. An 8-bit integer (int8) is 4x smaller. One bit, which keeps only plus or minus, is 32x smaller.</li>
   </ul>
   <p>
-    Binary vectors lose some recall. To win it back, search with the bits first, then rescore the top
-    few hundred results with full vectors. Re-normalize every vector after you truncate it, or cosine
-    and dot product stop matching.
+    Binary vectors lose some recall: the search misses some of the true nearest neighbors, because one
+    bit per dimension is a rough copy. To win it back, search with the bits first, then rescore the top
+    few hundred results with full vectors. Re-normalize every vector after you truncate it. Cutting
+    off dimensions makes the vector shorter than 1, so the dot product no longer equals cosine.
+  </p>
+  <p>
+    The code truncates to 256 dimensions, then makes an int8 copy and a one-bit copy.
+    An int8 has only 256 possible values, so the library first looks at sample vectors
+    to learn the range of each dimension (calibration).
   </p>
 
 <pre><code>from sentence_transformers import SentenceTransformer
@@ -211,29 +238,36 @@ fast = mrl.encode(["search_query: refund"], precision="ubinary")</code></pre>
     <tr><td>float32</td><td>3,072</td><td>Default; exact copy for rescoring</td></tr>
     <tr><td>float16 / pgvector <code>halfvec</code></td><td>1,536</td><td>Half the storage; quality change is usually negligible</td></tr>
     <tr><td>Matryoshka 256-d float32</td><td>1,024</td><td>Smaller index when the model supports MRL</td></tr>
-    <tr><td>int8</td><td>768</td><td>Managed vector stores, FAISS SQ8 (8-bit scalar quantization)</td></tr>
-    <tr><td>binary (<code>ubinary</code>)</td><td>96</td><td>First-pass Hamming search, then rescore</td></tr>
+    <tr><td>int8</td><td>768</td><td>Managed vector stores; the vector library FAISS calls it SQ8 (8-bit scalar quantization)</td></tr>
+    <tr><td>binary (<code>ubinary</code>)</td><td>96</td><td>First-pass search by Hamming distance (how many bits differ), then rescore</td></tr>
   </table>
 
   <h2>Cosine, dot product or Euclidean</h2>
 
+  <p>
+    There are three common ways to compare two vectors a and b. Cosine looks at the angle between
+    them. The dot product (a·b) multiplies matching numbers and adds them up. Euclidean distance
+    ‖a − b‖ is the straight-line distance between them. ‖a‖ means the length (norm) of a.
+  </p>
+
   <div class="formula">
     <div class="math">cos(a, b) = a·b / (‖a‖ ‖b‖) &nbsp;&nbsp;&nbsp; ‖a − b‖² = 2 − 2·cos(a, b) &nbsp;(when ‖a‖ = ‖b‖ = 1)</div>
-    <div class="plain"><b>In plain words:</b> on unit-length vectors, cosine, dot product and Euclidean distance rank neighbors in the same order. Normalize once when you write the vector, then query with the cheapest operator (dot product).</div>
+    <div class="plain"><b>In plain words:</b> cosine is the dot product divided by both lengths. When both lengths are 1, all three give the same ranking. For example, cosine 0.8 means dot product 0.8 and squared distance 0.4. Normalize once when you write the vector, then query with the cheapest operator (dot product).</div>
   </div>
 
   <p>
     The three metrics differ only when vectors are not normalized. Dot product then favors long
     vectors. Some retrieval models use this on purpose: the vector length encodes something like "how
-    informative this passage is". Use the metric named on the model card. In pgvector, the query
-    operator must match the index operator class. If they differ, Postgres ignores the index and
+    informative this passage is". Use the metric named on the model card (the model's documentation page). In pgvector, each metric
+    has its own query operator. You also name the metric when you build the index, through the
+    operator class (opclass). The two must match. If they differ, Postgres ignores the index and
     scans every row.
   </p>
 
   <table class="libs">
     <tr><th>Metric</th><th>pgvector operator</th><th>Index opclass</th><th>Note</th></tr>
     <tr><td>Cosine distance (1 − cos)</td><td><code>&lt;=&gt;</code></td><td><code>vector_cosine_ops</code></td><td>Safe default</td></tr>
-    <tr><td>Negative inner product</td><td><code>&lt;#&gt;</code></td><td><code>vector_ip_ops</code></td><td>Fastest on normalized vectors; returns −dot</td></tr>
+    <tr><td>Negative inner product</td><td><code>&lt;#&gt;</code></td><td><code>vector_ip_ops</code></td><td>Fastest on normalized vectors; returns −dot, because Postgres sorts smallest first</td></tr>
     <tr><td>Euclidean (L2)</td><td><code>&lt;-&gt;</code></td><td><code>vector_l2_ops</code></td><td>Same ranking as cosine on unit vectors</td></tr>
     <tr><td>Hamming</td><td><code>&lt;~&gt;</code></td><td><code>bit_hamming_ops</code></td><td>For binary-quantized <code>bit(n)</code></td></tr>
   </table>
@@ -241,11 +275,15 @@ fast = mrl.encode(["search_query: refund"], precision="ubinary")</code></pre>
   <h2>Score: semantic textual similarity</h2>
 
   <p>
-    Semantic Textual Similarity (STS) scores a pair of texts on a graded scale. The STS-B benchmark
-    uses 0 to 5. Benchmarks report the Spearman rank correlation between model cosine and human
-    scores. It asks "does the model order pairs the same way people do?". It does not ask whether
-    the number itself is calibrated. Run the same check on a few hundred of your own labeled pairs
-    before you trust a model on your domain.
+    Semantic Textual Similarity (STS) scores a pair of texts on a graded scale. In STS-B, a public
+    test set, people rated each pair from 0 (unrelated) to 5 (same meaning). Benchmarks then report
+    the Spearman rank correlation between the model's cosine and the human scores. Spearman compares
+    two orderings: 1 means the same order, 0 means no relation. It asks "does the model order pairs
+    the same way people do?". It does not ask whether the number itself is right.
+  </p>
+  <p>
+    Run the same check on a few hundred of your own labeled pairs before you trust a model on your
+    domain.
   </p>
 
 <pre><code>from datasets import load_dataset
@@ -267,7 +305,11 @@ print(f"Spearman = {rho:.3f}")
 
   <p>
     A duplicate detector is a binary classifier on pairs. It answers "same or not" from one cosine
-    score. The threshold is a business decision, expressed as a precision target:
+    score. Two numbers describe how good its answers are. <strong>Precision</strong> is the share of
+    flagged pairs that are true duplicates. <strong>Recall</strong> is the share of true duplicates
+    that get flagged. A higher threshold flags fewer pairs, so precision usually goes up and recall
+    goes down. Which one matters more depends on what happens next. That makes the threshold a
+    business decision, expressed as a precision target:
   </p>
   <ul>
     <li>Auto-merging customer records needs very high precision, because a wrong merge corrupts data.</li>
@@ -275,8 +317,9 @@ print(f"Spearman = {rho:.3f}")
   </ul>
   <p>
     Label 300 to 1,000 pairs drawn from the candidate generator you will run in production. Do not
-    label random pairs: almost all of them are easy non-duplicates. Then read the threshold off the
-    precision-recall curve.
+    label random pairs: almost all of them are easy non-duplicates, so they tell you nothing about the
+    hard cases. The precision-recall curve lists precision and recall at every possible threshold.
+    The code keeps the thresholds that reach 95% precision and picks the one with the best recall.
   </p>
 
 <pre><code>import numpy as np
@@ -310,8 +353,9 @@ cfg = {"model": "BAAI/bge-small-en-v1.5", "revision": "main", "dup_threshold": f
       family is known for this). Others spread pairs across 0.1 to 0.9. So 0.85 can mean
       "near-identical" for one model and "same topic" for another. Re-derive the threshold from the
       same labeled pairs after any of these changes: a model upgrade, a fine-tune, a new prompt, new
-      truncation or new quantization. A band of two thresholds is often safer than one. Pairs above
-      the upper one are accepted, and pairs between the two go to review.
+      truncation or new quantization. Two thresholds are often safer than one. Pairs above
+      the upper one are accepted, pairs below the lower one are rejected, and pairs between the two
+      (the uncertain band) go to review.
     </p>
   </div>
 
@@ -320,11 +364,16 @@ cfg = {"model": "BAAI/bge-small-en-v1.5", "revision": "main", "dup_threshold": f
   <p>
     A <strong>bi-encoder</strong> embeds each text on its own. You can index millions of vectors and
     compare them with a dot product. A <strong>cross-encoder</strong> reads both texts together in one
-    transformer pass and outputs one score. It catches negation and small, important differences that a
-    single pooled vector blurs, such as "cancel my subscription" vs "cancel my order". The catch: it
-    must run once per pair, so you cannot index it. The standard design uses the bi-encoder to find
+    model run and outputs one score. It can compare word with word. So it catches negation and small,
+    important differences, such as "cancel my subscription" vs "cancel my order". A bi-encoder has
+    already averaged each text into one vector, and that averaging blurs such details. The catch: a
+    cross-encoder must run once per pair. It produces no vector per text, so there is nothing to index. The standard design uses the bi-encoder to find
     candidates and the cross-encoder to check the uncertain band.
     <a href="../../cb-ml-transformers/09-sentence-embeddings/siamese-networks-sbert.html">Siamese Networks &amp; SBERT</a> explains the mechanics.
+  </p>
+  <p>
+    The function at the end of this code shows the two-threshold idea. A cosine of 0.93 or more is
+    accepted, below 0.80 is rejected, and only the pairs in between pay for the cross-encoder.
   </p>
 
 <pre><code>from sentence_transformers import CrossEncoder
@@ -355,8 +404,8 @@ def is_duplicate(cos: float, pair: tuple[str, str], lo: float = 0.80, hi: float 
     match, and only those pairs get an exact score. Two blocking families cover most needs:
   </p>
   <ul>
-    <li><strong>MinHash LSH</strong> (Locality-Sensitive Hashing) finds texts that share many word sequences. It catches near-identical copies, templated emails and scraped pages.</li>
-    <li><strong>ANN search</strong> (Approximate Nearest Neighbor) finds texts with nearby embeddings. It catches paraphrases.</li>
+    <li><strong>MinHash LSH</strong> (Locality-Sensitive Hashing) finds texts that share many word sequences. It catches near-identical copies, templated emails and scraped pages. It compares words, not meaning (lexical).</li>
+    <li><strong>ANN search</strong> (Approximate Nearest Neighbor) finds texts with nearby embeddings. It catches paraphrases: the same meaning in different words.</li>
   </ul>
   <p>
     Run the cheap lexical stage first. It removes most exact and near-exact copies before you pay to
@@ -393,17 +442,24 @@ def is_duplicate(cos: float, pair: tuple[str, str], lo: float = 0.80, hi: float 
     <div class="stage out" role="listitem">
       <span class="st-name">Group</span>
       <span class="st-lib">union-find · community_detection</span>
-      <span class="st-note">clusters → keep one canonical</span>
+      <span class="st-note">clusters → keep one main copy</span>
     </div>
   </div>
 
   <h3>Exact hash and MinHash LSH</h3>
 
   <p>
-    A shingle is a run of k consecutive words. Jaccard similarity is the share of shingles two texts
-    have in common. MinHash estimates Jaccard similarity from a short signature instead of the full
-    sets. LSH then puts signatures into buckets, and only texts that share a bucket get compared. Web
-    crawlers use the same technique to find near-duplicate pages (see <a href="../../cb-sys-design/system-design/systems/web-crawler.html">Web Crawler</a>).
+    A normal hash finds only exact copies: change one word and the hash changes completely. MinHash
+    finds texts that are almost the same. It works in four steps:
+  </p>
+  <ul>
+    <li>Cut each text into <strong>shingles</strong>. A shingle is a run of k consecutive words. With k = 2, "please refund my order" gives "please refund", "refund my" and "my order".</li>
+    <li>Compare the two sets of shingles with <strong>Jaccard similarity</strong>: the number of shared shingles divided by the number of different shingles in total. If 8 of 10 are shared, Jaccard is 0.8.</li>
+    <li>Avoid storing the full sets. <strong>MinHash</strong> shrinks each set to a short signature (128 numbers here). The share of equal numbers in two signatures estimates their Jaccard similarity.</li>
+    <li>Avoid comparing every signature with every other. <strong>LSH</strong> puts similar signatures into the same bucket, and only texts that share a bucket get compared.</li>
+  </ul>
+  <p>
+    Web crawlers use the same technique to find near-duplicate pages (see <a href="../../cb-sys-design/system-design/systems/web-crawler.html">Web Crawler</a>).
   </p>
 
 <pre><code>import hashlib, re, unicodedata
@@ -438,7 +494,7 @@ for i, t in norm.items():
 
 lexical_pairs = {tuple(sorted((i, j))) for i in sigs for j in lsh.query(sigs[i]) if i != j}</code></pre>
 
-  <p>In Postgres, the exact-hash stage is one query. Run it before anything else.</p>
+  <p>In Postgres, the exact-hash stage is one query. It groups rows whose cleaned text has the same hash. Run it before anything else.</p>
 
 <pre data-lang="sql"><code>-- Exact hash: groups of tickets identical after normalization
 SELECT md5(lower(regexp_replace(body, '\s+', ' ', 'g'))) AS h,
@@ -452,12 +508,14 @@ ORDER BY n DESC;</code></pre>
   <h3>Paraphrase mining and community detection</h3>
 
   <p>
+    Paraphrase mining means finding all pairs of texts that say the same thing in different words.
     For up to a few hundred thousand texts, use <code>sentence_transformers.util.paraphrase_mining</code>.
-    It compares every text with every other in chunks and keeps the top-k per text. It returns
-    <code>[score, i, j]</code> lists sorted by score. <code>util.community_detection</code> turns
-    those scores into duplicate groups. Every member of a group scores above a threshold against the
-    group's center. For larger corpora, build a FAISS (Facebook AI Similarity Search) or pgvector ANN
-    index and query the top-k neighbors of each item.
+    It compares every text with every other in chunks and keeps the best k matches per text (top-k). It returns
+    <code>[score, i, j]</code> lists sorted by score, where i and j are positions in your list.
+    <code>util.community_detection</code> takes the embeddings and returns duplicate groups. Every member of a group scores above a threshold against the
+    group's center. For larger collections, build an ANN index and query the nearest neighbors of each item. FAISS
+    (Facebook AI Similarity Search) is a library that keeps such an index in memory. pgvector keeps it
+    in Postgres. 
   </p>
 
 <pre><code>from sentence_transformers import SentenceTransformer, util
@@ -488,6 +546,11 @@ semantic_pairs = {(min(i, int(j)), max(i, int(j)), float(s))
                   for i in range(len(x)) for s, j in zip(sims[i, 1:], nbrs[i, 1:])
                   if j &gt;= 0 and s &gt;= 0.80}</code></pre>
 
+<p>
+    You now have pairs, but you want groups. Union-find is a small data structure that does this: each
+    accepted pair joins two groups into one. The last lines collect every group with more than one member.
+  </p>
+
 <pre><code>class UnionFind:
     """Group: merge accepted pairs into duplicate clusters (transitive closure)."""
     def __init__(self, n: int):
@@ -513,9 +576,9 @@ for i in range(len(texts)):
 dupe_groups = [c for c in clusters.values() if len(c) &gt; 1]</code></pre>
 
   <p>
-    Union-find merges matches transitively (transitive closure). If A matches B and B matches C, all
+    Union-find follows chains of matches (transitive closure). If A matches B and B matches C, all
     three form one group, even when A and C score low. That is correct for exact copies. For
-    paraphrases it can chain unrelated items into one group. <a href="../07-similarity-search/clustering-and-text-matching.html">M7.3</a>
+    paraphrases it can chain unrelated items into one group. <a href="../07-similarity-search/clustering-and-text-matching.html">Clustering &amp; Text Matching (M7.3)</a>
     covers chaining and how to evaluate clusters pair by pair.
   </p>
 
@@ -525,9 +588,15 @@ dupe_groups = [c for c in clusters.values() if len(c) &gt; 1]</code></pre>
     If Postgres is your system of record, store vectors next to the rows. You keep transactions,
     joins, row-level security and one backup. The Interview Atlas page
     <a href="../../atlas/sql/pgvector-similarity-search.html">pgvector &amp; similarity search</a>
-    covers index internals and the filter trap. Below is a production schema for duplicate tickets.
+    covers index internals and the filter trap: the index finds the nearest rows first, and your
+    <code>WHERE</code> clause may then remove most of them. Below is a production schema for duplicate tickets.
     It uses an HNSW index (Hierarchical Navigable Small World, a graph-based ANN index). Every row
     stores the model version.
+  </p>
+  <p>
+    Three settings control the index. <code>m</code> is the number of links per vector.
+    <code>ef_construction</code> is how hard the build looks for good links. <code>ef_search</code> is
+    how many candidates a query keeps while it searches. Higher values find more true neighbors and run slower.
   </p>
 
 <pre data-lang="sql"><code>CREATE EXTENSION IF NOT EXISTS vector;
@@ -559,6 +628,11 @@ ORDER BY e.embedding &lt;#&gt; $1
 LIMIT 5;
 COMMIT;</code></pre>
 
+<p>
+    The Python function below ties the stages together for one new ticket: encode the text, fetch the five
+    nearest open tickets, and keep those above the threshold. <code>psycopg</code> is the Postgres driver.
+  </p>
+
 <pre><code>import numpy as np
 import psycopg
 from pgvector.psycopg import register_vector
@@ -584,9 +658,10 @@ with psycopg.connect("postgresql://app@db/support") as conn:
   <h3>Binary quantization inside Postgres</h3>
 
   <p>
-    For large tables, index a binary copy of each vector. Search that index for a shortlist, then
-    rescore the shortlist with the full vector. This is the "cheap wide net, then precise net"
-    pattern applied to storage. An expression index holds the binary copy, so you need no extra column.
+    For large tables, index a binary copy of each vector, with one bit per dimension. The index is then
+    small enough to stay in memory. Search it for a rough shortlist, then rescore the shortlist with the
+    full vectors. The first step is cheap and wide, and the second is precise. An expression index (an
+    index on a computed value) holds the binary copy, so you need no extra column.
   </p>
 
 <pre data-lang="sql"><code>CREATE INDEX ON ticket_embedding
@@ -606,19 +681,21 @@ LIMIT 10;</code></pre>
 
   <p>
     A semantic cache stores past answers from a large language model (LLM). When a new prompt is
-    close enough to one already answered, the cache returns the stored answer. For FAQ-style traffic
-    this can remove a large share of LLM calls. It can also return a confidently wrong answer.
-    "What is the refund window for EU orders?" and "... for US orders?" sit close together in
-    embedding space. To make the cache safe:
+    close enough to one already answered, the cache returns the stored answer. A normal cache needs the exact same prompt. A semantic cache also matches a reworded one. When many
+    users ask the same common questions, this can remove a large share of LLM calls. It can also return a
+    wrong answer that looks right. "What is the refund window for EU orders?" and "... for US orders?"
+    differ in one word, so their embeddings sit close together. The user asks about the US and gets the
+    EU answer. To make the cache safe:
   </p>
   <ul>
-    <li>Put everything that changes the answer in the cache key: model, system prompt version, tenant and tool results.</li>
+    <li>Put everything that changes the answer in the cache key: model, system prompt version, tenant (customer account) and tool results.</li>
     <li>Use a high threshold and set a time to live (TTL) on entries.</li>
     <li>Never cache personalized or time-sensitive responses.</li>
   </ul>
   <p>
     <a href="../../cb-sys-design/system-design/systems/llm-gateway.html">LLM Gateway</a> shows where
-    the cache sits in a gateway.
+    the cache sits in a gateway (the shared service that all LLM calls pass through).
+    Below are the cache table and the function that checks the cache before it calls the LLM.
   </p>
 
 <pre data-lang="sql"><code>CREATE TABLE llm_cache (
@@ -659,19 +736,21 @@ def cached_chat(conn, tenant: str, system_prompt_version: str, prompt: str) -&gt
   <h2>Embedding versioning and re-embedding</h2>
 
   <p>
-    Vectors from different models live in different spaces. The same holds for different revisions,
-    prompts or truncation settings of one model. Never compare vectors across spaces. Treat the
+    Vectors from different models live in different spaces: dimension 17 in one model has nothing to do
+    with dimension 17 in another. A distance between them is a meaningless number. The same holds for
+    different revisions, prompts or truncation settings of one model. Never compare vectors across
+    spaces. Treat the
     embedding model as part of the schema:
   </p>
   <ul>
     <li>Tag each row with <code>model_id</code>.</li>
-    <li>Re-embed into a new column or table, and build its index concurrently.</li>
+    <li>Re-embed into a new column or table. Build its index with <code>CONCURRENTLY</code>, so writes keep working.</li>
     <li>Re-derive the thresholds for the new model.</li>
     <li>Switch reads to the new vectors in one step.</li>
   </ul>
   <p>
     <a href="../../cb-ml-transformers/09-sentence-embeddings/embeddings-in-production.html">Embeddings in Production</a>
-    covers this blue-green procedure and its cost math.
+    covers this procedure and its cost math. It is called blue-green: old and new live side by side until you switch.
   </p>
 
 <pre data-lang="sql"><code>-- 1. New column for the new model (dimension may differ)
@@ -694,7 +773,7 @@ SELECT count(*) FILTER (WHERE embedding_v2 IS NULL) AS missing FROM ticket_embed
     <tr><th>Library</th><th>What it does here</th><th>Alternative</th></tr>
     <tr><td>sentence-transformers</td><td>Encodes with prompts, truncation and quantization; <code>util.paraphrase_mining</code> and <code>util.community_detection</code>; <code>CrossEncoder</code> scores pairs</td><td>Text Embeddings Inference (TEI) server; hosted embedding APIs</td></tr>
     <tr><td>pgvector (+ <code>pgvector</code> Python package)</td><td><code>vector</code>, <code>halfvec</code> and <code>bit</code> columns; HNSW index; distance operators; psycopg adapter</td><td>Qdrant, Milvus, Elasticsearch/OpenSearch kNN</td></tr>
-    <tr><td>faiss</td><td>In-memory ANN indexes (HNSW, IVF, PQ) for batch dedup jobs</td><td>hnswlib, usearch, ScaNN</td></tr>
+    <tr><td>faiss</td><td>In-memory ANN indexes for batch dedup jobs: HNSW (graph), IVF (groups vectors into lists), PQ (compresses vectors)</td><td>hnswlib, usearch, ScaNN</td></tr>
     <tr><td>datasketch</td><td>MinHash signatures and LSH buckets for lexical near-duplicates</td><td>text-dedup, Spark <code>MinHashLSH</code>, SimHash</td></tr>
     <tr><td>scikit-learn</td><td><code>precision_recall_curve</code> for threshold selection</td><td>Hand-written threshold sweep</td></tr>
     <tr><td>scipy</td><td>Spearman correlation for STS evaluation</td><td><code>EmbeddingSimilarityEvaluator</code> in sentence-transformers</td></tr>
@@ -705,9 +784,9 @@ SELECT count(*) FILTER (WHERE embedding_v2 IS NULL) AS missing FROM ticket_embed
 
   <ul>
     <li><strong>Throughput.</strong> A small encoder (about 33M parameters, 384 dims) embeds thousands of short texts per second on one modern GPU. On a CPU it manages low hundreds per second. Long inputs cut these rates sharply, because attention cost grows with length. Measure on your hardware with your own length distribution.</li>
-    <li><strong>Storage.</strong> One million 384-d float32 vectors take about 1.5 GB before index overhead. <code>halfvec</code> halves that, and binary codes cut it 32x. Postgres HNSW is fastest when the index fits in <code>shared_buffers</code> plus the OS page cache.</li>
-    <li><strong>Dedup jobs run in layers.</strong> Exact hash removes the cheap duplicates. MinHash removes the templated ones. Embeddings catch the paraphrases. A cross-encoder sees only the uncertain band, often a few percent of candidate pairs.</li>
-    <li><strong>Monitor the score distribution.</strong> Track the daily share of tickets that have a neighbor above the threshold. A sudden jump usually means one of two things. Either an outage is creating many real duplicates, or the encoder is broken and empty or truncated text collapses to one vector.</li>
+    <li><strong>Storage.</strong> One million 384-d float32 vectors take about 1.5 GB before index overhead. <code>halfvec</code> halves that, and binary codes cut it 32x. Postgres HNSW is fastest when the index fits in memory (<code>shared_buffers</code> plus the operating system's page cache).</li>
+    <li><strong>Dedup jobs run in layers.</strong> Exact hash removes identical copies. MinHash removes texts built from the same template. Embeddings catch the paraphrases. A cross-encoder sees only the uncertain band, often a few percent of candidate pairs.</li>
+    <li><strong>Monitor the score distribution.</strong> Track the daily share of tickets that have a neighbor above the threshold. A sudden jump usually means one of two things. Either an outage is creating many real duplicates, or the encoder is receiving empty or cut-off text, and all those texts get nearly the same vector.</li>
     <li><strong>Empty and boilerplate text.</strong> Very short inputs ("hi", "see attached") are near-identical to each other. Filter by a minimum token count before dedup. Otherwise every short ticket lands in one cluster.</li>
   </ul>
 
@@ -717,7 +796,7 @@ SELECT count(*) FILTER (WHERE embedding_v2 IS NULL) AS missing FROM ticket_embed
     <p><strong>Forgetting the prompt or prefix.</strong> E5 without <code>query:</code> or <code>passage:</code> loses quality with no error. So does an instruction model without its instruction. Prefer <code>encode_query</code> and <code>encode_document</code> when the model ships prompts.</p>
     <p><strong>Mixing vector spaces.</strong> A half-finished re-embed leaves old and new vectors in one index, and the nearest neighbors stop making sense. Filter on <code>model_id</code> and switch in one step.</p>
     <p><strong>Labeling random pairs.</strong> Random pairs are almost all obvious non-duplicates, so any threshold looks perfect on them. Label pairs from your candidate generator, with extra weight on the uncertain band.</p>
-    <p><strong>Over-eager semantic cache.</strong> Two prompts that differ in one entity (country, product, date) get the same cached answer, which is wrong for one of them. Scope the cache, keep the threshold high and log hits for review.</p>
+    <p><strong>A semantic cache that matches too easily.</strong> Two prompts that differ in one entity (country, product, date) get the same cached answer, which is wrong for one of them. Scope the cache, keep the threshold high and log hits for review.</p>
   </div>
 
   <div class="xref callout">
@@ -747,7 +826,7 @@ SELECT count(*) FILTER (WHERE embedding_v2 IS NULL) AS missing FROM ticket_embed
     <details>
       <summary>When do cosine similarity, dot product and Euclidean distance give different results?</summary>
       <div>
-        <p>Only when vectors are not unit length. For unit vectors, dot product equals cosine, and squared Euclidean distance equals 2 minus 2 times cosine. So all three rank neighbors identically. Without normalization, dot product favors vectors with large norms, and some models use this on purpose to encode salience. Euclidean distance then penalizes differences in norm. Use the metric the model was trained with, and normalize at write time if that metric is cosine. Also make sure the index operator class matches the query operator, or the database skips the index.</p>
+        <p>Only when vectors are not unit length (length 1). For unit vectors, dot product equals cosine, and squared Euclidean distance equals 2 minus 2 times cosine. So all three rank neighbors identically. Without normalization, dot product favors vectors with large norms (lengths). Some models use this on purpose, so that length shows how important a passage is. Euclidean distance then counts a difference in length as extra distance. Use the metric the model was trained with, and normalize at write time if that metric is cosine. Also make sure the index operator class matches the query operator, or the database skips the index.</p>
       </div>
     </details>
 
@@ -761,7 +840,7 @@ SELECT count(*) FILTER (WHERE embedding_v2 IS NULL) AS missing FROM ticket_embed
     <details>
       <summary>How do you deduplicate 50 million documents without comparing every pair?</summary>
       <div>
-        <p>With blocking. First I normalize and hash the text to remove exact duplicates. Then MinHash with LSH on word shingles catches near-identical copies; it needs no model and runs in parallel in Spark or a batch job. For paraphrases, I embed the remaining documents and query an ANN index (FAISS, pgvector or a vector database) for the top-k neighbors of each one. I keep pairs above a recall-oriented threshold and check the uncertain band with a cross-encoder. Connected components or community detection then form groups, and I keep one canonical member per group. Each stage shrinks the work for the next, so only candidate pairs ever get a precise score.</p>
+        <p>With blocking: cheap steps propose likely pairs, and only those pairs get a precise score. First I normalize and hash the text to remove exact duplicates. Then MinHash with LSH on word shingles (short runs of words) catches near-identical copies. It needs no model and runs in parallel in Spark or a batch job. For paraphrases, I embed the remaining documents and query an ANN index (FAISS, pgvector or a vector database) for the top-k neighbors of each one. I keep pairs above a low threshold that misses few duplicates, and check the uncertain band with a cross-encoder. Then I turn pairs into groups. Connected components joins everything linked by a chain of matches, and community detection requires members to be close to a center. I keep one main copy (canonical member) per group. Each stage shrinks the work for the next, so only candidate pairs ever get a precise score.</p>
       </div>
     </details>
 
@@ -775,14 +854,14 @@ SELECT count(*) FILTER (WHERE embedding_v2 IS NULL) AS missing FROM ticket_embed
     <details>
       <summary>What are Matryoshka embeddings and binary quantization, and what do they cost you?</summary>
       <div>
-        <p>Matryoshka Representation Learning (MRL) trains a model so the first dimensions carry most of the information. You can truncate a 768-d vector to 256 or 128 dimensions and re-normalize, with a modest quality loss. It only works for models trained this way. Binary quantization keeps only the sign of each dimension. Vectors become 32x smaller and are searched with Hamming distance, at a noticeable loss of recall. The standard fix is to fetch a few hundred candidates from the binary index and rescore them with float vectors, which recovers most of the loss. Every one of these changes shifts the score distribution, so you must recalibrate thresholds.</p>
+        <p>Matryoshka Representation Learning (MRL) trains a model so the first dimensions carry most of the information. You can truncate a 768-d vector to 256 or 128 dimensions and re-normalize, with a modest quality loss. It only works for models trained this way. Binary quantization keeps only the sign of each dimension. Vectors become 32x smaller and are searched with Hamming distance (the number of bits that differ). The search then misses more of the true neighbors, which is a noticeable loss of recall. The standard fix is to fetch a few hundred candidates from the binary index and rescore them with float vectors, which recovers most of the loss. Every one of these changes shifts the score distribution, so you must recalibrate thresholds.</p>
       </div>
     </details>
 
     <details>
       <summary>What can go wrong with a semantic cache in front of an LLM, and how do you make it safe?</summary>
       <div>
-        <p>The main risk is a false hit: two prompts sit close in embedding space but need different answers. Examples are the same question about two countries or two product tiers. I scope the cache key by model, system prompt version, tenant and any retrieved context. I use a high threshold derived from labeled prompt pairs. I add a TTL and invalidate entries when the source content changes. I exclude personalized, time-sensitive and tool-dependent responses. Finally, I log every hit with its similarity score, sample hits for review, and track hit rate and user corrections as metrics.</p>
+        <p>The main risk is a false hit: two prompts sit close in embedding space but need different answers. Examples are the same question about two countries or two product tiers. I scope the cache key by model, system prompt version, tenant and any retrieved context. I use a high threshold derived from labeled prompt pairs. I add a time to live (TTL) and invalidate entries when the source content changes. I exclude personalized, time-sensitive and tool-dependent responses. Finally, I log every hit with its similarity score, sample hits for review, and track hit rate and user corrections as metrics.</p>
       </div>
     </details>
   </div>

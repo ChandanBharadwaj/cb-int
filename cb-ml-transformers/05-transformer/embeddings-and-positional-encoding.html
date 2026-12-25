@@ -13,44 +13,50 @@
   <h1>Embeddings &amp; Positional Encoding</h1>
 
   <p>
-    Token IDs are only index numbers. ID 4937 means nothing by itself. Before attention
-    can work, each ID must become a vector. The embedding table, which you met in M2,
-    does that lookup. Then a second step is needed: <strong>the model must be told the
-    order of the tokens</strong>. Attention on its own cannot see order, and this page
-    shows why. It covers both steps. It also covers Rotary Position Embedding (RoPE), the
-    modern position method that made 128k-token contexts practical.
+    A transformer reads text as tokens (words or word pieces), and each token is an ID number.
+    ID 4937 means nothing by itself. Before the model can compare tokens, each ID must become a
+    vector: a list of numbers that represents its meaning. A lookup table, called the embedding
+    table, does this.
+  </p>
+  <p>
+    Then a second step is needed: <strong>the model must be told the
+    order of the tokens</strong>. Attention, the step where tokens exchange information, cannot
+    see order on its own. This page shows why, and covers the three common ways to add position
+    information. The third, Rotary Position Embedding (RoPE), is used by most current LLMs and
+    made 128k-token inputs practical. Read first: <a href="../05-transformer/tokenization-bpe-wordpiece.html">tokenization</a>, <a href="../01-math/dot-product-similarity.html">dot products</a> and
+    <a href="../04-sequences-attention/attention-is-born.html">attention</a>.
   </p>
 
-  <h2>The embedding table: word2vec's ghost in every transformer</h2>
+  <h2>The embedding table: one learned vector per token</h2>
 
   <p>
-    Step one is a lookup in a matrix of shape vocab × d. Here d is the vector width
-    (the model dimension). For MiniLM that is 30,522 × 384. Row <em>i</em> holds token
-    <em>i</em>'s starting vector. The structure matches word2vec's V matrix (M2.2), with
-    two upgrades:
+    Step one is a lookup in a matrix with one row per token in the vocabulary and d columns.
+    Here d is the length of each vector (the model dimension). For MiniLM, a small model that turns
+    sentences into vectors, that is 30,522 × 384. Row <em>i</em> holds token
+    <em>i</em>'s starting vector. An older method, word2vec (<a href="../02-embeddings/word2vec-skip-gram.html">M2.2</a>), produces the same kind of table.
+    The transformer's version differs in two ways:
   </p>
   <ul>
     <li>It is trained <em>together</em> with the whole network, for the final task.</li>
     <li>
       Its outputs are only the <strong>starting point</strong>. They are static vectors
-      that ignore context. The attention layers above turn them into context-aware
-      vectors. Fixing M2.4's "bank" problem (river bank vs money bank) is the job of the
-      rest of this module.
+      that ignore context: "bank" gets the same vector in "river bank" and "money bank".
+      The attention layers that come next change each vector based on the words around it.
     </li>
   </ul>
 
-  <h2>The problem: attention is a bag, not a sequence</h2>
+  <h2>The problem: attention ignores word order</h2>
 
   <p>
-    Attention (M4.4) scores pairs of vectors with dot products. It then mixes the
-    vectors using those scores as weights. Nothing in that math knows <em>where</em> a
-    vector sat in the sentence. If you shuffle the inputs, you get the same scores and
-    the same mixes, only shuffled. Without help, a transformer sees an unordered bag of
-    words:
+    Attention scores pairs of vectors with dot products (a number that says how well two
+    vectors match). It then mixes the vectors using those scores as weights. Nothing in that math
+    knows <em>where</em> a vector was in the sentence. If you shuffle the inputs, you get the same
+    scores and the same mixes, only in shuffled order. Without extra information, a transformer sees
+    the words as an unordered set, often called a bag of words:
   </p>
 
   <figure class="anim" id="fig-bag">
-    <div class="fig-title">Animation · Why order must be injected</div>
+    <div class="fig-title">Animation · Why position information must be added</div>
     <svg viewBox="0 0 640 380" aria-labelledby="fig-bag-t">
       <title id="fig-bag-t">Two different sentences producing the same bag of vectors</title>
       <g id="s1" class="mono">
@@ -81,35 +87,41 @@
         svg: "#fig-bag svg",
         caption: "#fig-bag-cap",
         steps: [
-          { caption: "Two sentences. One is an ordinary Tuesday. The other is a headline. Only the word order differs." },
-          { caption: "Raw attention ignores order, because dot products do not use sequence position. Remove order, and both sentences become the same bag of three vectors.", show: ["#bag"] },
-          { caption: "So position must go into the DATA itself. Each token's vector gets stamped with its position. Then 'dog' at position 1 and 'dog' at position 3 are different vectors. The rest of this page covers how to stamp well.", show: ["#fix"], holdMs: 5600 }
+          { caption: "Two sentences with the same three words but very different meanings. Only the word order differs." },
+          { caption: "Attention alone ignores order, because a dot product does not use a token's position. To attention, both sentences are the same set of three vectors.", show: ["#bag"] },
+          { caption: "So position must go into the DATA itself. Each token's vector is changed according to its position. Then 'dog' at position 1 and 'dog' at position 3 are different vectors. The rest of this page covers three ways to do this.", show: ["#fix"], holdMs: 5600 }
         ]
       });
     });
   </script>
 
-  <h2>Stamp #1: sinusoidal waves (the 2017 original)</h2>
+  <h2>Method 1: sine and cosine waves (the 2017 original)</h2>
 
   <p>
     The original 2017 transformer added a <strong>position vector</strong> to each token
-    embedding. Position p's vector is built from sines and cosines of p at many
-    frequencies. Some dimension pairs oscillate fast, some at medium speed, some slowly.
-    Think of it as a <strong>smooth binary counter</strong>:
+    embedding. The vector for position p is filled with sine and cosine values of p. Each pair of
+    numbers in the vector (a dimension pair) uses a wave of a different speed. Some change quickly
+    from one position to the next, some slowly. This is why the method is called
+    <strong>sinusoidal</strong>.
+  </p>
+  <p>
+    A clock works in a similar way. The second hand changes quickly, and the hour hand changes slowly.
+    Together the hands identify one moment. Here:
   </p>
   <ul>
     <li>Fast dimensions tell neighboring positions apart.</li>
     <li>Slow dimensions tell regions of the text apart.</li>
-    <li>Together, they give every position a unique, consistent fingerprint.</li>
+    <li>Together, they give every position its own unique pattern (often called a fingerprint).</li>
   </ul>
   <p>
-    There is a useful extra property. The pattern for position p+k equals the pattern
-    for p turned by a fixed rotation. So the model can learn <em>relative</em> offsets.
-    The scheme has no parameters and works for any length.
+    There is a useful extra property. To get the pattern for position p+k, you rotate the pattern
+    for p by an amount that depends only on k. So "3 tokens later" is the same operation everywhere in the text,
+    and the model can learn <em>relative</em> distances.
+    The method has no learned parameters and works for any length.
   </p>
 
   <figure class="anim" id="fig-waves">
-    <div class="fig-title">Animation · Position as a chord of waves</div>
+    <div class="fig-title">Animation · Each position gets its values from several waves</div>
     <svg viewBox="0 0 640 360" aria-labelledby="fig-wv-t">
       <title id="fig-wv-t">Sinusoidal position fingerprints at several frequencies</title>
       <!-- axes -->
@@ -145,45 +157,50 @@
         svg: "#fig-waves svg",
         caption: "#fig-wv-cap",
         steps: [
-          { caption: "One dimension of the position vector oscillates fast along the sequence. Adjacent positions get visibly different values." },
-          { caption: "Another dimension oscillates slower. Neighbors share about the same value, but values differ across a clause.", show: ["#w-mid"] },
-          { caption: "Another drifts slowly. It tells the start of the document from the end. Hundreds of frequencies run in parallel.", show: ["#w-slow"] },
+          { caption: "One dimension (one number) of the position vector goes up and down fast along the sequence. Adjacent positions get visibly different values." },
+          { caption: "Another dimension changes more slowly. Neighbors share about the same value, but values differ across a clause.", show: ["#w-mid"] },
+          { caption: "Another changes very slowly. It tells the start of the document from the end. A real model uses hundreds of these waves at once.", show: ["#w-slow"] },
           { caption: "Read down the column at any position. The values across all frequencies form a unique fingerprint. It is added to the token's embedding before attention. Now 'dog' at position 1 and 'dog' at position 3 are different vectors.", show: ["#stamp"], holdMs: 5800 }
         ]
       });
     });
   </script>
 
-  <h2>Stamp #2: learned positions (and the 512 wall)</h2>
+  <h2>Method 2: learned positions (and the 512-token limit)</h2>
 
   <p>
-    <strong>Learned positions</strong> are used by BERT, MiniLM, and GPT-2. They skip
-    the trigonometry. The model gets a second embedding table with one trainable row per
+    <strong>Learned positions</strong> are used by BERT, MiniLM, and GPT-2. They use no sines
+    or cosines. The model gets a second embedding table with one trainable row per
     position. Row p is added to whichever token sits at position p. This is simpler and
-    works slightly better within the trained range. The catch is a hard length limit.
+    works slightly better within the trained range. The downside is a hard length limit.
     The table has only as many rows as were trained: 512 for BERT and MiniLM, 1,024 for
-    GPT-2. Position 513 <em>does not exist</em>. That is where your chunker's 512-token
-    limit comes from.
+    GPT-2. Position 513 <em>does not exist</em>. This is why tools that prepare documents for these
+    models split them into chunks of at most 512 tokens.
   </p>
 
-  <h2>RoPE: positions as rotations</h2>
+  <h2>Method 3: RoPE, position as a rotation</h2>
 
   <p>
     <strong>RoPE (Rotary Position Embedding)</strong> is used by Llama, Qwen, and most
-    modern Large Language Models (LLMs). It takes position out of the token vector
-    entirely. Nothing is added to the embedding. Instead, the model rotates each query
-    and key vector right before it computes attention scores. (Queries and keys are the
-    vectors attention compares; the next page defines them.)
-    <strong>The rotation angle is proportional to the token's position.</strong>
-    RoPE treats each pair of dimensions as a small 2-D plane. Each pair spins at its own
-    frequency, some fast and some slow, like the sinusoidal waves above.
+    modern Large Language Models (LLMs). It adds nothing to the embedding. Instead, it changes the
+    two kinds of vectors that attention compares, called queries and keys (the next page defines them).
+    Right before attention computes their dot products, RoPE rotates each one.
+    <strong>The further along in the text a token is, the more its vector is turned.</strong>
+    For example, with 10 degrees per position, the token at position 3 turns by 30 degrees and
+    the token at position 8 by 80 degrees.
   </p>
   <p>
-    The benefit comes from dot-product geometry (M1.2):
+    How do you rotate a vector with hundreds of numbers? RoPE splits it into pairs. Two numbers are a
+    point on a flat 2-D plane, and that point can be turned around the center. Each pair turns at its own
+    speed, some fast and some slow, like the waves in method 1.
+  </p>
+  <p>
+    Why does this help? A dot product depends on the lengths of the two vectors and the angle
+    between them (<a href="../01-math/dot-product-similarity.html">M1.2</a>). Rotation does not change the lengths, so only the angle matters:
   </p>
   <ul>
-    <li>Rotate two vectors by the <em>same</em> angle, and their dot product does not change.</li>
-    <li>Rotate them by <em>different</em> angles, and the score depends only on the <strong>angle gap</strong>.</li>
+    <li>Rotate two vectors by the <em>same</em> angle, and the angle between them stays the same. So their dot product does not change.</li>
+    <li>Rotate them by <em>different</em> angles, and the score changes according to the <strong>difference between the two rotations</strong>.</li>
     <li>Angle is proportional to position, so the score depends on <strong>how far apart</strong> two tokens are, not on their absolute positions.</li>
   </ul>
   <p>
@@ -193,9 +210,10 @@
   <div class="formula">
     <div class="math">q̃ₘ = R(mθ)·qₘ , &nbsp; k̃ₙ = R(nθ)·kₙ &nbsp;⇒&nbsp; q̃ₘ·k̃ₙ depends only on (m−n)</div>
     <div class="plain">
-      <b>In plain words:</b> encode position as an <b>angle</b> instead of an added
-      vector. Dot products then measure the distance between positions. Relative position
-      comes from the geometry itself. The model does not have to learn it.
+      <b>In plain words:</b> qₘ is the query of the token at position m, and kₙ is the key of the token at
+      position n. R(mθ) means "rotate by the angle m times θ", where θ is the turn per position. After both
+      rotations, the only position information left in the dot product is m−n, the distance between the two
+      tokens. This follows from the math of rotation, so the model does not have to learn it.
     </div>
   </div>
 
@@ -254,60 +272,62 @@
         caption: "#fig-rope-cap",
         steps: [
           { caption: "A query (blue) and a key (amber) at position 0, in one 2-D dimension pair. Their dot product is the attention score: 0.77 (illustrative)." },
-          { caption: "Move both to position 5. BOTH vectors rotate by the same 5θ. The angle between them does not change, so the score stays 0.77. Absolute position is invisible.", show: ["#rp-b"] },
+          { caption: "Move both to position 5. BOTH vectors rotate by the same 5θ. The angle between them does not change, so the score stays 0.77. The score does not show that they moved.", show: ["#rp-b"] },
           { caption: "Now separate them: key at 5, query at 8. The angle gap is 3θ, and the score drops to 0.55. The dot product now measures the token gap.", show: ["#rp-c"] },
-          { caption: "The same 3-token gap at positions 100 and 103 gives the same 0.55. The score is relative by construction. No learning is needed.", show: ["#rp-far"] },
-          { caption: "The catch: past the trained length, the slow frequencies reach angles the model never saw. Attention scores become unreliable. This is what breaks beyond the context window.", show: ["#rp-break"] },
+          { caption: "The same 3-token gap at positions 100 and 103 gives the same 0.55. The score depends only on the distance between tokens. This is built into the math, so nothing has to be learned.", show: ["#rp-far"] },
+          { caption: "The catch: past the trained length, the slow frequencies reach angles the model never saw. Attention scores become unreliable. This is why quality drops when the input is longer than the length the model was trained on.", show: ["#rp-break"] },
           { caption: "'RoPE scaling' rescales the rotation frequencies. Then the angles for longer inputs stay in the range the model knows. This let 8k-trained models serve 128k contexts (M11.2).", show: ["#rp-punch"], holdMs: 6000 }
         ]
       });
     });
   </script>
 
-  <h2>Why add positions instead of concatenating them?</h2>
+  <h2>Why add the position vector instead of giving it separate slots?</h2>
 
   <p>
-    Readers often ask this. Adding a position vector <em>onto</em> the token embedding
-    mixes two kinds of information into the same 384 slots. Does that corrupt the
-    meaning? Would concatenation (token dimensions plus separate position dimensions)
-    be cleaner? Three answers:
+    Methods 1 and 2 add a position vector <em>onto</em> the token embedding. That
+    mixes two kinds of information into the same 384 numbers. Does that damage the
+    meaning? Would it be cleaner to join the two vectors end to end (concatenation), so that
+    position gets its own numbers? Three answers:
   </p>
   <ol>
     <li>
-      Addition does less damage than intuition suggests. In high-dimensional learned
-      spaces, the network can split off rough subspaces, and it does. Content and
-      position then coexist, the way one sound wave carries two notes of a chord.
+      Addition does less damage than you might expect. A vector with hundreds of dimensions has a lot
+      of room. During training, the network learns to use some directions mostly for meaning and others mostly
+      for position. It can then read each one separately. In a similar way, you can hear two notes in one sound.
     </li>
     <li>
-      Concatenation costs parameters and compute, because every downstream matrix
-      grows. Experiments did not show a benefit. Added positions match or beat it.
+      Concatenation makes every vector longer, so every matrix after it must be larger too. That costs
+      parameters and compute. Experiments did not show a benefit. Added positions match or beat it.
     </li>
     <li>
-      RoPE avoids the question. It never touches the token embedding. Position lives in
-      the attention geometry, and content lives in the vector.
+      RoPE avoids the question. It never changes the token embedding. Position only enters as a rotation
+      inside the attention step.
     </li>
   </ol>
   <p>
-    The core fact remains testable. Without <em>some</em> position signal, a transformer
-    treats input as a bag of vectors. Shuffle the input, and every output shuffles the
-    same way.
+    With any of the three methods, the reason is the same. Without <em>some</em> position signal, a transformer
+    treats its input as an unordered set of vectors. Shuffle the input, and the outputs are the same,
+    only shuffled in the same way.
   </p>
 
   <div class="realnum callout">
     <div class="co-head">Real numbers</div>
     <p>
       MiniLM's config says <code>"max_position_embeddings": 512</code>. That is a learned
-      512 × 384 table with 196,608 parameters. It is why your Retrieval-Augmented
-      Generation (RAG) chunks cap at 512 tokens: row 513 was never created. GPT-2 has
+      512 × 384 table with 196,608 parameters. Document search systems (Retrieval-Augmented
+      Generation, RAG) that use MiniLM therefore keep chunks to 512 tokens or fewer: row 513 was never created. GPT-2 has
       1,024 learned positions. Llama-3 uses RoPE and has <strong>zero position
       parameters</strong>. Llama 3 trained at 8k tokens. Llama 3.1 extended that to 128k
       by rescaling rotation frequencies and training further on long text. Its config shows
-      <code>"rope_theta": 500000</code>. Earlier Llama models used a base of 10,000.
-      The larger base slows the rotations, which suits long contexts.
+      <code>"rope_theta": 500000</code>. This number, the base, sets how fast the pairs rotate.
+      Earlier Llama models used a base of 10,000.
+      The larger base slows the rotations, which suits long inputs.
     </p>
     <p>
-      You can now count MiniLM's whole input layer:
-      token table (11.72M) + position table (0.20M) + segment table (0.0008M) ≈
+      You can now count MiniLM's whole input layer. (The segment table is a small extra table
+      that marks which of two input texts a token belongs to.)
+      Token table (11.72M) + position table (0.20M) + segment table (0.0008M) ≈
       <strong>11.9M parameters, 52% of the entire model</strong>. All of that is spent
       before any attention runs.
     </p>
@@ -319,18 +339,18 @@
       This page explains three things you see in production:
     </p>
     <ol>
-      <li>The 512-token truncation warning from sentence-transformers is the position table's last row.</li>
-      <li>"Context window: 128k" in a model card is how far its position scheme (usually RoPE) was trained or extended.</li>
-      <li>Models get worse on very long inputs, even with big windows. Those positions were rare in training (see M11.2's "lost in the middle").</li>
+      <li>sentence-transformers (a Python library that turns text into vectors) warns that text over 512 tokens is cut off. The reason is the position table, which has no more rows.</li>
+      <li>"Context window: 128k" in a model's description tells you how far its position method (usually RoPE) was trained or extended.</li>
+      <li>Models get worse on very long inputs, even with big windows. One reason is that such positions were rare in training. <a href="../11-llm-era/context-windows-and-kv-cache.html">M11.2</a> covers a related effect called "lost in the middle".</li>
     </ol>
     <p>
-      One design choice, how to encode order, shows up in your API errors, your chunker
-      config, and your model choice.
+      So one design choice, how to encode order, affects API errors, how you split documents,
+      and which model you choose.
     </p>
   </div>
 
   <div class="build callout">
-    <div class="co-head">Build: see the fingerprints and the 512 wall</div>
+    <div class="co-head">Build: plot the position patterns and check the 512 limit</div>
 <pre><code>import numpy as np
 import matplotlib.pyplot as plt
 
@@ -357,7 +377,7 @@ print(tok.model_max_length)                    # → 512: the position table's s
     <p>
       In the stripe plot, the left dimensions have fast stripes and the right ones slow
       stripes. These are the animation's waves, drawn as an image. Every position's row
-      is unique, and nearby rows are similar. That is all "positional encoding" means.
+      is unique, and nearby rows are similar. This table of patterns is the positional encoding.
     </p>
   </div>
 
@@ -369,7 +389,7 @@ print(tok.model_max_length)                    # → 512: the position table's s
   </p>
   <ul>
     <li>Sinusoidal waves: no parameters.</li>
-    <li>Learned rows: simple, with a hard length limit (your 512).</li>
+    <li>Learned rows: simple, with a hard length limit (512 for BERT and MiniLM).</li>
     <li>RoPE rotations: relative distances, and extendable to long contexts.</li>
   </ul>
 
@@ -381,27 +401,27 @@ print(tok.model_max_length)                    # → 512: the position table's s
     </details>
     <details>
       <summary>Compare sinusoidal, learned, and rotary (RoPE) positional encodings.</summary>
-      <div><ul><li><b>Sinusoidal:</b> fixed wave patterns at many frequencies, added to embeddings. No parameters. Defined for any length. Relative offsets can be expressed as rotations.</li><li><b>Learned:</b> a trainable table with one row per position, added to embeddings. Flexible and slightly better within the trained range. Hard-capped at the trained length (512 for BERT and MiniLM).</li><li><b>RoPE:</b> rotates the query (Q) and key (K) vectors by angles proportional to position. Attention scores then depend only on relative distance. No added parameters. On its own it does not extrapolate well past the trained length, but frequency rescaling extends it cheaply. It is the basis of modern long-context models and the de facto standard in LLMs.</li></ul></div>
+      <div><ul><li><b>Sinusoidal:</b> fixed wave patterns at many frequencies, added to embeddings. No parameters. Defined for any length. Moving k positions along is always the same rotation, so relative distance is easy to learn.</li><li><b>Learned:</b> a trainable table with one row per position, added to embeddings. Flexible and slightly better within the trained range. Hard-capped at the trained length (512 for BERT and MiniLM).</li><li><b>RoPE:</b> rotates the query (Q) and key (K) vectors by angles proportional to position. Attention scores then depend only on relative distance. No added parameters. On its own it does not work well past the trained length, but slowing the rotations (RoPE scaling) extends it cheaply. Most current LLMs, including long-context ones, use it.</li></ul></div>
     </details>
     <details>
       <summary>Why does RoPE make attention depend on relative rather than absolute position?</summary>
-      <div><p>Rotate two vectors by angles θ_m and θ_n. Their dot product then depends only on the difference θ_m − θ_n. Rotations preserve dot products apart from that relative angle. RoPE sets each token's rotation proportional to its index. So q·k becomes a function of (m − n), the token gap, not of m and n separately. That matches how language works. "An adjective two tokens before its noun" should mean the same at position 5 or 5,000.</p></div>
+      <div><p>Rotate two vectors by angles θ_m and θ_n. Rotation does not change their lengths, so the only thing that can change in the dot product is the angle between them. That angle changes by the difference θ_m − θ_n. RoPE sets each token's rotation proportional to its index. So q·k becomes a function of (m − n), the token gap, not of m and n separately. That matches how language works. "An adjective two tokens before its noun" should mean the same at position 5 or 5,000.</p></div>
     </details>
     <details>
       <summary>Why are positions added to embeddings rather than concatenated as extra dimensions?</summary>
-      <div><p>Concatenation looks cleaner but costs capacity. Every downstream weight matrix must grow to take the extra dimensions. Experiments showed no quality gain to justify that cost. Addition works because high-dimensional learned spaces have room to spare. The network sets aside rough subspaces, so position and content share one vector without wiping each other out. The layers learn to read each one back. RoPE removes the question entirely. It never touches the embedding. Position enters as a rotation of Q and K inside attention, so content and position no longer share the same slots.</p></div>
+      <div><p>Concatenation (joining the two vectors end to end) looks cleaner but costs more. Every later weight matrix must grow to take the longer vectors. Experiments showed no quality gain to justify that cost. Addition works because a vector with hundreds of dimensions has room to spare. The network learns to use different directions for position and for content, so neither one wipes out the other. Later layers learn to read each one back. RoPE removes the question entirely. It never touches the embedding. Position enters as a rotation of Q and K inside attention, so content and position no longer share the same slots.</p></div>
     </details>
     <details>
       <summary>What breaks, mechanically, when a RoPE model runs past its trained context length — and what does "RoPE scaling" change?</summary>
-      <div><p>Each dimension pair rotates at a fixed frequency, so each position maps to a set of angles. Within the trained length, the model has seen those angle combinations and learned what they mean. Beyond it, the slow frequencies reach angles never seen in training. Attention scores between distant tokens become unreliable, and output quality collapses. The computation itself still runs without errors. RoPE scaling rescales the frequencies so the longer range maps back into angles the model knows. Methods include position interpolation, NTK-aware scaling (named after the Neural Tangent Kernel), YaRN, and raising <code>rope_theta</code>. A short fine-tuning run on long sequences usually follows. That recipe, not retraining from scratch, is how 8k-trained models came to serve 128k windows (M11.2).</p></div>
+      <div><p>Each dimension pair rotates at a fixed frequency, so each position maps to a set of angles. Within the trained length, the model has seen those angle combinations and learned what they mean. Beyond it, the slow frequencies reach angles never seen in training. Attention scores between distant tokens become unreliable, and output quality collapses. The computation itself still runs without errors. RoPE scaling slows the rotations, so that longer texts still use angles the model knows. Methods include position interpolation, NTK-aware scaling (named after the Neural Tangent Kernel), YaRN, and raising <code>rope_theta</code>. A short fine-tuning run on long sequences usually follows. That recipe, not retraining from scratch, is how 8k-trained models came to serve 128k windows (M11.2).</p></div>
     </details>
     <details>
       <summary>The embedding table is over half of MiniLM's parameters. Is that typical? What changes at LLM scale?</summary>
-      <div><p>It is typical for small models. The table size, vocab × d (30k × 384), is set mostly by the vocabulary, while the layers are thin. At LLM scale the ratio flips. Llama-3-8B's input table is 128k × 4,096 ≈ 0.5B parameters, about 6% of 8B. Layer parameters grow with d² and with depth, while the table grows only with d. Two consequences follow. Small models are "mostly dictionary", which is why distillation targets the layers (M9.4). And vocabulary choice changes small-model size a lot. Many models also share one matrix for input and output embeddings (weight tying) to avoid storing it twice.</p></div>
+      <div><p>It is typical for small models. The table size, vocab × d (30k × 384), is set mostly by the vocabulary, while the layers are small because d is small. In an LLM it is the other way around. Llama-3-8B's input table is 128k × 4,096 ≈ 0.5B parameters, about 6% of 8B. Layer parameters grow with d² and with depth, while the table grows only with d. Two consequences follow. In small models, much of the size is the token table. So shrinking such a model by distillation (training a small model to copy a large one, <a href="../09-sentence-embeddings/distillation-the-minilm-part.html">M9.4</a>) mainly removes layers. And the choice of vocabulary changes the size of a small model a lot. Many models also share one matrix for input and output embeddings (weight tying) to avoid storing it twice.</p></div>
     </details>
     <details>
       <summary>Can you run a 512-position model on a 2,000-token document? What actually happens?</summary>
-      <div><p>Not directly. With learned positions there is no row 513. The library either truncates the input (silently or with a warning) or raises an error. Workarounds:</p><ul><li>Chunk the document, as RAG pipelines do. Overlap the chunks so boundaries do not cut context.</li><li>Use a long-context model.</li><li>Extend positions by interpolation plus fine-tuning (research-grade).</li></ul><p>The practical answer interviewers want: know your model's limit and chunk on purpose. Truncation throws away data. It does not compress it.</p></div>
+      <div><p>Not directly. With learned positions there is no row 513. The library either truncates the input (silently or with a warning) or raises an error. Workarounds:</p><ul><li>Chunk the document, as RAG pipelines do. Overlap the chunks so boundaries do not cut context.</li><li>Use a long-context model.</li><li>Stretch the position table by filling in rows between the existing ones (interpolation), then train the model further. This is mostly done in research.</li></ul><p>The practical answer interviewers want: know your model's limit and chunk on purpose. Truncation throws away data. It does not compress it.</p></div>
     </details>
   </div>
 

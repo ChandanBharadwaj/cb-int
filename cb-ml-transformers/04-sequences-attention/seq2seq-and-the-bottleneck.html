@@ -16,24 +16,28 @@
     In 2014 the field wanted machine translation: one sequence in, a <em>different</em> sequence out.
     The architecture built for it is called <strong>sequence-to-sequence (seq2seq)</strong>.
     It introduced two parts that appear in almost every model since: the <strong>encoder</strong> and the <strong>decoder</strong>.
-    It also had a flaw that was easy to see and easy to measure.
-    Fixing that flaw produced attention.
-    This page sets up that story.
+    It also had a weakness that was easy to measure: long sentences were translated badly.
+    The encoder had to squeeze the whole sentence into one fixed-size list of numbers, and that list was too small.
+    This limit is called the <strong>bottleneck</strong>.
+    Fixing it produced attention, the idea behind today's LLMs.
+  </p>
+  <p>
+    Read first: <a href="../04-sequences-attention/rnns-and-lstms-briefly.html">RNNs and LSTMs</a> (networks that read one word at a time) and <a href="../04-sequences-attention/language-modeling.html">language modeling</a> (predicting the next word).
   </p>
 
   <h2>Encoder reads, decoder writes</h2>
 
   <p>
     Here is the design.
-    One Recurrent Neural Network (RNN), the <strong>encoder</strong>, reads the whole source sentence.
-    It hands over its final hidden state: one vector that must hold <em>the whole meaning</em>.
-    A second RNN, the <strong>decoder</strong>, takes that vector and generates the target sentence one token at a time.
-    This is M4.1's chain rule at work.
-    So there are two specialists: a reader that compresses and a writer that expands.
+    A Recurrent Neural Network (RNN) reads one word at a time and keeps a running summary, called its hidden state.
+    One RNN, the <strong>encoder</strong>, reads the whole source sentence.
+    It then passes on its final hidden state: one vector (a list of numbers) that must hold <em>the whole meaning</em>.
+    A second RNN, the <strong>decoder</strong>, takes that vector and writes the target sentence one token (a word or word piece) at a time.
+    So there are two jobs: one network reads and compresses, the other writes.
   </p>
 
   <figure class="anim" id="fig-squeeze">
-    <div class="fig-title">Animation · The one-vector handoff</div>
+    <div class="fig-title">Animation · The whole sentence passes through one vector</div>
     <svg viewBox="0 0 640 400" aria-labelledby="fig-sq-t">
       <title id="fig-sq-t">An encoder squeezing a sentence into one vector that starves the decoder</title>
       <!-- source sentence -->
@@ -79,41 +83,47 @@
         svg: "#fig-squeeze svg",
         caption: "#fig-sq-cap",
         steps: [
-          { caption: "A German sentence enters the encoder RNN. It is read word by word, like the baton pass on the last page." },
-          { caption: "The handoff: everything the encoder read is funneled into its FINAL hidden state. One fixed-size vector, maybe 1,000 numbers, now stands in for the whole sentence.", show: ["#funnel"] },
+          { caption: "A German sentence enters the encoder RNN. It is read word by word, and the hidden state is updated after each word." },
+          { caption: "Everything the encoder read is squeezed into its FINAL hidden state. One fixed-size vector, maybe 1,000 numbers, now stands in for the whole sentence.", show: ["#funnel"] },
           { caption: "The decoder gets only that vector. From it, it must rebuild meaning, grammar and every detail in another language. Short sentences work. Long ones fail, as the next animations show.", show: ["#dec"], holdMs: 5600 }
         ]
       });
     });
   </script>
 
-  <h2>Training the pair: teacher forcing and its exposure problem</h2>
+  <h2>Teacher forcing: how the decoder is trained, and the problem it creates</h2>
 
   <div class="formula">
     <div class="math">P(y | x) = Πₜ P(yₜ | y₁…yₜ₋₁, c)</div>
     <div class="plain">
-      <b>In plain words:</b> the decoder is M4.1's chain rule with one extra input: the handoff vector c from the encoder.
-      The decoder predicts each target word from the words before it <em>plus</em> the compressed source.
+      <b>In plain words:</b> x is the source sentence, and y is its translation, word by word.
+      The vector c is the summary that the encoder passed on.
+      The decoder predicts each target word yₜ from the target words before it <em>plus</em> c.
+      Multiply those probabilities together (Π), and you get the probability of the whole translation.
     </div>
   </div>
 
   <p>
-    How do you train the writer?
+    How do you train the decoder?
     The standard method is called <strong>teacher forcing</strong>.
-    At every training step, you feed the decoder the <em>correct</em> previous words (the gold target prefix).
+    At every position, you give the decoder the <em>correct</em> previous words, taken from a human translation.
+    (These correct words are called the gold prefix.)
     You grade it only on its guess for the next word.
+    Suppose the correct translation is "The cat played" and the decoder guesses "dog" after "The".
+    You mark that guess wrong, but you still give it "The cat" as the input for the next word.
     This is efficient, because every position trains in parallel from the same gold prefix.
-    It also stops one early mistake from corrupting the rest of the training signal.
+    It also stops one early mistake from spoiling the rest of the example.
   </p>
   <p>
-    Notice what the decoder therefore never practices: <strong>reading its own imperfect output</strong>.
-    At inference there is no teacher, so the decoder reads its own previous output.
-    One early wrong word puts it in a state it never saw during training.
-    That makes the next word more likely to be wrong too, so errors <em>compound</em>.
+    So the decoder never practices one thing: <strong>continuing from its own mistakes</strong>.
+    When the model is in use (at inference), there is no correct translation to read from.
+    The decoder reads its own previous output.
+    One early wrong word puts it in a situation it never saw during training.
+    That makes the next word more likely to be wrong too, so errors <em>build up</em>.
     This mismatch between training and use is called <strong>exposure bias</strong>.
-    A standard mitigation is <strong>beam search</strong>.
-    Beam search keeps several candidate continuations alive instead of betting on one draw.
-    Both terms come back when we tune decoders (M8) and choose sampling strategies (M11.1).
+    A common way to reduce the damage is <strong>beam search</strong>.
+    Beam search keeps several possible translations in progress and picks the best one at the end, instead of committing to one word at a time.
+    How a model picks its next word is covered again in <a href="../11-llm-era/sampling-temperature-top-p.html">sampling: temperature and top-p (M11.1)</a>.
   </p>
 
   <figure class="anim" id="fig-teacher">
@@ -176,22 +186,21 @@
         steps: [
           { caption: "During training, the decoder's inputs are the <b>gold</b> target words. It only practices continuing perfect prefixes, and every position is graded in parallel." },
           { caption: "So it has never seen its own mistakes. Training loss can look great while this blind spot stays hidden.", show: ["#tf-lbl1"] },
-          { caption: "At inference the teacher is gone, and outputs feed back in as inputs. Suppose the second word comes out wrong: 'dog' instead of 'cat'.", show: ["#tf-infer"] },
+          { caption: "In real use (inference) there are no correct words to read. The model's own outputs become its next inputs. Suppose the second word comes out wrong: 'dog' instead of 'cat'.", show: ["#tf-infer"] },
           { caption: "Every later word now depends on that error. The model is in a state it never visited in training, so one mistake leads to more.", show: ["#tf-err"] },
-          { caption: "This is <b>exposure bias</b>. The mitigations were beam search then and better sampling strategies now. They are why 'how you decode' is a real engineering topic (M11.1).", show: ["#tf-punch"], holdMs: 5800 }
+          { caption: "This is <b>exposure bias</b>. Beam search reduced the damage then, and better sampling methods do so now. This is why the way a model picks its next word matters (M11.1).", show: ["#tf-punch"], holdMs: 5800 }
         ]
       });
     });
   </script>
 
-  <h2>The bottleneck, measured</h2>
+  <h2>The bottleneck: quality drops as sentences get longer</h2>
 
   <p>
-    You can predict the failure from M4.2.
-    The final hidden state over-represents the <em>end</em> of the sentence and dilutes the beginning.
-    In a 40-word sentence, the early words pass through 40 lossy updates before the decoder even starts.
-    This is not a hand-wave.
-    It showed up as a clear, measurable curve in the 2014 benchmarks:
+    An RNN's hidden state has a fixed size, so every new word overwrites a little of the old summary.
+    The final hidden state therefore holds a lot about the <em>end</em> of the sentence and little about the beginning.
+    In a 40-word sentence, the first words go through about 40 updates before the decoder starts, and each one loses some detail.
+    The 2014 translation tests showed the effect:
   </p>
 
   <figure class="anim" id="fig-cliff">
@@ -231,70 +240,70 @@
         svg: "#fig-cliff svg",
         caption: "#fig-cl-cap",
         steps: [
-          { caption: "The 2014 result, stylized from the well-known figure in Bahdanau et al.: translation quality vs source length for fixed-vector seq2seq. Short sentences do fine. Then quality slides." },
-          { caption: "The cliff has a mechanical cause. A fixed-size vector has fixed capacity. Past ~30 words, new information can only get in by overwriting old information.", show: ["#cliff-note"] },
-          { caption: "The same paper added one mechanism, attention, and the curve became nearly FLAT. Length stopped mattering much. That green line launched the modern era. The next page explains the mechanism.", show: ["#curve-attn"], holdMs: 6000 }
+          { caption: "The 2014 result, redrawn in simplified form from the paper by Bahdanau, Cho and Bengio. It shows translation quality against sentence length when everything goes through one vector. Short sentences do fine. Then quality drops." },
+          { caption: "The drop has a clear cause. A fixed-size vector has fixed capacity. Past ~30 words, new information can only get in by overwriting old information.", show: ["#cliff-note"] },
+          { caption: "The same paper added one mechanism, attention, and the curve became nearly FLAT. Length stopped mattering much. Attention later became the core of the transformer. The next page explains it.", show: ["#curve-attn"], holdMs: 6000 }
         ]
       });
     });
   </script>
 
-  <h2>The patches that weren't enough</h2>
+  <h2>Early fixes that were not enough: reversed and two-way reading</h2>
 
   <p>
-    The field saw the cliff and tried clever fixes before finding the real one.
-    The best known came from Sutskever's team: they <strong>reversed the source sentence</strong> before encoding it.
+    Researchers tried several fixes before finding the real one.
+    The best known came from Ilya Sutskever's team at Google: they <strong>reversed the source sentence</strong> before encoding it.
     The encoder read "schlief Garten im gestern die, Katze Die".
-    Now the sentence's <em>beginning</em> was freshest in memory right when the decoder started writing.
+    Now the <em>beginning</em> of the sentence was read last, so it was best remembered when the decoder started writing.
     Translation quality rose by about 4 to 5 BLEU points from word order alone.
-    (Bilingual Evaluation Understudy (BLEU) scores how much a translation's word sequences overlap with a reference translation.)
+    (BLEU, short for Bilingual Evaluation Understudy, scores from 0 to 100 how much a translation's word sequences overlap with a human translation.)
   </p>
   <p>
     <strong>Bidirectional encoders</strong> went further.
     One RNN reads left to right, another reads right to left, and their states are joined.
-    That keeps both ends of the sentence fresh.
-    Both tricks improved results, and both revealed the real problem.
-    They only change <em>which</em> part of the sentence survives the squeeze.
-    Neither adds any capacity.
-    When reordering the input helps that much, the single-vector pipe is the problem.
-    The real fix had to change what the decoder is allowed to <em>see</em>: access, not order.
+    That keeps both ends of the sentence well remembered.
+    Both tricks improved results, and both pointed to the real problem.
+    They only change <em>which</em> part of the sentence survives the compression.
+    Everything still has to fit into one fixed-size summary.
+    If a change of word order helps that much, information must be getting lost in that one vector.
+    The real fix had to change what the decoder is allowed to <em>see</em>, not the order of reading.
   </p>
 
-  <h2>Why 2015-era products felt the way they did</h2>
+  <h2>What users saw in translation tools around 2015</h2>
 
   <p>
-    If you used translation tools or early neural chatbots back then, you saw this page in action.
-    Short sentences came back crisp.
-    Long inputs came back generic or hedged, and sometimes the second half of the sentence was ignored.
-    Products were built around the flaw: they split long sentences and kept replies short.
+    Users of early neural translation tools and chatbots could see this limit.
+    Short sentences came back accurate.
+    Long inputs came back vague, and sometimes the second half of the sentence was ignored.
+    Products were built around the problem: they split long sentences and kept replies short.
     The bottleneck was not a bug in anyone's code.
-    It was the architecture's information budget, and end users could see it.
+    The design itself could carry only a fixed amount of information.
   </p>
 
   <div class="realnum callout">
     <div class="co-head">Real numbers</div>
     <p>
-      Do the budget arithmetic.
-      A 1,000-dimension hidden state in 32-bit floats (fp32) is <strong>4 KB</strong>, and it must carry a whole sentence.
+      How much can the vector hold?
+      A hidden state of 1,000 numbers, stored as 32-bit floats (fp32, 4 bytes each), is <strong>4 KB</strong>, and it must carry a whole sentence.
       A 50-word German sentence with case markings, clause structure and three named entities needs more than 4 KB of faithful summary.
-      The decoder also needs <em>specific</em> words back out, not the gist.
+      The decoder also needs <em>specific</em> words back out, not only the general meaning.
     </p>
     <p>
-      Compare attention's budget (next page).
+      Compare that with attention (next page).
       The decoder keeps access to <strong>all 50 encoder states, 200 KB in total</strong>.
-      That is a 50× larger information channel.
-      It is also used on demand, step by step, instead of being packed once up front.
+      That is 50× more information.
+      The decoder also reads what it needs at each step, instead of receiving one summary at the start.
     </p>
     <p>
       For scale, Sutskever's 2014 system used <strong>4-layer LSTMs with 1,000-dimension states and a 160,000-word source vocabulary</strong>.
       (LSTM is the Long Short-Term Memory network from the previous page.)
-      That was serious machinery for its day, and its single best trick was reversing the input.
-      A word-order shuffle worth ~4 BLEU shows how starved the handoff was.
+      That was a large model for its day, and its best single trick was reversing the input.
+      A change of word order was worth ~4 BLEU, which shows how much information the one vector was losing.
     </p>
   </div>
 
   <div class="build callout">
-    <div class="co-head">Build: feel the fixed-size squeeze in numpy</div>
+    <div class="co-head">Build: measure how a fixed-size summary forgets, in numpy</div>
 <pre><code>import numpy as np
 
 rng = np.random.default_rng(0)
@@ -314,25 +323,24 @@ for length in [3, 10, 30, 60]:
     print(f"len {length:3d}: similarity of summary to FIRST token = {sim:+.3f}")
 </code></pre>
     <p>
-      This is a stylized encoder in about ten lines.
-      As the sentence grows, the final state's similarity to the first token slides toward zero.
-      That printout is the bottleneck.
-      In a 60-token sentence, the first word is effectively gone from the handoff.
+      This is a simplified encoder in about ten lines, with random vectors as words.
+      It measures how similar the final summary is to the first word (1 means the same direction, 0 means unrelated).
+      As the sentence grows, the similarity falls toward zero.
+      In a 60-token sentence, almost nothing of the first word is left in the summary.
     </p>
   </div>
 
   <div class="connect callout">
     <div class="co-head">Connect the dots</div>
     <p>
-      You have probably hit this exact failure one layer up, in your own systems.
-      Cram twenty documents into one summary and ask the LLM to answer from that summary.
-      The details are gone, and the answer hedges.
-      Your fix was Retrieval-Augmented Generation (RAG): <em>keep the documents, and retrieve the relevant ones at question time</em>.
-      That is the same move the field made from 2014 to 2015.
-      Stop packing everything into one blob up front.
-      Give the consumer selective access to the originals instead.
-      Attention is RAG inside a sentence.
-      Keep that line in mind; the next page makes it literal.
+      The same problem appears when you build with LLMs.
+      Suppose you squeeze twenty documents into one summary and ask an LLM to answer from that summary.
+      The details are gone, and the answer is vague.
+      The usual fix is Retrieval-Augmented Generation (RAG): <em>keep the documents, and retrieve the relevant ones at question time</em>.
+      Translation research made the same change from 2014 to 2015.
+      It stopped packing everything into one summary, and let the decoder look up the original words when it needs them.
+      So you can think of attention as a small search inside a sentence.
+      The next page compares the two part by part.
     </p>
   </div>
 
@@ -341,7 +349,7 @@ for length in [3, 10, 30, 60]:
     Seq2seq split the work into an encoder (reads) and a decoder (writes).
     Those terms are still used today.
     But seq2seq forced everything through one fixed-size vector.
-    The result was a measurable drop in quality as sentences got longer.
+    So quality dropped as sentences got longer.
     The fix must let the decoder <strong>look back at all encoder states, selectively, at every step</strong>.
     That mechanism is the subject of the next page.
   </p>
@@ -350,27 +358,27 @@ for length in [3, 10, 30, 60]:
     <h2>Interview questions</h2>
     <details>
       <summary>What is the seq2seq bottleneck, precisely?</summary>
-      <div><p>In encoder–decoder RNNs, the full meaning of the source must pass through the encoder's final hidden state, which has a fixed size. The amount of information grows with sentence length, but the channel does not. Long inputs get compressed with loss, and early tokens lose the most. Translation quality drops sharply with length (the Bahdanau 2014 curve). It is a capacity limit, not a training problem: more data cannot widen the pipe.</p></div>
+      <div><p>In encoder–decoder RNNs, the full meaning of the source must pass through the encoder's final hidden state, which has a fixed size. The amount of information grows with sentence length, but the vector does not. Long inputs lose detail when they are compressed, and early tokens lose the most. Translation quality drops sharply with length (shown by Bahdanau and co-authors in 2014). It is a capacity limit, not a training problem: more training data does not make the vector bigger.</p></div>
     </details>
     <details>
       <summary>Where do the terms "encoder" and "decoder" come from and why do they persist?</summary>
-      <div><p>They come from seq2seq translation. The encoder maps the input sequence to a representation. The decoder maps that representation to an output sequence. The split outlived RNNs because it does not depend on the architecture.</p><ul><li>BERT is an encoder used alone (understanding).</li><li>GPT is a decoder used alone (generation).</li><li>T5 and translation models use both, linked by cross-attention (M5.8).</li></ul><p>Interviewers expect you to map model families onto these two roles easily.</p></div>
+      <div><p>They come from seq2seq translation. The encoder maps the input sequence to a representation. The decoder maps that representation to an output sequence. The split outlived RNNs because any kind of network can play either role.</p><ul><li>BERT is an encoder used alone (understanding).</li><li>GPT is a decoder used alone (generation).</li><li>T5 and translation models use both. They are linked by cross-attention, which lets the decoder look at the encoder's output (<a href="../05-transformer/encoder-vs-decoder-vs-both.html">M5.8</a>).</li></ul><p>Interviewers expect you to say which of these roles a model family uses.</p></div>
     </details>
     <details>
       <summary>Why does the final RNN state over-represent the end of the input?</summary>
-      <div><p>Recency is built in. Each update h_t = f(h_{t−1}, x_t) mixes in the new token and dilutes the stored summary. A token k steps back has been through k dilutions. Going backward, gradients from the handoff reach recent tokens through short chains. They reach distant tokens through long chains, where they vanish (M3.4). Both directions favor the end. The sentence's beginning is the oldest news in the summary.</p></div>
+      <div><p>An RNN favors recent words by design. Each update h_t = f(h_{t−1}, x_t) mixes in the new token and dilutes the stored summary. A token k steps back has been diluted k times. Training has the same tendency. Gradients (the error signal sent backward to adjust the weights) reach recent tokens through few steps. They reach distant tokens through many steps, and shrink toward zero on the way (<a href="../03-neural-nets/backprop-intuition.html">M3.4</a>). So the model remembers the end better, and also learns more from it.</p></div>
     </details>
     <details>
       <summary>What is teacher forcing and what mismatch does it create?</summary>
-      <div><p>Teacher forcing trains the decoder by feeding it the gold target prefix at every step. It grades only the next-token prediction. This is efficient, since all positions train in parallel. It is also stable, since one bad guess does not corrupt the rest of the example.</p><p>The mismatch: at inference, the decoder conditions on its <em>own</em> earlier outputs, which it never practiced. An early error pushes it into inputs unlike its training data. Further errors become more likely. This compounding is called exposure bias. Mitigations include:</p><ul><li>beam search, which keeps several hypotheses;</li><li>scheduled sampling, which sometimes feeds model outputs back in during training;</li><li>careful decoding strategies in modern systems (M11.1).</li></ul><p>Today's LLM pretraining also uses teacher forcing. The issue never went away; scale made it matter less.</p></div>
+      <div><p>Teacher forcing trains the decoder by feeding it the correct previous words (the gold prefix) at every step. It grades only the next-token prediction. This is efficient, since all positions train in parallel. It is also stable, since one bad guess does not corrupt the rest of the example.</p><p>The mismatch: at inference, the decoder reads its <em>own</em> earlier outputs, which it never practiced. An early error gives it inputs unlike its training data. Further errors become more likely. This is called exposure bias. Ways to reduce it include:</p><ul><li>beam search, which keeps several candidate outputs;</li><li>scheduled sampling, which sometimes feeds model outputs back in during training;</li><li>careful choice of how the next token is picked in modern systems (<a href="../11-llm-era/sampling-temperature-top-p.html">M11.1</a>).</li></ul><p>Today's LLM pretraining also uses teacher forcing. The issue never went away, but in very large models it matters less.</p></div>
     </details>
     <details>
-      <summary>Why did reversing the source sentence help 2014 seq2seq so much, and why is that fix embarrassing in hindsight?</summary>
-      <div><p>Reversing the input puts the start of the source closest to the handoff point. So the start is freshest in the encoder's final state exactly when the decoder writes the start of the target. It also shortens the gradient path between matching words. It gained about 4 to 5 BLEU points. It is embarrassing as a diagnosis. A word-order shuffle adds zero capacity. If it helps that much, the architecture is rationing which information survives instead of carrying all of it. That proves the bottleneck was the limiting factor. Reversal and bidirectional reading only reorder the queue and keep the pipe. Attention replaced the pipe with direct access.</p></div>
+      <summary>Why did reversing the source sentence help 2014 seq2seq so much, and what did that reveal about the design?</summary>
+      <div><p>With a reversed input, the encoder reads the start of the source sentence last. So the start is best remembered when the decoder writes the start of the translation. It also shortens the path that the training signal travels between matching words. It gained about 4 to 5 BLEU points. That gain reveals the weakness. A change of word order adds no capacity. If it helps that much, the design cannot carry all the information, and the order only decides which part survives. So the bottleneck was the limiting factor. Reversal and bidirectional reading change the order but keep the single vector. Attention replaced the single vector with direct access to every word's state.</p></div>
     </details>
     <details>
       <summary>Design question: without knowing about attention, how would you fix the bottleneck?</summary>
-      <div><p>Typical proposals, with verdicts:</p><ul><li>A bigger hidden state helps by a constant factor, but capacity stays fixed.</li><li>Reading the input backward or in both directions changes which end is fresh, not the total capacity.</li><li>Handing the decoder ALL encoder states is the right idea. It still needs a way to pick the relevant states at each output step.</li><li>Letting the decoder query those states with learned relevance weights at each step is attention. You have derived it.</li></ul><p>Interviewers use this question to see whether you can reinvent the mechanism yourself.</p></div>
+      <div><p>Typical proposals, and how well each works:</p><ul><li>A bigger hidden state helps by a constant factor, but capacity stays fixed.</li><li>Reading the input backward or in both directions changes which end is remembered best, not the total capacity.</li><li>Handing the decoder ALL encoder states is the right idea. It still needs a way to pick the relevant states at each output step.</li><li>Letting the decoder score those states for relevance at each step, with learned weights, solves that. This is attention.</li></ul><p>Interviewers use this question to see whether you can work out the mechanism yourself.</p></div>
     </details>
   </div>
 

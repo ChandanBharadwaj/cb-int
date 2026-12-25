@@ -13,18 +13,28 @@
   <h1>Hybrid Search &amp; Reranking</h1>
 
   <p>
-    Hybrid search runs two retrievers side by side. A keyword retriever ranks by word matches (BM25,
-    short for Best Matching 25). A vector retriever ranks by embedding similarity. The system merges
-    (fuses) their two ranked lists. Then a cross-encoder re-ranks the top of the merged list. Keyword
+    Hybrid search runs two search methods (retrievers) side by side. A keyword retriever ranks documents by
+    matching words, usually with a formula called BM25 (Best Matching 25). A vector retriever ranks by
+    meaning: an embedding model turns each text into a list of numbers, and similar texts get similar
+    numbers. The system merges (fuses) the two ranked lists. Then a slower, more accurate model, the
+    cross-encoder, reads the query with each top result and sorts them again (re-ranking). Keyword
     search finds exact identifiers, error codes and rare names. Vector search finds paraphrases. This
     stack is the default for site search, support knowledge bases and retrieval-augmented generation
     (RAG), where an LLM answers from retrieved text. This page builds the whole pipeline, from
     ingestion to results, once in Postgres and once in Python.
   </p>
 
+  <p>
+    <strong>Why two retrievers?</strong> A user searches for "QX-411 refund EU". The keyword side finds
+    the page that contains the code QX-411. The vector side finds "European customers can return items",
+    which shares almost no words with the query. Each side alone misses one of them.
+    <strong>Read first:</strong> <a href="../07-similarity-search/semantic-similarity-and-dedup.html">Semantic Similarity &amp; Dedup (M7.1)</a>
+    if embeddings and cosine similarity are new to you.
+  </p>
+
   <h2>Pipeline at a glance</h2>
 
-  <p>Two pipelines share one index. Ingestion runs when documents change. The query pipeline runs on every search.</p>
+  <p>Two pipelines share one index. Ingestion (loading documents into the index) runs when documents change. The query pipeline runs on every search. "Sparse" means the keyword side and "dense" means the vector side.</p>
 
   <div class="flow-title">Ingestion (batch or on change)</div>
   <div class="flow" role="list" aria-label="Ingestion pipeline">
@@ -95,15 +105,15 @@
   </div>
 
   <div class="connect callout">
-    <div class="co-head">What you already know</div>
+    <div class="co-head">Useful background</div>
     <p>
       <a href="../../cb-ml-transformers/12-your-stack/reranking-and-retrieval-quality.html">Reranking &amp; Retrieval Quality</a>
       explains why two-stage retrieve-then-re-rank works. It also covers the theory of Reciprocal Rank
       Fusion (RRF) and query rewriting. <a href="../../cb-ml/p2-vector-db-embeddings.html">Vector DBs &amp; Embeddings</a>
       and <a href="../../cb-sys-design/system-design/systems/vector-db.html">Distributed Vector Database</a>
       cover how approximate nearest neighbor (ANN) indexes work inside, such as HNSW, IVF and PQ.
-      <a href="../01-text-foundations/classical-features-tfidf-bm25.html">M1.3</a> teaches BM25 itself.
-      This page assembles those parts into a working system.
+      <a href="../01-text-foundations/classical-features-tfidf-bm25.html">Classical Features (M1.3)</a> teaches BM25 itself.
+      This page assembles those parts into a working system and explains each one briefly.
     </p>
   </div>
 
@@ -111,7 +121,7 @@
 
   <p>
     A chunk is a piece of a document. It is the unit you retrieve, re-rank and show. Chunking decides
-    most of your retrieval quality. If a chunk is too large, its vector averages several topics and
+    most of your retrieval quality. If a chunk is too large, its one vector has to stand for several topics, so it
     matches none of them well. If it is too small, it loses the context needed to answer the
     question. Here are four strategies, in order of effort:
   </p>
@@ -129,9 +139,13 @@
   </p>
   <ul>
     <li><strong>Overlap</strong> of 10 to 20 percent repeats text across a boundary, so no answer gets cut in half.</li>
-    <li><strong>Contextual chunk headers</strong> prepend the document title and section path ("Billing &gt; Refunds &gt; EU orders") to the embedded and indexed text. A chunk that says "within 14 days" then still matches "EU refund window".</li>
+    <li><strong>Contextual chunk headers</strong> add the document title and section path ("Billing &gt; Refunds &gt; EU orders") to the front of the text you embed and index. A chunk that says "within 14 days" then still matches "EU refund window".</li>
     <li>The <strong>parent-child</strong> pattern indexes small child chunks for precise matching. It returns the larger parent section to the reader or LLM.</li>
   </ul>
+  <p>
+    The code below splits on headings first, then cuts long sections into pieces of up to 320 tokens
+    (word pieces). Each piece keeps its heading path and a key that points to its parent section.
+  </p>
 
 <pre><code>from langchain_text_splitters import MarkdownHeaderTextSplitter, RecursiveCharacterTextSplitter
 from transformers import AutoTokenizer
@@ -163,7 +177,8 @@ def chunk_document(doc_id: str, title: str, markdown: str) -&gt; list[dict]:
 
   <p>
     You can write semantic chunking yourself in a few lines. Embed each sentence. Start a new chunk
-    where the cosine with the previous sentence falls below a percentile. The catch: it costs one
+    where a sentence is much less similar to the one before it. The code cuts at the lowest 15% of
+    similarities (the 15th percentile). The catch: it costs one
     embedding per sentence at ingest time. It also rarely beats structure-aware splitting on
     well-formatted docs, so measure retrieval quality before you adopt it.
   </p>
@@ -195,12 +210,17 @@ def semantic_chunks(text: str, pct: float = 15, max_sents: int = 12) -&gt; list[
   <p>
     One table holds four things: the text, a generated <code>tsvector</code> for keyword search, the
     vector, and the metadata you filter on. A <code>tsvector</code> is Postgres's list of normalized
-    words for full-text search (FTS). Postgres's built-in ranking function <code>ts_rank_cd</code> is
-    not BM25. It does not normalize for document length the way BM25 does. It also has no corpus-wide
-    inverse document frequency (IDF), the weight that makes rare words count more. It is often good
+    words for full-text search (FTS). For example, "refunds" is stored as "refund". Postgres's built-in
+    ranking function <code>ts_rank_cd</code> is not BM25. BM25 stops long documents from winning only
+    because they contain more words, and <code>ts_rank_cd</code> does not do that the same way. It also has no
+    inverse document frequency (IDF), the weight that makes words that are rare in your collection count more. It is often good
     enough as the keyword (sparse) side of a hybrid. When it is not, extensions add real BM25: ParadeDB
     <code>pg_search</code> and Tiger Data <code>pg_textsearch</code>. The Atlas page
     <a href="../../atlas/sql/search-engines.html">Search engines</a> compares Postgres FTS with Elasticsearch.
+  </p>
+  <p>
+    The table below also gets one index per kind of lookup. A GIN index maps each word to the rows that
+    contain it. An HNSW index is a graph that finds nearby vectors quickly.
   </p>
 
 <pre data-lang="sql"><code>CREATE EXTENSION IF NOT EXISTS vector;
@@ -228,6 +248,11 @@ CREATE INDEX chunk_vec_hnsw ON chunk USING hnsw (embedding vector_cosine_ops);
 CREATE INDEX chunk_acl_gin  ON chunk USING gin (acl_groups);
 CREATE INDEX chunk_filter   ON chunk (tenant_id, product, updated_at);</code></pre>
 
+<p>
+    This function loads one document. It deletes the old chunks and inserts the new ones in a single
+    transaction, so a search never sees a half-updated document.
+  </p>
+
 <pre><code>import psycopg
 from pgvector.psycopg import register_vector
 
@@ -253,21 +278,25 @@ register_vector(conn)</code></pre>
   <h2>Understand query</h2>
 
   <p>
-    Start with the cheap fixes:
+    Users type short, misspelled or vague queries. This stage cleans the query before the search. Start with the cheap fixes:
   </p>
   <ul>
-    <li><strong>Spell correction</strong> against your own vocabulary rescues BM25, which fails on any typo. symspellpy with a dictionary built from your corpus does this in milliseconds.</li>
+    <li><strong>Spell correction</strong> against your own vocabulary helps BM25, which matches whole words and so finds nothing for a typo. symspellpy, a spelling library, does this in milliseconds with a dictionary built from your documents.</li>
     <li><strong>Expansion</strong> adds synonyms or spelled-out acronyms ("2FA" → "two-factor authentication").</li>
-    <li><strong>Filter extraction</strong> turns "refund policy for EU orders since 2025" into a cleaner query plus structured filters.</li>
+    <li><strong>Filter extraction</strong> turns "refund policy for EU orders since 2025" into a cleaner query plus structured filters, such as a date after 2025.</li>
   </ul>
   <p>
     Rewrites by an LLM cost 200 ms to over a second. Use them where queries are long and rare (RAG,
     support), not in type-ahead search. Two LLM techniques are common:
   </p>
   <ul>
-    <li><strong>Multi-query</strong> asks for 3 to 4 paraphrases, retrieves for each one and fuses the results.</li>
-    <li><strong>HyDE</strong> (Hypothetical Document Embeddings) has the LLM write a plausible answer. The system embeds that answer instead of the question.</li>
+    <li><strong>Multi-query</strong> asks for 3 to 4 paraphrases, searches with each one and fuses the results.</li>
+    <li><strong>HyDE</strong> (Hypothetical Document Embeddings) has the LLM write a plausible answer. The system embeds that answer instead of the question. An invented answer looks more like a real help page than the question does, so its vector lands closer. Its facts may be wrong, but it is only used for searching.</li>
   </ul>
+  <p>
+    In the code, <code>ParsedQuery</code> is a schema (written with the validation library pydantic) that the
+    LLM's reply must fit. One call returns the cleaned text, the filters and the rewrites.
+  </p>
 
 <pre><code>from datetime import date
 from typing import Literal
@@ -311,22 +340,27 @@ def hyde_vector(query: str):
     The keyword retriever is called "sparse" because most entries in its word-count vectors are zero.
     The vector retriever is "dense" because every entry of an embedding is filled. Each retriever
     returns ids in rank order. Keep their scores for logging only. Retrieve more than you show (50
-    each is common), because the re-ranker can only promote what is in the candidate set. Put the
+    each is common). The re-ranker can only reorder the results it receives, so a missed document stays missed. Put the
     filters (tenant, access control list (ACL), product, date) into the <code>WHERE</code> clause of
     <em>both</em> retrievers. The Postgres query below shows both sides as the <code>sparse</code> and
-    <code>dense</code> common table expressions (CTEs). The Python versions after it use bm25s, FAISS
-    and Qdrant.
+    <code>dense</code> common table expressions (CTEs). The Python versions after it use bm25s (an
+    in-memory BM25 library), FAISS (an in-memory vector library) and Qdrant (a vector database).
   </p>
 
 
   <h2>Fuse</h2>
 
+  <p>
+    You now have two ranked lists and need one. You cannot add the scores: a BM25 score might be 14 and a
+    cosine 0.8. Reciprocal Rank Fusion (RRF) avoids the problem by using positions in the list, not scores.
+  </p>
+
   <div class="formula">
     <div class="math">RRF(d) = Σ<sub>r ∈ retrievers</sub> 1 / (k + rank<sub>r</sub>(d)), &nbsp; k = 60</div>
-    <div class="plain"><b>In plain words:</b> each list gives a document 1/(60 + its rank) points, and you add up the points. RRF uses only ranks, so BM25 scores and cosines never need to share a scale. A document that both retrievers rank well beats one that only a single retriever ranks first.</div>
+    <div class="plain"><b>In plain words:</b> d is a document, r is one retriever, and Σ means "add up over all retrievers". Each list gives a document 1/(60 + its rank) points. A document that is missing from a list gets 0 points from it. A document that both retrievers rank well beats one that only a single retriever ranks first.</div>
   </div>
 
-  <h3>Reciprocal Rank Fusion, worked</h3>
+  <h3>Reciprocal Rank Fusion, a worked example</h3>
 
   <p>Query: <em>"QX-411 refund EU"</em>. Five documents appear in the two top-5 lists.</p>
 
@@ -340,19 +374,22 @@ def hyde_vector(query: str):
   </table>
 
   <p>
-    The dense retriever ranked C only fifth, because "QX-411" means nothing to an embedding model.
+    The dense retriever ranked C only fifth, because the embedding model has not learned any meaning for the code "QX-411".
     BM25 ranked C first, so C ends up second overall. B was second for dense alone and drops to
-    fourth. The constant k controls how flat the curve is. With k = 60, rank 1 is worth only about
-    1.5 times rank 30, so agreement between retrievers decides the order. A smaller k (for example
+    fourth. The constant k controls how much more a top rank is worth than a lower one. With k = 60, rank 1
+    (1/61) is worth only about 1.5 times rank 30 (1/90). So appearing in both lists matters more than
+    being first in one. A smaller k (for example
     10) gives top ranks more weight.
   </p>
 
   <h3>Weighted score fusion and why normalization is hard</h3>
 
   <p>
-    The alternative is <code>α · norm(dense) + (1 − α) · norm(bm25)</code>. Tuned on labeled queries,
-    it can beat RRF. It uses how <em>confident</em> each retriever is, not only the order. The catch
-    is normalization:
+    The alternative is <code>α · norm(dense) + (1 − α) · norm(bm25)</code>. Here <code>norm</code>
+    rescales each list's scores to a common range, and α (alpha) is the weight of the dense side. With
+    α = 0.6, dense counts for 60% and BM25 for 40%. Tuned on labeled queries, it can beat RRF. It uses
+    how <em>confident</em> each retriever is, not only the order. The catch is normalization. The usual
+    method is min-max scaling: the best score in the list becomes 1 and the worst becomes 0.
   </p>
   <ul>
     <li>BM25 scores have no upper bound and depend on query length.</li>
@@ -361,8 +398,8 @@ def hyde_vector(query: str):
     <li>One outlier score squashes all the others toward zero under min-max scaling.</li>
   </ul>
   <p>
-    Z-score or distribution-based normalization helps. Start with RRF. Move to tuned weights only when
-    an evaluation set shows a gain.
+    Z-score normalization helps with outliers. It expresses each score as its distance from the list's average. Start with RRF. Move to tuned weights only when
+    an evaluation set shows a gain. The code has both methods, and the last lines reproduce the table above.
   </p>
 
 <pre><code>from collections import defaultdict
@@ -394,7 +431,7 @@ print(rrf(["A", "B", "E", "X", "C"], ["C", "D", "A", "E", "Y"])[:3])
 
   <p>
     Both retrievers and RRF fit in one SQL statement. Each CTE applies the same tenant, ACL and
-    metadata filters. Each one ranks its rows with <code>row_number()</code>. A full outer join then
+    metadata filters. Each one ranks its rows with <code>row_number()</code>. A full outer join (it keeps rows found by only one side) then
     adds up the reciprocal ranks. The parameters are:
   </p>
   <ul>
@@ -444,8 +481,9 @@ COMMIT;</code></pre>
   <h2>Re-rank</h2>
 
   <p>
-    A cross-encoder reads the query and a chunk together and outputs one relevance score per pair. In
-    most pipelines it gives the largest single quality gain. It is also the largest latency cost. So
+    A cross-encoder reads the query and a chunk together and outputs one relevance score per pair. The
+    retrievers cannot do this: they build each chunk's vector before they know the query. In
+    most pipelines the cross-encoder gives the largest single quality gain. It is also the largest latency cost, because the model runs once per pair. So
     cap the candidate count at 30 to 50 and the pair length at 256 to 512 tokens. Options, roughly
     from cheapest to most expensive:
   </p>
@@ -456,10 +494,13 @@ COMMIT;</code></pre>
     <li>Hosted rerank APIs from Cohere, Voyage AI or Jina AI.</li>
   </ul>
   <p>
-    <strong>Late interaction</strong> is an alternative (ColBERT, available through the PyLate library).
+    <strong>Late interaction</strong> is an alternative (the best-known model is ColBERT, available through the PyLate library).
     It stores one vector per token and scores a document by matching each query token to its most
     similar document token (MaxSim). It gets most of a cross-encoder's precision at retrieval time.
     The catch is a much larger index, because every token has its own vector.
+  </p>
+  <p>
+    The function below scores the merged candidates in batches and returns the best <code>top_k</code>.
   </p>
 
 <pre><code>from sentence_transformers import CrossEncoder
@@ -487,6 +528,10 @@ def rerank(query: str, candidates: list[dict], top_k: int = 10) -&gt; list[dict]
     one at a time. Each pick balances relevance against similarity to the items already picked. Two
     more steps help. Collapse chunks to one per parent section (the parent-child pattern). Drop items
     below a minimum re-rank score, so the system can return "no good answer".
+  </p>
+  <p>
+    In the code, <code>lam</code> (lambda) sets the balance. At 0.7, relevance counts for 70% and
+    being different from the picked items counts for 30%.
   </p>
 
 <pre><code>import numpy as np
@@ -517,6 +562,11 @@ def one_per_parent(results: list[dict], min_score: float = 0.2) -&gt; list[dict]
 
   <h2>Putting it together in Python</h2>
 
+  <p>
+    This function runs the whole query pipeline: understand, embed, hybrid SQL, re-rank, one result per
+    section. It records the time after each stage, so you can see which one is slow.
+  </p>
+
 <pre><code>import time
 
 HYBRID_SQL = open("hybrid.sql").read()   # the CTE query above, with $1..$4 written as %(qvec)s, %(q)s, %(tenant)s, %(groups)s
@@ -543,6 +593,11 @@ def search(conn, user, raw_query: str, k: int = 8) -&gt; dict:
     return {"query": pq.model_dump(), "results": results, "cumulative_ms": timings}</code></pre>
 
   <h3>Without Postgres: bm25s + FAISS in memory, or Qdrant</h3>
+
+  <p>
+    The first block runs both retrievers inside one Python process, which suits tests and small services.
+    The second sends one request to Qdrant, which searches both ways, applies the filters and fuses on the server.
+  </p>
 
 <pre><code>import bm25s
 import faiss
@@ -581,7 +636,7 @@ hits = qd.query_points(
     limit=40,
 ).points</code></pre>
 
-  <p>Elasticsearch expresses the same idea as an <code>rrf</code> retriever around a lexical retriever and a kNN retriever. Retrievers are generally available since Elasticsearch 8.16. OpenSearch offers a <code>hybrid</code> query with a normalization search pipeline.</p>
+  <p>Elasticsearch expresses the same idea as an <code>rrf</code> retriever around a lexical (keyword) retriever and a k-nearest-neighbor (kNN, vector) retriever. Retrievers are generally available since Elasticsearch 8.16. OpenSearch offers a <code>hybrid</code> query with a normalization search pipeline.</p>
 
 <pre data-lang="json"><code>{
   "retriever": {
@@ -600,14 +655,15 @@ hits = qd.query_points(
   <h2>Metadata and ACL filtering</h2>
 
   <p>
-    Filtering is where vector search surprises people. An ANN index returns its best <em>k</em>
-    candidates, and the <code>WHERE</code> clause runs afterwards. A selective filter can then leave
-    you with 3 results instead of 50. Three fixes work:
+    Filters behave differently in vector search than in normal SQL. A vector index finds its best
+    <em>k</em> candidates first, and the <code>WHERE</code> clause runs afterwards. Suppose the index
+    returns 50 chunks and only 3 belong to the user's tenant. The user sees 3 results, even if hundreds of
+    that tenant's chunks are relevant. Three fixes work:
   </p>
   <ul>
     <li>pgvector 0.8 iterative scans, which keep searching until enough rows pass the filter.</li>
     <li>Partial indexes or partitions for each large tenant.</li>
-    <li>A vector store with filter-aware HNSW, such as Qdrant payload indexes.</li>
+    <li>A vector store that checks the filter while it walks the index (filter-aware HNSW), such as Qdrant with payload (metadata) indexes.</li>
   </ul>
   <p>
     For access control, follow one rule: <strong>filter inside the retrievers, never only after
@@ -617,6 +673,8 @@ hits = qd.query_points(
   </p>
 
   <h2>Latency budget</h2>
+
+  <p>A latency budget splits the total response time between the stages. Two stages can use most of it: the LLM rewrite and the re-ranker.</p>
 
   <table class="libs">
     <tr><th>Stage</th><th>Typical budget (illustrative)</th><th>Main lever</th></tr>
@@ -633,19 +691,20 @@ hits = qd.query_points(
   <h2>Evaluate</h2>
 
   <p>
-    Measure each stage against a labeled query set: 50 to 500 real queries, each with chunks judged
-    relevant. Three metrics cover most needs:
+    Measure each stage against a labeled query set: 50 to 500 real queries, each with chunks that a person
+    judged relevant. Three metrics cover most needs:
   </p>
   <ul>
-    <li><strong>Recall@k</strong> of the fused list is the share of relevant chunks in the top k. It tells you whether the re-ranker had a chance at all.</li>
-    <li><strong>MRR</strong> (Mean Reciprocal Rank) averages 1/rank of the first relevant result. It suits search with one right answer.</li>
-    <li><strong>nDCG@10</strong> (normalized Discounted Cumulative Gain) handles graded relevance and rewards relevant items near the top.</li>
+    <li><strong>Recall@k</strong> of the fused list is the share of all relevant chunks that appear in the top k. If 3 of 4 relevant chunks are in the top 50, recall@50 is 0.75. The re-ranker never sees the fourth.</li>
+    <li><strong>MRR</strong> (Mean Reciprocal Rank) averages 1/rank of the first relevant result. If the first relevant result is at rank 1 for one query and rank 4 for another, MRR is (1 + 0.25) / 2 = 0.625. It suits search with one right answer.</li>
+    <li><strong>nDCG@10</strong> (normalized Discounted Cumulative Gain) handles graded relevance, such as 2 for "exact answer" and 1 for "related". Each result's grade counts less the lower it sits in the top 10. The total is divided by that of the best possible order, so 1.0 is perfect.</li>
   </ul>
   <p>
-    Compare dense-only, sparse-only, hybrid, and hybrid plus re-rank on the same queries. Check
-    statistical significance before shipping (<a href="../09-evaluation/significance-online-and-tooling.html">M9.6</a>).
+    Compare dense-only, sparse-only, hybrid, and hybrid plus re-rank on the same queries. Before shipping, check that the gain is larger than random variation between queries (statistical
+    significance, <a href="../09-evaluation/significance-online-and-tooling.html">Significance, Online Tests &amp; Tooling, M9.6</a>).
     <a href="../../cb-ml-transformers/09-sentence-embeddings/evaluating-and-tuning-embeddings.html">Evaluating &amp; Tuning Embeddings</a>
-    animates the metrics themselves.
+    animates the metrics themselves. The code uses ranx, a library that compares ranked lists. "Qrels" are
+    the human relevance judgments, and a "run" is one system's results.
   </p>
 
 <pre><code>from ranx import Qrels, Run, compare
@@ -664,19 +723,19 @@ print(report)</code></pre>
   <h2>Fine-tuning on your own data, in brief</h2>
 
   <p>
-    Fine-tune when evaluation shows that off-the-shelf models confuse your domain, for example product
-    codes or internal jargon.
+    Fine-tuning means continuing to train a ready-made model on your own examples. Do it when evaluation
+    shows that the ready-made model handles your domain badly, for example product codes or internal jargon.
   </p>
   <ul>
-    <li>The embedding model learns from (query, relevant chunk) pairs. Other items in the same batch serve as negatives (in-batch negatives). Add <em>hard negatives</em>: wrong chunks that your own retriever ranks high.</li>
+    <li>The embedding model learns from (query, relevant chunk) pairs. Chunks that belong to other queries in the same batch serve as wrong answers (in-batch negatives). Add <em>hard negatives</em>: wrong chunks that your own retriever ranks high.</li>
     <li>The re-ranker learns from (query, chunk, label) triples with the same hard negatives.</li>
   </ul>
   <p>
     Click logs are a cheap source of pairs. But users click what is on top, so clicks are biased by
     position. Counter this with skips-above-click labels (a skipped result above a clicked one counts
-    as a negative) or randomized interleaving. Keep a human-judged test set aside.
+    as a negative) or with interleaving, which mixes the results of two systems in one list. Keep a human-judged test set aside.
     <a href="../../cb-ml-transformers/09-sentence-embeddings/contrastive-training-mnr.html">Contrastive Training (MNR)</a>
-    and <a href="../08-fine-tuning/full-finetune-with-trainer.html">M8.1</a> show the training loop. A new
+    and <a href="../08-fine-tuning/full-finetune-with-trainer.html">Full Fine-Tune with Trainer (M8.1)</a> show the training loop. A new
     embedding model means re-embedding the whole index (<a href="../07-similarity-search/semantic-similarity-and-dedup.html">M7.1</a>).
   </p>
 
@@ -699,10 +758,10 @@ print(report)</code></pre>
   <h2>In production</h2>
 
   <ul>
-    <li><strong>Hybrid is the safe default.</strong> Domain corpora are full of identifiers, codes and names. Dense-only search misses exact matches that users expect. Adding BM25 and RRF is cheap and rarely lowers quality. Verify it on your evaluation set.</li>
+    <li><strong>Hybrid is the safe default.</strong> Company documents are full of identifiers, codes and names. Dense-only search misses exact matches that users expect. Adding BM25 and RRF is cheap and rarely lowers quality. Verify it on your evaluation set.</li>
     <li><strong>The re-ranker dominates latency and cost.</strong> Treat candidate count and maximum pair length as the settings that keep you inside your service-level objective (SLO). Put the re-ranker behind a timeout, with the fused order as the fallback.</li>
-    <li><strong>Re-index on change, not on a schedule.</strong> Drive ingestion from change events, such as an outbox table or change data capture (CDC) with Debezium. Deletions and ACL changes then reach the index within seconds to minutes. A stale ACL is a security incident: users see documents they lost access to.</li>
-    <li><strong>Log every stage.</strong> Store the query, parsed filters, dense and sparse ranks, re-rank scores and the clicked result. That log becomes your future evaluation set and fine-tuning data (<a href="../10-production/monitoring-drift-and-feedback.html">M10.4</a>).</li>
+    <li><strong>Re-index on change, not on a schedule.</strong> Drive ingestion from change events. Common sources are an outbox table (the app writes each change to a table that a worker reads) or change data capture (CDC), where a tool such as Debezium reads changes from the database log. Deletions and ACL changes then reach the index within seconds to minutes. A stale ACL is a security incident: users see documents they lost access to.</li>
+    <li><strong>Log every stage.</strong> Store the query, parsed filters, dense and sparse ranks, re-rank scores and the clicked result. That log becomes your future evaluation set and fine-tuning data (<a href="../10-production/monitoring-drift-and-feedback.html">Monitoring, Drift &amp; Feedback Loops, M10.4</a>).</li>
     <li><strong>Watch zero-result and low-score rates</strong> per tenant and language. A spike usually means an ingestion failure. It can also mean a language mismatch in <code>to_tsvector</code>, such as German text parsed with the English config.</li>
   </ul>
 
@@ -712,7 +771,7 @@ print(report)</code></pre>
     <p><strong>ACLs applied only at the end.</strong> Restricted chunks still shape fusion, snippets and LLM context. Filter inside every retriever.</p>
     <p><strong>Adding raw scores across retrievers.</strong> A BM25 score of 14 plus a cosine of 0.8 is meaningless, because the two use different scales. Use RRF, or normalize and tune weights on labeled queries.</p>
     <p><strong>Re-ranking too few candidates.</strong> The re-ranker cannot recover what retrieval missed. Measure recall@50 of the fused list before you tune the re-ranker.</p>
-    <p><strong>Chunks without context.</strong> "It must be returned within 14 days" matches no useful query on its own. Prepend the title and section path to the text you embed and index.</p>
+    <p><strong>Chunks without context.</strong> "It must be returned within 14 days" matches no useful query on its own. Add the title and section path to the front of the text you embed and index.</p>
   </div>
 
   <div class="xref callout">
@@ -730,9 +789,9 @@ print(report)</code></pre>
   <h2>If you remember one thing</h2>
 
   <p>
-    Retrieval is a funnel. Two cheap retrievers with different strengths give you recall. Rank-based
-    fusion merges them, so their scores never need to agree. A cross-encoder adds precision on the top
-    few dozen. Filters, especially ACLs, apply inside every retriever. Measure recall of the fused
+    Retrieval narrows down in steps. Two cheap retrievers with different strengths find most of the relevant
+    documents (recall). Rank-based fusion merges them, so their scores never need to agree. A cross-encoder
+    then puts the best of the top few dozen first (precision). Filters, especially ACLs, apply inside every retriever. Measure recall of the fused
     list first: no re-ranker can recover a document that never reached it.
   </p>
 
@@ -742,7 +801,7 @@ print(report)</code></pre>
     <details>
       <summary>Why combine BM25 and dense retrieval instead of using only embeddings?</summary>
       <div>
-        <p>They fail in different ways. Dense retrieval handles paraphrases and different wording for the same idea. It is weak on exact tokens it has rarely seen, such as error codes, SKUs, names and new jargon, because a general-purpose vector blurs them. BM25 matches exact terms well and needs no training, but it misses synonyms and paraphrases. Running both and fusing the ranked lists covers both failure modes. On domain corpora this usually gives a clear recall gain for little cost. I would confirm it on a labeled query set by comparing dense, sparse and hybrid recall@50.</p>
+        <p>They fail in different ways. Dense retrieval handles paraphrases and different wording for the same idea. It is weak on exact tokens it has rarely seen, such as error codes, product codes (SKUs), names and new jargon, because a general-purpose vector blurs them. BM25 matches exact terms well and needs no training, but it misses synonyms and paraphrases. Running both and fusing the ranked lists covers both failure modes. On domain corpora this usually gives a clear recall gain for little cost. I would confirm it on a labeled query set by comparing dense, sparse and hybrid recall@50.</p>
       </div>
     </details>
 
@@ -770,7 +829,7 @@ print(report)</code></pre>
     <details>
       <summary>Your search latency SLO is 200 ms p95. Where does the time go and what do you cut?</summary>
       <div>
-        <p>First I instrument each stage. Query embedding with a small encoder plus both retrievers typically take tens of milliseconds together. The cross-encoder is usually the biggest cost, and an LLM query rewrite alone can exceed the whole budget. My levers are: re-rank fewer candidates, truncate pairs to 256 tokens, and use a smaller or distilled re-ranker served with ONNX or on GPU. I also skip or cache LLM rewriting for short queries and run the two retrievers in parallel. Finally, a timeout returns the fused order when the re-ranker is slow, which keeps the 99th percentile (p99) bounded.</p>
+        <p>That target means 95% of searches must finish within 200 ms. First I measure each stage. Query embedding with a small encoder plus both retrievers typically take tens of milliseconds together. The cross-encoder is usually the biggest cost, and an LLM query rewrite alone can exceed the whole budget. My levers are: re-rank fewer candidates, truncate pairs to 256 tokens, and use a smaller or distilled re-ranker served with ONNX or on GPU. I also skip or cache LLM rewriting for short queries and run the two retrievers in parallel. Finally, a timeout returns the fused order when the re-ranker is slow, which keeps the 99th percentile (p99) bounded.</p>
       </div>
     </details>
 

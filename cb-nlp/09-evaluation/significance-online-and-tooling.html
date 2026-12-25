@@ -13,14 +13,28 @@
   <h1>Significance, Online Tests &amp; Tooling</h1>
 
   <p>
-    Model B scores 0.84 and model A scores 0.82. Is B better, or is the gap noise from which 1,000 items happened to land in
-    the test set? This page covers the statistics that answer that question: bootstrap intervals, paired tests, McNemar's test,
-    permutation tests, seeds, multiple comparisons and minimum detectable differences. It recaps the ranking metrics and
-    shows how to read public benchmarks with suspicion. It explains how to confirm offline wins online: shadow mode, canary
-    releases, A/B tests, interleaving and implicit feedback. It also covers the plumbing that keeps evaluation running:
-    regression tests in continuous integration (CI), judged production samples, an eval harness and MLflow tracking. It ends
-    with a master table that maps every task in this track to its offline metric, its judge or human check, and its online metric.
+    Model B scores 0.84 and model A scores 0.82. Is B really better? The test set is only 1,000 items, chosen by chance. With 1,000 other items, A might
+    have won. This page shows how to answer the question in two stages. Offline means you test on stored examples. Online means you test with real users.
   </p>
+  <ul>
+    <li><strong>Offline statistics</strong>: how sure you can be about a score or a difference, and how many test items you need.</li>
+    <li><strong>Ranking metrics and public benchmarks</strong>: a short recap, and how to read leaderboards critically.</li>
+    <li><strong>Online tests</strong>: how to confirm an offline gain with shadow mode, canary releases, A/B tests, interleaving and user behavior.</li>
+    <li><strong>Automation</strong>: tests in continuous integration (CI), checks on production samples, and experiment tracking with MLflow.</li>
+  </ul>
+  <p>
+    A table near the end lists, for every task in this track, the offline metric, the judge or human check, and the online metric.
+    <strong>Read first</strong>: <a href="../09-evaluation/eval-design-and-gold-sets.html">Eval Design &amp; Gold Sets (M9.1)</a>.
+  </p>
+  <p>Statistics words used on this page:</p>
+  <ul>
+    <li><strong>Confidence interval (CI)</strong>: a range of plausible values for a score. "0.84, 95% CI [0.82, 0.86]" means that the test set fits true scores between about 0.82 and 0.86. In this track CI also means continuous integration; the context shows which.</li>
+    <li><strong>Null hypothesis</strong>: the assumption that there is no real difference between A and B.</li>
+    <li><strong>p-value</strong>: how often chance alone would give a difference at least this large, if the null hypothesis were true. It is not the probability that B is better.</li>
+    <li><strong>α (significance level)</strong>: the limit for p, usually 0.05. You accept a 5% risk of a false alarm.</li>
+    <li><strong>Power</strong>: the chance that the test finds a difference that really exists, usually planned as 80%.</li>
+    <li><strong>Paired</strong>: both systems are scored on the same items.</li>
+  </ul>
 
   <h2>Pipeline at a glance</h2>
 
@@ -82,19 +96,21 @@
   <p>
     Every test below needs the score of <em>each item</em> for <em>each system</em>, on the <em>same</em> items. Two averages
     are not enough. Store one row per item: id, gold label, prediction A, prediction B and the per-item metric. Comparisons on the
-    same items are <strong>paired</strong>. Paired tests are much more powerful than comparing two independent intervals,
-    because most of the variation in item difficulty cancels out.
+    same items are <strong>paired</strong>. Paired tests can detect much smaller differences than a comparison of two separate intervals.
+    Some items are hard and some are easy, but they are equally hard for both systems. When you subtract the scores item by item, most of that variation disappears.
   </p>
 
   <h2>Bootstrap CI</h2>
 
-  <p><strong>Measures:</strong> the sampling uncertainty of any metric, as a confidence interval (CI). You recompute the metric on many resamples of the test items, drawn with replacement.</p>
+  <p><strong>Measures:</strong> how much a metric would change with a different test set, as a confidence interval (CI). You cannot collect thousands of test sets, so you imitate them. Draw n items at random from your n test items, where the same item can be drawn more than once ("with replacement"). Compute the metric on this resample. Repeat this about 2,000 times and look at how much the values vary.</p>
   <div class="formula">
     <div class="math">for b = 1..B: S<sub>b</sub> = resample n items with replacement; m<sub>b</sub> = metric(S<sub>b</sub>);&nbsp; CI<sub>95</sub> = [q<sub>2.5%</sub>(m), q<sub>97.5%</sub>(m)]</div>
-    <div class="plain">It works for metrics with no closed-form interval (macro-F1, BLEU, nDCG). Resample the <b>unit that was sampled</b>. If the test set has several items per document or per user, resample documents rather than sentences, and users rather than tickets. This is a "cluster bootstrap".</div>
+    <div class="plain"><b>In plain words:</b> sort the B values of the metric, and cut off the lowest 2.5% and the highest 2.5%. What remains is the 95% interval (q is the percentile). It works for metrics that have no simple formula for the interval (macro-F1, BLEU, nDCG). Resample the <b>unit that was sampled</b>. If the test set has several items per document or per user, resample documents rather than sentences, and users rather than tickets. This is a "cluster bootstrap".</div>
   </div>
   <p><strong>By hand</strong> (tiny): per-item correctness is [1, 1, 0, 1, 0], so accuracy is 0.6. Resamples such as [1, 1, 1, 0, 1] → 0.8, [0, 1, 0, 0, 1] → 0.4 and [1, 0, 1, 1, 1] → 0.8 vary a lot. Over thousands of resamples, the 2.5th and 97.5th percentiles give the interval. With 5 items it spans most of [0, 1], which shows how little 5 items tell you.</p>
-  <p><strong>Misleads when:</strong> items are not independent and you resample the wrong unit. It also misleads on tiny test sets, because resampling cannot invent information. A third case: a handful of items dominate the metric.</p>
+  <p><strong>Misleads when:</strong> items are not independent and you resample the wrong unit. It also misleads on tiny test sets, because drawing the same few items again adds no information. In a third case, a few items decide most of the metric.</p>
+
+  <p>The function below does this for any metric. If you pass <code>groups</code>, it draws whole documents or users. The last lines show the version built into scipy.</p>
 
 <pre><code>import numpy as np
 from scipy import stats
@@ -127,12 +143,15 @@ print(res.confidence_interval)</code></pre>
   <h2>Paired test</h2>
 
   <h3>Paired bootstrap resampling</h3>
-  <p><strong>Measures:</strong> the uncertainty of the <em>difference</em> B − A. You resample items and recompute both systems' metric on the same resample. Koehn (2004) introduced it for BLEU, and it works for any metric, including corpus-level ones.</p>
+  <p><strong>Measures:</strong> the uncertainty of the <em>difference</em> B − A. It works like the bootstrap above, with one change: you compute both systems' metric on the same resample and store the difference. Koehn (2004) introduced it for BLEU, and it works for any metric, including metrics computed over the whole test set at once.</p>
   <div class="formula">
     <div class="math">Δ<sub>b</sub> = metric<sub>B</sub>(S<sub>b</sub>) − metric<sub>A</sub>(S<sub>b</sub>);&nbsp; CI = percentiles of Δ<sub>b</sub>;&nbsp; p ≈ fraction of Δ<sub>b</sub> ≤ 0 (one-sided)</div>
+    <div class="plain"><b>In plain words:</b> Δ<sub>b</sub> is how far B is ahead of A in resample b. The p-value is the share of resamples in which B was not ahead. One-sided means you ask only "is B better?", not "are they different?".</div>
   </div>
   <p><strong>By hand:</strong> suppose B beats A in 1,940 of 2,000 paired resamples. The one-sided p ≈ 60/2000 = 0.03. The interval of Δ comes from the same 2,000 differences. If the interval includes 0, you cannot claim B is better.</p>
-  <p><strong>Misleads when:</strong> someone reads "p &lt; 0.05" as "the difference matters". On a big test set, a 0.3-point gain can be significant and still irrelevant to users. Always report the interval of Δ, not only p.</p>
+  <p><strong>Misleads when:</strong> someone reads "p &lt; 0.05" as "the difference matters". On a big test set, a 0.3-point gain can be significant (unlikely to be chance) and still too small for users to notice. Always report the interval of Δ, not only p.</p>
+
+  <p>The function returns the difference, its interval and p. It is used twice: for macro-F1 of two classifiers and for BLEU of two translation systems.</p>
 
 <pre><code>import numpy as np
 import sacrebleu
@@ -155,17 +174,19 @@ print(paired_bootstrap(bleu, refs, hyp_a, hyp_b, n_boot=1000))
 # sacrebleu also has this built in:  sacrebleu ref.txt -i a.txt b.txt -m bleu chrf --paired-bs</code></pre>
 
   <h3>McNemar's test (two classifiers, same items)</h3>
-  <p><strong>Measures:</strong> whether two classifiers' error rates differ. It uses only the items on which they disagree.</p>
+  <p><strong>Measures:</strong> whether two classifiers' error rates differ. It uses only the items where one is right and the other is wrong. If both were equally good, each would win about half of these items.</p>
   <div class="formula">
     <div class="math">χ² = (|b − c| − 1)² / (b + c)&nbsp;&nbsp; (1 degree of freedom; exact binomial test when b + c is small)</div>
-    <div class="plain"><b>b</b>: items A got right and B got wrong. <b>c</b>: items A got wrong and B got right. Items that both got right, or both got wrong, say nothing about the difference.</div>
+    <div class="plain"><b>b</b>: items A got right and B got wrong. <b>c</b>: items A got wrong and B got right. Items that both got right, or both got wrong, say nothing about the difference. A large χ² (chi-squared) means the split between b and c is far from half and half.</div>
   </div>
   <p>
     <strong>By hand:</strong> on 1,000 items, A is right and B wrong on b = 30; A is wrong and B right on c = 15. χ² = (15 − 1)² / 45 = 196/45 =
-    <strong>4.36</strong>, so p ≈ <strong>0.037</strong> (the exact binomial p ≈ 0.036). A is better. Note that the 1.5-point accuracy difference rests on only 45
+    <strong>4.36</strong>, so p ≈ <strong>0.037</strong> (the exact binomial p ≈ 0.036). A is better. Note that the 1.5-point accuracy difference depends on only 45
     disagreements.
   </p>
-  <p><strong>Misleads when:</strong> applied to metrics that are not per-item right/wrong, such as F1 or BLEU, where per-item correctness does not add up to the metric. Use a paired bootstrap or a permutation test there.</p>
+  <p><strong>Misleads when:</strong> applied to metrics that are not per-item right/wrong, such as F1 or BLEU, where you cannot compute the metric by averaging per-item results. Use a paired bootstrap or a permutation test there.</p>
+
+  <p>The code counts the four cases (both right, only A right, only B right, both wrong) and runs both versions of the test.</p>
 
 <pre><code>import numpy as np
 from statsmodels.stats.contingency_tables import mcnemar
@@ -180,12 +201,15 @@ print(f"chi2={res.statistic:.2f}  p={res.pvalue:.3f}")       # chi2=4.36  p=0.03
 print(mcnemar(table, exact=True).pvalue)                     # exact binomial version</code></pre>
 
   <h3>Approximate randomization (permutation test)</h3>
-  <p><strong>Measures:</strong> how often random swaps produce a difference at least as large as the observed one. For each item, you randomly swap the A and B outputs. This simulates the null hypothesis that the two systems are interchangeable.</p>
+  <p><strong>Measures:</strong> how often random swaps produce a difference at least as large as the observed one. For each item, you randomly swap the A and B outputs. This imitates the null hypothesis: if the systems are equally good, it does not matter which one produced which output.</p>
   <div class="formula">
     <div class="math">p = (1 + #{r : |Δ<sub>r</sub>| ≥ |Δ<sub>obs</sub>|}) / (1 + R)</div>
+    <div class="plain"><b>In plain words:</b> R is the number of random rounds. #{…} counts the rounds r in which the swapped difference Δ<sub>r</sub> was at least as large as the real one, Δ<sub>obs</sub>. Adding 1 on both sides counts the real result as one round, so p is never 0.</div>
   </div>
   <p><strong>By hand:</strong> with R = 9,999 shuffles, suppose 120 shuffled differences are at least as large as the observed one. Then p = 121/10,000 = 0.012.</p>
-  <p><strong>Misleads when:</strong> items are not exchangeable; grouped data needs swapping at the group level. It also misleads when R is so small that p cannot drop below your threshold.</p>
+  <p><strong>Misleads when:</strong> items belong together, such as several sentences of one document. Then swap whole groups. It also misleads when R is too small: with R = 9, p can never go below 0.1.</p>
+
+  <p>The function shows the test in plain numpy. The last lines use the scipy version, which works when each item has its own score.</p>
 
 <pre><code>import numpy as np
 from scipy import stats
@@ -210,14 +234,17 @@ print(res.statistic, res.pvalue)</code></pre>
 
   <h2>Seeds &amp; multiplicity</h2>
 
+  <p>Two more things can make a difference look real: a lucky training run, and trying many variants (multiplicity).</p>
+
   <h3>Variance across seeds</h3>
   <p>
     The random seed controls the classification head's starting weights, the data order and dropout. Fine-tuning the
     same encoder on the same data with a different seed can move test scores more than the gap between two methods,
-    especially on small datasets. One run per configuration is an anecdote. Run 3 to 5 seeds, and report the mean ± standard
-    deviation. Compare configurations on that distribution, not on the best seed. For LLM prompts at temperature &gt; 0,
+    especially on small datasets. So one run per configuration proves little. Run 3 to 5 seeds, and report the mean ± standard
+    deviation. Compare all runs of both configurations, not only the best seed of each. For LLM prompts at temperature &gt; 0,
     the equivalent is several samples per item.
   </p>
+  <p>The code compares five runs of two configurations. The Mann-Whitney test checks whether the values of one group tend to be higher than those of the other.</p>
 
 <pre><code>import numpy as np
 from scipy import stats
@@ -231,17 +258,18 @@ print(stats.mannwhitneyu(runs["new_loss"], runs["baseline"], alternative="greate
 
   <h3>Multiple comparisons</h3>
   <p>
-    Test 20 prompt variants against a baseline at α = 0.05, and about one will look like a "significant winner" by chance,
+    At α = 0.05, each test has a 5% chance of a false alarm. Test 20 prompt variants against a baseline, and about one will look like a "significant winner" by chance,
     even if none is better. Correct for this with one of three methods:
   </p>
   <ul>
-    <li><strong>Bonferroni</strong>: test each at α / m, where m is the number of tests. It is conservative.</li>
-    <li><strong>Holm</strong>: a step-down version that always rejects at least as much as Bonferroni.</li>
-    <li><strong>Benjamini-Hochberg</strong>: controls the false discovery rate instead, which suits screening many variants.</li>
+    <li><strong>Bonferroni</strong>: test each at α / m, where m is the number of tests. With 20 tests, p must be below 0.0025. It is strict, so it can miss real winners.</li>
+    <li><strong>Holm</strong>: sorts the p-values and makes the limit less strict step by step, starting from the smallest. It always finds at least as many winners as Bonferroni.</li>
+    <li><strong>Benjamini-Hochberg</strong>: allows a fixed share of the reported winners to be false (the false discovery rate). It suits a first selection from many variants.</li>
   </ul>
   <p>
-    Better still, pick the winner on dev and confirm it once on test.
+    Better still, pick the winner on the dev set and confirm it once on the test set.
   </p>
+  <p>The code applies all three methods to eight p-values. Four are below 0.05, but only one is still significant after the correction.</p>
 
 <pre><code>from statsmodels.stats.multitest import multipletests
 
@@ -255,35 +283,36 @@ for method in ["bonferroni", "holm", "fdr_bh"]:
 
   <h3>Minimum detectable difference for a given test-set size</h3>
   <p>
-    Before you run an evaluation, ask what difference it could possibly detect: the minimum detectable effect (MDE).
+    Before you run an evaluation, ask how small a difference it can detect. This is the minimum detectable effect (MDE). The test will usually miss anything smaller.
     Take two systems with accuracy around p, on n items, at α = 0.05 and 80% power:
   </p>
   <div class="formula">
     <div class="math">unpaired: MDE ≈ 2.8 · √(2 p(1 − p) / n)&nbsp;&nbsp;&nbsp; paired: MDE ≈ 2.8 · √(p<sub>disc</sub> / n)</div>
-    <div class="plain"><b>2.8</b> = 1.96 + 0.84. <b>p<sub>disc</sub></b> is the share of items on which the two systems disagree, (b + c)/n. It is usually far below 2p(1 − p), which is why paired tests need fewer items.</div>
+    <div class="plain"><b>2.8</b> = 1.96 + 0.84, the standard values for α = 0.05 and 80% power. n is under a square root, so halving the MDE needs four times as many items. <b>p<sub>disc</sub></b> is the share of items on which the two systems disagree, (b + c)/n. It is usually far below 2p(1 − p), which is why paired tests need fewer items.</div>
   </div>
   <p>
     <strong>By hand:</strong> at p = 0.85 with n = 1,000, the unpaired MDE ≈ 2.8 × √(2 × 0.1275 / 1000) = <strong>4.5 points</strong>. With n = 5,000 it is
     about 2.0 points. Paired, if the two models disagree on 10% of items, the MDE is 2.8 × √(0.10/1000) = <strong>2.8 points</strong> at n = 1,000.
-    So a 1,000-item test set cannot detect a 1-point improvement. Better to learn that before weeks of work.
+    So a 1,000-item test set cannot reliably detect a 1-point improvement. Do this calculation before you spend weeks on the improvement.
   </p>
 
   <h2>Retrieval and ranking metrics recap</h2>
 
   <p>
-    For search, RAG (retrieval-augmented generation) retrieval and re-ranking, the output is a ranked list.
+    In search, the output is a ranked list, and the position of the good results matters. The same is true for re-ranking and for the search step of RAG (retrieval-augmented generation).
+    In the table, k is how many results you look at, "relevant" means a correct result, and rel<sub>i</sub> is how relevant the result at rank i is.
     <a href="../../cb-ml-transformers/09-sentence-embeddings/evaluating-and-tuning-embeddings.html">Evaluating &amp; Tuning Embeddings</a>
-    animates these metrics, and <a href="../07-similarity-search/hybrid-search-and-reranking.html">M7.2</a> applies them. Here is the reference sheet.
+    animates these metrics, and <a href="../07-similarity-search/hybrid-search-and-reranking.html">Hybrid Search &amp; Re-ranking (M7.2)</a> applies them. This table is for looking them up.
   </p>
 
   <table class="libs">
     <tr><th>Metric</th><th>Formula (per query, then mean over queries)</th><th>Measures</th><th>Misleads when</th></tr>
     <tr><td>Precision@k</td><td>|relevant in top k| / k</td><td>How clean the first k results are</td><td>Queries have fewer than k relevant documents</td></tr>
-    <tr><td>Recall@k</td><td>|relevant in top k| / |relevant|</td><td>Whether the needed items reach the top k (the ceiling for RAG)</td><td>Relevance judgments are incomplete</td></tr>
+    <tr><td>Recall@k</td><td>|relevant in top k| / |relevant|</td><td>Whether the needed items reach the top k (RAG cannot answer from a document that is missing here)</td><td>Relevance judgments are incomplete</td></tr>
     <tr><td>Hit rate@k</td><td>1 if any relevant in top k</td><td>"Did we get at least one?"; good for single-answer queries</td><td>Several relevant items are needed</td></tr>
     <tr><td>MRR (mean reciprocal rank)</td><td>1 / rank of first relevant</td><td>How high the first good result is</td><td>More than the first relevant result matters</td></tr>
     <tr><td>MAP (mean average precision)</td><td>(1/|R|) Σ<sub>k</sub> P@k · rel<sub>k</sub></td><td>Precision across all relevant positions</td><td>Relevance is graded (MAP is binary only); many documents are unjudged</td></tr>
-    <tr><td>nDCG@k (normalized discounted cumulative gain)</td><td>DCG@k / IDCG@k, DCG = Σ<sub>i</sub> rel<sub>i</sub> / log₂(i + 1)</td><td>Graded relevance with a discount for lower positions; the BEIR/MTEB standard</td><td>Grades are inconsistent; the ideal ranking (IDCG) uses an incomplete judged set</td></tr>
+    <tr><td>nDCG@k (normalized discounted cumulative gain)</td><td>DCG@k / IDCG@k, DCG = Σ<sub>i</sub> rel<sub>i</sub> / log₂(i + 1)</td><td>Relevance in levels (such as 0 to 3), where lower positions count less. DCG is divided by the DCG of the best possible order (IDCG). Used by the BEIR and MTEB benchmarks</td><td>Grades are inconsistent; the ideal ranking (IDCG) uses an incomplete judged set</td></tr>
   </table>
 
   <p>
@@ -292,6 +321,8 @@ for method in ["bonferroni", "holm", "fdr_bh"]:
     AP = (1/3 + 2/5) / 3 = <strong>0.244</strong>: precision at ranks 3 and 5, divided by all 3 relevant documents, because d5 was never retrieved.
     DCG@5 = 1/log₂4 + 1/log₂6 = 0.5 + 0.387 = 0.887. IDCG@5 = 1 + 0.631 + 0.5 = 2.131. So nDCG@5 = <strong>0.416</strong>.
   </p>
+
+  <p>The code gets the same numbers from <code>ranx</code>, a library for ranking metrics. Qrels are the known relevant documents, and a run is the output of one system.</p>
 
 <pre><code>from ranx import Qrels, Run, evaluate, compare
 
@@ -308,23 +339,30 @@ print(report)</code></pre>
 
   <h2>Benchmarks and leaderboards</h2>
 
+  <p>
+    A benchmark is a public test set with a fixed metric. A leaderboard ranks models by their benchmark scores. "Saturated" means
+    that the best models are so close to the maximum that the benchmark no longer shows which one is better.
+  </p>
+
   <table class="libs">
     <tr><th>Benchmark</th><th>What it measures</th><th>Read it with</th></tr>
     <tr><td>GLUE (2018), SuperGLUE (2019)</td><td>English sentence and sentence-pair understanding: entailment, similarity, QA-style tasks; one averaged score</td><td>Both saturated: top systems passed the human baselines years ago. Useful as history for encoders, not for choosing a model today</td></tr>
     <tr><td>SQuAD 1.1 / 2.0</td><td>Extractive question answering (QA) on Wikipedia paragraphs, scored by exact match (EM) and F1; 2.0 adds unanswerable questions</td><td>Saturated and Wikipedia-only. Still a good fine-tuning exercise, and the source of the EM/F1 definitions (M9.3)</td></tr>
-    <tr><td>XTREME</td><td>Cross-lingual transfer across 40 languages and 9 tasks (classification, structured prediction, QA, retrieval)</td><td>Averages hide weak languages; check the languages you serve</td></tr>
+    <tr><td>XTREME</td><td>How well a model trained in one language works in others, across 40 languages and 9 tasks (classification, structured prediction, QA, retrieval)</td><td>Averages hide weak languages; check the languages you serve</td></tr>
     <tr><td>MTEB, MMTEB</td><td>Text embeddings across task types: retrieval, re-ranking, classification, clustering, semantic textual similarity (STS), pair classification and more. MMTEB extends it to hundreds of tasks and languages. Leaderboards include MTEB(eng, v2)</td><td>Rank on the task type and language you need, not the overall average. Check model size and maximum input length. A model's training data may overlap the tasks</td></tr>
-    <tr><td>BEIR</td><td>Zero-shot retrieval on 18 varied datasets, scored by nDCG@10</td><td>A good test of retrieval outside the training domain; your corpus is still different</td></tr>
-    <tr><td>LLM era: MMLU-Pro, GPQA, LiveCodeBench, SWE-bench Verified, τ-bench, IFEval, LMArena, HELM</td><td>Hard multiple-choice knowledge, graduate-level science QA, fresh coding problems, real repository fixes, multi-turn tool use by agents, verifiable instruction following, human pairwise preference, multi-metric holistic evaluation</td><td>The older MMLU, GSM8K and HumanEval are saturated: frontier models score near the ceiling, so they no longer separate models. Watch for contamination, prompt-format sensitivity, and vendor-reported numbers under unknown settings</td></tr>
+    <tr><td>BEIR</td><td>Retrieval without training on the target data (zero-shot), on 18 varied datasets, scored by nDCG@10</td><td>A good test of retrieval outside the training domain; your corpus is still different</td></tr>
+    <tr><td>LLM era: MMLU-Pro, GPQA, LiveCodeBench, SWE-bench Verified, τ-bench, IFEval, LMArena, HELM</td><td>Hard multiple-choice knowledge, graduate-level science QA, fresh coding problems, real repository fixes, multi-turn tool use by agents, verifiable instruction following, human pairwise preference, multi-metric holistic evaluation</td><td>The older MMLU, GSM8K and HumanEval are saturated: the best models score near the maximum. Watch for test items in the training data, scores that change with the prompt format, and vendor numbers with unknown settings</td></tr>
   </table>
 
-  <p>Read any leaderboard with suspicion:</p>
+  <p>Four things to check before you trust a leaderboard:</p>
   <ul>
-    <li><strong>Contamination</strong>: public test items may be in the training data, so treat scores as an upper bound (<a href="../../cb-ml-transformers/11-llm-era/llm-benchmarks-and-evaluation.html">LLM Benchmarks &amp; Evaluation</a>).</li>
-    <li><strong>Saturation</strong>: when the top models are within noise of each other and of the ceiling, the benchmark no longer separates them.</li>
-    <li><strong>Settings</strong>: the number of few-shot examples, prompt format, chain of thought, decoding and answer extraction each shift scores by several points. Compare only like with like.</li>
+    <li><strong>Contamination</strong>: public test items may be in the training data. The model may then remember the answers, so real performance can be lower than the score (<a href="../../cb-ml-transformers/11-llm-era/llm-benchmarks-and-evaluation.html">LLM Benchmarks &amp; Evaluation</a>).</li>
+    <li><strong>Saturation</strong>: when the differences between the top models are as small as the noise, the order says nothing.</li>
+    <li><strong>Settings</strong>: the number of few-shot examples, prompt format, chain of thought, decoding and answer extraction each change scores by several points. Compare only scores made with the same settings.</li>
     <li><strong>Your data differs</strong>: use a public benchmark to build a shortlist. Make the decision on your own gold set (M9.1).</li>
   </ul>
+
+  <p>The code runs an embedding model on three MTEB retrieval tasks that are close to your topic.</p>
 
 <pre><code>import mteb
 
@@ -339,36 +377,46 @@ bench = mteb.get_benchmark("MTEB(eng, v2)")      # a whole leaderboard benchmark
 
   <h2>Online evaluation</h2>
 
+  <p>A better offline score does not prove that users are helped. The steps below move a new model to real traffic, from no risk to a full experiment.</p>
+
   <h3>Shadow mode</h3>
   <p>
     The new model runs on real traffic next to the current one, but only the current model's output reaches users.
     You log both and compare: agreement rate, where they differ, latency and cost, and judge or human scores on a sample
-    of disagreements. Shadow mode catches train-serve skew, timeouts and input formats the gold set never had, at zero risk to users.
+    of disagreements. Shadow mode finds timeouts, input formats that the gold set never had, and differences between training and production data (train-serve skew), at zero risk to users.
     It cannot measure user behavior, because users never see the new output.
   </p>
 
   <h3>Canary</h3>
   <p>
-    A small share of traffic (1 to 5%) gets the new model behind a feature flag. The system rolls back automatically if a
-    <strong>guardrail metric</strong> goes bad: error rate, 95th/99th percentile latency (p95/p99), cost per request, safety violations or escalation spikes.
+    A small share of traffic (1 to 5%) gets the new model, controlled by a feature flag. The system goes back to the old model automatically if a
+    <strong>guardrail metric</strong> gets worse. This is a number that must stay within a limit: error rate, 95th/99th percentile latency (p95/p99), cost per request, safety violations or a sudden rise in escalations.
     A canary is a safety check, not an experiment. It is usually too small and too short to measure changes in a
-    key performance indicator (KPI)
+    key performance indicator (KPI), a number the business cares about
     (<a href="../../cb-sys-design/architecture/topics/deployment-strategies.html">Deployment strategies</a>).
   </p>
 
   <h3>A/B tests</h3>
+  <p>
+    Users are split at random into two groups. Group A keeps the current model and group B gets the new one. The groups are otherwise alike, so
+    a clear difference in the results comes from the model. These rules keep the test valid:
+  </p>
   <ul>
     <li><strong>Unit of randomization</strong>: randomize by user or account (a hashed id), not by request. Then one person never sees both variants, and outcomes per unit stay independent. For business-to-business (B2B) tools, randomize by account or team.</li>
-    <li><strong>Primary metric</strong>: one KPI chosen in advance (deflection rate, resolution time, search success). <strong>Guardrails</strong>: metrics that must not get worse (complaints, escalations, latency, cost, safety).</li>
-    <li><strong>Sample size and duration</strong>: compute them from the baseline rate and the smallest effect you care about. Run at least one or two full weekly cycles, even if you reach the sample size sooner.</li>
+    <li><strong>Primary metric</strong>: one KPI chosen in advance, such as resolution time, search success, or deflection rate (the share of issues solved without a human agent). <strong>Guardrails</strong>: metrics that must not get worse (complaints, escalations, latency, cost, safety).</li>
+    <li><strong>Sample size and duration</strong>: compute them from the current rate (the baseline) and the smallest effect you care about. Run at least one or two full weekly cycles, even if you reach the sample size sooner.</li>
     <li><strong>Novelty and learning effects</strong>: users react to anything new at first. Look at the effect over time, and separately for new and returning users.</li>
-    <li><strong>Sample ratio mismatch (SRM)</strong>: if a 50/50 split gives 50.8/49.2 on large numbers, assignment or logging is broken. Do not trust the result.</li>
-    <li>Decide the analysis before you look. Checking p-values repeatedly (peeking) inflates false positives, unless you use a sequential testing method.</li>
+    <li><strong>Sample ratio mismatch (SRM)</strong>: the real group sizes do not fit the planned split. If a 50/50 split gives 50.8/49.2 on large numbers, such as 100,000 users, assignment or logging is broken. Do not trust the result.</li>
+    <li>Decide the analysis before you look. If you check p every day and stop when it is below 0.05 (peeking), you get many more false alarms than 5%. Sequential testing methods allow repeated looks; normal tests do not.</li>
   </ul>
   <p>
     <strong>By hand:</strong> the baseline thumbs-up rate is 60%, the smallest useful lift is +2 points, α = 0.05 and power is 80%.
     n per arm ≈ 2.8² × (0.6 × 0.4 + 0.62 × 0.38) / 0.02² ≈ <strong>9,300</strong>. At 2,500 rated conversations per arm per day, that is
-    4 days of data. Run for at least a week anyway, to cover weekly cycles.
+    4 days of data. Run for at least a week anyway, because users behave differently on different weekdays.
+  </p>
+  <p>
+    The code has three parts. The first assigns each user to a group with a hash, so a user always sees the same variant. The second computes the sample size. The third
+    runs after the test: it checks the group sizes, then prints the difference with its interval.
   </p>
 
 <pre><code>import hashlib
@@ -395,11 +443,12 @@ print(f"lift {up_b / n_b - up_a / n_a:+.4f}  95% CI [{lo:+.4f}, {hi:+.4f}]  p={p
 
   <h3>Interleaving for ranking</h3>
   <p>
-    For search and recommendation, <strong>interleaving</strong> merges the results of two rankers into one list shown to the
-    same user. Each click is credited to the ranker that contributed the clicked result. Each user compares both
+    For search and recommendation, <strong>interleaving</strong> merges the results of two rankers (systems that order results) into one list shown to the
+    same user. Each click counts for the ranker that put the clicked result into the list. Each user compares both
     systems at once, so interleaving typically needs far less traffic than an A/B test to detect which ranker users prefer.
     It measures preference, not business KPIs, so confirm big launches with an A/B test.
   </p>
+  <p>The code implements team-draft interleaving. It works like choosing teams at school: the two rankers take turns, and each adds its best result that is not in the list yet.</p>
 
 <pre><code>import random
 
@@ -426,10 +475,11 @@ def credit(team, clicked_docs):
 # Aggregate credits over many sessions; a sign test on A-wins vs B-wins gives significance.</code></pre>
 
   <h3>Implicit feedback signals</h3>
+  <p>Implicit feedback is what users do, not what they say. There is a lot of it, but each signal can mislead:</p>
   <table class="libs">
     <tr><th>Signal</th><th>Good for</th><th>Bias or trap</th></tr>
     <tr><td>Clicks, click-through rate (CTR), first-click rank</td><td>Search and ranking</td><td>Position bias: users click top results regardless of quality; a click is not satisfaction</td></tr>
-    <tr><td>Reformulation / abandonment</td><td>Search success (no reformulation plus a click counts as success)</td><td>Abandonment can mean success, if the snippet already answered the question</td></tr>
+    <tr><td>Reformulation (the user searches again in other words) / abandonment (the user leaves)</td><td>Search success (no reformulation plus a click counts as success)</td><td>Abandonment can mean success, if the snippet already answered the question</td></tr>
     <tr><td>Edits to suggested text</td><td>Draft replies, summaries: edit distance between the suggestion and what was sent</td><td>Agents may delete and retype instead of editing</td></tr>
     <tr><td>Thumbs up/down</td><td>Chat answers</td><td>Very sparse, and skewed to strong feelings; use it to trigger review, not as a rate</td></tr>
     <tr><td>Escalation rate</td><td>Bots and agents: the share of conversations handed to a human</td><td>Lower is not always better: the bot may be blocking escalation</td></tr>
@@ -439,8 +489,8 @@ def credit(team, clicked_docs):
 
   <h3>Mapping offline metrics to business KPIs</h3>
   <p>
-    An offline metric is useful only to the extent that it predicts the KPI. Write the chain out explicitly, and validate each
-    link against past launches. For example: intent macro-F1 → misroute rate → transfers per ticket → handle time → cost per ticket.
+    An offline metric is useful only if it predicts the KPI. Write down each step between the two, and check each
+    step against past launches. For example: intent macro-F1 → misroute rate → transfers per ticket → handle time → cost per ticket.
     Suppose several past offline gains did not move the KPI. Then either the metric measures the wrong thing, or the gains were
     within noise. Keep a launch log of (offline delta, online delta) pairs. After a few launches, it tells you how much offline
     improvement you need before you can expect an online effect.
@@ -448,20 +498,23 @@ def credit(team, clicked_docs):
 
   <h2>Track &amp; gate</h2>
 
+  <p>Now make these checks automatic. A gate is a test that blocks a release when a score is too low. Tracking stores every evaluation, so you can compare them later.</p>
+
   <h3>Continuous evaluation in CI</h3>
   <p>
-    A golden-set regression test runs on every change to the model, prompt, retrieval config or post-processing. It asserts four things:
+    A golden set is a small, fixed set of labeled examples. The regression test runs on it after every change to the model, prompt, retrieval config or post-processing. It checks four things:
   </p>
   <ul>
-    <li>an absolute floor on the primary metric;</li>
-    <li>no significant regression against the current production baseline;</li>
-    <li>a floor for each slice;</li>
+    <li>the main metric is above a fixed minimum (a floor);</li>
+    <li>there is no significant drop against the current production model;</li>
+    <li>each slice (a group such as one language) is above its own minimum;</li>
     <li>zero failures on the regression set (every past bug).</li>
   </ul>
   <p>
     Keep it fast: use cached production predictions and a few hundred items. Run the full gold set nightly.
-    <a href="../10-production/versioning-ci-and-registry.html">M10.3</a> covers the pipeline side (model registry, promotion).
+    <a href="../10-production/versioning-ci-and-registry.html">Versioning, CI &amp; Registry (M10.3)</a> covers the pipeline side (model registry, promotion).
   </p>
+  <p>The pytest file below has one test per check. The second one uses the paired bootstrap from above.</p>
 
 <pre><code># tests/test_golden_set.py     run with:  pytest -m golden
 import json
@@ -510,13 +563,14 @@ def test_regression_cases(preds):
 
   <h3>Continuous evaluation in production</h3>
   <ul>
-    <li><strong>Sample and score</strong>: each day, reference-free checks score a fixed share of live traffic, stratified by slice. The checks are validated LLM judges (M9.5), natural language inference (NLI) faithfulness, COMET-Kiwi, schema validity and PII leak checks.</li>
+    <li><strong>Sample and score</strong>: each day, score a fixed share of live traffic from each slice. Live traffic has no gold answers, so use checks that need none. These are validated LLM judges (<a href="../09-evaluation/llm-judges-faithfulness-human-eval.html">LLM Judges, Faithfulness &amp; Human Eval, M9.5</a>), faithfulness checks with a natural language inference (NLI) model, COMET-Kiwi for translation quality, schema validity and checks for leaked personal data (PII).</li>
     <li><strong>Dashboards</strong>: judge pass rate per criterion, confidence distribution, mix of predicted classes, implicit signals, latency and cost. Show each per slice and per model version.</li>
-    <li><strong>Alerting</strong>: alert on sustained changes beyond normal day-to-day variation, not on single noisy days. For example, alert when the lower bound of a 7-day rolling interval crosses a threshold. Route each alert to an owner with a runbook.</li>
-    <li><strong>Feedback into gold</strong>: failed and disputed items go to human review. They then join the regression set and the next gold-set version (<a href="../10-production/monitoring-drift-and-feedback.html">M10.4</a>).</li>
+    <li><strong>Alerting</strong>: alert on sustained changes beyond normal day-to-day variation, not on single noisy days. For example, alert when the lower bound of a 7-day rolling interval falls below a threshold. Send each alert to a named owner, with written steps for what to do (a runbook).</li>
+    <li><strong>Feedback into gold</strong>: failed and disputed items go to human review. They then join the regression set and the next gold-set version (<a href="../10-production/monitoring-drift-and-feedback.html">Monitoring, Drift &amp; Feedback Loops, M10.4</a>).</li>
   </ul>
 
   <h3>An evaluation harness layout</h3>
+  <p>An evaluation harness is the code and data that run all your evaluations in the same way. One possible folder structure:</p>
 
 <pre data-lang="text"><code>eval/
   specs/            intent.yaml, summarise.yaml      # task, metrics, thresholds, slices (M9.1)
@@ -530,9 +584,9 @@ def test_regression_cases(preds):
 
   <h3>Experiment tracking with MLflow</h3>
   <p>
-    Make every offline evaluation an MLflow run. Log the parameters (model, prompt version, decoding, gold-set version and hash)
+    MLflow is an open-source tool that records experiments. One recorded evaluation is a run. Make every offline evaluation an MLflow run. Log the parameters (model, prompt version, decoding, gold-set version and hash)
     and the metrics (overall, per class, per slice, with intervals). Log the per-item predictions as a table, and the report as an
-    artifact. Then "what changed between these two numbers?" always has an answer
+    artifact (a stored file). Later you can always find out what changed between two numbers
     (<a href="../../atlas/databricks/dbx-mlflow.html">MLflow on Databricks</a>).
   </p>
 
@@ -562,13 +616,15 @@ with mlflow.start_run(run_name="modernbert-lr3e-5-seed0"):
 
   <h2>Metric selection: which test for which comparison</h2>
 
+  <p>Find your comparison on the left. "Watch" names the most common mistake.</p>
+
   <table class="libs">
     <tr><th>If your comparison is</th><th>Use</th><th>Watch</th></tr>
     <tr><td>One model, any metric: how sure am I?</td><td>Bootstrap CI (cluster bootstrap for grouped items)</td><td>Resampling the wrong unit</td></tr>
     <tr><td>Two classifiers, accuracy, same items</td><td>McNemar (exact if there are few disagreements)</td><td>Valid only for per-item right/wrong outcomes</td></tr>
     <tr><td>Two systems, F1, BLEU, nDCG, judge scores</td><td>Paired bootstrap or approximate randomization</td><td>Report the interval of the difference, not only p</td></tr>
     <tr><td>Two training recipes</td><td>3 to 5 seeds each; compare the distributions</td><td>Reporting only the best seed</td></tr>
-    <tr><td>Many prompt or model variants</td><td>Holm or Benjamini-Hochberg; confirm the winner on fresh data</td><td>Winner's curse: the maximum of many noisy scores is inflated</td></tr>
+    <tr><td>Many prompt or model variants</td><td>Holm or Benjamini-Hochberg; confirm the winner on fresh data</td><td>Winner's curse: the best of many noisy scores is partly luck, so it is too high</td></tr>
     <tr><td>Planning a test set</td><td>Minimum detectable difference (paired if possible)</td><td>A test set too small for the gain you hope for</td></tr>
     <tr><td>Two rankers online</td><td>Interleaving, then A/B for KPIs</td><td>Position bias in clicks</td></tr>
     <tr><td>Product change online</td><td>A/B with user-level randomization, SRM check, guardrails</td><td>Peeking, novelty effects, too short a run</td></tr>
@@ -576,13 +632,15 @@ with mlflow.start_run(run_name="modernbert-lr3e-5-seed0"):
 
   <h2>Master table: task → offline → judge/human → online</h2>
 
+  <p>Use this table to plan an evaluation: find your task and read from left to right. The earlier lessons in this module (M9.2 to M9.5) explain the metrics.</p>
+
   <table class="libs">
     <tr><th>Task</th><th>Offline metrics</th><th>Judge / human check</th><th>Online metric</th></tr>
     <tr><td>Intent / topic classification</td><td>Macro-F1, per-class P/R, confusion matrix, ECE (M9.2)</td><td>Human review of low-confidence and misrouted samples</td><td>Misroute / transfer rate, handle time</td></tr>
     <tr><td>Sentiment, voice of customer</td><td>Macro-F1, κ vs annotators, per-slice F1</td><td>Analyst spot-checks of aggregated trends</td><td>Agreement of dashboards with survey data; analyst trust</td></tr>
     <tr><td>Moderation, abuse, fraud</td><td>PR-AUC, recall at fixed precision, per-category recall, cost</td><td>Policy experts on sampled decisions and appeals</td><td>Violations reaching users, appeal overturn rate, reviewer load</td></tr>
-    <tr><td>NER / span extraction</td><td>Entity strict and partial F1 per type (M9.3)</td><td>Annotator review of error buckets</td><td>Downstream correction rate</td></tr>
-    <tr><td>Document / JSON extraction</td><td>Field P/R/F1, all-fields-correct, schema validity</td><td>Reviewer corrections logged as gold</td><td>Straight-through processing rate, correction rate</td></tr>
+    <tr><td>NER / span extraction</td><td>Entity strict and partial F1 per type (M9.3)</td><td>Annotator review of each error type</td><td>Downstream correction rate</td></tr>
+    <tr><td>Document / JSON extraction</td><td>Field P/R/F1, all-fields-correct, schema validity</td><td>Reviewer corrections logged as gold</td><td>Straight-through processing rate (documents no human touches), correction rate</td></tr>
     <tr><td>PII redaction</td><td>Per-type recall, document leak rate</td><td>Privacy review on samples</td><td>Leak incidents, over-redaction complaints</td></tr>
     <tr><td>Summarization</td><td>ROUGE, NLI/AlignScore faithfulness, compression ratio (M9.4)</td><td>Rubric judge (grounded, coverage), human pairwise on releases</td><td>Edit distance of agent edits, "summary used" rate</td></tr>
     <tr><td>Translation</td><td>COMET/MetricX, chrF, BLEU with signatures</td><td>MQM on a sample; COMET-Kiwi quality estimation on traffic</td><td>Post-edit rate and time, user reports</td></tr>
@@ -614,17 +672,17 @@ with mlflow.start_run(run_name="modernbert-lr3e-5-seed0"):
   <ul>
     <li><strong>Budget.</strong> Bootstrap and permutation tests on a few thousand items take seconds for cheap metrics. For corpus BLEU or COMET, cache per-segment statistics or scores and resample those, instead of re-running models.</li>
     <li><strong>Decision record.</strong> A promotion decision cites the offline delta with its interval, slice results, judge results, shadow findings, and the A/B result with guardrails. Store it with the MLflow run.</li>
-    <li><strong>Experiment hygiene.</strong> Pre-register the primary metric, minimum effect, sample size and duration before an A/B test starts. A result that appears only in a slice you picked afterwards is a hypothesis for the next test.</li>
-    <li><strong>Offline-online gap.</strong> Expect some offline gains to show no online effect. Track the ratio across launches. It is the most useful number for deciding how much offline work is worth doing.</li>
-    <li><strong>Platform links.</strong> Assignment and exposure logging usually come from a feature-flag or experimentation service (<a href="../../cb-sys-design/system-design/systems/feature-flags.html">Feature flags</a>). Reuse it instead of building a model-specific one.</li>
+    <li><strong>Decide the rules before the experiment.</strong> Write down the primary metric, minimum effect, sample size and duration before an A/B test starts. A result that appears only in a slice you picked afterwards is an idea for the next test, not a finding.</li>
+    <li><strong>Offline-online gap.</strong> Expect some offline gains to show no online effect. Track how often a launch with an offline gain also improved the KPI. This share helps most when you decide how much offline work is worth doing.</li>
+    <li><strong>Reuse the experiment platform.</strong> Assigning users to groups and logging who saw which variant (exposure logging) usually come from a feature-flag or experimentation service (<a href="../../cb-sys-design/system-design/systems/feature-flags.html">Feature flags</a>). Reuse it instead of building a model-specific one.</li>
   </ul>
 
   <div class="pitfall callout">
     <div class="co-head">Pitfalls</div>
     <p><strong>Comparing two independent intervals.</strong> Overlapping 95% intervals do not mean "no difference". Use a paired test on the same items.</p>
-    <p><strong>Best-of-N on the test set.</strong> If you try 20 variants and report the best one's p-value, you fall for the winner's curse: the best of many noisy scores is inflated. Correct for multiple comparisons, then confirm on fresh data.</p>
-    <p><strong>Request-level randomization.</strong> Users see both variants, so outcomes are correlated and the computed interval is too narrow. Randomize by user or account.</p>
-    <p><strong>Peeking.</strong> Stopping an A/B test the first time p dips below 0.05 inflates false positives. Fix the duration in advance, or use sequential testing.</p>
+    <p><strong>Picking the best of many variants on the test set.</strong> If you try 20 variants and report the best one's p-value, the result is too good. The best of many noisy scores is partly luck (the winner's curse). Correct for multiple comparisons, then confirm on fresh data.</p>
+    <p><strong>Request-level randomization.</strong> Users see both variants, and the requests of one user are similar to each other. The computed interval is then too narrow, so you are too sure of the result. Randomize by user or account.</p>
+    <p><strong>Peeking.</strong> Stopping an A/B test the first time p falls below 0.05 gives many false alarms. Fix the duration in advance, or use sequential testing.</p>
     <p><strong>A test set too small to answer the question.</strong> Compute the minimum detectable difference first. 1,000 items cannot confirm a 1-point gain.</p>
   </div>
 
@@ -644,8 +702,8 @@ with mlflow.start_run(run_name="modernbert-lr3e-5-seed0"):
   <p>
     A difference counts as a result only when it survives a paired test on the same items. Report its interval, and use a
     test set big enough to detect the effect you care about. It counts as a product win only when it moves the KPI in an
-    online test with user-level randomization and guardrails. Automate the first part as a CI gate and the second as an
-    experiment. Connect them with tracked runs, so every number can be traced.
+    online test with user-level randomization and guardrails. Run the first part automatically as a CI gate and the second as an
+    experiment. Record both as tracked runs, so you can find out where every number came from.
   </p>
 
   <div class="interview">
@@ -661,35 +719,35 @@ with mlflow.start_run(run_name="modernbert-lr3e-5-seed0"):
     <details>
       <summary>Explain the paired bootstrap and why it is preferred for metrics like BLEU or F1.</summary>
       <div>
-        <p>You resample test items with replacement many times. On each resample, you compute the metric for both systems and take the difference. The percentiles of those differences give a confidence interval for B minus A. The share of resamples where B does not win gives an approximate one-sided p-value. It works for corpus-level metrics such as BLEU or macro-F1, which are not averages of per-item scores; that rules out simple t-tests and McNemar. Pairing removes the variance from item difficulty, so it is far more sensitive than comparing two separate intervals.</p>
+        <p>You resample test items with replacement many times. On each resample, you compute the metric for both systems and take the difference. The percentiles of those differences give a confidence interval for B minus A. The share of resamples where B does not win gives an approximate one-sided p-value. It works for corpus-level metrics such as BLEU or macro-F1, which are not averages of per-item scores; simple t-tests and McNemar's test do not work for such metrics. Both systems are scored on the same items, so differences in item difficulty cancel out. That makes it far more sensitive than comparing two separate intervals.</p>
       </div>
     </details>
 
     <details>
       <summary>How would you design an A/B test for a new LLM summarizer in an agent desktop?</summary>
       <div>
-        <p>I would randomize by agent or team, not by ticket, so each agent consistently sees one variant. I would fix the primary metric upfront, for example average handle time or the share of summaries used without edits. Guardrails would cover escalations, customer reopen rate, latency and cost. I would size the test from the baseline rate and the smallest effect worth shipping, run at least two weekly cycles to get past novelty, check for sample ratio mismatch, and not peek. Before the A/B test, I would run shadow mode to catch failures. During it, a validated faithfulness judge would score sampled outputs.</p>
+        <p>I would randomize by agent or team, not by ticket, so each agent consistently sees one variant. I would fix the primary metric upfront, for example average handle time or the share of summaries used without edits. Guardrails would cover escalations, customer reopen rate, latency and cost. I would size the test from the baseline rate and the smallest effect worth shipping, and run at least two full weeks, so that the first reaction to something new has passed. I would check that the group sizes fit the planned split (sample ratio mismatch), and not stop early because p looks good (peeking). Before the A/B test, I would run shadow mode to catch failures. During it, a validated faithfulness judge would score sampled outputs.</p>
       </div>
     </details>
 
     <details>
       <summary>What is interleaving and when would you use it instead of an A/B test?</summary>
       <div>
-        <p>Interleaving shows one merged result list built from two rankers. In team-draft interleaving, the rankers take turns adding their best unused result. Each click is credited to the ranker that contributed that result. Every user compares both rankers, so the comparison within each user removes most of the variance between users. It therefore needs much less traffic to detect a preference. I use it to choose between ranking models in search or recommendations. It measures relative preference, not business KPIs, so a major launch still gets an A/B test.</p>
+        <p>Interleaving shows one merged result list built from two rankers. In team-draft interleaving, the rankers take turns adding their best unused result. Each click is credited to the ranker that contributed that result. Every user compares both rankers, so differences between users matter much less. It therefore needs much less traffic to detect a preference. I use it to choose between ranking models in search or recommendations. It measures relative preference, not business KPIs, so a major launch still gets an A/B test.</p>
       </div>
     </details>
 
     <details>
       <summary>How do you put evaluation into CI for an NLP service?</summary>
       <div>
-        <p>A pytest suite runs on every change to the model, prompt, retrieval or post-processing. It scores a frozen, versioned golden set through the same code path production uses. It asserts an absolute floor on the primary metric, and no significant regression against the production baseline, using the lower bound of a paired bootstrap. It also asserts per-slice floors and zero failures on the regression set of past bugs. For generative features, it adds validated judge checks on a small set. Results go to MLflow with the gold-set hash. The full gold set and expensive metrics run nightly.</p>
+        <p>A pytest suite runs on every change to the model, prompt, retrieval or post-processing. It scores a frozen, versioned golden set through the same code path production uses. It checks that the primary metric is above a fixed minimum. It checks that there is no significant drop against the production model, using the lower bound of a paired bootstrap. It also checks a minimum per slice and zero failures on the regression set of past bugs. For generative features, it adds validated judge checks on a small set. Results go to MLflow with the gold-set hash. The full gold set and expensive metrics run nightly.</p>
       </div>
     </details>
 
     <details>
       <summary>A vendor's model tops a public leaderboard. How do you decide whether to adopt it?</summary>
       <div>
-        <p>I treat the leaderboard as a shortlist. I check whether the benchmark resembles my task, language and input length. I check whether it is saturated, so that top scores sit within noise of each other, and whether contamination is plausible. I check whether the reported settings match how I would run the model. Then I evaluate the candidate against my current model on my own gold set, with a paired test, slice breakdowns, and latency and cost at my volume. If it wins offline, it goes through shadow mode and an online test like any other change.</p>
+        <p>I treat the leaderboard as a shortlist. I check whether the benchmark resembles my task, language and input length. I check whether it is saturated, so that the top scores differ only by noise. I also check whether the test items could be in the training data (contamination). I check whether the reported settings match how I would run the model. Then I evaluate the candidate against my current model on my own gold set, with a paired test, slice breakdowns, and latency and cost at my volume. If it wins offline, it goes through shadow mode and an online test like any other change.</p>
       </div>
     </details>
   </div>

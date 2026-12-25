@@ -13,16 +13,24 @@
   <h1>Full Fine-Tune with Trainer</h1>
 
   <p>
-    A <strong>full fine-tune</strong> updates every weight of a pretrained encoder on your labeled data. It also
-    trains a new output layer for your labels (the classification head). Use it for label, span and short
-    text-to-text tasks with a few thousand examples. For those tasks it is still the most accurate thing you can
-    serve from a 150&nbsp;M-parameter model. This page is a complete recipe to copy and adapt, built on Hugging Face
-    <code>Trainer</code>. It covers every stage, the defaults that work, and what to check before moving on. It
+    Fine-tuning means taking a model that already learned general language (a pretrained model) and training it
+    further on your own examples. A <strong>full fine-tune</strong> updates every weight (learned number) of a
+    pretrained encoder, a model that reads text and turns it into vectors. It also trains a new output layer for
+    your labels (the classification head). Use it for label, span and short
+    text-to-text tasks with a few thousand examples. For those tasks it is still the most accurate option you can
+    serve from a small model of 150&nbsp;M parameters (weights). This page is a complete recipe to copy and adapt, built on <code>Trainer</code>. That is the class in the Hugging Face <code>transformers</code> library that
+    runs the training loop for you. The page covers every stage, the defaults that work, and what to check before moving on. It
     also covers the variations you will need: token tasks, sequence-to-sequence (seq2seq), hyperparameter search,
     small GPUs and many GPUs. The Missing Middle's
     <a href="../../cb-ml-transformers/08-fine-tuning/the-finetune-recipe.html">Fine-tune Recipe</a> explains why
-    it works and how to read training curves. <a href="../04-classification/fine-tuned-encoder-classifier.html">M4.4</a>
-    explains when to pick this over SetFit or a large language model (LLM).
+    it works and how to read training curves. <a href="../04-classification/fine-tuned-encoder-classifier.html">Fine-Tuned Encoder Classifier (M4.4)</a>
+    explains when to pick this over SetFit (a method for very few examples) or a large language model (LLM).
+  </p>
+
+  <p>
+    <strong>In short:</strong> split the data into three parts. Train on the first part. After each full pass over it (an
+    epoch), score the model on the second part (validation) and keep the best version. At the very end, score
+    that version once on the third part (test).
   </p>
 
   <h2>Pipeline at a glance</h2>
@@ -70,6 +78,17 @@
     </div>
   </div>
 
+  <p>
+    Some terms in the diagram:
+  </p>
+  <ul>
+    <li><strong>Padding</strong> adds empty tokens so that all texts in a batch have the same length.</li>
+    <li>The <strong>learning rate (LR)</strong> is the size of each training step. <strong>Warmup</strong> starts with tiny steps and grows them.</li>
+    <li>A <strong>checkpoint</strong> is a saved copy of the model during training.</li>
+    <li><strong>bf16</strong> stores numbers in 16 bits instead of 32, which saves memory and time on recent GPUs.</li>
+    <li><strong>Macro-F1</strong> averages the F1 score of every class. F1 combines precision (how many predictions are right) and recall (how many true cases are found).</li>
+  </ul>
+
   <div class="keypoint callout">
     <div class="co-head">Versions this page assumes</div>
     <p>
@@ -81,7 +100,7 @@
       <li><code>Trainer(tokenizer=...)</code> is now <code>processing_class=</code> (deprecated since 4.46).</li>
       <li><code>torch_dtype=</code> is now <code>dtype=</code> when you load a model.</li>
       <li><code>warmup_ratio</code> was deprecated in v5.0 and removed in v5.15. <code>warmup_steps</code> now reads a float below 1 as a ratio. On 4.x, keep <code>warmup_ratio</code>.</li>
-      <li><code>report_to</code> defaults to <code>"none"</code> in v5, so experiment tracking is opt-in.</li>
+      <li><code>report_to</code> defaults to <code>"none"</code> in v5, so training results are not sent to a tracking tool unless you ask for it.</li>
     </ul>
     <p>
       If a script from 2023 fails on argument names, the cause is almost always one of these.
@@ -91,11 +110,11 @@
   <h2>Load and Split</h2>
 
   <p>
-    Load your data into a <code>datasets.Dataset</code>. It stores data in Apache Arrow format, maps it from disk
-    instead of loading it into RAM, and caches results. Convert string labels to a <code>ClassLabel</code>. That
-    makes stratified splitting work, and the label names travel with the data. Split <em>before</em> you look at
-    anything. An 80/10/10 stratified split is the default. If the data has dates, split by time instead, because
-    production always predicts the future.
+    Load your data into a <code>datasets.Dataset</code>. It reads data from disk as needed
+    instead of loading it all into RAM, and it caches results. Convert string labels to a <code>ClassLabel</code>, which stores
+    each label as a number together with its name. Stratified splitting needs it. Stratified means every split keeps
+    the same share of each class: if 5% of tickets are "fraud", each split has about 5%. Split <em>before</em> you look at
+    anything, so nothing you learn from the test part can influence your choices. An 80/10/10 stratified split is the default. If the data has dates, split by time instead, because in production the model always predicts on data newer than its training data.
   </p>
 
 <pre><code># Stage: Load  →  Stage: Split
@@ -125,8 +144,8 @@ print(ds["train"].to_pandas()["label"].value_counts(normalize=True).round(3).hea
   </p>
   <ul>
     <li>Class proportions match across splits.</li>
-    <li>The rarest class has at least 20 to 30 examples in validation. With fewer, its F1 score (the harmonic mean of precision and recall) swings by several points from a single prediction.</li>
-    <li>Near-duplicates are handled too, not only exact ones. Use MinHash or embeddings (<a href="../07-similarity-search/semantic-similarity-and-dedup.html">M7.1</a>).</li>
+    <li>The rarest class has at least 20 to 30 examples in validation. With fewer, its F1 score changes by several points from a single prediction.</li>
+    <li>Near-duplicates are handled too, not only exact ones. Use MinHash (which compares shared word sequences) or embeddings (<a href="../07-similarity-search/semantic-similarity-and-dedup.html">Semantic Similarity &amp; Dedup, M7.1</a>).</li>
   </ul>
   <p>
     No public data at hand? <code>load_dataset("fancyzhx/ag_news")</code> is a 4-class news dataset that runs this
@@ -136,10 +155,11 @@ print(ds["train"].to_pandas()["label"].value_counts(normalize=True).round(3).hea
   <h2>Tokenize and Collate</h2>
 
   <p>
-    Tokenize once with <code>map(batched=True)</code>. It uses the fast Rust tokenizer and caches the result to
-    disk. <strong>Do not pad here.</strong> <code>DataCollatorWithPadding</code> pads each batch to its own longest
-    sequence (dynamic padding). On typical ticket or review lengths, that trains 2 to 4 times faster than padding
-    everything to <code>max_length</code>. Choose <code>max_length</code> from your data, not from the model's limit.
+    The tokenizer cuts text into tokens (words or word pieces) and replaces each with a number. Tokenize once with <code>map(batched=True)</code>. It uses the fast Rust tokenizer and caches the result to
+    disk. <strong>Do not pad here.</strong> A data collator is the function that builds a batch from single examples. <code>DataCollatorWithPadding</code> pads each batch to its own longest
+    sequence (dynamic padding). A batch whose longest text has 60 tokens is padded to 60, not to 256. On typical ticket or review lengths, that trains 2 to 4 times faster than padding
+    everything to <code>max_length</code>. Choose <code>max_length</code> from your data, not from the model's limit. The code prints the token
+    lengths that 50%, 95% and 99% of texts stay under.
   </p>
 
 <pre><code># Stage: Tokenize  →  Stage: Collate
@@ -166,12 +186,12 @@ print(tok.decode(ex["input_ids"])[:200], "→", id2label[ex["label"]])</code></p
   <h2>Model</h2>
 
   <p>
-    <code>AutoModelForSequenceClassification</code> loads the pretrained encoder. It adds a randomly initialized
-    head with one output per label (<code>num_labels</code>). Pass <code>id2label</code> and <code>label2id</code>.
-    The saved <code>config.json</code> then carries the label names. Every downstream consumer reads them from there:
-    the pipeline, the ONNX export and the Java service in
-    <a href="../10-production/nlp-from-java-and-spring.html">M10.5</a>. For multi-label tasks, add
-    <code>problem_type="multi_label_classification"</code> and use float multi-hot labels.
+    <code>AutoModelForSequenceClassification</code> loads the pretrained encoder. It adds a
+    head with one output per label (<code>num_labels</code>). The head starts with random weights, because it has not learned your labels yet. Pass <code>id2label</code> and <code>label2id</code>.
+    The saved <code>config.json</code> then carries the label names. Everything that uses the model later reads them from there:
+    the pipeline, the export to ONNX (a portable model format) and the Java service in
+    <a href="../10-production/nlp-from-java-and-spring.html">NLP from Java &amp; Spring Boot (M10.5)</a>. In a multi-label task, one text can have several labels. Then add
+    <code>problem_type="multi_label_classification"</code> and give each text a list of 0.0 and 1.0 values, one per label (multi-hot).
   </p>
 
 <pre><code># Stage: Model
@@ -192,8 +212,8 @@ print(f"{n_params/1e6:.0f}M params")      # ModernBERT-base ≈ 150M, DeBERTa-v3
 
   <p>
     <code>TrainingArguments</code> holds every setting. The table gives the defaults to start from. Change one
-    thing at a time, and only when the validation curve tells you to. The optimizer is AdamW. The learning rate
-    (LR) warms up, then decays linearly. <a href="../../cb-ml-transformers/03-neural-nets/optimizers-and-regularization.html">Optimizers &amp; Regularization</a>
+    thing at a time, and only when the validation scores show a problem. The optimizer, the algorithm that updates the weights, is AdamW. The learning rate
+    (LR) warms up, then falls in a straight line toward zero. <a href="../../cb-ml-transformers/03-neural-nets/optimizers-and-regularization.html">Optimizers &amp; Regularization</a>
     has a recap.
   </p>
 
@@ -201,12 +221,12 @@ print(f"{n_params/1e6:.0f}M params")      # ModernBERT-base ≈ 150M, DeBERTa-v3
     <tr><th>Argument</th><th>Default to start</th><th>Range worth trying</th><th>Notes</th></tr>
     <tr><td><code>learning_rate</code></td><td>3e-5</td><td>1e-5 to 5e-5 (ModernBERT tolerates up to ~8e-5)</td><td>The setting that matters most. Large models want the low end.</td></tr>
     <tr><td><code>num_train_epochs</code></td><td>5 with early stopping</td><td>2 to 10</td><td>Small data needs more epochs; early stopping picks the epoch.</td></tr>
-    <tr><td><code>per_device_train_batch_size</code></td><td>32</td><td>16 to 64</td><td>Mostly a memory setting; use accumulation to keep the effective batch.</td></tr>
-    <tr><td><code>warmup_steps</code></td><td>0.06 (as a ratio, v5)</td><td>0.0 to 0.1</td><td>Ramps the LR up slowly, so large gradients from the random head do not wreck the pretrained weights early on.</td></tr>
-    <tr><td><code>weight_decay</code></td><td>0.01</td><td>0.0 to 0.1</td><td>Rarely the cause of a problem.</td></tr>
-    <tr><td><code>lr_scheduler_type</code></td><td><code>"linear"</code></td><td><code>"cosine"</code></td><td>Differences are small for encoders.</td></tr>
-    <tr><td><code>bf16</code> / <code>fp16</code></td><td>bf16 on Ampere or newer; fp16 on T4/V100</td><td></td><td>bf16 has fp32's range, so it needs no loss scaling and produces fewer NaNs. DeBERTa-v3 is more stable in bf16.</td></tr>
-    <tr><td><code>eval_strategy</code>, <code>save_strategy</code></td><td><code>"epoch"</code> (both)</td><td><code>"steps"</code> for large sets</td><td>Must match when <code>load_best_model_at_end=True</code>.</td></tr>
+    <tr><td><code>per_device_train_batch_size</code></td><td>32</td><td>16 to 64</td><td>Texts per training step. Mostly a memory setting. If you must lower it, add up several small batches per step (<code>gradient_accumulation_steps</code>).</td></tr>
+    <tr><td><code>warmup_steps</code></td><td>0.06 (as a ratio, v5)</td><td>0.0 to 0.1</td><td>Raises the LR slowly over the first 6% of training. The random head makes large errors at first. Small steps keep those errors from damaging the pretrained weights.</td></tr>
+    <tr><td><code>weight_decay</code></td><td>0.01</td><td>0.0 to 0.1</td><td>Pulls weights slightly toward zero, which limits overfitting. Rarely the cause of a problem.</td></tr>
+    <tr><td><code>lr_scheduler_type</code></td><td><code>"linear"</code></td><td><code>"cosine"</code></td><td>How the LR falls after warmup. Differences are small for encoders.</td></tr>
+    <tr><td><code>bf16</code> / <code>fp16</code></td><td>bf16 on Ampere or newer; fp16 on T4/V100</td><td></td><td>Both are 16-bit formats. fp16 can only hold a small range of values, so very large or small numbers turn into errors (NaN, "not a number"). bf16 has the same range as 32-bit floats and avoids most of this. DeBERTa-v3 is more stable in bf16.</td></tr>
+    <tr><td><code>eval_strategy</code>, <code>save_strategy</code></td><td><code>"epoch"</code> (both)</td><td><code>"steps"</code> for large sets</td><td>When to score and when to save the model. The two must match when <code>load_best_model_at_end=True</code>, or the best-scoring version might not be on disk.</td></tr>
     <tr><td><code>metric_for_best_model</code></td><td><code>"macro_f1"</code></td><td></td><td>A key returned by <code>compute_metrics</code>; Trainer adds the <code>eval_</code> prefix.</td></tr>
     <tr><td><code>max_grad_norm</code></td><td>1.0</td><td></td><td>Gradient clipping: caps the size of each update. Leave it on.</td></tr>
   </table>
@@ -246,10 +266,11 @@ args = TrainingArguments(
   <h2>Train</h2>
 
   <p>
-    <code>compute_metrics</code> receives the logits and labels for the whole validation set. Report macro-F1
+    <code>compute_metrics</code> is a function you write. Trainer calls it after each epoch with the logits (raw scores, one per class) and the true labels for the whole validation set.
+    The code picks the class with the highest score (argmax). Report macro-F1
     (F1 averaged over classes, each class weighted equally) as well as accuracy. Accuracy can look high while the
-    model never predicts a rare class. The <code>evaluate</code> library works for standard metrics. It is in
-    low-maintenance mode, and <code>scikit-learn</code> is an equivalent drop-in. <code>EarlyStoppingCallback</code>
+    model never predicts a rare class: if 95% of texts are "not fraud", always answering "not fraud" scores 95%. The <code>evaluate</code> library (Hugging Face's
+    collection of metrics) works for standard metrics. It gets few updates now, and <code>scikit-learn</code> gives the same numbers. <code>EarlyStoppingCallback</code>
     stops training after <code>patience</code> evaluations without improvement. With
     <code>load_best_model_at_end</code>, Trainer then restores the best checkpoint.
   </p>
@@ -288,20 +309,20 @@ print(trainer.state.best_metric, trainer.state.best_model_checkpoint)
     <strong>Check during training:</strong>
   </p>
   <ul>
-    <li>The first logged loss is close to ln(number of classes), because a random head predicts all classes about equally.</li>
+    <li>The first logged loss (the error the model tries to reduce) is close to ln(number of classes). A random head gives all classes about equal probability. With 4 classes, that is a loss of ln(4) ≈ 1.39.</li>
     <li>Training loss falls within the first few hundred steps.</li>
-    <li>Validation loss reaches a low point, and the best epoch is not the last one you allowed. If it is the last, raise the epoch cap.</li>
+    <li>Validation loss falls to a low point and then rises, and the best epoch is not the last one you allowed. If it is the last, the model was still improving, so allow more epochs.</li>
   </ul>
   <p>
-    <a href="../08-fine-tuning/debugging-and-domain-adaptation.html">M8.4</a> shows curve shapes and what they mean.
+    <a href="../08-fine-tuning/debugging-and-domain-adaptation.html">Debugging Training &amp; Domain Adaptation (M8.4)</a> shows loss curves and what they mean.
   </p>
 
   <h2>Test &amp; ship</h2>
 
   <p>
     Evaluate on the untouched test split once, after every decision is made. Then save the weights,
-    <code>config.json</code> with the labels, and the tokenizer files. Optionally push them to a private Hub repo.
-    Finally, smoke-test inference through the same <code>pipeline</code> your service will use.
+    <code>config.json</code> with the labels, and the tokenizer files. Optionally push them to a private repo on the Hugging Face Hub, a hosting site for models.
+    Finally, run a quick test through the same <code>pipeline</code> your service will use.
   </p>
 
 <pre><code># Stage: Test &amp; ship
@@ -328,21 +349,22 @@ print(clf(["I was charged twice for the same order"], truncation=True, max_lengt
   <h3>What to check at each step</h3>
 
   <table class="libs">
-    <tr><th>Stage</th><th>Check</th><th>Red flag</th></tr>
+    <tr><th>Stage</th><th>Check</th><th>Sign of a problem</th></tr>
     <tr><td>Load / Split</td><td>Row counts, class balance per split, duplicates across splits</td><td>Same text in train and test; a class with &lt;20 val examples</td></tr>
-    <tr><td>Tokenize</td><td>Length percentiles, truncation rate, a decoded sample</td><td>&gt;5% truncated; <code>[UNK]</code> everywhere; label does not match text</td></tr>
+    <tr><td>Tokenize</td><td>Length percentiles, truncation rate, a decoded sample</td><td>&gt;5% truncated; many <code>[UNK]</code> (unknown) tokens; label does not match text</td></tr>
     <tr><td>Model</td><td><code>config.id2label</code>, <code>num_labels</code></td><td>A warning about missing head weights is expected; one about missing <em>encoder</em> weights is not</td></tr>
-    <tr><td>Train</td><td>Initial loss ≈ ln(C), loss falls, best epoch not the last</td><td>Flat loss, NaN, val F1 at the majority-class baseline</td></tr>
-    <tr><td>Test &amp; ship</td><td>Per-class report, reload from disk, pipeline output</td><td>Test far below val (leakage or shift); labels shown as LABEL_0</td></tr>
+    <tr><td>Train</td><td>Initial loss ≈ ln(C), loss falls, best epoch not the last</td><td>Flat loss, NaN, or a validation F1 no better than always predicting the most common class</td></tr>
+    <tr><td>Test &amp; ship</td><td>Per-class report, reload from disk, pipeline output</td><td>Test far below validation (training texts leaked into validation, or test data differs); labels shown as LABEL_0</td></tr>
   </table>
 
   <h2>Budget: hardware, time, cost</h2>
 
   <p>
-    Full fine-tuning with AdamW needs about 16 bytes per parameter before activations. That covers the weights,
-    the gradients and the two optimizer moments; see
+    Full fine-tuning with AdamW needs about 16 bytes per parameter. Four values are kept for each parameter, at 4 bytes each:
+    the weight, its gradient (the direction to change it), and two running averages that AdamW uses (moments). The
+    activations, the intermediate results for each batch, come on top. See
     <a href="../../cb-ml-transformers/07-compute-and-scale/model-memory-math.html">Model Memory Math</a>. So a
-    150&nbsp;M encoder needs ~2.4&nbsp;GB plus activations, and fits on any 16&nbsp;GB GPU. The figures below are
+    150&nbsp;M encoder needs 150&nbsp;M × 16 bytes ≈ ~2.4&nbsp;GB plus activations, and fits on any 16&nbsp;GB GPU. The figures below are
     rough planning ranges for 20k examples at max_length 256 and 4 epochs. Measure your own throughput on a
     200-step run.
   </p>
@@ -352,13 +374,13 @@ print(clf(["I was charged twice for the same order"], truncation=True, max_lengt
     <tr><td>ModernBERT-base / DeBERTa-v3-base</td><td>T4 16&nbsp;GB (fp16)</td><td>30 to 60 min</td><td>under $1</td></tr>
     <tr><td>ModernBERT-base / DeBERTa-v3-base</td><td>L4 / A10G 24&nbsp;GB (bf16)</td><td>10 to 25 min</td><td>under $1</td></tr>
     <tr><td>ModernBERT-large / DeBERTa-v3-large (~400&nbsp;M)</td><td>A10G / L4</td><td>40 to 90 min</td><td>$1 to $2</td></tr>
-    <tr><td>Any base model</td><td>CPU only</td><td>many hours</td><td>use a GPU, or SetFit (<a href="../04-classification/embeddings-plus-head-and-setfit.html">M4.3</a>)</td></tr>
+    <tr><td>Any base model</td><td>CPU only</td><td>many hours</td><td>use a GPU, or SetFit (<a href="../04-classification/embeddings-plus-head-and-setfit.html">Embeddings + Head, and SetFit, M4.3</a>)</td></tr>
   </table>
 
   <div class="realnum callout">
     <div class="co-head">Where the money really goes</div>
     <p>
-      One training run is cheap; the sweep is not. Five seeds × a four-point LR grid is 20 runs. The labeled data
+      One training run is cheap. Trying many settings (a sweep) is not. Four learning rates, each repeated with five random seeds, is 20 runs. The labeled data
       behind them usually cost far more than all GPU time combined. Budget for the grid and the seeds up front.
       On-demand GPU prices vary widely by cloud and region, so check your provider.
     </p>
@@ -366,7 +388,11 @@ print(clf(["I was charged twice for the same order"], truncation=True, max_lengt
 
   <h2>Variations: token classification and seq2seq</h2>
 
-  <p>The skeleton stays the same. Seven pieces change, as the table shows.</p>
+  <p>
+    Two other tasks use the same script. Token classification gives a label to every token, for example to find names
+    in a text. Seq2seq reads one text and writes another. Seven pieces change, as the table shows.
+    The label -100 is a convention: the loss skips every token that has it.
+  </p>
 
   <table class="libs">
     <tr><th>Piece</th><th>Sequence classification</th><th>Token classification (Named Entity Recognition, NER)</th><th>Seq2seq (summarize, rewrite)</th></tr>
@@ -375,9 +401,14 @@ print(clf(["I was charged twice for the same order"], truncation=True, max_lengt
     <tr><td>Tokenize</td><td><code>tok(text)</code></td><td><code>tok(words, is_split_into_words=True)</code></td><td><code>tok(source, text_target=target)</code></td></tr>
     <tr><td>Collator</td><td><code>DataCollatorWithPadding</code></td><td><code>DataCollatorForTokenClassification</code></td><td><code>DataCollatorForSeq2Seq(tok, model=model)</code></td></tr>
     <tr><td>Args / Trainer</td><td><code>TrainingArguments</code> / <code>Trainer</code></td><td>same</td><td><code>Seq2SeqTrainingArguments(predict_with_generate=True)</code> / <code>Seq2SeqTrainer</code></td></tr>
-    <tr><td>Metric</td><td>macro-F1</td><td>entity-level F1 with <code>seqeval</code> (<a href="../09-evaluation/extraction-metrics.html">M9.3</a>)</td><td>ROUGE, chrF (<code>sacrebleu</code>), plus human review (<a href="../09-evaluation/generation-metrics.html">M9.4</a>)</td></tr>
+    <tr><td>Metric</td><td>macro-F1</td><td>entity-level F1 with <code>seqeval</code> (<a href="../09-evaluation/extraction-metrics.html">M9.3</a>)</td><td>ROUGE and chrF (<code>sacrebleu</code>), which count text shared with a reference answer, plus human review (<a href="../09-evaluation/generation-metrics.html">M9.4</a>)</td></tr>
     <tr><td>Starting LR</td><td>2e-5 to 5e-5</td><td>3e-5 to 5e-5</td><td>T5 family 1e-4 to 3e-4; BART 3e-5 to 5e-5</td></tr>
   </table>
+
+  <p>
+    In the first function below, a word such as "Priya" may become the tokens "Pri" and "ya". Only the first
+    piece keeps the word's label. The second piece gets -100, so each word counts once.
+  </p>
 
 <pre><code># Token classification: align word labels to sub-word tokens
 def tokenize_and_align(batch):
@@ -403,7 +434,8 @@ s2s_args = Seq2SeqTrainingArguments(
   <h2>Hyperparameter search with Optuna</h2>
 
   <p>
-    <code>trainer.hyperparameter_search</code> runs repeated trainings. Each trial gets a fresh model from
+    Hyperparameters are the settings you choose before training, such as the learning rate. Optuna is a library
+    that tries combinations and uses earlier results to pick the next one. <code>trainer.hyperparameter_search</code> runs these repeated trainings. Each trial gets a fresh model from
     <code>model_init</code>. So you cannot pass both <code>model=</code> and <code>model_init=</code>. Follow
     four rules:
   </p>
@@ -411,7 +443,7 @@ s2s_args = Seq2SeqTrainingArguments(
     <li>Search on a subset of the data with checkpointing off.</li>
     <li>Search few settings: LR first, then epochs and batch size.</li>
     <li>Retrain the best config with several seeds.</li>
-    <li>Keep the test split out of the search. Twenty trials on 2k validation examples will overfit the validation set.</li>
+    <li>Keep the test split out of the search. After twenty trials on 2k validation examples, the winner is partly the one that got lucky on those examples. Its validation score is too high (it overfits the validation set), so you need untouched test data.</li>
   </ul>
 
 <pre><code>def model_init(trial=None):
@@ -440,11 +472,12 @@ print(best.hyperparameters, round(best.objective, 3))</code></pre>
   <h2>Multi-seed runs and reporting variance</h2>
 
   <p>
-    On small data, fine-tunes move by 1 to 2 F1 points from the random seed alone. The seed controls head
-    initialization and data order. Any "improvement" smaller than the seed spread is noise. Compare
+    On small data, fine-tunes move by 1 to 2 F1 points from the random seed alone. The seed is the starting number for all random choices. It controls head
+    initialization and data order. Any "improvement" smaller than the difference between seeds is noise. Compare
     configurations on the mean validation score over 3 to 5 seeds. Then report the chosen config's test score as
-    mean ± standard deviation. For a paired significance test between two models, see
-    <a href="../09-evaluation/significance-online-and-tooling.html">M9.6</a>.
+    mean ± standard deviation. For a test of whether one model is really better than another, see
+    <a href="../09-evaluation/significance-online-and-tooling.html">Significance, Online Tests &amp; Tooling (M9.6)</a>.
+    The code trains the same config with five seeds and prints mean ± standard deviation.
   </p>
 
 <pre><code>import statistics
@@ -468,15 +501,21 @@ val, test = zip(*results)
 print(f"val  {statistics.mean(val):.3f} ± {statistics.stdev(val):.3f}")
 print(f"test {statistics.mean(test):.3f} ± {statistics.stdev(test):.3f}  (n=5 seeds)")</code></pre>
 
-  <h2>Small GPUs: accumulation, checkpointing and friends</h2>
+  <h2>Small GPUs: accumulation, checkpointing and other memory savers</h2>
+
+  <p>
+    When training runs out of GPU memory, these settings help, in this order. Gradient accumulation is the main one. It
+    processes 4 batches of 8 texts, adds up their gradients, and updates the weights once. The result is about
+    the same as one batch of 32 (the effective batch), with the memory of a batch of 8.
+  </p>
 
   <table class="libs">
     <tr><th>Setting</th><th>Saves</th><th>Costs</th></tr>
     <tr><td><code>gradient_accumulation_steps=k</code> with batch/k per step</td><td>Activation memory, linearly</td><td>Nothing in quality; same effective batch</td></tr>
-    <tr><td><code>gradient_checkpointing=True</code></td><td>Most activation memory</td><td>~20 to 30% slower (recomputes the forward pass)</td></tr>
+    <tr><td><code>gradient_checkpointing=True</code></td><td>Most activation memory</td><td>~20 to 30% slower. It throws away intermediate results and computes them again when needed</td></tr>
     <tr><td>Lower <code>max_length</code> or <code>group_by_length=True</code></td><td>Activations, padding waste</td><td>Truncation if too short</td></tr>
     <tr><td><code>optim="adamw_bnb_8bit"</code> (bitsandbytes)</td><td>~75% of optimizer state</td><td>Rarely any measurable quality loss on encoders</td></tr>
-    <tr><td><code>eval_accumulation_steps=16</code></td><td>Out-of-memory (OOM) errors during <em>eval</em>, where logits pile up on the GPU</td><td>Slightly slower eval</td></tr>
+    <tr><td><code>eval_accumulation_steps=16</code></td><td>Out-of-memory (OOM) errors during <em>eval</em>, where the model's outputs (logits) pile up on the GPU</td><td>Slightly slower eval</td></tr>
   </table>
 
 <pre><code>small_gpu_args = TrainingArguments(
@@ -498,9 +537,9 @@ print(f"test {statistics.mean(test):.3f} ± {statistics.stdev(test):.3f}  (n=5 s
 
   <p>
     <strong>Layer-wise LR decay</strong> (LLRD) gives the top layers and the head the full learning rate. Each
-    layer further down gets the rate multiplied by a factor, typically 0.8 to 0.95. So the general features near
-    the embeddings change least. LLRD often adds a fraction of an F1 point and makes runs on small datasets more
-    stable, especially with large models. Trainer has no flag for it. Build parameter groups yourself and pass your
+    layer further down gets the rate multiplied by a factor, typically 0.8 to 0.95. With a factor of 0.85, the layer five steps below the head trains at about 44% of the full rate. The reason: lower layers hold general
+    knowledge of the language, which you want to keep. Upper layers must adapt to your task. LLRD often adds a fraction of an F1 point and makes runs on small datasets more
+    stable, especially with large models. Trainer has no flag for it. Instead, sort the weights into groups by layer, give each group its own rate, and pass your
     own optimizer. Trainer still builds the LR scheduler from <code>args</code>.
   </p>
 
@@ -530,11 +569,12 @@ trainer = Trainer(model=model, args=args, optimizers=(optimizer, None),   # None
   <h2>Multi-GPU with accelerate</h2>
 
   <p>
-    The same script runs data-parallel on several GPUs with no code changes. Trainer detects the distributed
-    launch and splits each batch across GPUs. Only the main process logs and saves. The effective batch becomes
+    The same script runs on several GPUs with no code changes. <code>accelerate</code> is the Hugging Face tool that starts one
+    process per GPU. Each GPU holds a copy of the model and works on different examples (data parallel). Trainer detects this
+    launch and gives each GPU its share of the data. Only the main process logs and saves. The effective batch becomes
     <code>per_device × GPUs × accumulation</code>. Keep it equal to your single-GPU run, or re-tune the LR. For
     encoders, one GPU is usually enough. Multi-GPU pays off for large models, long inputs or sweeps. For sweeps,
-    running one trial per GPU is simpler and more efficient than Distributed Data Parallel (DDP).
+    run one trial per GPU. It is easier and more efficient than splitting each trial over all GPUs (Distributed Data Parallel, DDP).
   </p>
 
 <pre data-lang="bash"><code># one-time interactive setup (multi-GPU, bf16); writes ~/.cache/huggingface/accelerate/default_config.yaml
@@ -562,9 +602,9 @@ CUDA_VISIBLE_DEVICES=1 python train.py --lr 3e-5 &amp;</code></pre>
     <li>seeds and GPU type</li>
   </ul>
   <p>
-    <code>full_determinism=True</code> forces deterministic CUDA kernels, at some cost in speed. Even then, results
-    can differ slightly across GPU models. Trainer's MLflow and Weights &amp; Biases (W&amp;B) integrations log
-    arguments and metrics automatically. Add the things Trainer cannot know.
+    <code>full_determinism=True</code> makes GPU operations give the same result on every run, at some cost in speed. Even then, results
+    can differ slightly across GPU models. MLflow and Weights &amp; Biases (W&amp;B) are experiment trackers: they store the settings and scores of every run.
+    Trainer sends arguments and metrics to them automatically. Add the things Trainer cannot know, such as the data hash.
   </p>
 
 <pre data-lang="bash"><code>export MLFLOW_TRACKING_URI=http://mlflow.internal:5000
@@ -605,16 +645,16 @@ mlflow.log_metrics({k: v for k, v in trainer.evaluate(ds["test"], metric_key_pre
   <h2>In production</h2>
 
   <ul>
-    <li><strong>Typical outcome.</strong> Take a clean task with a few thousand examples per class. A fine-tuned base encoder usually beats the TF-IDF baseline (<a href="../04-classification/tfidf-linear-baseline.html">M4.2</a>) by several F1 points. It lands close to a large LLM prompted zero-shot, at a fraction of the serving cost. Measure it on your data, because the gap varies a lot by task.</li>
-    <li><strong>Serving.</strong> A base encoder at 256 tokens serves a request in single-digit milliseconds on a GPU. On a CPU it takes tens of milliseconds after ONNX (Open Neural Network Exchange) export and quantization (<a href="../10-production/serving-encoders.html">M10.1</a>).</li>
-    <li><strong>The artifact is three things.</strong> Weights, tokenizer and <code>config.json</code> (labels, max length). Version them together in a registry, with the data hash and test metrics (<a href="../10-production/versioning-ci-and-registry.html">M10.3</a>).</li>
-    <li><strong>Retraining is routine.</strong> Script this whole page end to end, parameterized by data path and seed. A monthly retrain then becomes a pipeline run, not a notebook session (<a href="../10-production/monitoring-drift-and-feedback.html">M10.4</a>).</li>
-    <li><strong>Continuous integration (CI) gate.</strong> A new model ships only if test macro-F1 and each critical class's recall are no worse than the current model's, beyond seed noise.</li>
+    <li><strong>Typical outcome.</strong> Take a clean task with a few thousand examples per class. A fine-tuned base encoder usually beats a word-count model, the TF-IDF baseline (<a href="../04-classification/tfidf-linear-baseline.html">M4.2</a>), by several F1 points. It lands close to a large LLM that gets only instructions and no examples (zero-shot), at a fraction of the serving cost. Measure it on your data, because the gap varies a lot by task.</li>
+    <li><strong>Serving.</strong> A base encoder at 256 tokens serves a request in single-digit milliseconds on a GPU. On a CPU it takes tens of milliseconds after export to ONNX (Open Neural Network Exchange) and quantization, which stores the weights in 8 bits (<a href="../10-production/serving-encoders.html">Serving Encoders, M10.1</a>).</li>
+    <li><strong>The artifact is three things.</strong> Weights, tokenizer and <code>config.json</code> (labels, max length). Version them together in a model registry (a store of released models), with the data hash and test metrics (<a href="../10-production/versioning-ci-and-registry.html">Versioning, CI &amp; Registry, M10.3</a>).</li>
+    <li><strong>Retraining is routine.</strong> Script this whole page end to end, parameterized by data path and seed. A monthly retrain then becomes a pipeline run, not a day of manual work (<a href="../10-production/monitoring-drift-and-feedback.html">Monitoring, Drift &amp; Feedback Loops, M10.4</a>).</li>
+    <li><strong>Continuous integration (CI) gate.</strong> A new model ships only if test macro-F1 and each critical class's recall are no worse than the current model's. Allow for the normal difference between seeds.</li>
   </ul>
 
   <div class="pitfall callout">
     <div class="co-head">Pitfalls</div>
-    <p><strong>Padding to max_length in map.</strong> This doubles or triples training time for no gain. Pad in the collator.</p>
+    <p><strong>Padding to max_length in map.</strong> The model then spends time on empty tokens. This doubles or triples training time for no gain. Pad in the collator.</p>
     <p><strong>Seeding after loading the model.</strong> <code>from_pretrained</code> initializes the head. <code>TrainingArguments(seed=...)</code> alone does not make the head reproducible, unless you use <code>model_init</code>.</p>
     <p><strong>Choosing the checkpoint on test.</strong> Early stopping and <code>metric_for_best_model</code> must look at validation only. A test score that guided any decision no longer measures unseen data.</p>
     <p><strong>Old argument names.</strong> On v5, <code>evaluation_strategy</code> and <code>tokenizer=</code> fail. <code>warmup_ratio</code> warns on early v5 releases and fails from v5.15. Copy-pasted tutorials break. Pin your <code>transformers</code> version.</p>
@@ -634,9 +674,9 @@ mlflow.log_metrics({k: v for k, v in trainer.evaluate(ds["test"], metric_key_pre
   <h2>If you remember one thing</h2>
 
   <p>
-    The recipe is boring on purpose. Use a stratified split and dynamic padding. Set the LR around 3e-5 with
+    The recipe is standard, and that is its strength. Use a stratified split and dynamic padding. Set the LR around 3e-5 with
     warmup. Evaluate every epoch and keep the best checkpoint by macro-F1. Report test as a mean over seeds. Almost
-    every bad fine-tune breaks one of these steps, not some exotic setting.
+    every bad fine-tune breaks one of these steps. The cause is rarely an unusual setting.
   </p>
 
   <div class="interview">
@@ -650,23 +690,23 @@ mlflow.log_metrics({k: v for k, v in trainer.evaluate(ds["test"], metric_key_pre
     </details>
 
     <details>
-      <summary>Your fine-tune OOMs on a 16 GB GPU. What do you change, in what order?</summary>
+      <summary>Your fine-tune runs out of memory (OOM) on a 16 GB GPU. What do you change, in what order?</summary>
       <div>
-        <p>First, I lower the per-device batch size and raise <code>gradient_accumulation_steps</code> to keep the effective batch; this costs nothing in quality. Second, I check <code>max_length</code> against the real length distribution and use dynamic padding or <code>group_by_length</code>. Third, I enable gradient checkpointing (about 20 to 30% slower) and bf16 or fp16. Fourth, I switch to an 8-bit optimizer. If it only runs out of memory during evaluation, I set <code>eval_accumulation_steps</code>, because predictions pile up on the GPU. A smaller model or LoRA comes last.</p>
+        <p>First, I lower the per-device batch size and raise <code>gradient_accumulation_steps</code> to keep the effective batch; this costs nothing in quality. Second, I check <code>max_length</code> against the real length distribution and use dynamic padding or <code>group_by_length</code>. Third, I enable gradient checkpointing (about 20 to 30% slower) and bf16 or fp16. Fourth, I switch to an 8-bit optimizer. If it only runs out of memory during evaluation, I set <code>eval_accumulation_steps</code>, because predictions pile up on the GPU. A smaller model comes last, or LoRA, which freezes the model and trains only small added matrices.</p>
       </div>
     </details>
 
     <details>
       <summary>Why run multiple seeds, and how do you report the result?</summary>
       <div>
-        <p>Fine-tuning on small datasets is sensitive to head initialization and data order. The same config can vary by 1 to 2 F1 points between seeds, and occasionally a run fails outright. Comparing two configs on single runs mostly measures that noise. I compare configs on the mean validation score over three to five seeds. I report the final config's test score as mean plus or minus standard deviation, with the number of seeds. If two models are close, I use a paired test, such as a bootstrap over test examples.</p>
+        <p>Fine-tuning on small datasets is sensitive to head initialization and data order. The same config can vary by 1 to 2 F1 points between seeds, and occasionally a run fails outright. Comparing two configs on single runs mostly measures that noise. I compare configs on the mean validation score over three to five seeds. I report the final config's test score as mean plus or minus standard deviation, with the number of seeds. If two models are close, I use a paired test on the same test examples. A bootstrap, for example, redraws the test set many times and checks how often the same model wins.</p>
       </div>
     </details>
 
     <details>
       <summary>What is layer-wise learning-rate decay and when would you use it?</summary>
       <div>
-        <p>It gives each layer its own learning rate, shrinking geometrically from the head down to the embeddings, for example by a factor of 0.85 per layer. Lower layers hold general language features that should change little. Top layers and the new head need to adapt most. It tends to help with small datasets and larger models, where full-rate updates to every layer cause unstable training or forgetting. In Trainer, I build parameter groups and pass a custom optimizer through <code>optimizers=(optimizer, None)</code>.</p>
+        <p>It gives each layer its own learning rate. The rate shrinks step by step from the head down to the embeddings, for example by a factor of 0.85 per layer. Lower layers hold general language features that should change little. Top layers and the new head need to adapt most. It tends to help with small datasets and larger models, where full-rate updates to every layer cause unstable training or forgetting. In Trainer, I build parameter groups and pass a custom optimizer through <code>optimizers=(optimizer, None)</code>.</p>
       </div>
     </details>
 

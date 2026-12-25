@@ -13,15 +13,23 @@
   <h1>Debugging Training &amp; Domain Adaptation</h1>
 
   <p>
-    Most failed fine-tunes are not modeling problems. The usual causes are broken data plumbing, a wrong learning
-    rate (LR), or a mismatch between training and production. The first half of this page is a debugging playbook. It
-    is organized by <strong>symptom → likely cause → check → fix</strong>. It also lists the sanity checks to run
+    Fine-tuning means training an existing model further on your own data. When it fails, the model is rarely the problem. The usual causes are bugs in how data is loaded and
+    matched to labels, a wrong learning rate (LR, the size of each training step), or a mismatch between training and
+    production. The first half of this page shows how to find the cause. It is organized by <strong>symptom → likely cause → check → fix</strong>. It also lists the sanity checks to run
     before any long job, and an error-analysis workflow. The second half covers <strong>domain adaptation</strong>:
-    making a general model fit your domain. Topics are continued pretraining on in-domain text, vocabulary extension,
+    making a general model fit your field, such as medicine or law. Topics are continued pretraining on in-domain text, vocabulary extension,
     multilingual transfer, long documents, augmentation, and retraining without forgetting.
     <a href="../../cb-ml/p3-fitting-generalization.html">Fitting &amp; Generalization</a> covers the theory of
     generalization. <a href="../../cb-ml-transformers/03-neural-nets/backprop-intuition.html">Backpropagation, Intuitively</a>
     covers gradient problems.
+  </p>
+
+  <p>
+    You need the normal training script first:
+    <a href="../08-fine-tuning/full-finetune-with-trainer.html">Full Fine-Tune with Trainer (M8.1)</a>. The code here
+    uses its variables, such as <code>trainer</code>, <code>ds</code> (the dataset splits) and <code>tok</code> (the tokenizer).
+    Two words come up often. The <strong>loss</strong> is the error that training tries to reduce. <strong>Validation</strong> data (val)
+    is data that the model does not train on, used to check its quality during training.
   </p>
 
   <h2>Pipeline at a glance</h2>
@@ -62,82 +70,95 @@
 
   <h2>Diagnose: the symptom table</h2>
 
+  <p>
+    Find your symptom in the first column. The sections below the table explain the most common ones in more detail.
+    <em>C</em> is the number of classes, and ln is the natural logarithm. The macro-F1 score averages the F1 score
+    over all classes, so rare classes count as much as common ones.
+  </p>
+
   <table class="libs">
     <tr><th>Symptom</th><th>Likely cause</th><th>Check</th><th>Fix</th></tr>
-    <tr><td>Loss not decreasing</td><td>LR far too low or too high; labels misaligned with texts; frozen encoder</td><td>Is the initial loss ≈ ln(C)? Overfit one batch; count trainable parameters</td><td>Fix the data join; set LR to 2e-5 to 5e-5; unfreeze</td></tr>
-    <tr><td>Loss NaN / inf</td><td>fp16 overflow; LR too high; all labels -100 in a batch; bad label ids</td><td>Which step; a gradient-norm spike before it; label min and max</td><td>bf16; lower LR, warmup, <code>max_grad_norm=1</code>; fix truncation</td></tr>
-    <tr><td>Train good, val bad</td><td>Overfitting; val from a different distribution; leakage in the other direction</td><td>Gap between the curves; val class mix; duplicates</td><td>Fewer epochs, early stopping, more and more varied data, weight decay</td></tr>
-    <tr><td>Val good, production bad</td><td>Leakage inflating val; train/serve skew; distribution shift</td><td>Near-duplicates across train and val; diff the preprocessing; compare input statistics</td><td>Grouped or time-based split; one shared preprocessing function; label production samples</td></tr>
-    <tr><td>Unstable across seeds</td><td>Small data, too few steps, high LR, large model</td><td>Standard deviation over 5 seeds; failed runs stuck at baseline</td><td>More epochs, warmup, lower LR, layer-wise LR decay (LLRD); report mean ± std</td></tr>
-    <tr><td>One class never predicted</td><td>Imbalance; a label-mapping bug; class missing from the train split</td><td>Per-class counts per split; <code>id2label</code>; the confusion-matrix row</td><td>Stratify; class weights or resampling; threshold tuning</td></tr>
-    <tr><td>Metric stuck at majority baseline</td><td>Model collapsed to one class (LR too high), or the input is empty or truncated</td><td>Prediction histogram; decode a batch</td><td>Lower LR; fix the text column; check <code>num_labels</code></td></tr>
+    <tr><td>Loss not decreasing</td><td>LR far too low or too high; labels attached to the wrong texts; the encoder's weights are set to not train (frozen)</td><td>Is the initial loss ≈ ln(C)? Overfit one batch (see below); count trainable parameters</td><td>Fix the data join; set LR to 2e-5 to 5e-5; unfreeze</td></tr>
+    <tr><td>Loss NaN / inf</td><td>Numbers too large for the 16-bit fp16 format (overflow); LR too high; all labels in a batch are -100, which means "ignore"; bad label ids</td><td>Which step; a sudden jump in the size of the updates (gradient norm) before it; label min and max</td><td>bf16; lower LR, warmup, <code>max_grad_norm=1</code>; fix truncation</td></tr>
+    <tr><td>Train good, val bad</td><td>Overfitting (the model memorizes the training data); val texts are of a different kind; leakage in the other direction</td><td>Gap between the curves; val class mix; duplicates</td><td>Fewer epochs, early stopping, more and more varied data, weight decay</td></tr>
+    <tr><td>Val good, production bad</td><td>Leakage: training texts also appear in val; train/serve skew: production prepares text differently; distribution shift: production texts are of a different kind</td><td>Near-duplicates across train and val; compare the preprocessing code; compare input statistics</td><td>Grouped or time-based split; one shared preprocessing function; label production samples</td></tr>
+    <tr><td>Results change a lot with the random seed</td><td>Small data, too few steps, high LR, large model</td><td>Standard deviation over 5 seeds; failed runs stuck at baseline</td><td>More epochs, warmup, lower LR, layer-wise LR decay (LLRD); report mean ± std</td></tr>
+    <tr><td>One class never predicted</td><td>Imbalance (the class is rare); a label-mapping bug; class missing from the train split</td><td>Per-class counts per split; <code>id2label</code>; the confusion-matrix row</td><td>Stratify; class weights or resampling; threshold tuning</td></tr>
+    <tr><td>Metric no better than always predicting the most common class (majority baseline)</td><td>The model predicts one class for everything (LR too high), or the input is empty or truncated</td><td>Count the predictions per class; decode a batch back to text</td><td>Lower LR; fix the text column; check <code>num_labels</code></td></tr>
     <tr><td>Out of memory</td><td>Batch × length too large; eval logits kept on GPU; optimizer state</td><td><code>torch.cuda.max_memory_allocated()</code> at train and eval</td><td>Accumulation, checkpointing, shorter max_length, 8-bit optimizer, <code>eval_accumulation_steps</code></td></tr>
     <tr><td>Slow training</td><td>Static padding; no mixed precision; CPU-bound dataloader; tokenizing inside the loop</td><td>GPU utilization (<code>nvidia-smi</code>); step time vs batch size</td><td>Dynamic padding, bf16, <code>map</code> once, more workers, <code>group_by_length</code></td></tr>
   </table>
 
   <h3>Loss not decreasing</h3>
   <p>
-    A randomly initialized head over C classes starts at a loss of about ln(C), which is 1.79 for 6 classes. If loss
-    stays there, the model learns nothing. The cause is almost always data plumbing:
+    The head is the new output layer, and it starts with random weights. With C classes, it gives each class a probability of about 1/C.
+    The loss is then about ln(C), which is 1.79 for 6 classes. If loss
+    stays there, the model learns nothing. The cause is almost always a bug in the data code:
   </p>
   <ul>
-    <li>labels shuffled relative to texts after a join</li>
+    <li>labels in a different order than the texts after a join, so each text has someone else's label</li>
     <li>the wrong column tokenized</li>
-    <li>a tokenizer from a different checkpoint</li>
+    <li>a tokenizer from a different model, so the token numbers mean different words</li>
   </ul>
   <p>
-    If loss falls and then plateaus high, try the LR range test below.
+    If loss falls and then stops at a high value, try the LR range test below.
   </p>
 
   <h3>Loss NaN</h3>
   <p>
-    fp16 has a narrow range, so large activations overflow. DeBERTa-v3 is known for this. Prefer bf16 on any GPU that
-    supports it. In supervised fine-tuning (SFT) of an LLM, truncation can cut away every answer in a batch. That
-    batch has no unmasked labels, and the loss divides by zero. Out-of-range label ids raise a CUDA device-side assert
-    whose message points somewhere unrelated. Run one batch on CPU to get a readable error.
+    NaN means "not a number": a calculation went wrong, and every later step is broken too. A common cause is fp16, a 16-bit number format with a narrow range.
+    Values above about 65,000 do not fit (overflow). DeBERTa-v3 is known for this. Prefer bf16 on any GPU that
+    supports it. In supervised fine-tuning (SFT) of an LLM, truncation can cut away every answer in a batch. The loss is an average over the answer tokens. With zero answer tokens, it divides by zero. Label ids that are too
+    large, such as id 6 with 6 classes (0 to 5), cause a GPU error (a CUDA device-side assert) whose message points somewhere unrelated.
+    Run one batch on CPU to get a readable error.
   </p>
 
   <h3>Train good, validation bad</h3>
   <p>
-    This is the classic overfitting gap (<a href="../../cb-ml/p3-fitting-generalization.html">Fitting &amp; Generalization</a>).
+    This is the classic sign of overfitting: the model memorizes training examples instead of learning a general rule (<a href="../../cb-ml/p3-fitting-generalization.html">Fitting &amp; Generalization</a>).
     Fine-tuned transformers memorize small datasets in two or three epochs, so let early stopping choose the epoch. If
-    the gap appears from epoch one, check whether validation comes from another source or period. Then it is a shift
-    problem, not overfitting.
+    the gap appears from epoch one, check whether validation comes from another source or period. Then the two sets differ, and
+    it is not overfitting.
   </p>
 
   <h3>Validation good, production bad</h3>
   <p>
-    There are two families of cause. Either validation was too easy, or production inputs differ.
+    There are two groups of causes. Either validation was too easy, or production inputs differ.
   </p>
   <ul>
     <li>Too easy: near-duplicates, or the same customer threads, appear in both train and validation.</li>
     <li>Different inputs: another preprocessing path (HTML not stripped, different truncation, lowercasing), new topics, or a new channel.</li>
   </ul>
   <p>
-    Put preprocessing in one function that both training and serving call. Split by group or by time. Label a sample
-    of real production traffic as the next gold set (<a href="../09-evaluation/eval-design-and-gold-sets.html">M9.1</a>).
+    Put preprocessing in one function that both training and serving call. Split by group (keep all texts of one customer on one side) or by time. Label a sample
+    of real production traffic as the next gold set, your human-checked test set (<a href="../09-evaluation/eval-design-and-gold-sets.html">Eval Design &amp; Gold Sets, M9.1</a>).
   </p>
 
   <h3>Unstable across seeds, one class missing, stuck at baseline</h3>
   <p>
-    BERT-style fine-tuning on small datasets is known to fail on some seeds. Longer training with warmup and a modest
-    LR makes it far more stable (Mosbach et al., "On the Stability of Fine-tuning BERT", ICLR 2021). A missing class
-    usually comes from imbalance plus choosing the checkpoint by accuracy; see
-    <a href="../04-classification/imbalance-thresholds-calibration.html">M4.6</a>. A plateau at the majority baseline,
-    with one predicted class, means the model collapsed. Lower the LR first.
+    The random seed decides the starting weights of the head and the order of the data. BERT-style fine-tuning on small datasets is known to fail on some seeds. Longer training with warmup and a modest
+    LR makes it far more stable (Mosbach et al., "On the Stability of Fine-tuning BERT", ICLR 2021). A class that is never predicted
+    is usually rare, and the saved model (checkpoint) was chosen by accuracy, which hardly changes when a rare class is ignored. See
+    <a href="../04-classification/imbalance-thresholds-calibration.html">Imbalance, Thresholds &amp; Calibration (M4.6)</a>. If
+    the model predicts the same class for every text, its training has failed (it collapsed). Lower the LR first.
   </p>
 
-  <h3>OOM and slow training</h3>
+  <h3>Out of memory (OOM) and slow training</h3>
   <p>
     <a href="../08-fine-tuning/full-finetune-with-trainer.html">M8.1</a> lists the settings that fix out-of-memory (OOM)
     errors. <a href="../../cb-ml-transformers/07-compute-and-scale/model-memory-math.html">Model Memory Math</a> shows the
-    arithmetic. For speed, the three largest gains are dynamic padding, bf16, and tokenizing once with <code>map</code>.
-    Check GPU utilization before you buy a bigger GPU.
+    arithmetic. For speed, the three largest gains are padding each batch only to its own longest text (dynamic padding), 16-bit
+    training (bf16), and tokenizing once with <code>map</code>. Check GPU utilization before you buy a bigger GPU. If the GPU is often
+    idle, it is waiting for data, and a bigger one will wait too.
   </p>
 
   <h2>Sanity checks</h2>
 
-  <p>Run these in the first ten minutes, before any job that takes longer than that.</p>
+  <p>
+    Run these in the first ten minutes, before any job that takes longer than that. The first block checks the
+    data. It turns a training batch back into text so you can read it, counts the labels, and prints the two numbers to
+    beat: the score of always guessing the most common class, and the expected starting loss.
+  </p>
 
 <pre><code># Stage: Sanity checks
 import math, numpy as np
@@ -163,6 +184,11 @@ print("majority macro-F1", round(f1_score(y_va, dummy.predict(np.zeros((len(y_va
 print("expected initial loss ≈ ln(C) =", round(math.log(model.config.num_labels), 3))
 # and the TF-IDF + logistic regression baseline from M4.2: the fine-tune must beat it by several F1 points</code></pre>
 
+<p>
+    The next block trains on the same small batch 60 times. A working model can memorize it, so the loss must fall
+    close to zero. If it does not, the bug is in the code, and more data will not help.
+  </p>
+
 <pre><code># Stage: Overfit one batch  (if this fails, the bug is in the code, not in the data volume)
 import torch
 from torch.optim import AdamW
@@ -178,6 +204,11 @@ for step in range(60):
         print(step, round(loss.item(), 4))
 # 0 1.80 / 10 0.95 / 20 0.12 / 30 0.01 ...   loss → ~0 means forward pass, labels and backward pass are wired correctly
 # Reload the model before real training: it has now memorized this batch.</code></pre>
+
+<p>
+    The LR range test helps you choose a learning rate. It starts with a tiny rate, raises it a little at every step, and
+    records the loss. The loss first stays flat, then falls, then shoots up when the steps become too large.
+  </p>
 
 <pre><code># LR range test: raise the LR exponentially for ~100 steps; note where loss falls fastest and where it explodes
 import copy, itertools
@@ -203,20 +234,21 @@ def lr_range_test(model, loader, lo=1e-7, hi=1e-2, steps=100):
   <h2>Train &amp; read curves</h2>
 
   <p>
-    Log five signals: training loss, validation loss, the validation metric, learning rate and gradient norm. Trainer
-    logs the gradient norm as <code>grad_norm</code>. <a href="../../cb-ml-transformers/08-fine-tuning/the-finetune-recipe.html">The Fine-tune Recipe</a>
+    A curve plots one of these numbers over the course of training. Log five signals: training loss, validation loss, the
+    validation metric, learning rate and gradient norm. The gradient norm is the overall size of the change that a step asks for. Trainer
+    logs it as <code>grad_norm</code>. <a href="../../cb-ml-transformers/08-fine-tuning/the-finetune-recipe.html">The Fine-tune Recipe</a>
     illustrates the four curve shapes to recognize: healthy, overfitting, LR too high, and flat at ln(C). Two extra
     signals help:
   </p>
   <ul>
     <li>A gradient-norm spike usually comes a few steps before a loss spike or a NaN.</li>
-    <li>Validation loss that rises while the metric still improves means the model is becoming overconfident. That matters if you use its probabilities for thresholds or a cascade.</li>
+    <li>Validation loss that rises while the metric still improves means the model is becoming overconfident: its wrong answers get probabilities such as 0.99. That matters if you use the probabilities, for example to send unsure cases to a human or a bigger model.</li>
   </ul>
 
   <h2>Error analysis</h2>
 
   <p>
-    Aggregate metrics tell you <em>that</em> the model is wrong. Slices tell you <em>where</em>. Reading examples
+    One overall score tells you <em>that</em> the model is wrong. Scores for parts of the data (slices), such as long texts only, tell you <em>where</em>. Reading examples
     tells you <em>why</em>. The workflow has three steps:
   </p>
   <ul>
@@ -225,7 +257,8 @@ def lr_range_test(model, loader, lo=1e-7, hi=1e-2, steps=100):
     <li>Read the 50 highest-loss examples. Tag each with a cause: wrong label, ambiguous guideline, missing context or model error.</li>
   </ul>
   <p>
-    The tag counts decide the next action.
+    The tag counts decide the next action. If 30 of 50 are wrong labels, fix the labels first. The code below does all three
+    steps and writes the 50 worst examples to a file.
   </p>
 
 <pre><code># Stage: Error analysis
@@ -256,14 +289,14 @@ df.sort_values("loss", ascending=False).head(50)[["text", "y", "p", "conf"]] \
 
   <h3>Label noise</h3>
   <p>
-    Sometimes the top-loss review shows many examples where the model is right and the label is wrong. Then the labels
-    set the ceiling. Fix them in four steps:
+    Sometimes the top-loss review shows many examples where the model is right and the label is wrong (label noise). Then
+    better training cannot raise the score much, because the labels themselves are the limit. Fix them in four steps:
   </p>
   <ul>
     <li>Measure agreement between annotators on 100 to 200 items.</li>
-    <li>Tighten the guideline at the confused boundaries.</li>
+    <li>Write clearer rules for the pairs of classes that people confuse.</li>
     <li>Relabel the flagged items.</li>
-    <li>Use <code>cleanlab</code> on out-of-fold probabilities to rank the rest (<a href="../08-fine-tuning/distilling-llm-to-small-model.html">M8.3</a>).</li>
+    <li>Use the <code>cleanlab</code> library to rank the rest by how likely the label is wrong. It compares each label with the prediction of a model that did not train on that item (<a href="../08-fine-tuning/distilling-llm-to-small-model.html">Distilling an LLM into a Small Model, M8.3</a>).</li>
   </ul>
   <p>
     Fixing a few hundred wrong labels often beats any hyperparameter change. Never "clean" the test set using the model
@@ -271,6 +304,11 @@ df.sort_values("loss", ascending=False).head(50)[["text", "y", "p", "conf"]] \
   </p>
 
   <h2>Domain adaptation</h2>
+
+  <p>
+    A general model has read mostly web text. Clinical notes such as "pt c/o SOB, r/o PE" look foreign to it. Domain
+    adaptation gives the model practice on your kind of text before you teach it your task. This first step needs no labels.
+  </p>
 
   <div class="flow-title">Domain-adaptive pretraining, then fine-tune</div>
   <div class="flow" role="list" aria-label="Domain adaptation pipeline">
@@ -312,11 +350,15 @@ df.sort_values("loss", ascending=False).head(50)[["text", "y", "p", "conf"]] \
     A masked language model (MLM) learns by hiding some tokens and predicting them. Encoders such as BERT and
     ModernBERT are pretrained this way. <strong>Domain-adaptive pretraining</strong> (DAPT) continues that training on a
     large unlabeled corpus from your domain. <strong>Task-adaptive pretraining</strong> (TAPT) does the same on the
-    task's own unlabeled inputs, a smaller and closer corpus. Gururangan et al. ("Don't Stop Pretraining", ACL 2020)
+    task's own unlabeled inputs. That text is smaller in amount but closer to what the model will see. Gururangan et al. ("Don't Stop Pretraining", ACL 2020)
     found that both help and that combining them works best. The gain is largest when the domain is far from the
     original pretraining data. Before you run DAPT, check the Hugging Face Hub for an existing domain encoder.
     Biomedical, clinical, legal and financial variants exist for several base models.
-    <a href="../02-encoder-from-scratch/mlm-pretraining-loop.html">M2.3</a> builds the MLM mechanics from scratch.
+    <a href="../02-encoder-from-scratch/mlm-pretraining-loop.html">The MLM Pretraining Loop (M2.3)</a> builds this from scratch.
+  </p>
+  <p>
+    The code joins all domain documents, cuts them into blocks of 512 tokens, hides 30% of the tokens and trains the
+    model to fill them in. It prints a score before and after. The score is similar to perplexity, which measures how surprised the model is by the text. Lower is better.
   </p>
 
 <pre><code># Stage: Continued MLM  (DAPT on in-domain text)
@@ -359,16 +401,16 @@ trainer.save_model("models/modernbert-dapt")    # then fine-tune from this path 
     <tr><td>When does it help?</td><td>Domain text looks unlike web text (clinical notes, legal clauses, logs, chat that mixes languages); labeled data is small; unlabeled data is plentiful</td></tr>
     <tr><td>How much text?</td><td>DAPT: tens of millions of tokens or more. TAPT: whatever task inputs you have, over several passes</td></tr>
     <tr><td>What does it cost?</td><td>Hours to a day on one GPU for a base encoder at those sizes; far less than labeling</td></tr>
-    <tr><td>How do I know it worked?</td><td>Lower in-domain MLM loss is necessary, not sufficient. The real test is downstream F1 over 3 to 5 seeds vs the original base</td></tr>
+    <tr><td>How do I know it worked?</td><td>The MLM loss on your text must fall, but that is not enough. The real test is the F1 score of your final task (downstream F1), over 3 to 5 seeds, compared with the original base model</td></tr>
     <tr><td>Decoder LLMs?</td><td>Same idea with the next-token (causal language model) loss, called continued pretraining. It usually uses LoRA and mixes in general data to limit forgetting</td></tr>
   </table>
 
   <h3>Vocabulary extension</h3>
 
   <p>
-    Some frequent domain terms split into many sub-word pieces, such as drug names or product codes. You can add them
-    as new tokens. The catch: new embedding rows start untrained. Initialize each one as the mean of its old pieces,
-    then run DAPT. Without continued pretraining, added tokens usually lower accuracy. Modern tokenizers split unknown
+    A tokenizer splits words it does not know into pieces. "Pembrolizumab", a drug name, may become five or more. You can add
+    such frequent terms as new tokens. The catch: each token has its own vector (embedding row), and the vector of a new token has not
+    been trained. Start it as the average of the vectors of its old pieces, then run DAPT. Without continued pretraining, added tokens usually lower accuracy. Modern tokenizers split unknown
     words reasonably well, so measure first. If the average pieces-per-word on domain text is close to that on
     general text, skip this step.
   </p>
@@ -390,31 +432,36 @@ with torch.no_grad():
 
   <h3>Multilingual and cross-lingual transfer</h3>
 
+  <p>
+    Often you have labels in English but users who write in other languages. A multilingual encoder was pretrained on many
+    languages, so part of what it learns in one language carries over to the others. These are your options:
+  </p>
+
   <table class="libs">
     <tr><th>Strategy</th><th>How</th><th>When</th></tr>
     <tr><td>Multilingual encoder</td><td>Fine-tune XLM-RoBERTa, mDeBERTa-v3-base or mmBERT (multilingual ModernBERT, 2025) on all your languages together</td><td>Default when traffic is multilingual</td></tr>
-    <tr><td>Zero-shot cross-lingual</td><td>Train on English labels only, apply to other languages</td><td>Works reasonably for high-resource, related languages; degrades for distant or low-resource ones</td></tr>
-    <tr><td>Translate-train</td><td>Machine-translate the training set with NLLB or MarianMT (<a href="../06-text-to-text/translation.html">M6.2</a>)</td><td>Few target-language labels; machine translation (MT) quality is acceptable</td></tr>
+    <tr><td>Zero-shot cross-lingual</td><td>Train on English labels only, apply to other languages</td><td>Works reasonably for related languages with a lot of text on the web; gets worse for very different languages or those with little text (low-resource)</td></tr>
+    <tr><td>Translate-train</td><td>Machine-translate the training set with NLLB or MarianMT, two families of open translation models (<a href="../06-text-to-text/translation.html">Translation, M6.2</a>)</td><td>Few target-language labels; machine translation (MT) quality is acceptable</td></tr>
     <tr><td>Translate-test</td><td>Translate inputs to English at inference</td><td>Quick fix; adds latency, cost and MT errors</td></tr>
-    <tr><td>Few-shot target data</td><td>Add a few hundred labeled examples per target language</td><td>Usually the best value per hour once a market matters</td></tr>
+    <tr><td>Few-shot target data</td><td>Add a few hundred labeled examples per target language</td><td>Usually the best use of labeling time once a language matters to your business</td></tr>
   </table>
 
-  <p>Whatever you choose, keep a gold set per language and report per-language metrics. An average hides a failing market.</p>
+  <p>Whatever you choose, keep a gold set per language and report per-language metrics. An average can look fine while one language does badly.</p>
 
   <h3>Handling long documents</h3>
 
   <p>
-    Options, cheapest first:
+    Encoders have a maximum input length, often 512 tokens (about 350 to 400 English words). For longer documents, you have these options, cheapest first:
   </p>
   <ul>
-    <li>Truncate, often keeping the head and the tail.</li>
+    <li>Cut the text, often keeping the start and the end.</li>
     <li>Use a long-context encoder. ModernBERT handles 8,192 tokens, at a higher attention cost.</li>
     <li>Chunk with overlap and combine the chunk predictions.</li>
-    <li>Use a hierarchical model over chunk embeddings.</li>
+    <li>Turn each chunk into a vector and train a second small model on the sequence of vectors (a hierarchical model).</li>
   </ul>
   <p>
     How you combine chunk predictions follows the label's meaning. Use the <em>mean</em> for "what is the document
-    about". Use the <em>max</em> for "does any part mention X".
+    about", because all parts should count. Use the <em>max</em> for "does any part mention X", because one part is enough.
   </p>
 
 <pre><code># Chunk with overlap, predict per chunk, combine
@@ -431,6 +478,8 @@ def classify_long(text, model, tok, max_length=512, stride=128, agg="mean"):
 
   <h3>Data augmentation: what actually helps</h3>
 
+  <p>Data augmentation creates extra training examples by changing the ones you have, for example by rewording them. The label must stay correct.</p>
+
   <table class="libs">
     <tr><th>Method</th><th>Library</th><th>Verdict</th></tr>
     <tr><td>More real labeled data</td><td>your annotation tool</td><td>Almost always the best return; use error analysis to decide what to label</td></tr>
@@ -439,6 +488,11 @@ def classify_long(text, model, tok, max_length=512, stride=128, agg="mean"):
     <tr><td>Easy Data Augmentation (EDA): synonym swap, random insert, swap, delete</td><td>nlpaug, textattack</td><td>Helped older models on tiny sets; little or no gain for pretrained transformers beyond a few hundred examples</td></tr>
     <tr><td>Noise injection (typos, casing)</td><td>nlpaug</td><td>Useful for robustness when production text is noisy</td></tr>
   </table>
+
+<p>
+    The code translates texts of rare classes to German and back, which gives slightly different wording. It then asks the
+    current classifier for a label and drops every new text whose label changed.
+  </p>
 
 <pre><code># Back-translation EN → DE → EN, filtered so the label still holds
 # transformers v5 removed the "translation" pipeline, so call generate() directly.
@@ -473,7 +527,7 @@ aug = aug[same]                                                   # drop paraphr
   <h3>Continual learning and periodic retraining</h3>
 
   <p>
-    If you fine-tune the current model only on new data, it forgets the old distribution. This is called
+    If you fine-tune the current model only on new data, its weights move to fit that data, and it gets worse on older kinds of input. This is called
     <strong>catastrophic forgetting</strong>. Two practical defenses work:
   </p>
   <ul>
@@ -481,8 +535,8 @@ aug = aug[same]                                                   # drop paraphr
     <li>Otherwise, continue from the current checkpoint at a lower learning rate. Train on new data mixed with a <strong>replay</strong> sample of old data.</li>
   </ul>
   <p>
-    Either way, gate the release per class on two gold sets: the frozen old one and a fresh one from recent traffic.
-    Regularizers such as Elastic Weight Consolidation (EWC) exist, but you rarely need them when replay is possible.
+    Either way, check every class on two gold sets before release: the frozen old one and a fresh one from recent traffic.
+    There are also methods that penalize changes to important weights, such as Elastic Weight Consolidation (EWC). You rarely need them when replay is possible.
   </p>
 
 <pre><code># Replay mix for an incremental update
@@ -517,18 +571,18 @@ update_args = TrainingArguments(output_dir="runs/2026-11", learning_rate=1e-5,  
 
   <ul>
     <li><strong>Budget for diagnosis.</strong> The sanity checks take minutes. They catch bugs that otherwise cost a day of GPU time and lead to a wrong conclusion.</li>
-    <li><strong>Make error analysis routine.</strong> Every model release gets a slice report (by length, source, language and class) and a reviewed top-loss list. Store both with the model card.</li>
-    <li><strong>Train/serve skew is the top production bug.</strong> Share one preprocessing and tokenization function between training and serving. Test it with a fixture of tricky inputs (<a href="../10-production/versioning-ci-and-registry.html">M10.3</a>).</li>
-    <li><strong>Retraining cadence.</strong> Retrain monthly or when drift triggers it (<a href="../10-production/monitoring-drift-and-feedback.html">M10.4</a>). Always use the old and recent gold sets as a release gate.</li>
-    <li><strong>DAPT checkpoints are assets.</strong> One domain-adapted encoder serves every task in that domain. Register it like any other model.</li>
+    <li><strong>Make error analysis routine.</strong> Every model release gets a slice report (by length, source, language and class) and a reviewed top-loss list. Store both with the model card, the document that describes the model.</li>
+    <li><strong>The most common production bug is train/serve skew</strong>: serving prepares the text differently than training did. Share one preprocessing and tokenization function between the two. Test it with a fixed set of difficult inputs (<a href="../10-production/versioning-ci-and-registry.html">Versioning, CI &amp; Registry, M10.3</a>).</li>
+    <li><strong>How often to retrain.</strong> Retrain monthly, or when monitoring shows that incoming text has changed (drift, <a href="../10-production/monitoring-drift-and-feedback.html">M10.4</a>). Always use the old and recent gold sets as a release gate.</li>
+    <li><strong>Keep and share DAPT checkpoints.</strong> One domain-adapted encoder is a better starting point for every task in that domain. Store it in your model registry like any other model.</li>
   </ul>
 
   <div class="pitfall callout">
     <div class="co-head">Pitfalls</div>
-    <p><strong>Tuning hyperparameters to fix a data bug.</strong> A flat loss at ln(C) means broken plumbing. No learning rate fixes shuffled labels.</p>
+    <p><strong>Tuning hyperparameters to fix a data bug.</strong> A flat loss at ln(C) usually means a bug in the data code. No learning rate fixes shuffled labels.</p>
     <p><strong>Augmenting before splitting.</strong> Paraphrases of a test example in the training set are leakage, and they inflate test scores. Split first, then augment train only.</p>
-    <p><strong>Judging DAPT by perplexity.</strong> Lower MLM loss does not guarantee better downstream F1. Compare fine-tuned results over several seeds.</p>
-    <p><strong>Continuing pretraining on text that contains the test set.</strong> Remove gold and test inputs from the DAPT corpus. Otherwise the model has already read the exam, and test scores overstate real accuracy.</p>
+    <p><strong>Judging DAPT by perplexity.</strong> A lower MLM loss (or perplexity) does not guarantee a better F1 on your final task. Compare fine-tuned results over several seeds.</p>
+    <p><strong>Continuing pretraining on text that contains the test set.</strong> Remove gold and test inputs from the DAPT corpus. Otherwise the model has already seen the test texts, and test scores overstate real accuracy.</p>
     <p><strong>Incremental updates without replay.</strong> Training only on last month's data breaks older classes with no visible error. You will only see it in the old gold set, if you kept one.</p>
   </div>
 
@@ -556,7 +610,7 @@ update_args = TrainingArguments(output_dir="runs/2026-11", learning_rate=1e-5,  
     <details>
       <summary>Your classifier's loss is flat from the first step. How do you debug it?</summary>
       <div>
-        <p>First I check whether the flat value is about ln(number of classes). That means the model predicts all classes equally and learns nothing. Then I decode a training batch to confirm that text and labels line up. I check that the tokenizer matches the checkpoint, that the right column is tokenized, and that parameters are trainable. Next I try to overfit a single batch. If the loss does not go near zero, the bug is in the code or the data plumbing. Only after that do I look at the learning rate, using a short LR range test.</p>
+        <p>First I check whether the flat value is about ln(number of classes). That means the model predicts all classes equally and learns nothing. Then I decode a training batch to confirm that text and labels line up. I check that the tokenizer matches the checkpoint, that the right column is tokenized, and that parameters are trainable. Next I try to overfit a single batch: I train on it repeatedly until the model memorizes it. If the loss does not go near zero, the bug is in the code or the data loading. Only after that do I look at the learning rate, using a short LR range test.</p>
       </div>
     </details>
 
@@ -577,7 +631,7 @@ update_args = TrainingArguments(output_dir="runs/2026-11", learning_rate=1e-5,  
     <details>
       <summary>What is domain-adaptive pretraining and when would you use it?</summary>
       <div>
-        <p>It continues the encoder's masked-language-model training on unlabeled text from your domain, before fine-tuning. Its representations then fit the vocabulary and style of, say, clinical notes or contracts. Task-adaptive pretraining does the same on the task's own unlabeled inputs. It is worth it when the domain is far from web text, labeled data is scarce, and you have a lot of in-domain text. It costs hours of GPU time, far less than labeling. I first check the Hub for an existing domain model. I judge success by downstream F1 over several seeds, not by MLM loss.</p>
+        <p>It continues the encoder's masked-language-model training on unlabeled text from your domain, before fine-tuning. The model then knows the vocabulary and style of, say, clinical notes or contracts. Task-adaptive pretraining does the same on the task's own unlabeled inputs. It is worth it when the domain is far from web text, labeled data is scarce, and you have a lot of in-domain text. It costs hours of GPU time, far less than labeling. I first check the Hub for an existing domain model. I judge success by downstream F1 over several seeds, not by MLM loss.</p>
       </div>
     </details>
 
