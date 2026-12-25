@@ -13,34 +13,49 @@
   <h1>Tokenization in Practice</h1>
 
   <p>
-    A tokenizer turns cleaned text into the inputs a model consumes: integer ids, masks and character offsets.
-    It also turns ids back into text.
+    A model cannot read letters. It reads lists of numbers.
+    A tokenizer splits cleaned text into small pieces (tokens) and replaces each piece with its number (its id).
+    It also returns two extras:
+  </p>
+  <ul>
+    <li>a mask, which marks the ids that are only filler,</li>
+    <li>character offsets, which say where each token sits in the original text.</li>
+  </ul>
+  <p>
+    The tokenizer also turns ids back into text.
     The algorithms behind it are covered elsewhere (see the recap below).
     This page is about using tokenizers correctly in real code:
   </p>
   <ul>
-    <li>padding and truncation,</li>
+    <li>padding (filling short texts up to equal length) and truncation (cutting long ones),</li>
     <li>long documents,</li>
-    <li>label alignment for Named Entity Recognition (NER),</li>
+    <li>matching labels to tokens for Named Entity Recognition (NER), which finds names, dates and amounts in text,</li>
     <li>counting tokens for Large Language Model (LLM) cost,</li>
     <li>training or extending a tokenizer when a pretrained one does not fit your text.</li>
   </ul>
   <p>
-    In a first fine-tuning project, most "the model is bad" bugs are tokenizer bugs.
+    Fine-tuning means training a pretrained model further on your own examples.
+    In a first fine-tuning project, many problems that look like a bad model are tokenizer bugs.
+    
   </p>
 
   <div class="connect callout">
     <div class="co-head">Recap: what a subword tokenizer is</div>
     <p>
       A subword tokenizer keeps frequent words whole and splits rare words into reusable pieces.
+      For example, "refund" may be one token, while a rare drug name becomes four or five pieces.
       A vocabulary of 30k to 250k pieces can then cover any text.
       There are three main algorithms:
     </p>
     <ul>
-      <li><strong>Byte-Pair Encoding (BPE)</strong> repeatedly merges the most frequent adjacent pair.</li>
-      <li><strong>WordPiece</strong> merges the pair with the highest frequency relative to its parts. It marks continuation pieces with a <code>##</code> prefix.</li>
-      <li><strong>SentencePiece/Unigram</strong> treats the space as a symbol (<code>▁</code>).</li>
+      <li><strong>Byte-Pair Encoding (BPE)</strong> starts from single characters or bytes. It repeatedly merges the pair of neighbors that occurs most often.</li>
+      <li><strong>WordPiece</strong> also merges pairs, but prefers pairs whose parts rarely occur apart. A piece that continues a word gets a <code>##</code> prefix, as in <code>play</code>, <code>##ing</code>.</li>
+      <li><strong>Unigram</strong> works the other way round. It starts with many candidate pieces and removes the least useful ones.</li>
     </ul>
+    <p>
+      SentencePiece is a library that trains BPE or Unigram.
+      It treats the space as a normal symbol (<code>▁</code>), so it also works for languages without spaces between words.
+    </p>
     <p>
       Two pages teach the algorithms:
       <a href="../../cb-ml-transformers/05-transformer/tokenization-bpe-wordpiece.html">Tokenization: BPE &amp; WordPiece</a>
@@ -70,7 +85,7 @@
     <div class="stage alt" role="listitem">
       <span class="st-name">Align labels</span>
       <span class="st-lib">word_ids() · offset_mapping</span>
-      <span class="st-note">word labels → sub-word labels</span>
+      <span class="st-note">one label per word → one per token</span>
     </div>
     <div class="stage" role="listitem">
       <span class="st-name">Batch &amp; pad</span>
@@ -84,12 +99,18 @@
     </div>
   </div>
 
+  <p>
+    Logits, in the last box, are the raw scores a model outputs before they are turned into probabilities.
+    Only some tasks need the two dashed steps, windowing and label alignment.
+  </p>
+
   <h2>1. Load</h2>
 
   <p>
-    Always load the tokenizer from the <em>same checkpoint</em> as the model.
+    Always load the tokenizer from the <em>same checkpoint</em> (saved model version) as the model.
     The model stores one learned vector per token id (its embedding matrix).
-    Row 1037 means whatever token 1037 is in the model's own vocabulary, and nothing else.
+    Row 1037 holds the vector for whatever token 1037 is in the model's own vocabulary.
+    In another tokenizer, id 1037 is a different word piece, so the model would look up the wrong vector.
     <code>AutoTokenizer</code> reads <code>tokenizer.json</code> and
     <code>tokenizer_config.json</code> from the Hugging Face Hub or a local folder.
   </p>
@@ -100,9 +121,13 @@
     The "fast" one ran on Rust, through the <code>tokenizers</code> library.
     transformers v5 merged these.
     The Rust <code>TokenizersBackend</code> is now the default.
-    The Python and SentencePiece backends remain only for tokenizers the Rust library cannot express.
+    The Python and SentencePiece backends remain only for tokenizers the Rust library does not support.
     The practical rule has not changed: use the Rust backend.
     Only the Rust backend gives you <code>offset_mapping</code>, <code>word_ids()</code> and fast parallel batch encoding.
+    The first two link tokens back to characters and words. Sections 2 and 5 use them.
+  </p>
+  <p>
+    The code loads a tokenizer, splits one sentence into tokens and turns the ids back into text.
   </p>
 
 <pre><code>from transformers import AutoTokenizer
@@ -126,20 +151,30 @@ print(tok.decode(ids, skip_special_tokens=True))
   <h2>2. Encode: padding, truncation, masks and offsets</h2>
 
   <p>
+    A model processes several texts at once (a batch), stored as one rectangular array of ids.
+    All rows must therefore have the same length.
+    Padding fills short rows with a special pad id. Truncation cuts rows that are too long.
+  </p>
+  <p>
     Calling the tokenizer returns a <code>BatchEncoding</code>, which is a dict with extra methods.
-    These are the arguments you use every day:
+    These are the arguments and outputs you use most:
   </p>
 
   <table class="libs">
     <tr><th>Argument</th><th>What it does</th><th>Typical value</th></tr>
-    <tr><td><code>truncation</code></td><td>Cuts sequences longer than <code>max_length</code>. For text pairs, <code>"only_second"</code> cuts only the context, never the question.</td><td><code>True</code></td></tr>
+    <tr><td><code>truncation</code></td><td>Cuts sequences longer than <code>max_length</code>. For text pairs, <code>"only_second"</code> cuts only the second text. In question answering that is the passage, so the question stays whole.</td><td><code>True</code></td></tr>
     <tr><td><code>max_length</code></td><td>Upper bound in tokens, special tokens included. Defaults to <code>model_max_length</code>.</td><td>128 to 512 for classification</td></tr>
-    <tr><td><code>padding</code></td><td><code>True</code> or <code>"longest"</code> pads to the longest sequence in this call. <code>"max_length"</code> pads everything to <code>max_length</code>.</td><td><code>False</code> in <code>map</code>; pad later in the collator</td></tr>
-    <tr><td><code>return_tensors</code></td><td><code>"pt"</code> returns PyTorch tensors. <code>"np"</code> returns NumPy arrays, for ONNX Runtime.</td><td><code>"pt"</code> at inference</td></tr>
-    <tr><td><code>attention_mask</code> (returned)</td><td>1 for real tokens, 0 for padding. The model's attention then ignores the pad tokens.</td><td>Always pass it to the model</td></tr>
-    <tr><td><code>token_type_ids</code> (returned)</td><td>Marks segment A vs segment B for BERT-style pair input. Many newer models do not use it.</td><td>Pass it through if present</td></tr>
+    <tr><td><code>padding</code></td><td><code>True</code> or <code>"longest"</code> pads to the longest sequence in this call. <code>"max_length"</code> pads everything to <code>max_length</code>.</td><td><code>False</code> while preparing data; pad later, per batch (section 3)</td></tr>
+    <tr><td><code>return_tensors</code></td><td><code>"pt"</code> returns PyTorch tensors. <code>"np"</code> returns NumPy arrays, for ONNX Runtime (an engine that runs exported models).</td><td><code>"pt"</code> at inference</td></tr>
+    <tr><td><code>attention_mask</code> (returned)</td><td>1 for real tokens, 0 for padding. Attention is the step where each token looks at the others. The mask makes it ignore the pad tokens.</td><td>Always pass it to the model</td></tr>
+    <tr><td><code>token_type_ids</code> (returned)</td><td>Marks which text a token belongs to (A or B) when a BERT-style model gets two texts. Many newer models do not use it.</td><td>Pass it through if present</td></tr>
     <tr><td><code>return_offsets_mapping</code></td><td>Gives each token's <code>(start, end)</code> character span in the original string. Rust backend only.</td><td><code>True</code> for NER, highlighting, question answering</td></tr>
   </table>
+
+  <p>
+    The code encodes two texts of different length and prints the mask.
+    It then uses the offsets to show which characters each token came from.
+  </p>
 
 <pre><code>batch = tok(["Charged twice for order A-4471", "Thanks!"],
             padding=True, truncation=True, max_length=32,
@@ -167,8 +202,8 @@ offsets = batch.pop("offset_mapping")
     Special tokens are reserved ids that mark structure, not text.
     BERT-family encoders wrap input in <code>[CLS] … [SEP]</code>.
     RoBERTa-family encoders use <code>&lt;s&gt; … &lt;/s&gt;</code>.
-    The classification head reads the vector at the first position.
-    Decoder LLMs add a beginning-of-sequence token.
+    For a label task, the last layer (the classification head) usually reads the vector at that first position and turns it into a label.
+    LLMs that generate text (decoder models) often add a beginning-of-sequence token.
     They also use chat-template tokens such as <code>&lt;|im_start|&gt;</code> to mark who is speaking.
   </p>
   <p>
@@ -177,7 +212,7 @@ offsets = batch.pop("offset_mapping")
   <ul>
     <li>Let the tokenizer add special tokens (<code>add_special_tokens=True</code>, the default).</li>
     <li>Never let user text turn into special tokens. An attacker can type <code>&lt;|im_end|&gt;</code> to fake the end of a message (prompt injection).</li>
-    <li>Many decoder tokenizers have no pad token, so set one. For batched generation, pad on the left, so every sequence ends at the same position.</li>
+    <li>Many decoder tokenizers have no pad token, so set one. When you generate text for a batch, pad on the left. The model continues from the last position, so that position must hold a real token, not filler.</li>
   </ul>
 
 <pre><code>llm_tok = AutoTokenizer.from_pretrained("Qwen/Qwen2.5-1.5B-Instruct")
@@ -194,12 +229,14 @@ ids = llm_tok(user_text, add_special_tokens=False, split_special_tokens=True)["i
 
   <p>
     Padding everything to 512 tokens wastes compute when most texts are 60 tokens long.
-    Attention cost grows with the padded length, not the real one.
+    The model still does the math for every pad position, so the cost follows the padded length, not the real one.
     <strong>Dynamic padding</strong> fixes this in two steps.
     Preprocessing tokenizes without padding.
-    The <code>DataCollatorWithPadding</code> then pads each batch only to its own longest sequence.
+    A collator is the function that joins single examples into a batch.
+    <code>DataCollatorWithPadding</code> pads each batch only to its own longest sequence.
     Grouping texts of similar length into the same batch reduces padding further.
-    In <code>TrainingArguments</code>, that is <code>group_by_length=True</code>.
+    In <code>TrainingArguments</code> (the settings of the Hugging Face training loop), that is <code>group_by_length=True</code>.
+    The code also rounds each batch length up to a multiple of 8, because GPUs handle such sizes faster.
   </p>
 
 <pre><code>from datasets import load_dataset
@@ -226,7 +263,9 @@ print(batch["input_ids"].shape)     # torch.Size([32, 72])  -- longest in this b
   <p>
     Plain truncation keeps the first <code>max_length</code> tokens and drops the rest without warning.
     In a contract or a long ticket thread, the important part may be at the end.
-    A sliding window splits a document into overlapping chunks instead. Three arguments control it:
+    A sliding window splits a document into overlapping chunks instead.
+    The overlap means that a sentence cut at one chunk's end is usually whole in the next chunk.
+    Two arguments and one returned field are involved:
   </p>
   <ul>
     <li><code>return_overflowing_tokens=True</code> returns every chunk.</li>
@@ -237,13 +276,17 @@ print(batch["input_ids"].shape)     # torch.Size([32, 72])  -- longest in this b
     You then combine the chunk predictions per document:
   </p>
   <ul>
-    <li>Take the max for "does any part mention X".</li>
-    <li>Take the mean of probabilities for overall sentiment.</li>
-    <li>Merge spans across chunks for NER and question answering.</li>
+    <li>Take the highest probability for "does any part mention X". One matching chunk is enough.</li>
+    <li>Take the mean of the probabilities for overall sentiment.</li>
+    <li>For NER and question answering, merge the text pieces found in each chunk and drop those found twice.</li>
   </ul>
   <p>
     Long-context encoders such as ModernBERT (8,192 tokens) fit many documents whole, with no windowing
-    (<a href="../03-model-families/encoder-only-models.html">M3.1</a>).
+    (encoder-only models, <a href="../03-model-families/encoder-only-models.html">M3.1</a>).
+  </p>
+  <p>
+    The code runs a sentiment model on two documents.
+    The long one becomes three chunks. The last loop combines the chunk scores per document.
   </p>
 
 <pre><code>import torch
@@ -272,7 +315,8 @@ for d in range(len(docs)):
   <h2>5. Align labels to sub-words (NER)</h2>
 
   <p>
-    Token-classification datasets label <em>words</em>.
+    In token classification, the model gives one label to every token. NER is the usual example.
+    The datasets for it, however, label <em>words</em>.
     For example, <code>["Priya", "paid", "£49.99"]</code> gets <code>[B-PER, O, B-MONEY]</code>.
     B- marks the beginning of an entity, I- marks the inside, and O marks outside any entity.
     The tokenizer splits words into several sub-words and adds special tokens.
@@ -285,12 +329,15 @@ for d in range(len(docs)):
   </p>
   <ul>
     <li>Give the first sub-word of each word that word's label.</li>
-    <li>Set all other sub-words and the special tokens to <code>-100</code>. PyTorch's cross-entropy loss ignores that value.</li>
+    <li>Set all other sub-words and the special tokens to <code>-100</code>. The loss is the number that training tries to lower. PyTorch's cross-entropy loss skips positions with that value, so they do not affect training.</li>
   </ul>
   <p>
     Annotation tools often export labels as character spans instead.
-    For those, use <code>offset_mapping</code>.
-    <a href="../05-extraction/ner-and-gliner-pipelines.html">M5.1</a> uses both methods.
+    For those, use <code>offset_mapping</code> to find the tokens that fall inside each span.
+    The NER lesson (<a href="../05-extraction/ner-and-gliner-pipelines.html">M5.1</a>) uses both methods.
+  </p>
+  <p>
+    The function below applies the recipe to a batch.
   </p>
 
 <pre><code>from transformers import DataCollatorForTokenClassification
@@ -333,10 +380,11 @@ collator = DataCollatorForTokenClassification(ner_tok)   # pads labels with -100
   </p>
   <p>
     You may also fork worker processes, through DataLoader workers or <code>num_proc</code>.
-    Rust's thread pool does not survive Python's fork.
+    A forked process is a copy of the parent, but Rust's running threads are not copied with it.
     The library then warns and turns off its own parallelism.
     Set <code>TOKENIZERS_PARALLELISM</code> explicitly, so you choose the behavior instead of the library.
   </p>
+  
 
 <pre><code>import os
 import time
@@ -361,18 +409,23 @@ print(len(encs[0].ids), encs[0].offsets[:3])</code></pre>
   <p>
     LLM providers bill per input token and per output token.
     The context window, the most text a model can read at once, is also measured in tokens.
-    Every Retrieval-Augmented Generation (RAG) chunker, prompt budget and cost estimate therefore needs a token count.
+    You therefore need a token count for every prompt limit and cost estimate.
+    You also need it when you cut documents into passages for Retrieval-Augmented Generation (RAG), where an LLM answers from passages that a search found.
   </p>
   <p>
     Count with the <em>target model's</em> tokenizer.
     The same text can differ by 20 to 50% in token count between tokenizers, and more for non-English text.
-    OpenAI-family models use <code>tiktoken</code> encodings; recent ones use <code>o200k_base</code>.
+    OpenAI-family models use the encodings in the <code>tiktoken</code> library. Recent ones use the encoding named <code>o200k_base</code>.
     Open-weight models use their Hugging Face tokenizer.
   </p>
   <p>
     A chat request holds more than the message text.
-    The <strong>chat template</strong> adds role markers and separators to every message.
-    Count the rendered prompt, not the raw messages.
+    The <strong>chat template</strong> is a small text template that ships with the model.
+    It adds role markers (system, user, assistant) and separators to every message.
+    Fill in the template first, then count the result, not the raw messages.
+  </p>
+  <p>
+    The code counts tokens for both model types. It then checks the context limit and computes the cost.
   </p>
 
 <pre><code>import tiktoken
@@ -416,9 +469,9 @@ print(fits(n_prompt, 512), round(cost_usd(n_prompt, 120, 0.15, 0.60), 6))</code>
   <h2>8. Train your own tokenizer</h2>
 
   <p>
-    The <code>tokenizers</code> library builds a tokenizer from six swappable components.
-    Knowing them also explains every pretrained <code>tokenizer.json</code>.
-    Open one, and you will see exactly these sections.
+    You rarely need to do this. Section 9 explains when it pays off.
+    The <code>tokenizers</code> library builds a tokenizer from six parts, and you can swap each one.
+    All except the trainer are saved as sections of the <code>tokenizer.json</code> file.
   </p>
 
   <div class="flow-title">Tokenizer construction (tokenizers library)</div>
@@ -457,6 +510,11 @@ print(fits(n_prompt, 512), round(cost_usd(n_prompt, 120, 0.15, 0.60), 6))</code>
 
   <h3>WordPiece, BERT-style, from scratch</h3>
 
+  <p>
+    The code sets the six parts one after another and learns a vocabulary of 32,000 pieces from a text file of legal documents.
+    The last lines save it in the format that <code>AutoTokenizer</code> can load.
+  </p>
+
 <pre><code>from datasets import load_dataset
 from tokenizers import Tokenizer, models, normalizers, pre_tokenizers, trainers, processors, decoders
 from transformers import PreTrainedTokenizerFast
@@ -493,6 +551,13 @@ hf_tok.save_pretrained("tokenizers/legal-wordpiece-32k")</code></pre>
 
   <h3>Byte-level BPE (GPT-style) and Unigram (SentencePiece-style)</h3>
 
+  <p>
+    Byte-level BPE starts from the 256 possible byte values.
+    Any text is made of bytes, so it never meets an unknown character.
+    Unigram with Metaspace turns spaces into a visible symbol and does not depend on them to find words.
+    The last part is a shortcut: it copies the setup of an existing tokenizer and learns only a new vocabulary.
+  </p>
+
 <pre><code># --- Byte-level BPE: never produces [UNK]; good for code and noisy text
 bpe = Tokenizer(models.BPE())
 bpe.normalizer = normalizers.NFC()
@@ -528,15 +593,17 @@ domain_tok.save_pretrained("tokenizers/roberta-style-domain-32k")</code></pre>
 
   <p>
     A new vocabulary means new token ids.
-    A pretrained model's embeddings only mean something for its own ids.
-    So a new tokenizer requires <strong>pretraining a model</strong>, or at least a long run of continued pretraining.
-    <a href="../02-encoder-from-scratch/data-and-tokenizer-pipeline.html">M2.1</a> does exactly that.
+    A pretrained model learned one vector (embedding) for each of its own ids.
+    With a new vocabulary, those vectors no longer belong to the right pieces.
+    So a new tokenizer requires <strong>pretraining a model</strong>: training it from the start on a huge amount of text.
+    The least you can do is a long run of continued pretraining.
+    The first lesson of the encoder module (<a href="../02-encoder-from-scratch/data-and-tokenizer-pipeline.html">M2.1</a>) builds such a tokenizer.
   </p>
   <p>
     For fine-tuning, the cheaper move is to <strong>add a few hundred tokens</strong> to the existing vocabulary.
-    You then resize the embedding matrix.
-    The new rows start near the mean of the existing embeddings.
-    Fine-tuning then learns them.
+    You then add one row per new token to the embedding matrix.
+    The new rows start near the average of the existing ones.
+    Fine-tuning then teaches them their real meaning.
   </p>
 
   <p>
@@ -550,6 +617,9 @@ domain_tok.save_pretrained("tokenizers/roberta-style-domain-32k")</code></pre>
     <li>Less text fits in the context window.</li>
     <li>Key terms split into meaningless fragments.</li>
   </ul>
+  <p>
+    The code measures fertility for two tokenizers. It then shows the cheaper fix: add the terms that split badly.
+  </p>
 
 <pre><code>import re
 from transformers import AutoModelForSequenceClassification
@@ -579,7 +649,7 @@ tok.save_pretrained("out/model")    # ship the tokenizer WITH the model, always<
     <tr><td>A few hundred domain terms split badly (drug names, product codes)</td><td><code>add_tokens</code> + <code>resize_token_embeddings</code>, then fine-tune</td><td>Keeps all pretrained knowledge. New rows learn quickly.</td></tr>
     <tr><td>Placeholders or markers you inserted (<code>[URL]</code>, <code>[REDACTED]</code>)</td><td>Add them as special tokens</td><td>Each gets one id and is never split or lowercased</td></tr>
     <tr><td>Fertility only a little higher than English (under about 1.6)</td><td>Nothing</td><td>The model copes. A custom vocabulary costs more than it gains.</td></tr>
-    <tr><td>New language or script the tokenizer barely covers</td><td>Pick a multilingual model first. Train a tokenizer only if you will pretrain.</td><td>Byte-level fallback works, but it is slow and weak</td></tr>
+    <tr><td>New language or script the tokenizer barely covers</td><td>Pick a multilingual model first. Train a tokenizer only if you will pretrain.</td><td>Unknown text still splits into single bytes, but that gives many tokens with little meaning each</td></tr>
     <tr><td>Source code, logs, genomic or chemical strings</td><td>Use a model whose tokenizer saw that data, or pretrain with a custom tokenizer</td><td>Whitespace, indentation and symbols tokenize very differently</td></tr>
     <tr><td>Training an encoder from scratch (M2)</td><td>Train a tokenizer on the same corpus</td><td>There are no pretrained ids to preserve</td></tr>
   </table>
@@ -587,12 +657,12 @@ tok.save_pretrained("out/model")    # ship the tokenizer WITH the model, always<
   <h2>10. Multilingual pitfalls</h2>
 
   <ul>
-    <li><strong>The tokenizer tax.</strong> Some languages were rare in the tokenizer's training data.
+    <li><strong>Some languages cost more tokens.</strong> They were rare in the tokenizer's training data.
       Their text needs more tokens per word.
       It costs more, fits less in the context window and gets truncated earlier.
       Measure fertility per language.
       Set <code>max_length</code> and chunk sizes per language, not globally.</li>
-    <li><strong>Vocabulary size is a hint.</strong> Multilingual tokenizers are large.
+    <li><strong>A large vocabulary often means better language coverage.</strong> Multilingual tokenizers are large.
       XLM-RoBERTa has about 250k entries, Llama 3 about 128k, Qwen 2.5 about 151k and Gemma about 256k.
       English BERT has 30k.
       A 30k English vocabulary falls back to characters or bytes on Hindi or Thai.</li>
@@ -605,9 +675,15 @@ tok.save_pretrained("out/model")    # ship the tokenizer WITH the model, always<
       The "words" for <code>word_ids()</code> must come from a proper word segmenter.</li>
     <li><strong>Normalization differs per tokenizer.</strong> XLM-R's SentencePiece applies an NFKC-based normalization internally.
       Byte-level BPE models apply none.
-      Your cleaning (<a href="cleaning-and-normalisation.html">M1.1</a>) should not undo or repeat the tokenizer's normalizer.
+      NFKC is a Unicode rule that merges styled variants of a character, such as <code>²</code> and <code>2</code>.
+      Your cleaning step (<a href="cleaning-and-normalisation.html">M1.1</a>) should not undo or repeat the tokenizer's normalizer.
       Inspect <code>tok.backend_tokenizer.normalizer</code> to see what it does.</li>
   </ul>
+
+  <p>
+    The code counts tokens for the same sentence in four languages with two tokenizers.
+    
+  </p>
 
 <pre><code>samples = {
     "en": "The refund was processed yesterday.",
@@ -638,16 +714,16 @@ print(AutoTokenizer.from_pretrained("FacebookAI/xlm-roberta-base").backend_token
 
   <ul>
     <li><strong>Ship the tokenizer with the model.</strong> Save both into one directory with <code>save_pretrained</code>.
-      Register them together (<a href="../10-production/versioning-ci-and-registry.html">M10.3</a>).
+      Register them together (versioning and registry, <a href="../10-production/versioning-ci-and-registry.html">M10.3</a>).
       A tokenizer from a different revision produces wrong ids, and nothing reports an error.</li>
-    <li><strong>Tokenization is usually a small slice of latency.</strong> For a short text, the Rust tokenizer takes well under a millisecond.
+    <li><strong>Tokenization is usually a small part of latency.</strong> For a short text, the Rust tokenizer takes well under a millisecond.
       The model takes most of the time.
-      Tokenization shows up in batch jobs over millions of documents.
-      There, batched calls and multiple processes matter.</li>
+      The tokenizer becomes noticeable in batch jobs over millions of documents.
+      There, use batched calls and several processes.</li>
     <li><strong>Serving outside Python.</strong> The same <code>tokenizer.json</code> loads in several runtimes:
-      Rust (the <code>tokenizers</code> crate), Java (DJL's Hugging Face tokenizer binding), Text Embeddings Inference and vLLM.
-      Add a parity test: the same 100 strings must give identical ids in Python and in the serving runtime
-      (<a href="../10-production/nlp-from-java-and-spring.html">M10.5</a>).</li>
+      Rust (the <code>tokenizers</code> crate), Java (through the Deep Java Library, DJL), and the model servers Text Embeddings Inference and vLLM.
+      Add a test that the same 100 strings give identical ids in Python and in the serving runtime
+      (NLP from Java, <a href="../10-production/nlp-from-java-and-spring.html">M10.5</a>).</li>
     <li><strong>Log truncation.</strong> Record how often inputs hit <code>max_length</code>.
       Say 15% of tickets are truncated.
       Accuracy on long tickets is then worse than your average suggests.</li>
@@ -659,9 +735,9 @@ print(AutoTokenizer.from_pretrained("FacebookAI/xlm-roberta-base").backend_token
     <div class="co-head">Pitfalls</div>
     <p><strong>Tokenizer and model from different checkpoints.</strong> The ids look valid and the model runs, but its predictions are close to random. Always load both from the same path and revision.</p>
     <p><strong>Forgetting the attention mask.</strong> If you pass only <code>input_ids</code> on padded batches, the model attends to pad tokens. The same text then gets different outputs depending on what else is in its batch.</p>
-    <p><strong>Labeling every sub-word in NER.</strong> Without <code>-100</code> on continuation pieces, long words get extra weight in the loss. Entity-level metrics also break when you decode.</p>
+    <p><strong>Labeling every sub-word in NER.</strong> Without <code>-100</code> on continuation pieces, long words get extra weight in the loss. One word can also get two different predictions, which breaks the metrics that count whole entities.</p>
     <p><strong>Padding to max_length in preprocessing.</strong> Every batch then runs as slowly as the longest possible input. Pad dynamically in the collator.</p>
-    <p><strong>Estimating LLM tokens as words × 1.3.</strong> That works for English prose. It is badly wrong for code, JSON, numbers and non-Latin scripts. Count with the real tokenizer and include the chat template.</p>
+    <p><strong>Estimating LLM tokens as words × 1.3.</strong> That works for English prose. It is far off for code, JSON, numbers and non-Latin scripts. Count with the real tokenizer and include the chat template.</p>
   </div>
 
   <div class="xref callout">
@@ -678,7 +754,7 @@ print(AutoTokenizer.from_pretrained("FacebookAI/xlm-roberta-base").backend_token
 
   <p>
     The tokenizer is part of the model.
-    Load it from the same checkpoint, ship it in the same artifact and count tokens with it.
+    Load it from the same checkpoint, ship it together with the model and count tokens with it.
     In practice that means four habits:
   </p>
   <ul>
@@ -694,7 +770,7 @@ print(AutoTokenizer.from_pretrained("FacebookAI/xlm-roberta-base").backend_token
     <details>
       <summary>How do you align word-level NER labels with sub-word tokens?</summary>
       <div>
-        <p>I tokenize with <code>is_split_into_words=True</code>, using a Rust-backed tokenizer. Then I call <code>word_ids()</code>. It maps each token to its source word, or to <code>None</code> for special tokens. The first sub-word of each word gets the word's label. Special tokens and continuation sub-words get <code>-100</code>, which the cross-entropy loss ignores. At inference I read the prediction on the first sub-word of each word. I map it back to characters with <code>offset_mapping</code>. If labels come as character spans, I instead assign labels by overlapping the spans with the offsets. <code>DataCollatorForTokenClassification</code> also pads labels with <code>-100</code>.</p>
+        <p>I tokenize with <code>is_split_into_words=True</code>, using a Rust-backed tokenizer. Then I call <code>word_ids()</code>. It maps each token to its source word, or to <code>None</code> for special tokens. The first piece (sub-word) of each word gets the word's label. Special tokens and continuation sub-words get <code>-100</code>, which the cross-entropy loss ignores. At inference I read the prediction on the first sub-word of each word. I map it back to characters with <code>offset_mapping</code>. If labels come as character spans, I instead assign labels by overlapping the spans with the offsets. <code>DataCollatorForTokenClassification</code> also pads labels with <code>-100</code>.</p>
       </div>
     </details>
 
@@ -703,7 +779,7 @@ print(AutoTokenizer.from_pretrained("FacebookAI/xlm-roberta-base").backend_token
       <div>
         <p>First I check whether the signal sits in one place. If the label depends on the first paragraph, plain truncation may be fine. Otherwise I have three options:</p>
         <ul>
-          <li>A sliding window with <code>return_overflowing_tokens=True</code> and a stride of 64 to 128 tokens. I predict per chunk and group chunks with <code>overflow_to_sample_mapping</code>. Then I combine them with max, mean or attention pooling, depending on the task.</li>
+          <li>A sliding window with <code>return_overflowing_tokens=True</code> and a stride of 64 to 128 tokens. I predict per chunk and group chunks with <code>overflow_to_sample_mapping</code>. Then I combine the chunk results per document. I take the maximum, the mean, or a learned weighted mean (attention pooling), depending on the task.</li>
           <li>A long-context encoder such as ModernBERT, which takes 8k tokens and reads the whole document in one pass.</li>
           <li>Summarizing or extracting the relevant section first. This works only if the extraction step is reliable.</li>
         </ul>
@@ -713,14 +789,14 @@ print(AutoTokenizer.from_pretrained("FacebookAI/xlm-roberta-base").backend_token
     <details>
       <summary>What is dynamic padding and why does it matter?</summary>
       <div>
-        <p>Dynamic padding pads each batch only to the longest sequence in that batch. It happens at collation time. The alternative pads every example to a global <code>max_length</code> during preprocessing. Attention and feed-forward cost scale with the padded length. When most texts are short, dynamic padding cuts training and inference time a lot. <code>DataCollatorWithPadding</code> does it. <code>pad_to_multiple_of=8</code> keeps tensor shapes efficient on GPUs. Grouping texts by length reduces padding further.</p>
+        <p>Dynamic padding pads each batch only to the longest sequence in that batch. It happens when examples are joined into a batch (collation). The alternative pads every example to a global <code>max_length</code> during preprocessing. Attention and feed-forward cost scale with the padded length. When most texts are short, dynamic padding cuts training and inference time a lot. <code>DataCollatorWithPadding</code> does it. <code>pad_to_multiple_of=8</code> keeps tensor shapes efficient on GPUs. Grouping texts by length reduces padding further.</p>
       </div>
     </details>
 
     <details>
       <summary>When would you train a new tokenizer instead of adding tokens to an existing one?</summary>
       <div>
-        <p>A new tokenizer changes every id, so the pretrained embeddings no longer apply. It makes sense only when I pretrain or run long continued pretraining. Examples are a new language, source code, or a domain with very high fertility. Say I fine-tune on a domain with a few hundred badly split terms. I add those tokens and call <code>resize_token_embeddings</code>. Fine-tuning then learns the new rows. I decide by measuring fertility and checking how key terms split, not by intuition.</p>
+        <p>A new tokenizer changes every id, so the pretrained embeddings no longer apply. It makes sense only when I pretrain or run long continued pretraining. Examples are a new language, source code, or a domain with very high fertility (many tokens per word). Say I fine-tune on a domain with a few hundred badly split terms. I add those tokens and call <code>resize_token_embeddings</code>. Fine-tuning then learns the new rows. I decide by measuring fertility and checking how key terms split, not by intuition.</p>
       </div>
     </details>
 
@@ -734,7 +810,7 @@ print(AutoTokenizer.from_pretrained("FacebookAI/xlm-roberta-base").backend_token
     <details>
       <summary>Why do non-English users of an LLM product often cost more and get worse results?</summary>
       <div>
-        <p>English dominates the corpora that tokenizers are trained on. Other languages, especially non-Latin scripts, split into more tokens per word. Each message then costs more and less content fits in the context window. Truncation comes earlier, and generation takes longer. The model also saw less text in those languages during pretraining, so it is less accurate there. Three mitigations help: choose models with large multilingual vocabularies, measure fertility per language, and set budgets and chunk sizes per language.</p>
+        <p>Tokenizers learn their pieces from training text, and most of that text is English. Other languages, especially non-Latin scripts, split into more tokens per word. Each message then costs more and less content fits in the context window. Truncation comes earlier, and generation takes longer. The model also saw less text in those languages during pretraining, so it is less accurate there. Three mitigations help: choose models with large multilingual vocabularies, measure fertility per language, and set budgets and chunk sizes per language.</p>
       </div>
     </details>
   </div>

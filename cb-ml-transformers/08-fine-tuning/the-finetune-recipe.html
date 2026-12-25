@@ -13,97 +13,123 @@
   <h1>The Fine-tune Recipe</h1>
 
   <p>
-    This is the practitioner's page. It covers everything between "I have data" and "I
-    have a model I trust," in order of importance. A common rule of thumb sets the
+    Fine-tuning means training an existing model a little more on your own examples
+    (<a href="transfer-learning-and-heads.html">transfer learning, M8.1</a>). This page covers the
+    practical steps between "I have data" and "I
+    have a model I trust", in order of importance. A common rule of thumb sets the
     priorities: <strong>data quality decides ~80% of the outcome, hyperparameters (the
     training settings you choose) ~15%, and everything else ~5%</strong>. The split is a
-    heuristic, not a measurement, but practitioners widely agree with it. This page spends
-    its space in roughly those proportions. It ends with how to read training curves and
-    diagnose what went wrong.
+    heuristic, not a measurement, but practitioners widely agree with it. So the page starts with data, then covers the settings. It ends with how to read training curves and
+    find out what went wrong.
   </p>
 
-  <h2>Data first: the 80%</h2>
+  <h2>Data first: it decides most of the result</h2>
 
   <p>
-    This checklist beats any hyperparameter search:
+    Work through this checklist before you tune any setting. It usually helps more:
   </p>
   <ul>
     <li><strong>Consistency.</strong> Do the labels follow the same rules everywhere? Have
-      two people label 50 examples independently. Their disagreement rate sets your model's ceiling.</li>
-    <li><strong>Deduplication.</strong> Near-duplicates inflate confidence. They also leak
-      between training and evaluation splits (M3.3's leakage).</li>
-    <li><strong>Coverage.</strong> Does the data span the real inputs, including messy edge
-      cases? A model only generalizes across variation it has seen.</li>
-    <li><strong>Format hygiene.</strong> When you tune a model to generate text, the format
-      is part of the behavior it learns. Inconsistent formatting teaches inconsistent output.</li>
-    <li><strong>Split discipline.</strong> Set aside validation and test data BEFORE you
-      look at anything. If your data has timestamps, split by time.</li>
+      two people label 50 examples independently. If they disagree on 8 of 100 labels, no
+      model can score much above 92 on such labels. Their disagreement rate sets your model's ceiling.</li>
+    <li><strong>Deduplication.</strong> Remove copies and near-copies. If one copy is in the
+      training data and another in the test data, the model has already seen the answer, and the
+      score looks better than it is. This is called leakage (<a href="../03-neural-nets/gradient-descent-training-loop.html">the training loop, M3.3</a>).</li>
+    <li><strong>Coverage.</strong> Does the data include the kinds of input you will really get, including messy
+      ones? A model handles only the kinds of variation it has seen.</li>
+    <li><strong>Consistent format.</strong> When you tune a model to generate text, it also
+      learns the format of your examples. Inconsistent formatting teaches inconsistent output.</li>
+    <li><strong>Separate test data.</strong> Set aside two sets BEFORE you
+      look at anything: validation data, for choosing settings, and test data, for one final score.
+      If your data has timestamps, train on older data and test on newer data.</li>
   </ul>
   <p>
-    An hour spent here saves a day of tuning.
+    An hour spent here often saves a day of changing settings.
   </p>
 
   <h2>Hyperparameters, ranked by how much they matter</h2>
 
+  <p>
+    First, what each setting does. The <strong>learning rate</strong> is how far the weights move in each
+    training step. An <strong>epoch</strong> is one full pass over the training data. The
+    <strong>batch size</strong> is how many examples the model sees per step. <strong>Warmup</strong>
+    starts with a very small learning rate and raises it over the first steps. <strong>Weight
+    decay</strong> pulls weights toward zero, which reduces overfitting. The two "start" columns
+    give good first values for small models such as BERT and for large models.
+  </p>
+
   <table>
-    <tr><th>Knob</th><th>BERT-class start</th><th>LLM-LoRA start</th><th>What going wrong looks like</th></tr>
+    <tr><th>Setting</th><th>BERT-class start</th><th>LLM-LoRA start</th><th>What going wrong looks like</th></tr>
     <tr><td><strong>learning rate</strong></td><td>2e-5</td><td>1e-4 (adapters)</td><td>too high: spiky or NaN loss, forgetting · too low: very slow progress</td></tr>
-    <tr><td><strong>epochs</strong></td><td>2–4</td><td>1–3</td><td>too many: the diverging curves (below)</td></tr>
+    <tr><td><strong>epochs</strong></td><td>2–4</td><td>1–3</td><td>too many: overfitting
+    (curves below)</td></tr>
     <tr><td><strong>batch size</strong></td><td>16–32</td><td>as VRAM allows + accumulation</td><td>mostly a memory and throughput setting (M3.3)</td></tr>
-    <tr><td>warmup</td><td>6–10% of steps</td><td>same</td><td>skipped: unstable early training (M3.5)</td></tr>
+    <tr><td>warmup</td><td>6–10% of steps</td><td>same</td><td>skipped: unstable early
+    training (<a href="../03-neural-nets/optimizers-and-regularization.html">optimizers,
+    M3.5</a>)</td></tr>
     <tr><td>weight decay</td><td>0.01</td><td>0–0.01</td><td>rarely the problem</td></tr>
   </table>
 
   <p>
     The table uses a few abbreviations. LLM-LoRA means a Large Language Model trained with
-    Low-Rank Adaptation adapters (M8.5). NaN ("not a number") means the loss became invalid.
-    VRAM (Video RAM) is the Graphics Processing Unit's (GPU's) memory. A sound tuning procedure:
+    Low-Rank Adaptation, where only small added matrices (adapters) train (<a href="lora-and-peft.html">LoRA, M8.5</a>).
+    Accumulation means adding up the gradients of several small batches before one update (<a href="../07-compute-and-scale/training-at-scale.html">M7.3</a>).
+    The loss is the number that measures the model's error, and NaN ("not a number") means it became invalid.
+    VRAM (Video RAM) is the Graphics Processing Unit's (GPU's) memory.
+  </p>
+  <p>
+    Below, "both losses" means the loss on the training data and the loss on the validation
+    data, which the model does not train on. A good order of work:
   </p>
   <ol>
     <li>Start with the defaults.</li>
     <li>If the model underfits (both losses stay high), raise the learning rate or the epochs.</li>
-    <li>If it overfits (the curves diverge), cut epochs, add data or regularize.</li>
-    <li>Sweep the learning rate across {1e-5, 2e-5, 5e-5} only if the evaluation justifies the compute.</li>
+    <li>If it overfits, it memorizes the training data: training loss falls while validation loss rises. Cut epochs, add data or increase weight decay.</li>
+    <li>Try the learning rates {1e-5, 2e-5, 5e-5} only if a small gain is worth the extra compute.</li>
   </ol>
   <p>
-    Grid-searching five settings on 2k examples overfits the validation set. You pick
-    whatever got lucky on it (M3.3's leakage by experimenter), and it feels like progress.
+    Do not try every combination of five settings (a grid search) on a small dataset of 2k examples.
+    With so many tries, some combination scores well by luck on the validation set. You would pick that one, and it
+    would not be better on new data.
   </p>
 
   <h2>How much data is enough?</h2>
 
   <p>
-    Every project starts with this question. The answer always depends on the task, but
-    the field has calibrated rules of thumb:
+    Every project starts with this question. The answer depends on the task, but
+    these rules of thumb are a good start:
   </p>
   <ul>
     <li><strong>Classification:</strong> ~100–1,000 examples <em>per class</em>. 100 gives a
       usable model when classes are clean and distinct. 1,000 approaches the ceiling set by
       label consistency.</li>
-    <li><strong>Named Entity Recognition (NER) and other token tasks:</strong> count documents,
-      not sentences. Aim for 200+ representative documents. Variety of entities drives
-      learning, not token count (M10.3 puts this into practice).</li>
-    <li><strong>Embedding fine-tunes</strong> (contrastive, M9.5): 10k+ pairs to move
-      retrieval metrics noticeably.</li>
-    <li><strong>Supervised fine-tuning (SFT) for behavior:</strong> 1k excellent
-      demonstrations beat 50k sloppy ones (the LIMA result on the next page).</li>
+    <li><strong>Named Entity Recognition (NER)</strong>, which means finding names, places and similar items
+      in text, and other tasks with one label per token: count documents,
+      not sentences. Aim for 200+ typical documents. Many different names help
+      more than many words (<a href="../10-ner/fine-tuning-ner-in-practice.html">M10.3</a> puts this into practice).</li>
+    <li><strong>Embedding models for search:</strong> 10k+ pairs of a query and a matching text to improve
+      search results noticeably (<a href="../09-sentence-embeddings/evaluating-and-tuning-embeddings.html">M9.5</a>).</li>
+    <li><strong>Teaching an LLM how to answer (supervised fine-tuning, SFT):</strong> 1k excellent
+      example answers beat 50k careless ones (the LIMA study, on the <a href="instruction-tuning-sft.html">next page</a>).</li>
   </ul>
   <p>
-    Two rules apply to all of these. First, <strong>returns drop steeply</strong>. Going
+    Two rules apply to all of these. First, <strong>each new example helps less than the
+    one before</strong>. Going
     from 0 to 500 examples usually gains far more than going from 500 to 5,000. So build a
-    small clean set and measure it. Then let error analysis tell you whether more data is
-    the limit, and <em>which</em> data.
+    small clean set and measure the result. Then read the examples the model gets wrong. They
+    show whether you need more data, and <em>which</em> data.
   </p>
   <p>
-    Second, <strong>your validation set follows the same arithmetic</strong>. With 50
-    validation examples, accuracy carries about ±5 points of sampling noise (one standard
-    error). The gain you want to celebrate may be chance. Size the validation set for the
+    Second, <strong>a small validation set gives an unreliable score</strong>. With 50
+    validation examples, one example is worth 2 points. Another random choice of 50 would
+    typically give an accuracy about ±5 points different (one standard
+    error). So a gain of 3 points may be chance. Size the validation set for the
     decisions you will make with it. Use 500+ examples to compare results one point apart.
-    Otherwise your curves will mislead you.
+    Otherwise your results will mislead you.
   </p>
 
   <figure class="anim" id="fig-datacurve">
-    <div class="fig-title">Animation · The data-returns curve (and the noise floor)</div>
+    <div class="fig-title">Animation · How accuracy grows with more labeled data</div>
     <svg viewBox="0 0 640 360" aria-labelledby="fig-dc-t">
       <title id="fig-dc-t">Accuracy versus training set size rising steeply then flattening, with a validation noise band</title>
       <line x1="70" y1="300" x2="600" y2="300" stroke="#cbd5e1" stroke-width="2.5"/>
@@ -148,11 +174,11 @@
         svg: "#fig-datacurve svg",
         caption: "#fig-dc-cap",
         steps: [
-          { caption: "Accuracy against training-set size, with a log x-axis. The first few hundred clean examples deliver almost all of the climb. Your labeling hours are worth the most here." },
+          { caption: "Accuracy against training-set size. Each step on the x-axis means 10 times more data. The first few hundred clean examples deliver almost all of the climb. Your labeling hours are worth the most here." },
           { caption: "After ~500 examples per class the curve flattens sharply. 10× more data buys a point or two. That can still be worth it, but not by default.", show: ["#dc-flat"] },
           { caption: "Data volume does not set the ceiling. Label consistency does. If two people disagree on 8% of examples, no dataset size gets the model past that line.", show: ["#dc-ceiling"] },
-          { caption: "The trap at the other end: a 50-example validation set carries ±5 points of sampling noise. That is wide enough to hide most 'improvements' you will want to celebrate.", show: ["#dc-noise"], holdMs: 5600 },
-          { caption: "So the loop is: build a small clean set, measure honestly, then read the ERRORS to decide which data to get next. Targeted data work adds up; buying data blindly does not.", show: ["#dc-punch"], holdMs: 5800 }
+          { caption: "The trap at the other end: a 50-example validation set carries ±5 points of sampling noise. Most 'improvements' you measure will be smaller than that, so you cannot tell them from chance.", show: ["#dc-noise"], holdMs: 5600 },
+          { caption: "So the loop is: build a small clean set, measure honestly, then read the ERRORS to decide which data to get next. Data chosen to fix known errors helps. Random extra data helps much less.", show: ["#dc-punch"], holdMs: 5800 }
         ]
       });
     });
@@ -161,7 +187,8 @@
   <h2>Reading curves to diagnose problems</h2>
 
   <figure class="anim" id="fig-path">
-    <div class="fig-title">Animation · Four loss-curve pathologies (memorize these shapes)</div>
+    <div class="fig-title">Animation · Four loss-curve shapes and what each one
+    means</div>
     <svg viewBox="0 0 640 400" aria-labelledby="fig-pt8-t">
       <title id="fig-pt8-t">Healthy, overfit, LR-too-high and data-bug loss curve shapes</title>
       <!-- quadrant frames -->
@@ -209,26 +236,27 @@
         svg: "#fig-path svg",
         caption: "#fig-pt8-cap",
         steps: [
-          { caption: "① Healthy: training loss (blue) and validation loss (orange) both fall, with a modest gap, and flatten together. Ship the checkpoint with the best validation loss." },
-          { caption: "② Overfitting, M3.3's signature: training loss keeps improving while validation loss turns up. The fix: stop earlier, get more or better data, or use a gentler recipe. With tiny datasets this shows up by epoch 2. That is WHY the default is 2–4 epochs.", show: ["#q2"], holdMs: 6200 },
-          { caption: "③ Learning rate (LR) too high: a sawtooth, spikes or NaN (M3.5's diagnosis list). Cut the learning rate 3–10× and add warmup before you change anything else.", show: ["#q3"] },
-          { caption: "④ The most humbling one: loss stays flat at exactly ln(num_classes). The model is learning NOTHING. This is not a tuning problem. Look for shuffled labels, the wrong input column, or a tokenizer that does not match the model. Always check the data pipeline first.", show: ["#q4"], holdMs: 6200 }
+          { caption: "① Healthy: training loss (blue) and validation loss (orange) both fall, with a modest gap, and flatten together. A checkpoint is a saved copy of the model during training. Use the one with the lowest validation loss." },
+          { caption: "② Overfitting: training loss keeps improving while validation loss turns up. The model is memorizing the training examples (M3.3). The fix: stop earlier, get more or better data, or use a gentler recipe. With tiny datasets this shows up by epoch 2. That is WHY the default is 2–4 epochs.", show: ["#q2"], holdMs: 6200 },
+          { caption: "③ Learning rate (LR) too high: the loss jumps up and down, spikes or becomes NaN (invalid). Each step is so large that it overshoots (M3.5). Cut the learning rate 3–10× and add warmup before you change anything else.", show: ["#q3"] },
+          { caption: "④ Data bug: loss stays flat at ln(C), the natural log of the number of classes. That is the loss of a model that gives every class the same probability. The model is learning NOTHING. This is not a tuning problem. Look for shuffled labels, the wrong input column, or a tokenizer (the code that splits text into tokens) that does not match the model. Always check the data pipeline first.", show: ["#q4"], holdMs: 6200 }
         ]
       });
     });
   </script>
 
-  <h2>Checkpoints, seeds, and honesty</h2>
+  <h2>Three habits that make results reliable</h2>
 
   <p>
-    Three habits separate reliable results from lucky ones:
+    These habits help you tell a real improvement from a lucky one:
   </p>
   <ul>
     <li><strong>load_best_model_at_end.</strong> Evaluate every epoch and keep the checkpoint
-      with the best validation score, not the last one. This automates early stopping.</li>
-    <li><strong>Seeds.</strong> Small-data fine-tunes vary by ±1–2 points between runs, from
-      initialization and shuffling alone. Any claimed gain smaller than that variance is
-      noise. Run 3 seeds before you believe a win (M3.7's last interview question, now a rule).</li>
+      with the best validation score, not the last one. This Hugging Face setting does it for you.</li>
+    <li><strong>Several seeds.</strong> A seed is the number that starts the random generator. It
+      decides the head's starting values and the order of the examples. With small datasets, results vary by ±1–2 points
+      between seeds alone. A gain smaller than that may be luck. Run 3 seeds before you
+      believe an improvement.</li>
     <li><strong>The untouched test set.</strong> Compute one number, at the very end, after
       all decisions. Report that number.</li>
   </ul>
@@ -236,40 +264,44 @@
   <div class="realnum callout">
     <div class="co-head">Real numbers: a complete, annotated config</div>
     <p>
-      The M8 capstone-A run, with each field mapped to its purpose:
+      The settings for the project at the end of this page, and what each one is for:
     </p>
     <ul>
-      <li><code>learning_rate=2e-5</code>: the most important of the 15%.</li>
+      <li><code>learning_rate=2e-5</code>: the most important setting.</li>
       <li><code>num_train_epochs=3</code>, <code>per_device_train_batch_size=16</code>, <code>warmup_steps=0.06</code> (in transformers v5 a float below 1 means a fraction of total steps; v4 called this <code>warmup_ratio</code>).</li>
       <li><code>weight_decay=0.01</code> (M3.5).</li>
-      <li><code>eval_strategy="epoch"</code> with <code>load_best_model_at_end=True</code>: automated curve watching.</li>
-      <li><code>bf16=True</code>: mixed precision (M7.3).</li>
-      <li><code>seed=42</code>: reproducibility.</li>
+      <li><code>eval_strategy="epoch"</code> with <code>load_best_model_at_end=True</code>: measure after every epoch and keep the best checkpoint.</li>
+      <li><code>bf16=True</code>: mixed precision, which means faster math with 16-bit
+      numbers (M7.3).</li>
+      <li><code>seed=42</code>: the same random choices on every run, so you can repeat
+      the result.</li>
     </ul>
     <p>
-      Expected trajectory on 2k sentiment examples with DistilBERT (illustrative): validation
+      Expected result on 2k movie-review examples with DistilBERT, a small pretrained
+      model (illustrative): validation
       loss 0.38 after epoch 1, <strong>0.31</strong> after epoch 2, and 0.34 after epoch 3.
-      The curve has turned, so best-checkpoint logic ships epoch 2. Accuracy ≈ 0.90, versus
-      0.77 for M3.7's baseline. That gap is what fine-tuning buys.
+      The loss went up again in epoch 3, so the setting above keeps the model from epoch 2. Accuracy ≈ 0.90, versus
+      0.77 for a simple word-count classifier (<a href="../03-neural-nets/build-a-tiny-classifier.html">M3.7</a>). That gap is the benefit of fine-tuning.
     </p>
   </div>
 
   <div class="connect callout">
     <div class="co-head">Connect the dots</div>
     <p>
-      With this page, any Hugging Face (HF) tutorial you have copied reads as a set of
-      decisions. It is also the next module's toolkit. M9.5 fine-tunes MiniLM on your
-      Retrieval-Augmented Generation (RAG) pairs with exactly this recipe. It swaps in a
-      contrastive loss but keeps the same curve reading and the same seed discipline.
+      With this page, you can read the settings in any Hugging Face (HF) tutorial and know why each one is there.
+      M9.5 uses the same recipe on MiniLM, a small embedding model, to improve the search step of
+      Retrieval-Augmented Generation (RAG). It uses a
+      different loss, which pulls matching texts together, but the same curves and the same seed rule apply.
     </p>
     <p>
-      Make ④'s ln(C) check a reflex. On any team, about half of "the model won't learn"
-      tickets turn out to be data-pipeline bugs that look like modeling problems.
+      Always check for shape ④, a loss flat at ln(C). About half of "the model won't learn"
+      problems turn out to be bugs in the data pipeline, not in the model.
     </p>
   </div>
 
   <div class="build callout">
-    <div class="co-head">Build (capstone A): fine-tune, break, and heal</div>
+    <div class="co-head">Build (capstone A): fine-tune a model, then break it on
+    purpose</div>
 <pre><code>from datasets import load_dataset
 from transformers import (AutoTokenizer, AutoModelForSequenceClassification,
                           TrainingArguments, Trainer)
@@ -296,12 +328,12 @@ Trainer(model=model, args=args, train_dataset=train, eval_dataset=val,
 # That is pathology ②, caused on purpose. load_best_model_at_end still keeps the right checkpoint.
 </code></pre>
     <p>
-      Then run two sabotage experiments:
+      Then break the training in two ways, to see what it looks like:
     </p>
     <ul>
-      <li>Set <code>learning_rate=5e-4</code> to see pathology ③.</li>
+      <li>Set <code>learning_rate=5e-4</code> to see shape ③.</li>
       <li>Run <code>train = train.map(lambda x: {"label": np.random.randint(2)})</code> to
-        shuffle the labels. Loss stays pinned at ln 2 ≈ 0.693, which is pathology ④.</li>
+        shuffle the labels. Loss stays pinned at ln 2 ≈ 0.693, which is shape ④.</li>
     </ul>
     <p>
       Once you have <em>caused</em> all three failure shapes yourself, you will recognize them
@@ -314,8 +346,8 @@ Trainer(model=model, args=args, train_dataset=train, eval_dataset=val,
     <strong>Data ~80%, hyperparameters ~15%, everything else ~5%.</strong> Start from
     standard defaults: learning rate 2e-5, 2–4 epochs, warmup. Read the curves and match
     them to one of four shapes: healthy, overfit, learning-rate spikes or flat at ln(C).
-    Best-checkpoint selection and multiple seeds protect you from your own optimism. The
-    recipe is boring on purpose, because boring recipes reproduce.
+    Best-checkpoint selection and multiple seeds stop you from trusting lucky results. The
+    recipe uses standard settings on purpose, because they give repeatable results.
   </p>
 
   <div class="interview">
@@ -324,16 +356,16 @@ Trainer(model=model, args=args, train_dataset=train, eval_dataset=val,
       <summary>You have 3k labeled examples and a week. Walk through your fine-tuning plan.</summary>
       <div><ol>
         <li><strong>Day 1, data audit.</strong> Check label consistency: double-label a sample and measure agreement. Deduplicate, check coverage, and set aside validation and test sets with proper splits (by time if needed).</li>
-        <li><strong>Day 2, baselines.</strong> Majority class, TF-IDF (term-weighted word counts) with logistic regression, and a frozen encoder with a head (M3.7's ladder). Now you know what fine-tuning must beat.</li>
+        <li><strong>Day 2, baselines.</strong> Majority class, TF-IDF (term-weighted word counts) with logistic regression, and a pretrained model with only a new last layer trained (M3.7). Now you know what fine-tuning must beat.</li>
         <li><strong>Day 3, standard recipe.</strong> 2e-5, 3 epochs, warmup and best-checkpoint on a DistilBERT- or DeBERTa-class model. Read the curves.</li>
         <li><strong>Day 4, adjust.</strong> One learning-rate sweep if it underfits, data fixes if it overfits. Run 3 seeds on the winner.</li>
-        <li><strong>Day 5, final test.</strong> Use the sealed test set once. Analyze the errors to plan the next data round.</li>
+        <li><strong>Day 5, final test.</strong> Use the untouched test set once. Read the errors to decide which data to add next.</li>
       </ol>
       <p>Interviewers grade the plan's order: data, then baselines, then tuning.</p></div>
     </details>
     <details>
       <summary>Training loss sits at exactly 0.693 for a binary task and won't move. Diagnose.</summary>
-      <div><p>0.693 = ln 2. The model outputs a 50/50 guess every time, so it has learned nothing (M3.2's sanity check). Even bad hyperparameters usually learn SOMETHING. So suspect the data pipeline:</p>
+      <div><p>0.693 = ln 2. The model outputs a 50/50 guess every time, so it has learned nothing (<a href="../03-neural-nets/softmax-and-cross-entropy.html">cross-entropy, M3.2</a>). Even bad hyperparameters usually learn SOMETHING. So suspect the data pipeline:</p>
       <ul>
         <li>labels shuffled or misaligned with inputs;</li>
         <li>the wrong input column;</li>
@@ -349,28 +381,30 @@ Trainer(model=model, args=args, train_dataset=train, eval_dataset=val,
     </details>
     <details>
       <summary>How do you decide an improvement is real and not noise?</summary>
-      <div><p>Compare it with run-to-run variance. Repeat both configurations across at least 3 seeds. If the mean gap falls within the seed spread (±1–2 points is typical for small-data fine-tunes), it is not evidence. Keep the test set out of ALL decisions. Gains on the validation set shrink once you stop overfitting to it (M3.3). For decisions that matter, compute bootstrap confidence intervals on the test predictions. The uncomfortable point interviewers like: most small "wins" in fast-moving machine learning (ML) teams are seed noise. Saying so is the skill.</p></div>
+      <div><p>Compare it with run-to-run variance. Repeat both configurations across at least 3 seeds. If the average gap is smaller than the difference between seeds (±1–2 points is typical for small-data fine-tunes), it is not evidence. Keep the test set out of ALL decisions. Gains on the validation set shrink once you stop overfitting to it (M3.3). For decisions that matter, compute bootstrap confidence intervals: resample the test predictions many times and see how much the score varies. A point interviewers like to hear: many small "wins" in fast-moving machine learning (ML) teams are only luck of the seed.</p></div>
     </details>
     <details>
       <summary>How much labeled data would you demand before fine-tuning vs prompting for a 5-class ticket classifier?</summary>
       <div><p>A framework answer:</p>
       <ul>
-        <li><strong>Below ~50 examples per class</strong>, prompting usually wins (few-shot, or zero-shot with good class descriptions). A fine-tune would overfit, and a 50-example validation set has ±5 points of noise, so you could not measure it reliably.</li>
-        <li><strong>From ~100–200 per class</strong>, a fine-tuned small encoder (DistilBERT or MiniLM plus a head) typically beats prompting on accuracy and on cost. It has no per-call LLM fee at classification volumes.</li>
+        <li><strong>Below ~50 examples per class</strong>, prompting usually wins. That means asking an LLM, with a few examples in the prompt (few-shot) or only good class descriptions (zero-shot). A fine-tune would overfit, and a 50-example validation set has ±5 points of noise, so you could not measure it reliably.</li>
+        <li><strong>From ~100–200 per class</strong>, a fine-tuned small encoder (DistilBERT or MiniLM plus a head) typically beats prompting on accuracy and on cost. There is no LLM fee per call, which matters when you classify many texts.</li>
         <li><strong>By 1,000 per class</strong>, you are near the ceiling set by label consistency. Cleaner labels help more than more data.</li>
       </ul>
-      <p>So ask for ~500–1,000 examples in total before serious fine-tuning. The stronger move is to start with prompting on day one. Use it to bootstrap labels: the LLM pre-labels and humans correct. Switch to the fine-tune once volume justifies it. The two approaches form a pipeline, not a competition (M8.6).</p></div>
+      <p>So ask for ~500–1,000 examples in total before serious fine-tuning. The stronger move is to start with prompting on day one. Use it to get your first labels: the LLM labels and humans correct. Switch to the fine-tuned model once you have enough traffic to justify it. The two approaches work one after the other (<a href="finetune-vs-rag-vs-prompt.html">fine-tune vs RAG vs prompt, M8.6</a>).</p></div>
     </details>
     <details>
-      <summary>Your val metrics are great; production performance is bad. List the usual suspects.</summary>
+      <summary>Your validation metrics are great; production performance is bad. List the
+      likely causes.</summary>
       <div><ol>
         <li><strong>Distribution shift.</strong> Production inputs differ from training data: drift over time, new user segments, different lengths or formats. Check coverage.</li>
-        <li><strong>Leakage</strong> inflated the offline numbers: near-duplicates across splits, or preprocessing fitted on all data (M3.3's list).</li>
+        <li><strong>Leakage</strong> inflated the offline numbers: near-duplicates across splits, or preprocessing computed on all data, test data included (M3.3).</li>
         <li><strong>Label definition drift.</strong> Offline labels do not match what users consider correct.</li>
-        <li><strong>Training-serving skew.</strong> Production code tokenizes, truncates or preprocesses differently from training code. This is very common.</li>
+        <li><strong>Training-serving skew</strong> (the two systems do not match). Production code tokenizes, truncates or preprocesses differently from training code. This is very common.</li>
         <li><strong>Feedback effects.</strong> The model's own outputs change the data it receives.</li>
       </ol>
-      <p>Fix order: reproduce production examples offline first. That tells you which suspect it is.</p></div>
+      <p>Fix order: reproduce production examples offline first. That tells you which
+      cause it is.</p></div>
     </details>
   </div>
 

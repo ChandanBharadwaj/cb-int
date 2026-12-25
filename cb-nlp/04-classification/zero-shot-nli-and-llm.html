@@ -14,29 +14,33 @@
 
   <p>
     Zero-shot classification assigns labels that the model was never trained on.
-    It uses only the label names or descriptions.
-    You use it to ship a classifier on day one, before any labeled data exists.
-    You also use it when the taxonomy changes every week.
-    This page first covers three options that run on an encoder-sized model:
+    You give a ready-made model only the label names or descriptions, and no labeled examples.
+    Use it to ship a classifier on day one, before any labeled data exists.
+    Also use it when the list of labels (the taxonomy) changes every week.
+    This page first covers three options that run on an encoder, a small model that reads text and scores it:
   </p>
 
   <ul>
-    <li>natural language inference (NLI) entailment;</li>
-    <li>embedding similarity against label descriptions;</li>
-    <li>GLiClass-style models.</li>
+    <li><strong>Natural language inference (NLI):</strong> a model that judges whether one sentence follows from another.</li>
+    <li><strong>Embedding similarity:</strong> compare the vector of the ticket with the vector of each label description.</li>
+    <li><strong>GLiClass-style models:</strong> small models that read the text and all label names together.</li>
   </ul>
 
   <p>
-    It then covers classification with a Large Language Model (LLM), done properly:
+    It then covers classification with a Large Language Model (LLM), a big text generator that follows instructions:
   </p>
 
   <ul>
     <li>definitions and examples in the prompt;</li>
     <li>output restricted to a fixed list of labels (an enum);</li>
-    <li>real confidence from token log-probabilities (logprobs);</li>
+    <li>a confidence score built from the probability the model gives each token (logprobs);</li>
     <li>cost control;</li>
     <li>the usual production path, which ends by training a small encoder on the LLM's labels (distillation).</li>
   </ul>
+
+  <p>
+    The example data is the ticket set from <a href="../04-classification/framing-and-labelling.html">M4.1</a>: support tickets, each with one of 11 customer intents.
+  </p>
 
   <h2>Pipeline at a glance</h2>
 
@@ -77,22 +81,28 @@
 
   <p>
     A <strong>natural language inference</strong> (NLI) model reads two texts: a premise and a hypothesis.
-    It says whether the premise entails the hypothesis, contradicts it, or is neutral.
+    It says whether the hypothesis follows from the premise (entailment), contradicts it, or is neutral.
+    For example, "My card was billed 2x" entails "The customer was charged twice".
     Zero-shot classification reuses that skill.
     The ticket is the premise.
     Each candidate label becomes a hypothesis through a template, such as "This support ticket is about {}."
     The entailment score of each hypothesis becomes that label's score.
-    For one label per ticket, a softmax across labels turns the entailment scores into probabilities.
-    With <code>multi_label=True</code>, each label gets its own entailment-versus-not score, so several labels can score high.
+    For one label per ticket, a softmax turns the entailment scores into probabilities that sum to 1 over the labels.
+    With <code>multi_label=True</code>, each label gets its own yes/no probability, so several labels can score high.
   </p>
 
   <p>
-    The cost is one forward pass <em>per label</em>, because the model reads premise and hypothesis together.
+    The cost is one run of the model (a forward pass) <em>per label</em>, because the model reads premise and hypothesis together.
     Eleven intents mean eleven passes per ticket.
-    The common open choice is the <code>MoritzLaurer/*-zeroshot-v2.0</code> family.
-    It has DeBERTa-v3 and ModernBERT variants, trained for this use.
+    The common open choice is the <code>MoritzLaurer/*-zeroshot-v2.0</code> family of models on Hugging Face.
+    Some are built on DeBERTa-v3 and some on ModernBERT, two well-known encoders.
     The ModernBERT versions are faster and accept longer inputs.
     Their author reports they are slightly less accurate on average.
+  </p>
+
+  <p>
+    In the code, each intent gets a readable phrase, because "being charged twice" fits the template better than <code>double_charge</code>.
+    The pipeline returns the phrases sorted by score, and <code>inverse</code> maps the best one back to its intent.
   </p>
 
 <pre><code>from transformers import pipeline
@@ -117,9 +127,9 @@ print(inverse[out["labels"][0]], round(out["scores"][0], 3))
 # double_charge 0.88   (illustrative)</code></pre>
 
   <p>
-    The pipeline hides a short computation.
-    Doing it by hand shows where the cost goes.
-    It also lets you batch all label pairs for many tickets in one call.
+    The next block does the same work without the pipeline.
+    It shows where the cost goes: the ticket is repeated once per label, and the model scores every pair.
+    With this version you can also score many tickets in one batch.
   </p>
 
 <pre><code>import torch
@@ -146,13 +156,14 @@ print(nli_scores("Where is my parcel?? ordered 2 weeks ago", hyps).argmax().item
   <h2>Embedding similarity against label descriptions</h2>
 
   <p>
-    A cheaper zero-shot method embeds each label's description once.
-    It then labels a ticket by cosine similarity between the ticket's vector and those label vectors.
+    An embedding model turns a text into a vector, and texts with similar meaning get vectors that point the same way.
+    So you embed each label's description once.
+    You then embed the ticket and pick the label whose vector is closest in direction (cosine similarity).
     It needs one encoder pass per ticket, whatever the number of labels.
-    So it scales to hundreds of labels.
-    On abstract labels it is less accurate than NLI.
+    So it works even with hundreds of labels.
+    It is less accurate than NLI on abstract labels, whose description shares little with what customers write.
     It improves fast if you add a few example tickets per label as extra reference points (prototypes).
-    At that point it becomes the k-nearest neighbors (kNN) classifier of <a href="../04-classification/embeddings-plus-head-and-setfit.html">M4.3</a>.
+    At that point it becomes a k-nearest neighbors (kNN) classifier, which copies the label of the most similar examples (<a href="../04-classification/embeddings-plus-head-and-setfit.html">M4.3</a>).
   </p>
 
 <pre><code>import numpy as np
@@ -177,15 +188,14 @@ print(embed_zero_shot(["I can't log into my account after resetting my password"
   <h2>GLiClass-style models</h2>
 
   <p>
-    <strong>GLiClass</strong> (from Knowledgator) applies the GLiNER idea to classification.
-    GLiNER is a generalist model for named entity recognition that reads the text and all entity types together.
-    GLiClass packs the text and all label names into one input and scores them in a single forward pass.
-    So, unlike NLI, its cost does not grow in step with the number of labels.
-    The authors report accuracy comparable to NLI models at much higher throughput.
-    Treat that as a claim to verify on your data.
-    The v3 family has DeBERTa-v3 and ModernBERT backbones
+    <strong>GLiClass</strong> (from the company Knowledgator) puts the text and all label names into one input. It scores all labels in a single pass.
+    The idea comes from GLiNER, a model that finds names and other entities in text and also reads the entity types as part of its input.
+    So, unlike NLI, GLiClass costs little more when you add labels.
+    The authors report accuracy similar to NLI models at much higher speed.
+    Check that claim on your own data.
+    The v3 family is built on DeBERTa-v3 and ModernBERT
     (<code>knowledgator/gliclass-base-v3.0</code>, <code>knowledgator/gliclass-modern-base-v3.0</code>).
-    You use it through the <code>gliclass</code> package.
+    You use it through the <code>gliclass</code> package, as below with the same phrases as before.
   </p>
 
 <pre><code>from gliclass import GLiClassModel, ZeroShotClassificationPipeline
@@ -204,21 +214,26 @@ print(inverse[best["label"]], round(best["score"], 3))
   <h2>LLM classify</h2>
 
   <p>
-    An instruction-tuned LLM reads label definitions the way a new support agent would.
-    That makes it the strongest zero-shot option.
-    It also lets you change the taxonomy by editing text.
+    An LLM trained to follow instructions reads label definitions the way a new support agent would.
+    That makes it the most accurate zero-shot option.
+    To change the labels, you edit the text of the prompt.
     A classification prompt has these parts, in this order
     (<a href="../../cb-ml/p2-prompt-engineering.html">Prompt Engineering</a> covers prompting in general):
   </p>
 
   <ul>
     <li><strong>Role and task</strong> in one or two sentences.</li>
-    <li><strong>Label definitions</strong>, including tie-break rules from your annotation guidelines. This part changes accuracy the most.</li>
+    <li><strong>Label definitions</strong>, including rules for tickets that fit two labels. This part changes accuracy the most.</li>
     <li><strong>A few examples</strong> (few-shot). Pick them from label pairs that get confused, not from easy cases. One to three per confusable label is usually enough.</li>
-    <li><strong>An explicit "none of the above"</strong>: <code>out_of_scope</code>, with its own definition and examples. Without it, the model forces junk into an intent.</li>
-    <li><strong>The output contract</strong>, enforced by a schema rather than by instructions in prose.</li>
-    <li><strong>The ticket last</strong>, so everything above it is a fixed prefix that the server can cache and reuse.</li>
+    <li><strong>An explicit "none of the above"</strong>: <code>out_of_scope</code>, with its own definition and examples. Without it, the model has to put spam into one of the real intents.</li>
+    <li><strong>The output format</strong>, enforced by a JSON schema. A schema lists the allowed fields and values, and the API makes the model follow it. A written instruction can be ignored.</li>
+    <li><strong>The ticket last</strong>, so everything above it stays the same for every call. The server can then cache that part (the prefix) and reuse it.</li>
   </ul>
+
+  <p>
+    The code builds that prompt from the label definitions.
+    The class <code>TicketIntent</code> uses <code>pydantic</code>, a Python library for typed data, to describe the allowed output.
+  </p>
 
 <pre><code>import os
 from openai import OpenAI
@@ -267,24 +282,24 @@ print(classify("I paid but the checkout said card declined, did it go through?")
 
   <p>
     The schema puts a short <code>reason</code> field before the label.
-    The model writes it first, which gives it a little room to reason before it commits.
-    Reviewers also get something to read.
+    The model writes it first, so it works out the reason before it picks the label.
+    Reviewers can also read it to see why a label was chosen.
     Keep the reason short, because every output token adds latency.
-    <strong>Temperature 0</strong> makes outputs close to deterministic, but not fully.
-    Batching and hardware differences on the server still flip an answer now and then.
-    So do not expect bit-identical reruns.
+    <strong>Temperature</strong> controls randomness. At 0, the model always takes the most likely token, so the same ticket almost always gets the same answer.
+    Small rounding differences on the server can still change an answer now and then.
+    So do not expect exactly the same output on every run.
   </p>
 
-  <h3>The same contract with instructor and outlines</h3>
+  <h3>The same output format with instructor and outlines</h3>
 
   <p>
-    <code>instructor</code> wraps an OpenAI-compatible client so you can pass the pydantic model directly.
+    <code>instructor</code> is a Python library that wraps an OpenAI-compatible client, so you can pass the pydantic model directly.
     It validates the response.
     If parsing fails, it retries and sends the validation error back to the model.
-    For a local model, <code>outlines</code> lets only tokens that fit the schema through (<strong>constrained decoding</strong>).
-    At each step it masks the logits of every token that would break the schema.
+    For a model you run yourself, the library <code>outlines</code> lets only tokens that fit the schema through (<strong>constrained decoding</strong>).
+    An LLM writes one token at a time and gives every possible token a score. <code>outlines</code> blocks each token that would break the schema.
     So the output is always valid, and no retries are needed.
-    vLLM offers the same feature (structured outputs) behind its OpenAI-compatible server.
+    vLLM, a server for running LLMs, offers the same feature under the name structured outputs.
   </p>
 
 <pre><code>import instructor
@@ -312,20 +327,20 @@ print(label)                                           # account_access</code></
   <h2>Confidence</h2>
 
   <p>
-    Routing needs a number you can threshold (<a href="../04-classification/imbalance-thresholds-calibration.html">M4.6</a>).
-    A self-reported "confidence: high" is only weakly related to correctness.
+    To route tickets, you need a number that says how sure the model is. You can then send tickets below a cut-off (threshold) to a human (<a href="../04-classification/imbalance-thresholds-calibration.html">M4.6</a>).
+    Asking the model to write "confidence: high" does not help much, because it says this for wrong answers too.
     Two sources work better:
   </p>
 
   <ul>
-    <li><strong>Logprobs on the label token.</strong> Ask for a one-token answer, such as one letter per label. Request <code>logprobs</code> with <code>top_logprobs</code>. Then rescale the probabilities of the valid letters so they sum to 1 (renormalize). This costs one output token and gives a full distribution over labels. It needs a model and endpoint that return logprobs. Many reasoning models and some hosted APIs do not.</li>
-    <li><strong>Self-consistency.</strong> Sample the answer several times at a moderate temperature. Use the share of votes for the winner as its confidence. It works with any model. It multiplies cost by the number of samples, though, so use it only on the uncertain slice.</li>
+    <li><strong>Logprobs on the label token.</strong> Ask for a one-token answer, such as one letter per label. Request <code>logprobs</code> with <code>top_logprobs</code>. The API then also returns the probability of each likely token, as a logarithm. Rescale the probabilities of the valid letters so they sum to 1 (renormalize). This costs one output token and gives a probability for every label. It needs a model and endpoint that return logprobs. Many reasoning models and some hosted APIs do not.</li>
+    <li><strong>Self-consistency.</strong> Ask the same question several times with some randomness (a moderate temperature). If 4 of 5 answers agree, the confidence is 0.8. It works with any model. It multiplies cost by the number of samples, though, so use it only on tickets that look uncertain.</li>
   </ul>
 
   <p>
-    Both rank items better than they estimate probabilities.
+    Use both scores for ranking, but do not read them as exact probabilities.
     A higher score usually means more likely correct, but 0.9 may not mean 90%.
-    Check them against a labeled sample, and calibrate them before you threshold on them.
+    Check them against a labeled sample. Then correct them so that 0.9 does mean about 90% (calibration) before you set a cut-off.
   </p>
 
 <pre><code>import math
@@ -369,16 +384,21 @@ print(classify_with_logprobs("charged twice??"))
   <h2>Batch &amp; cache</h2>
 
   <p>
-    Input tokens dominate the cost of LLM classification.
+    You pay for LLM classification mostly by input token.
     Definitions plus few-shot examples can be 600 to 1,500 tokens, against a 50-token ticket.
-    You have three levers:
+    You can lower the cost in three ways:
   </p>
 
   <ul>
-    <li><strong>Prompt caching.</strong> Keep the system prompt byte-identical across calls, and put the ticket last. Most hosted APIs charge less for cached prefix tokens. vLLM's automatic prefix caching reuses the computed attention state for the prefix, which also cuts latency.</li>
-    <li><strong>Concurrency and batch endpoints.</strong> For backfills, run many requests at once under a rate limit. Or use a provider's asynchronous batch API. Several vendors offer it at a discount, in exchange for results that take hours.</li>
-    <li><strong>Smaller models first.</strong> On clear-cut intents, a small model is often close to a large one. Send only its low-confidence cases to the larger model (the cascade below).</li>
+    <li><strong>Prompt caching.</strong> Keep the system prompt exactly the same in every call, and put the ticket last. Most hosted APIs charge less for cached prefix tokens. If you run vLLM yourself, its automatic prefix caching saves the work already done for the prefix, which also cuts latency.</li>
+    <li><strong>Concurrency and batch endpoints.</strong> To label a large set of old tickets (a backfill), run many requests at once under a rate limit. Or use a provider's batch API, which accepts a file of requests. Several vendors offer it at a discount, in exchange for results that take hours.</li>
+    <li><strong>Smaller models first.</strong> On easy intents, a small model is often close to a large one. Send only its low-confidence cases to the larger model (the cascade below).</li>
   </ul>
+
+  <p>
+    This code sends many tickets in parallel, with at most 32 requests open at once.
+    A failed call is tried up to three times. After that, the ticket is marked for human review.
+  </p>
 
 <pre><code>import asyncio
 from openai import AsyncOpenAI
@@ -413,7 +433,7 @@ labels = asyncio.run(classify_many(test_texts))</code></pre>
 
   <p>
     Treat the prompt as model code.
-    Keep it in the repository with a version id, or in a prompt registry such as MLflow's or Langfuse's.
+    Keep it in the repository with a version id, or in a prompt registry, a tool that stores prompt versions, such as MLflow's or Langfuse's.
     Log <code>prompt_version</code>, model id and taxonomy version with every prediction.
     Test every change against the human-labeled gold set in continuous integration (CI), as you would a retrained model.
     Block the change if the score drops (<a href="../10-production/versioning-ci-and-registry.html">M10.3</a>).
@@ -421,7 +441,7 @@ labels = asyncio.run(classify_many(test_texts))</code></pre>
     Pin a dated model version where the provider offers one, and rerun the gold set when it changes.
   </p>
 
-  <h2>Collect &amp; distill: the production arc</h2>
+  <h2>Collect &amp; distill: from LLM to a small encoder</h2>
 
   <div class="flow-title">From LLM zero-shot to a small encoder</div>
   <div class="flow" role="list" aria-label="LLM to encoder production arc">
@@ -453,20 +473,26 @@ labels = asyncio.run(classify_many(test_texts))</code></pre>
   </div>
 
   <p>
-    This is the most common shape for classification features built since LLMs arrived.
-    It runs in four steps:
+    Many teams start with an LLM and later move most traffic to a small, cheap model.
+    Training a small model on a large model's answers is called distillation.
+    It takes four steps:
   </p>
 
   <ol>
     <li>The LLM gets the feature live without training data.</li>
-    <li>Its predictions become a training set of thousands of examples. Reviewer corrections and downstream signals, such as agent reroutes, fix the wrong ones.</li>
+    <li>Its predictions become a training set of thousands of examples. Corrections fix the wrong ones. They come from reviewers and from what happens later, such as an agent moving a ticket to another queue.</li>
     <li>You fine-tune an encoder on that set (<a href="../04-classification/fine-tuned-encoder-classifier.html">M4.4</a>). On traffic like its training data, it usually matches the LLM at a small fraction of the cost and latency.</li>
     <li>The LLM stays as the fallback for tickets the encoder is unsure about.</li>
   </ol>
 
   <p>
-    <a href="../08-fine-tuning/distilling-llm-to-small-model.html">M8.3</a> covers the distillation details, including soft labels and how much LLM data you need.
-    <a href="../11-pipelines/intent-router-with-llm-fallback.html">M11.7</a> builds the full router.
+    The distillation lesson (<a href="../08-fine-tuning/distilling-llm-to-small-model.html">M8.3</a>) covers the details, including how much LLM data you need and training on probabilities instead of single labels (soft labels).
+    The intent router pipeline (<a href="../11-pipelines/intent-router-with-llm-fallback.html">M11.7</a>) builds the full system.
+  </p>
+
+  <p>
+    The first part of the code builds the training set. It uses the human label where there is one, and drops unreviewed labels with low confidence.
+    <code>route()</code> is the cascade: the encoder answers when it is sure enough, and the LLM handles the rest.
   </p>
 
 <pre><code>import pandas as pd
@@ -491,10 +517,10 @@ def route(ticket: str, encoder_predict, threshold: float = 0.85) -&gt; tuple[str
     <tr><td>transformers</td><td><code>zero-shot-classification</code> pipeline and raw NLI scoring</td><td>GLiClass, to score many labels in one pass</td></tr>
     <tr><td>sentence-transformers</td><td>Embedding similarity against label descriptions</td><td>Hosted embedding APIs</td></tr>
     <tr><td>gliclass</td><td>GLiNER-style zero-shot classifier; all labels in one pass</td><td>NLI models</td></tr>
-    <tr><td>openai (client)</td><td>OpenAI-compatible chat API: JSON-schema <code>response_format</code>, logprobs, async calls</td><td>LiteLLM as a gateway to many providers; vendor SDKs</td></tr>
+    <tr><td>openai (client)</td><td>OpenAI-compatible chat API: JSON-schema <code>response_format</code>, logprobs, async calls</td><td>LiteLLM, one interface to many providers; the provider's own client library</td></tr>
     <tr><td>pydantic</td><td>The enum schema and response validation</td><td>A hand-written JavaScript Object Notation (JSON) schema</td></tr>
     <tr><td>instructor</td><td>Pydantic <code>response_model</code>, validation and retries across many providers</td><td>The provider's native structured outputs</td></tr>
-    <tr><td>outlines</td><td>Constrained decoding for local models</td><td>vLLM structured outputs; llama.cpp grammars</td></tr>
+    <tr><td>outlines</td><td>Constrained decoding for local models</td><td>vLLM structured outputs; grammars in llama.cpp, a program that runs LLMs on small machines</td></tr>
   </table>
 
   <h2>In production</h2>
@@ -502,15 +528,15 @@ def route(ticket: str, encoder_predict, threshold: float = 0.85) -&gt; tuple[str
   <ul>
     <li><strong>NLI latency</strong> grows with the label count. Eleven base-model passes per ticket take tens of milliseconds on a graphics processing unit (GPU), and noticeably more on a central processing unit (CPU). At 100 labels it stops being cheap. Embedding similarity and GLiClass keep it to one pass (illustrative).</li>
     <li><strong>LLM latency and cost.</strong> A hosted LLM call typically takes hundreds of milliseconds to a few seconds. With a 1,000-token prompt, 1M tickets come to about a billion input tokens. With prefix caching and a small model, that is a modest bill. With a large model and no caching, it can reach thousands of dollars (illustrative; check your provider's prices).</li>
-    <li><strong>Quality.</strong> NLI and embedding zero-shot help with triage and bootstrapping. Alone, they are rarely accurate enough for fine-grained intents. LLMs with good definitions often come close to a fine-tuned encoder. They are weakest on company-specific conventions that only labeled data teaches.</li>
-    <li><strong>Operations.</strong> LLM-specific failure modes are rate limits, provider outages and model updates the provider makes without notice. Have a fallback, such as the encoder or the TF-IDF (term frequency-inverse document frequency) baseline. Alert on the share of <code>out_of_scope</code> answers and of schema failures.</li>
+    <li><strong>Quality.</strong> NLI and embedding zero-shot are useful for a rough first sort and for draft labels. Alone, they are rarely accurate enough for intents that are close to each other. LLMs with good definitions often come close to a fine-tuned encoder. They do worst on rules specific to your company that only labeled data shows.</li>
+    <li><strong>Operations.</strong> LLM-specific failure modes are rate limits, provider outages and model updates the provider makes without notice. Have a fallback, such as the encoder or the word-count baseline from M4.2 (TF-IDF, term frequency-inverse document frequency). Alert on the share of <code>out_of_scope</code> answers and of schema failures.</li>
     <li><strong>Data handling.</strong> Ticket text sent to an external API may contain personal data. Redact it first if policy requires (<a href="../05-extraction/pii-detection-and-redaction.html">M5.3</a>).</li>
   </ul>
 
   <h3>How the M4 approaches compare</h3>
 
   <p>
-    The same table ends every approach page in this module.
+    The table compares all the approaches in this module. Every approach page repeats it.
     It describes the running ticket dataset: 11 intents, about 12,000 labeled tickets, short English texts.
     All numbers are illustrative orders of magnitude, not benchmark results.
     Measure on your own data.
@@ -531,7 +557,7 @@ def route(ticket: str, encoder_predict, threshold: float = 0.85) -&gt; tuple[str
     <p><strong>Free-text labels.</strong> "Return the category" without a schema yields "Billing - double charge", "billing" and "Duplicate payment" for the same intent. Restrict the output to the enum.</p>
     <p><strong>No "none of the above".</strong> Without an out-of-scope option, the LLM gives spam and job applications the nearest intent, with high confidence.</p>
     <p><strong>Trusting stated confidence.</strong> "confidence: 0.95" in the JSON is text the model wrote, not a probability. Use logprobs or vote agreement, and calibrate against labels.</p>
-    <p><strong>Breaking the cache.</strong> A timestamp or ticket id near the top of the system prompt makes every prefix unique. The caching discount then disappears without any error.</p>
+    <p><strong>Breaking the cache.</strong> The cache only works when the start of the prompt is the same each time. A timestamp or ticket id near the top makes every prompt different. The caching discount then disappears without any error.</p>
     <p><strong>Evaluating on LLM-labeled data.</strong> Comparing the distilled encoder with the LLM on LLM labels measures agreement, not accuracy. Keep a human-labeled gold set.</p>
   </div>
 
@@ -541,7 +567,7 @@ def route(ticket: str, encoder_predict, threshold: float = 0.85) -&gt; tuple[str
       <li><span class="trk">AI/ML &amp; GenAI</span> <a href="../../cb-ml/p2-prompt-engineering.html">Prompt Engineering</a>: prompt anatomy, few-shot and structured JSON output.</li>
       <li><span class="trk">AI/ML &amp; GenAI</span> <a href="../../cb-ml/p1-genai-llm-slm.html">GenAI, LLMs &amp; SLMs</a>: choosing between large and small language models (SLMs) for a task like this.</li>
       <li><span class="trk">Missing Middle</span> <a href="../../cb-ml-transformers/08-fine-tuning/finetune-vs-rag-vs-prompt.html">Fine-tune vs RAG vs Prompt</a>: when prompting stops being enough, compared with fine-tuning and retrieval-augmented generation (RAG).</li>
-      <li><span class="trk">Applied NLP</span> <a href="../08-fine-tuning/distilling-llm-to-small-model.html">M8.3 Distilling an LLM into a Small Model</a>: the last step of the production arc.</li>
+      <li><span class="trk">Applied NLP</span> <a href="../08-fine-tuning/distilling-llm-to-small-model.html">M8.3 Distilling an LLM into a Small Model</a>: how to replace the LLM with a small encoder.</li>
       <li><span class="trk">Applied NLP</span> <a href="../10-production/serving-llms-and-cost-control.html">M10.2 Serving LLMs &amp; Cost Control</a>: caching, batching and gateways in depth.</li>
     </ul>
   </div>
@@ -552,9 +578,9 @@ def route(ticket: str, encoder_predict, threshold: float = 0.85) -&gt; tuple[str
     Zero-shot gets a classifier live without labels.
     When you need it cheap and local, use NLI or embedding similarity.
     When you need it accurate, use an LLM with five things:
-    real definitions, a "none of the above" class, an enum schema, temperature 0, and logprob-based confidence.
-    Then log, review and distill into an encoder.
-    Keep the LLM only for the uncertain slice.
+    written definitions, a "none of the above" class, a schema that allows only your labels, temperature 0, and confidence from logprobs.
+    Then log its answers, review them, and train a small encoder on them.
+    Keep the LLM only for the uncertain tickets.
   </p>
 
   <div class="interview">
@@ -563,28 +589,28 @@ def route(ticket: str, encoder_predict, threshold: float = 0.85) -&gt; tuple[str
     <details>
       <summary>How does NLI-based zero-shot classification work, and what does it cost?</summary>
       <div>
-        <p>An NLI model is trained to judge whether a premise entails a hypothesis. For classification, the input text is the premise. Each label goes into a template like "This text is about {label}." to form a hypothesis. The entailment score for each label becomes the label score. For single-label tasks, a softmax runs across labels; for multi-label, each label gets entailment versus not. The model encodes premise and hypothesis together, so it needs one forward pass per label. Cost therefore grows linearly with the label count. The template and label wording noticeably change accuracy.</p>
+        <p>An NLI model is trained to judge whether a premise entails a hypothesis. For classification, the input text is the premise. Each label goes into a template like "This text is about {label}." to form a hypothesis. The entailment score for each label becomes the label score. For single-label tasks, a softmax makes the labels compete. For multi-label tasks, each label gets its own yes/no probability. The model encodes premise and hypothesis together, so it needs one forward pass per label. Cost therefore grows linearly with the label count. The template and label wording noticeably change accuracy.</p>
       </div>
     </details>
 
     <details>
       <summary>How do you guarantee an LLM returns one of your labels and nothing else?</summary>
       <div>
-        <p>I define the output as a schema whose label field is an enum. I generate it from the same taxonomy code the rest of the system uses. I pass it as a strict JSON-schema response_format on an OpenAI-compatible API, or use instructor with a pydantic model. For local models, constrained decoding with outlines or vLLM's structured outputs masks invalid tokens, so the output is always valid. I still validate the parsed object and send failures to a fallback. I include an explicit out_of_scope value, so the model has a legitimate option when nothing fits.</p>
+        <p>I define the output as a schema whose label field is an enum. I generate it from the same taxonomy code the rest of the system uses. I pass it as a strict JSON-schema response_format on an OpenAI-compatible API, or use instructor with a pydantic model. For local models, constrained decoding with outlines or vLLM's structured outputs blocks invalid tokens, so the output is always valid. I still validate the parsed object and send failures to a fallback. I include an explicit out_of_scope value, so the model has a legitimate option when nothing fits.</p>
       </div>
     </details>
 
     <details>
       <summary>How do you get a usable confidence score from an LLM classifier?</summary>
       <div>
-        <p>I make the answer a single token, such as one letter per label. I request logprobs with the top alternatives and renormalize the probability over the valid labels. That gives a full distribution for one output token. If logprobs are unavailable, I sample several answers at moderate temperature and use the vote share. Because that multiplies cost, I apply it only to uncertain items. Confidence that the model states in its output is only weakly informative. In all cases I check the scores against a labeled set and calibrate before I use them as thresholds.</p>
+        <p>I make the answer a single token, such as one letter per label. I request logprobs (the log-probability of each likely token) and rescale the values of the valid labels so they sum to 1. That gives a probability for every label at the cost of one output token. If logprobs are unavailable, I sample several answers at moderate temperature and use the vote share. Because that multiplies cost, I apply it only to uncertain items. Confidence that the model states in its output is only weakly informative. In all cases I check the scores against a labeled set and calibrate them before I set thresholds.</p>
       </div>
     </details>
 
     <details>
       <summary>Classifying a million tickets a month with an LLM is too expensive. What are your options?</summary>
       <div>
-        <p>First, I cut tokens. I keep the static prompt prefix identical so prompt caching applies. I trim definitions and examples to those that raise the gold-set score. I use a smaller model if its quality is close. Second, I use asynchronous batch APIs for backfills that are not urgent. Third, and usually the real fix, I distill. I fine-tune an encoder on the logged and reviewed LLM labels, and it handles most traffic at a tiny fraction of the cost. Only its low-confidence tickets go to the LLM. I measure the cascade's quality and cost on a gold set before switching.</p>
+        <p>First, I cut tokens. I keep the static prompt prefix identical so prompt caching applies. I trim definitions and examples to those that raise the gold-set score. I use a smaller model if its quality is close. Second, I use batch APIs, which are cheaper but slow, for work that is not urgent. Third, and usually the real fix, I distill. I fine-tune an encoder on the logged and reviewed LLM labels, and it handles most traffic at a tiny fraction of the cost. Only its low-confidence tickets go to the LLM (a cascade). I measure the quality and cost of this setup on a gold set before switching.</p>
       </div>
     </details>
 
@@ -598,7 +624,7 @@ def route(ticket: str, encoder_predict, threshold: float = 0.85) -&gt; tuple[str
     <details>
       <summary>How do you manage prompt changes for an LLM classifier in production?</summary>
       <div>
-        <p>I treat the prompt as versioned code. It lives in the repository or a prompt registry with an id, and changes get reviewed like any other code. Every prediction logs the prompt version, model id and taxonomy version. Each change runs against the human-labeled gold set in CI. It must not drop macro-F1, or any critical class's recall, by more than a set tolerance. I pin dated model versions where possible and rerun the gold set when the provider updates the model. I roll out with a shadow or canary comparison before sending full traffic.</p>
+        <p>I treat the prompt as versioned code. It lives in the repository or a prompt registry with an id, and changes get reviewed like any other code. Every prediction logs the prompt version, model id and taxonomy version. Each change runs against the human-labeled gold set in CI. It must not drop macro-F1, or any critical class's recall, by more than a set tolerance. I pin dated model versions where possible and rerun the gold set when the provider updates the model. Before full traffic, I run the new prompt next to the old one without using its answers (shadow), or on a small share of traffic (canary).</p>
       </div>
     </details>
   </div>

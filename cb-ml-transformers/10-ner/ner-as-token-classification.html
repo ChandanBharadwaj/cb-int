@@ -13,25 +13,32 @@
   <h1>NER as Token Classification</h1>
 
   <p>
-    This page starts the second loop-closer module. Named Entity Recognition (NER) finds
+    Named Entity Recognition (NER) finds
     names of things in text, such as people, companies and dates, and labels their type.
-    You have used GLiNER for this. You typed entity types like <code>"medication"</code>
-    or <code>"invoice number"</code> into a list, and it found them with no training. To
-    see why that is unusual, you first need the classic approach. That design ruled NER
-    for two decades. Its limit: <strong>a fixed menu of entity types, set at training
-    time</strong>. This page covers the classic recipe and its evaluation rules. It also
-    shows why GLiNER's approach (next page) is a real change.
+    In "Sundar Pichai visited Google India in June", it should find a person, a company and a date.
+  </p>
+  <p>
+    This page covers the classic way to do it, which was the standard for two decades. It works well, but it has one
+    limit: <strong>a fixed list of entity types, set at training
+    time</strong>. The <a href="gliner-architecture.html">next page</a> covers GLiNER, a newer model without that limit. There you type
+    entity types like <code>"medication"</code> or <code>"invoice number"</code> into a list, and it finds
+    them with no extra training. To see why that is a real change, start with the classic approach and how it is scored.
   </p>
 
   <h2>The classic recipe: a label for every token</h2>
 
   <p>
-    Classic NER applies M8.1's head swap to every token. Take a pretrained encoder from
-    the BERT family. Its bidirectional context (reading both left and right) is what
-    deciding an entity's type needs (M6.2). Add a classification head (a small output
-    layer) that runs at <strong>every position</strong>. It maps each token's contextual
-    vector to one label from a fixed set. The labels follow the <strong>BIO
-    scheme</strong>:
+    A model reads text as tokens: words or pieces of words. Classic NER gives every token a label.
+    Take a pretrained encoder from
+    the BERT family. For each token it outputs a contextual vector, a list of numbers that
+    describes the token in this sentence. It reads both left and right, which helps to decide an
+    entity's type (<a href="../06-model-families/bert-and-masked-lm.html">BERT, M6.2</a>).
+  </p>
+  <p>
+    Then add a classification head, a small output
+    layer (<a href="../08-fine-tuning/transfer-learning-and-heads.html">heads, M8.1</a>). It runs at <strong>every position</strong> and turns each token's
+    vector into one label from a fixed set. An entity can have several tokens, so the labels must also show where it
+    starts. The <strong>BIO scheme</strong> (Begin, Inside, Outside) does that:
   </p>
   <ul>
     <li><code>B-TYPE</code>: this token begins an entity of TYPE;</li>
@@ -40,7 +47,7 @@
   </ul>
 
   <figure class="anim" id="fig-bio">
-    <div class="fig-title">Animation · BIO tags stamp the sentence</div>
+    <div class="fig-title">Animation · Giving each token a BIO tag</div>
     <svg viewBox="0 0 640 400" aria-labelledby="fig-bio-t">
       <title id="fig-bio-t">BIO tagging over a sentence with adjacent entities</title>
       <!-- sentence -->
@@ -84,7 +91,7 @@
       <!-- subword note -->
       <g id="subword" class="sp-hide">
         <rect x="40" y="266" width="560" height="76" rx="12" fill="#f1f5f9" stroke="#cbd5e1"/>
-        <text x="320" y="294" text-anchor="middle" font-size="17" class="sv-ink" font-weight="700">the M5.1 wrinkle: "Pichai" → [Pi, ##chai]: two tokens, one word</text>
+        <text x="320" y="294" text-anchor="middle" font-size="17" class="sv-ink" font-weight="700">word pieces: "Pichai" → [Pi, ##chai]: two tokens, one word</text>
         <text x="320" y="320" text-anchor="middle" font-size="17" fill="#64748b">convention: label the FIRST subtoken, ignore continuations in the loss,</text>
         <text x="320" y="338" text-anchor="middle" font-size="17" fill="#64748b">re-merge spans at prediction time</text>
       </g>
@@ -102,33 +109,32 @@
         svg: "#fig-bio svg",
         caption: "#fig-bio-cap",
         steps: [
-          { caption: "The encoder (M5.6) produces a contextual vector per token, and the head classifies each one. 'Sundar' begins a person: B-PER. 'Pichai' continues it: I-PER." },
-          { caption: "'visited' is plain text: O. 'Google India' gets B-ORG then I-ORG. The B/I structure stores span boundaries in per-token labels.", show: ["#tags2", "#tags3"] },
+          { caption: "The encoder produces one vector per token, and the head gives each one a label. PER means person, ORG organization, LOC location. 'Sundar' begins a person: B-PER. 'Pichai' continues it: I-PER." },
+          { caption: "'visited' is plain text: O. 'Google India' gets B-ORG then I-ORG. A run of tokens that forms one entity is called a span. The B and I tags show where each span starts and continues.", show: ["#tags2", "#tags3"] },
           { caption: "The B- prefix has a job. When same-type entities sit next to each other, B marks where one ends and the next begins. Without it, neighbors merge into one entity.", show: ["#whyb"], holdMs: 5800 },
-          { caption: "Then M5.1's tokenization causes a problem. Labels belong to WORDS, but models see SUBTOKENS. The standard fix is to label the first piece. This is a common bug source in custom NER pipelines.", show: ["#subword"], holdMs: 5800 },
-          { caption: "This works well and held state-of-the-art (SOTA) results for about 20 years. But look at the fixed label menu. It is the limit this page is about.", show: ["#menu10"], holdMs: 5600 }
+          { caption: "Then tokenization causes a problem (M5.1). Labels belong to WORDS, but the model sees pieces of words, called subtokens. The standard fix is to label only the first piece. Mistakes here are common in custom NER code.", show: ["#subword"], holdMs: 5800 },
+          { caption: "This works well and gave the best known results for about 20 years. But look at the label list (menu). It is fixed when you train the model. That is the limit this page is about.", show: ["#menu10"], holdMs: 5600 }
         ]
       });
     });
   </script>
 
-  <h2>From tensors back to text: offset mappings, and where bugs live</h2>
+  <h2>From token labels back to positions in the text</h2>
 
   <p>
-    Tutorials often skip a round trip that production code must handle. Labels start on
-    <em>words</em>. The model runs on <em>subtokens</em>. The consumer needs
-    <em>character positions</em> back, such as "entity at chars 104–117", to highlight,
-    link or redact the entity. The tokenizer's <strong>offset mapping</strong> provides
-    the way back. It gives every token its (start, end) character span in the original
-    string. With it, you turn predicted token labels into exact spans of the source text.
+    Tutorials often skip a step that production code must handle. People label
+    <em>words</em>. The model works on <em>subtokens</em>. The program that uses the result needs
+    <em>character positions</em>, such as "entity at chars 104–117". It uses them to highlight,
+    link or black out (redact) the entity. The tokenizer's <strong>offset mapping</strong> provides
+    the way back. It gives every token its (start, end) character position in the original
+    string. With it, you turn predicted token labels into exact pieces of the source text.
   </p>
   <p>
-    This sounds like bookkeeping, but real NER systems often break here. Whitespace
-    quirks, Unicode normalization and tokenizer edge cases can shift offsets without any
-    error. An entity that is off by one character fails exact-match scoring. It also
-    corrupts whatever consumes it. Practitioners report that <strong>most "model bugs" in
-    NER are alignment bugs</strong>. The boundary between tensors and text is where most
-    NER engineering happens.
+    This sounds like a small detail, but real NER systems often break here. Extra
+    spaces, or characters that are changed before tokenization (Unicode normalization), can shift the offsets without any
+    error message. An entity that is off by one character counts as wrong when you score the model. It also
+    gives wrong data to every program that uses it. Practitioners report that <strong>most "model bugs" in
+    NER are alignment bugs</strong>: labels and text positions that do not line up.
   </p>
 
   <figure class="anim" id="fig-subword">
@@ -180,78 +186,81 @@
         caption: "#fig-sw-cap",
         steps: [
           { caption: "A gold (correct, human-made) annotation lives on WORDS: 'Obama' is a PERSON. But the model never sees the whole word." },
-          { caption: "The tokenizer (M5.1) splits it into subtokens: Ob + ##ama. One labeled word now takes two tensor positions.", show: ["#sw-tok"] },
-          { caption: "The alignment convention: B-PER goes on the first piece. The continuation gets −100. That is the same 'no loss here' marker you used to mask chat transcripts (M8.3).", show: ["#sw-lab"] },
-          { caption: "After prediction, offset mappings convert token labels back to CHARACTER spans. Every consumer needs these coordinates: highlighting, linking and redaction.", show: ["#sw-off"] },
-          { caption: "Here is where scores drop most. A span that is one character off, such as a missing trailing period or a dropped suffix, scores exactly zero under span-level exact match.", show: ["#sw-fail"], holdMs: 5800 },
-          { caption: "So when your NER 'gets worse', check the tensor↔text boundary before blaming the model. Rules and normalization fix boundary conventions. No GPU is needed.", show: ["#sw-punch"], holdMs: 5800 }
+          { caption: "The tokenizer (M5.1) splits it into subtokens: Ob + ##ama. One labeled word now takes two positions in the model's input.", show: ["#sw-tok"] },
+          { caption: "The usual rule: B-PER goes on the first piece. The continuation gets −100. In PyTorch that value means 'do not count this position in the loss' (the error the model learns from). M8.3 uses the same marker.", show: ["#sw-lab"] },
+          { caption: "After prediction, offset mappings convert token labels back to CHARACTER spans. Highlighting, linking and redaction all need these positions.", show: ["#sw-off"] },
+          { caption: "Here is where scores drop most. A span that is one character off, such as a missing final period, scores exactly zero. NER scoring accepts only an exact match (next sections).", show: ["#sw-fail"], holdMs: 5800 },
+          { caption: "So when your NER 'gets worse', check first that tokens and text positions still line up. Simple code rules can fix most such cases, for example whether the final period belongs to a company name. No retraining is needed.", show: ["#sw-punch"], holdMs: 5800 }
         ]
       });
     });
   </script>
 
-  <h2>Decoding constraints, and the CRF footnote</h2>
+  <h2>Avoiding impossible label sequences, with or without a CRF</h2>
 
   <p>
-    One more component from the classic era. Picking the top label per token (argmax)
-    can produce <em>structurally illegal</em> sequences. Examples are an
+    The model chooses the highest-scoring label for each token (argmax), without looking at
+    the labels it chose for the others. So it
+    can produce sequences that <em>make no sense</em>. Examples are an
     <code>I-PER</code> right after a <code>B-ORG</code>, or an <code>I-</code> with no
-    <code>B-</code> before it. This happens because each position is classified
-    independently. There are two fixes:
+    <code>B-</code> before it. There are two fixes:
   </p>
   <ul>
-    <li><strong>Constrained decoding</strong> blocks illegal transitions at prediction
+    <li><strong>Constrained decoding</strong> forbids label pairs that cannot follow each other, at prediction
       time. It is cheap and needs no training change.</li>
     <li>A <strong>Conditional Random Field (CRF) layer</strong> sits on top of the
-      logits. It <em>learns</em> scores for transitions between labels. It then finds the
-      best legal sequence for the whole sentence with the Viterbi algorithm.</li>
+      head's scores (logits). It <em>learns</em> how likely each label is to follow another. It then finds the
+      best label sequence for the whole sentence with the Viterbi algorithm, which finds the best path without trying every one.</li>
   </ul>
   <p>
-    CRFs were standard with BiLSTM encoders and added 1–2 F1 points. On strong
-    transformer encoders the gain shrank to a few tenths of a point. Bidirectional
-    attention already captures the context between labels. So most modern pipelines skip
-    the CRF and keep the cheap transition mask. A CRF is still an option when your error
-    analysis shows many structural violations.
+    CRFs were standard with BiLSTM encoders, an older kind of model, and added 1–2 points of F1 (the usual NER score, explained next). On strong
+    transformer encoders the gain shrank to a few tenths of a point. There, every
+    token's vector already contains information about its neighbors. So most modern pipelines skip
+    the CRF and only forbid the impossible pairs. A CRF is still an option if you find many
+    impossible sequences in your model's errors.
   </p>
 
-  <h2>Evaluation: span-level, exact-match, unforgiving</h2>
+  <h2>Evaluation: only exact matches count</h2>
 
   <p>
-    NER uses M3.6's precision, recall and F1. But it scores <strong>whole spans, not
+    NER uses precision, recall and F1 (<a href="../03-neural-nets/measuring-models.html">measuring models, M3.6</a>). Precision is the
+    share of the predicted entities that are right. Recall is the share of the real entities that the model
+    found. F1 combines the two in one number. NER scores <strong>whole spans, not
     tokens</strong>, and it requires an <strong>exact match</strong>. A predicted entity
-    counts only if its boundaries AND its type both match the gold answer. Predict
+    counts only if its boundaries AND its type both match the gold answer (the correct answer written by a person). Predict
     "Google" where the gold answer says "Google India", and you get zero credit. It also
     counts twice: once as a false positive (your wrong span) <em>and</em> once as a false
     negative (the missed gold span). This strictness has three effects:
   </p>
   <ul>
-    <li>NER F1 numbers look modest next to classification accuracies;</li>
-    <li>partial-credit variants exist, though exact match remains the standard;</li>
+    <li>NER F1 numbers look low next to the accuracy numbers of text classifiers;</li>
+    <li>some scoring methods give partial credit, but exact match remains the standard;</li>
     <li>most real systems lose points on span boundaries, not on types.</li>
   </ul>
 
   <div class="formula">
     <div class="math">P = correct spans / predicted spans &nbsp;·&nbsp; R = correct spans / gold spans &nbsp;·&nbsp; F1 = 2PR/(P+R)</div>
     <div class="plain">
-      <b>In plain words:</b> this is M3.6's precision, recall and F1, but the unit is a
+      <b>In plain words:</b> P is precision and R is recall. The unit you count is a
       whole span. "Correct" means the boundaries AND the type both match the gold answer
-      exactly. A near-miss counts as two errors: one false positive and one false
-      negative. That is why getting boundaries right dominates NER engineering.
+      exactly. An almost-right span counts as two errors: one false positive and one false
+      negative. That is why much of the work in NER goes into getting the boundaries right.
     </div>
   </div>
 
-  <h2>The ceiling: a fixed menu, priced per change</h2>
+  <h2>The limit: every new entity type means new training</h2>
 
   <p>
-    Now the limitation that defines the classic era. The head is one matrix. It maps the
-    hidden size (768 for BERT-base) to 2 × num_types + 1 logits. So the label set is
+    Here is the main limitation of classic NER. The head is one matrix. It turns each token's
+    vector (768 numbers for BERT-base) into 2 × num_types + 1 scores: a B and an I score for each type, plus
+    one for O. So the label set is
     part of the <strong>architecture</strong>. You choose it before training, and it is
     fixed in the head's shape. Suppose you need a new entity type, such as "medication",
     "SKU" or "clause reference". The full cost:
   </p>
   <ol>
-    <li>Annotate hundreds to thousands of examples with BIO tags by hand, following
-      M8.2's consistency rules.</li>
+    <li>Label (annotate) hundreds to thousands of examples by hand, all by the
+      same rules.</li>
     <li>Retrain the model.</li>
     <li>Re-evaluate it.</li>
     <li>Redeploy it.</li>
@@ -259,46 +268,45 @@
   <p>
     That takes weeks and real money <em>per type</em>. For 20 years, this was what NER
     cost. The CoNLL benchmark's four types (person, organization, location, misc) became
-    the standard demo. The world does not have only four entity types; labeled data is
-    that expensive. This sets up the question GLiNER answers: <em>what if the entity type
+    the standard demo. That is not because the world has only four entity types. It is because labeled data is
+    so expensive. This leads to the question GLiNER answers: <em>what if the entity type
     were an input instead of an output class?</em>
   </p>
 
   <div class="realnum callout">
     <div class="co-head">Real numbers</div>
     <p>
-      CoNLL-2003 is the benchmark that defined the field. It has ~<strong>21k
+      CoNLL-2003 is the best-known public test set (benchmark) for NER. It has ~<strong>21k
       sentences</strong> and 4 entity types. Its English test F1 (span-level exact match)
       shows two decades of progress:
     </p>
     <ul>
-      <li>best 2003 shared-task system (feature-based machine learning): ~88.8;</li>
+      <li>best system in the 2003 competition (machine learning on features designed by hand): ~88.8;</li>
       <li>BiLSTM-CRF, 2016: ~91;</li>
-      <li>BERT fine-tune, 2019: ~92.8;</li>
+      <li>fine-tuned BERT, 2019: ~92.8;</li>
       <li>modern state of the art: ≈ <strong>94</strong>.</li>
     </ul>
     <p>
-      Estimated human agreement is ~96–97, so the task is nearly saturated. Annotation
-      cost is the real constraint. Illustratively, quality NER labeling costs
-      <strong>$0.05–0.30 per entity</strong>. A custom 5-type extractor has typically cost
-      thousands of dollars of labeling before anyone measures the first F1.
+      Two people who label the same text agree at about ~96–97, so there is little left to gain. The real
+      problem is the cost of labeling. Illustratively, quality NER labeling costs
+      <strong>$0.05–0.30 per entity</strong>. Labeling for a custom extractor with 5 types has typically cost
+      thousands of dollars before the first test.
     </p>
   </div>
 
   <div class="connect callout">
     <div class="co-head">Connect the dots</div>
     <p>
-      Compare this with your GLiNER experience. You typed
-      <code>["person", "medication", "invoice number"]</code> at <em>inference time</em>
-      and got entities. There was no annotation bill and no retraining, and you invented
-      the types on the spot. Given this page's costs, that is a large change. Also note
-      the metric thread from M3.6 to M12. Span-F1's exact match is as strict as
-      recall@k's yes-or-no scoring. You will measure GLiNER with it in the next build.
+      Compare this with GLiNER. There you write
+      <code>["person", "medication", "invoice number"]</code> when you <em>run</em> the model,
+      and it returns entities. There is no labeling and no retraining, and you can invent
+      new types at any moment. Next to the costs on this page, that is a large change. The scoring stays the same:
+      the next page measures GLiNER with the same span-level F1.
     </p>
   </div>
 
   <div class="build callout">
-    <div class="co-head">Build: run classic NER, meet its menu</div>
+    <div class="co-head">Build: run classic NER and see its fixed list of types</div>
 <pre><code>from transformers import pipeline
 
 ner = pipeline("token-classification",
@@ -316,8 +324,8 @@ for e in ner(text):
 # and no prompt can add it. That limit is this page's point.
 </code></pre>
     <p>
-      Try texts from your own domain. Domain entities will fall outside the four-type
-      menu. The <code>aggregation_strategy</code> flag does the subword re-merging from
+      Try texts from your own domain. The model will miss entities that are not one of its four
+      types. The <code>aggregation_strategy</code> flag joins word pieces back into whole words, as in
       the animation. Keep this pipeline. The next page's build compares it directly
       with GLiNER.
     </p>
@@ -327,37 +335,37 @@ for e in ner(text):
   <p>
     Classic NER is an encoder plus a per-token classification head over <strong>BIO
     tags</strong>. It is scored by <strong>span-level exact-match F1</strong>. It is
-    accurate and mature. But its label menu is fixed in the head's shape. So every new
-    entity type becomes an annotation-and-retraining project. Keep that limit in mind.
-    The next page removes it with a technique you already know from your own
-    Retrieval-Augmented Generation (RAG) system.
+    accurate and well tested. But its list of labels is fixed in the head's shape. So every new
+    entity type means more labeling and retraining.
+    The next page removes that limit. It compares vectors of texts and labels, the same technique that
+    search systems use.
   </p>
 
   <div class="interview">
     <h2>Interview questions</h2>
     <details>
       <summary>Explain the BIO tagging scheme and why the B- prefix is necessary.</summary>
-      <div><p>Each token gets B-TYPE (entity begins), I-TYPE (entity continues) or O (outside). This turns span extraction into per-token classification. B- separates adjacent entities of the same type. "Paris Berlin Rome" as three LOCs needs B-LOC B-LOC B-LOC. A plain per-type tag would merge the neighbors into one span. Variants exist: BILOU and BIOES add Last and Unit tags for a slightly richer boundary signal. BIO is the standard. Bonus point: illegal sequences like O→I-PER need constrained decoding or a post-processing fix.</p></div>
+      <div><p>Each token gets B-TYPE (entity begins), I-TYPE (entity continues) or O (outside). This turns span extraction into per-token classification. B- separates adjacent entities of the same type. "Paris Berlin Rome" as three LOCs needs B-LOC B-LOC B-LOC. A plain per-type tag would merge the neighbors into one span. Variants exist: BILOU and BIOES also mark the last token of an entity and entities of only one token. BIO is the standard. Bonus point: illegal sequences like O→I-PER need constrained decoding or a post-processing fix.</p></div>
     </details>
     <details>
-      <summary>Why is NER evaluated with span-level exact-match F1, and what behavior does that create?</summary>
-      <div><p>NER consumers need complete spans with the correct type. "Google" when the entity is "Google India" is wrong in practice: it produces the wrong database key and the wrong link. So a prediction scores only if both boundary and type match exactly. A partial overlap counts as both a false positive and a false negative. Consequences: scores look low next to token accuracy, boundary errors cause most lost points, and systems invest heavily in boundary detection. It is M3.6's precision and recall made strict, with the same all-or-nothing scoring as recall@k.</p></div>
+      <summary>Why is NER evaluated with span-level exact-match F1, and what effects does that have?</summary>
+      <div><p>Programs that use NER output need complete spans with the correct type. "Google" when the entity is "Google India" is wrong in practice: it produces the wrong database key and the wrong link. So a prediction scores only if both boundary and type match exactly. A partial overlap counts as both a false positive and a false negative. Consequences: scores look low next to token accuracy, boundary errors cause most lost points, and teams work hard on finding exact boundaries.</p></div>
     </details>
     <details>
       <summary>How do you handle the subword/label alignment problem in NER fine-tuning?</summary>
-      <div><p>Labels are per word, but models tokenize into subwords (M5.1). "Pichai" becomes [Pi, ##chai]. The standard approach: give the word's label to its first subtoken and mask the rest from the loss (label −100 in Hugging Face, HF). At inference, merge subtokens back into words and spans (HF's aggregation_strategy). Alternatives exist, such as labeling every piece, but first-piece labeling is the convention. Alignment is a top source of silent bugs in custom NER code. An off-by-one alignment corrupts training labels without any error.</p></div>
+      <div><p>Labels are per word, but models tokenize into subwords (<a href="../05-transformer/tokenization-bpe-wordpiece.html">tokenization, M5.1</a>). "Pichai" becomes [Pi, ##chai]. The standard approach: give the word's label to its first subtoken and mask the rest from the loss (label −100 in Hugging Face, HF). At inference, merge subtokens back into words and spans (HF's aggregation_strategy). Alternatives exist, such as labeling every piece, but first-piece labeling is the convention. Alignment is a top source of silent bugs in custom NER code. If labels are shifted by one token, the model trains on wrong labels, and you get no error message.</p></div>
     </details>
     <details>
       <summary>What are offset mappings and why does production NER depend on them?</summary>
-      <div><p>Offset mappings are per-token (start_char, end_char) positions in the original string. Fast tokenizers return them with return_offsets_mapping=True. They are the only reliable bridge from model space back to text. Predicted token labels plus offsets give exact character spans. Those spans drive highlighting, entity linking, redaction and span-F1 scoring. Without offsets, teams rebuild spans by joining token strings. That breaks on whitespace, casing, Unicode normalization and byte-level tokens. The result is off-by-one spans that score zero and corrupt downstream consumers. A debug rule worth stating: when NER output "looks shifted", compare the offsets with the raw string before touching the model. Most such bugs live at the tensor↔text boundary, not in the weights.</p></div>
+      <div><p>Offset mappings are per-token (start_char, end_char) positions in the original string. Fast tokenizers return them with return_offsets_mapping=True. They are the only reliable way from token positions back to the text. Predicted token labels plus offsets give exact character spans. Those spans are used for highlighting, entity linking, redaction and span-F1 scoring. Without offsets, teams rebuild spans by joining token strings. That breaks on whitespace, casing, Unicode normalization and byte-level tokens. The result is off-by-one spans that score zero and corrupt downstream consumers. A debug rule worth stating: when NER output "looks shifted", compare the offsets with the raw string before touching the model. Most such bugs are in the conversion between tokens and text, not in the model.</p></div>
     </details>
     <details>
-      <summary>Why did strong encoders mostly retire CRF layers, and when is one still useful?</summary>
-      <div><p>A CRF adds learned label-transition scores and Viterbi decoding, so the whole output sequence is consistent. With BiLSTM encoders, whose per-token features could not see far, it added 1–2 F1. Transformers' bidirectional attention already gives every position rich context about neighboring labels. That shrinks the CRF's gain to a few tenths of a point. The gain rarely justifies the cost: slower training and decoding, and more machinery. A cheap transition mask at decode time handles illegal sequences such as I-PER after B-ORG. A CRF is still useful when:</p><ul><li>error analysis shows many structural violations;</li><li>entities are long, with strict internal structure;</li><li>the encoder is small or weak, as in edge deployment;</li><li>a regulated pipeline requires guaranteed-legal sequences rather than after-the-fact fixes.</li></ul></div>
+      <summary>Why are CRF layers mostly not needed with strong encoders, and when is one still useful?</summary>
+      <div><p>A CRF (Conditional Random Field) learns how likely each label is to follow another. It then picks the best label sequence for the whole sentence, so the output is consistent. With BiLSTM encoders, whose per-token features could not see far, it added 1–2 F1. Transformers' bidirectional attention already gives every position rich context about neighboring labels. That shrinks the CRF's gain to a few tenths of a point. The gain rarely justifies the cost: slower training and prediction, and more code. A simple rule at prediction time blocks illegal sequences such as I-PER after B-ORG. A CRF is still useful when:</p><ul><li>you see many impossible label sequences in the errors;</li><li>entities are long, with strict internal structure;</li><li>the encoder is small or weak, for example on a phone;</li><li>rules in your industry require that the model itself always outputs valid sequences.</li></ul></div>
     </details>
     <details>
       <summary>A stakeholder wants five new entity types added to your classic NER system. Walk through the real cost.</summary>
-      <div><ol><li>Annotation: write guidelines that cover edge cases and nested mentions. Label 500–2000+ examples per type, with two annotators per example for consistency (M8.2's 80%). This is the largest cost, likely thousands of dollars and weeks of time.</li><li>Retraining: the head gets a new shape, because the menu is part of the architecture. Run a full fine-tune and a hyperparameter pass.</li><li>Re-evaluation: measure span-F1 per type. Check the OLD types for regressions, because the head changed and M8.1's forgetting applies.</li><li>Redeploy and monitor.</li></ol><p>Then the pivot a strong candidate makes. For many use cases, a zero-shot system (GLiNER-class) or LLM extraction reaches 80–90% of the quality. Its extra cost per new type is close to zero. The classic pipeline is now the HIGH-precision option, not the default.</p></div>
+      <div><ol><li>Annotation: write guidelines that cover edge cases and nested mentions. Label 500–2000+ examples per type, with two annotators per example for consistency (<a href="../08-fine-tuning/the-finetune-recipe.html">M8.2</a>). This is the largest cost, likely thousands of dollars and weeks of time.</li><li>Retraining: the head gets a new shape, because the label list is part of the architecture. Fine-tune the model again and adjust the training settings.</li><li>Re-evaluation: measure span-F1 per type. Check that the OLD types did not get worse, because training on new data can overwrite old skills (catastrophic forgetting, M8.1).</li><li>Redeploy and monitor.</li></ol><p>A strong candidate then offers an alternative. For many use cases, a zero-shot system (one that needs no training for new types, such as GLiNER) or an LLM reaches 80–90% of the quality. Its extra cost per new type is close to zero. The classic pipeline is now the option for the HIGHEST precision, not the default.</p></div>
     </details>
   </div>
 

@@ -13,31 +13,39 @@
   <h1>Classical Features: BoW, TF-IDF, BM25</h1>
 
   <p>
-    Before embeddings, text became numbers by counting words.
-    Each term in the vocabulary gets one dimension.
-    Each (document, term) pair gets a weight, and almost all weights are zero.
-    These <strong>sparse features</strong> are still everywhere in production:
+    A model or a search engine needs numbers, not words.
+    The oldest way to get them is to count words.
+    Picture a table with one row per document and one column per word (term).
+    Each cell holds a weight: how much that word matters in that document.
+    Most documents use only a few of all possible words, so almost every cell is zero.
+    Such mostly-zero rows are called <strong>sparse features</strong>. They are still everywhere in production:
   </p>
   <ul>
     <li>as the first baseline for any classifier,</li>
-    <li>as the keyword half of hybrid search,</li>
+    <li>as the keyword half of hybrid search, which combines keyword search with search by meaning,</li>
     <li>as the ranking function inside Elasticsearch, OpenSearch and Lucene.</li>
   </ul>
   <p>
     This page builds them step by step, from bag of words (BoW) to BM25, with worked numbers.
-    It shows the scikit-learn and BM25 libraries.
-    It also maps everything onto Postgres full-text search, which you may already use.
+    BM25 is the formula most search engines use to rank results.
+    The page shows the scikit-learn and BM25 libraries.
+    It also maps everything onto the full-text search built into Postgres.
+  </p>
+  <p>
+    The main idea is short. A word counts more if it is frequent in this document and rare in all the others.
+    TF-IDF and BM25 are two formulas for that idea.
   </p>
 
   <div class="connect callout">
-    <div class="co-head">Where this sits</div>
+    <div class="co-head">The main limit: no synonyms</div>
     <p>
-      A bag-of-words vector is a sum of one-hot vectors, so it shares their main flaw.
-      "refund" and "reimbursement" are separate dimensions with no overlap (orthogonal).
-      Zero overlap means zero similarity, even for synonyms.
+      Every word gets its own column.
+      "refund" and "reimbursement" are two unrelated columns, so two texts that use them share nothing.
+      Their similarity is zero, although the words mean the same.
+      The older one-hot encoding, one vector per word with a single 1 in it, has the same flaw.
       <a href="../../cb-ml-transformers/02-embeddings/one-hot-and-why-it-fails.html">One-hot &amp; why it fails</a>
-      explains that limit and how dense embeddings remove it.
-      This page uses sparse features on purpose, for jobs where that flaw does not matter or even helps.
+      explains that limit and how dense embeddings (short vectors that represent meaning) remove it.
+      This page uses sparse features on purpose. In some jobs exact words are what you want.
     </p>
   </div>
 
@@ -83,18 +91,25 @@
     It ignores word order.
     The <strong>analyzer</strong> decides what counts as a term.
     By default, scikit-learn lowercases text and keeps tokens of two or more word characters.
-    Two extensions recover some of the information that order and spelling carry:
+    Without word order, "card not working" and "not card working" look the same.
+    Two extensions bring back some of the lost information.
+    Both use n-grams, which are runs of n neighboring words or characters:
   </p>
   <ul>
     <li><strong>Word n-grams</strong> (<code>ngram_range=(1, 2)</code>) add word pairs such as
       <code>"not working"</code> and <code>"credit card"</code>.
-      A single-word (unigram) model cannot tell these apart from "working" and "card".</li>
+      A model with only single words (unigrams) sees "not" and "working" separately and cannot know they belong together.</li>
     <li><strong>Character n-grams</strong> (<code>analyzer="char_wb"</code>, n = 3 to 5) split each word into overlapping character pieces.
       They survive typos: "refnud" still shares "ref" and "fun" with "refund".
       They handle word forms such as "refunded" and "refunding".
       They also work for languages without clear word boundaries.
-      fastText uses the same idea for sub-words.</li>
+      fastText, a small text classifier, uses the same idea.</li>
   </ul>
+
+  <p>
+    The code builds all three kinds of features and prints the terms each one finds.
+    <code>CSR</code> in the comments is a storage format for sparse data. Section 4 explains it.
+  </p>
 
 <pre><code>from sklearn.feature_extraction.text import CountVectorizer
 
@@ -120,7 +135,7 @@ print(chars.get_feature_names_out()[:6])         # ' re', ' ref', 'efu', 'efun',
   <h2>2. Weight: TF-IDF, with numbers</h2>
 
   <p>
-    Raw counts let frequent, uninformative words dominate.
+    With raw counts, words such as "the" get the biggest numbers, although they say nothing about the topic.
     <strong>TF-IDF</strong> fixes this by multiplying two numbers:
   </p>
   <ul>
@@ -128,12 +143,15 @@ print(chars.get_feature_names_out()[:6])         # ' re', ' ref', 'efu', 'efun',
     <li>the inverse document frequency (IDF): high for terms that appear in few documents.</li>
   </ul>
   <p>
+    A word gets a high weight only if both are high: it is frequent here and rare elsewhere.
+  </p>
+  <p>
     scikit-learn's default formula (<code>smooth_idf=True</code>) is:
   </p>
 
   <div class="formula">
     <div class="math">tfidf(t, d) = tf(t, d) × idf(t),&nbsp;&nbsp; idf(t) = ln((1 + N) / (1 + df(t))) + 1</div>
-    <div class="plain">Each document vector is then scaled to unit length (<b>L2 norm</b>). A long document therefore cannot score higher only because it has more words. <b>N</b> is the number of documents. <b>df(t)</b> is how many documents contain t. With <code>sublinear_tf=True</code>, tf is replaced by <b>1 + ln(tf)</b>.</div>
+    <div class="plain"><b>t</b> is a term and <b>d</b> is a document. <b>N</b> is the number of documents. <b>df(t)</b> is how many documents contain t. <b>ln</b> is the natural logarithm. It makes the weight grow slowly, so very rare terms do not take over. Each document vector is then divided by its length (<b>L2 norm</b>, the square root of the summed squares), so every vector has length 1. A long document therefore cannot score higher only because it has more words. With <code>sublinear_tf=True</code>, tf is replaced by <b>1 + ln(tf)</b>.</div>
   </div>
 
   <p>Here is a worked example on the three documents above (N = 3):</p>
@@ -156,6 +174,10 @@ print(chars.get_feature_names_out()[:6])         # ' re', ' ref', 'efu', 'efun',
     Repeating a word now helps less.
     In document 3, the rarer word "track" gets 0.6809, while "my" and "order" get 0.5179 each.
   </p>
+  <p>
+    The code reproduces these numbers.
+    At the end it compares a query with all documents by cosine similarity: 1 means the same direction, 0 means no shared terms.
+  </p>
 
 <pre><code>from sklearn.feature_extraction.text import TfidfVectorizer
 
@@ -172,7 +194,12 @@ print(tfidf_sub.fit_transform(docs)[1].toarray().round(4))
 q = tfidf.transform(["refund for my order"])   # 'for' is not in the vocabulary: ignored
 print((X @ q.T).toarray().ravel().round(3))     # [1.    0.482 0.598]  -&gt; doc 1 is the best match</code></pre>
 
-  <h2>3. Build the vocabulary: the knobs that matter</h2>
+  <h2>3. Build the vocabulary: the settings that matter</h2>
+
+  <p>
+    These settings decide which terms get a column.
+    Too many columns cost memory and add noise. Too few lose useful words.
+  </p>
 
   <table class="libs">
     <tr><th>Parameter</th><th>What it does</th><th>Typical setting</th></tr>
@@ -187,7 +214,7 @@ print((X @ q.T).toarray().ravel().round(3))     # [1.    0.482 0.598]  -&gt; doc
   </table>
 
   <p>
-    A fitted vocabulary is <strong>state</strong>.
+    A fitted vocabulary is <strong>state</strong>: data that the model needs later, such as "column 17 means refund".
     You must fit it on training data only and save it with the model.
     <code>HashingVectorizer</code> removes that state.
     It maps each term to a column with a hash function, so there is no vocabulary to fit, store or keep in sync.
@@ -195,12 +222,16 @@ print((X @ q.T).toarray().ravel().round(3))     # [1.    0.482 0.598]  -&gt; doc
   </p>
   <ul>
     <li>It works on streams, with models that learn incrementally (<code>partial_fit</code>).</li>
-    <li>Parallel workers need no coordination.</li>
+    <li>Parallel workers need no coordination, because the same hash gives the same column everywhere.</li>
   </ul>
   <p>
     It has two costs.
     Two terms can share a column (a collision), which is rare with 2<sup>20</sup> columns.
     You also cannot map a column back to a term, so explanations get harder.
+  </p>
+  <p>
+    The code first combines word and character features, a common production setup.
+    It then shows the hashing version of the same idea.
   </p>
 
 <pre><code>import numpy as np
@@ -224,7 +255,7 @@ hashed = make_pipeline(
 Xh = hashed.fit_transform(["refund my order", "track my order"])
 print(Xh.shape)                                # (2, 1048576), still only a few non-zeros per row</code></pre>
 
-  <h2>4. Store sparse: why CSR scales</h2>
+  <h2>4. Store sparse: keep only the non-zero cells</h2>
 
   <p>
     Take 1 million documents and a 200,000-term vocabulary.
@@ -242,8 +273,9 @@ print(Xh.shape)                                # (2, 1048576), still only a few 
   </ul>
   <p>
     That is about 100M × (4 + 4) bytes ≈ 0.8&nbsp;GB, a thousand times smaller.
-    A linear model needs only row slicing and matrix-vector products, and both touch only non-zeros.
-    That is why a logistic regression on millions of TF-IDF rows trains on a laptop.
+    A linear model multiplies each cell by a learned weight and adds up the results.
+    Zero cells add nothing, so the code skips them.
+    That is why a logistic regression (a simple linear classifier) on millions of TF-IDF rows trains on a laptop.
   </p>
 
 <pre><code>import scipy.sparse as sp
@@ -269,22 +301,23 @@ sp.save_npz("X_train.npz", X)</code></pre>
   <h2>5. Weight for ranking: BM25</h2>
 
   <p>
-    TF-IDF with cosine similarity is a reasonable ranker.
+    Ranking means sorting documents by how well they match a query.
+    TF-IDF with cosine similarity does this reasonably well.
     Search engines use <strong>BM25</strong> (Okapi Best Matching 25) instead, because it fixes two things:
   </p>
   <ul>
     <li>Term frequency <strong>saturates</strong>: the tenth "refund" adds much less than the second.</li>
-    <li>Length normalization is <strong>tunable</strong>: one match in a long document counts as weaker evidence than one match in a short document.</li>
+    <li>Length normalization is <strong>tunable</strong>: one match in a long document counts less than one match in a short document. A long text contains many words, so a match there may be chance. A setting controls how strong this effect is.</li>
   </ul>
   <p>
-    BM25 is the default similarity in Lucene.
+    BM25 is the default scoring formula in Lucene, a widely used search library.
     Elasticsearch, OpenSearch and Solr all build on Lucene, so they use it too.
   </p>
 
   <div class="formula">
     <div class="math">score(D, Q) = Σ<sub>t∈Q</sub> IDF(t) · f(t,D)·(k1 + 1) / ( f(t,D) + k1·(1 − b + b·|D|/avgdl) )</div>
     <div class="math">IDF(t) = ln( 1 + (N − n<sub>t</sub> + 0.5) / (n<sub>t</sub> + 0.5) )</div>
-    <div class="plain"><b>f(t,D)</b> is the count of t in D. <b>|D|</b> is the document length in terms, and <b>avgdl</b> is the average length. <b>n<sub>t</sub></b> is the number of documents containing t. <b>k1</b> (typically 1.2 to 2.0) controls saturation. The TF part can never exceed k1 + 1, and k1 = 0 means "present or not". <b>b</b> (0 to 1, typically 0.75) controls length normalization. b = 0 ignores length, and b = 1 normalizes fully by length.</div>
+    <div class="plain">In words: for each query term, multiply how rare it is (IDF) by how often it occurs here (the TF part), then add up the results. <b>D</b> is the document and <b>Q</b> is the query. <b>f(t,D)</b> is the count of t in D. <b>|D|</b> is the document length in terms, and <b>avgdl</b> is the average length. <b>n<sub>t</sub></b> is the number of documents containing t. <b>N</b> is the number of documents. <b>k1</b> (typically 1.2 to 2.0) controls saturation: how fast extra repeats stop counting. The TF part can never exceed k1 + 1, and k1 = 0 means "present or not". <b>b</b> (0 to 1, typically 0.75) controls length normalization. b = 0 ignores length, and b = 1 normalizes fully by length.</div>
   </div>
 
   <p>
@@ -293,7 +326,11 @@ sp.save_npz("X_train.npz", X)</code></pre>
     "where is my order it has not arrived and i want a refund now".
     So N = 4, and avgdl = (3 + 3 + 3 + 14) / 4 = 5.75.
     Both query terms appear in 3 of 4 documents, so IDF = ln(1 + 1.5/3.5) = <strong>0.3567</strong>.
-    A term found in only one document would get 1.204, so rare terms dominate the score.
+    A term found in only one document would get 1.204, so rare terms have the biggest effect on the score.
+  </p>
+  <p>
+    In the table, the length factor is the part of the formula that grows with document length.
+    A bigger length factor makes the TF part smaller.
   </p>
 
   <table class="libs">
@@ -309,7 +346,11 @@ sp.save_npz("X_train.npz", X)</code></pre>
     Document 4 shows length normalization.
     It matches both terms, like document 1, but scores about half as much.
     The reason is its length: 2.4 times the average.
-    With b = 0, it would tie document 1.
+    With b = 0, length would not matter and it would get the same score as document 1.
+  </p>
+  <p>
+    The code runs two BM25 libraries on this corpus.
+    A stemmer, used in the first part, cuts word endings so "refunds" matches "refund".
   </p>
 
 <pre><code>import bm25s
@@ -334,13 +375,13 @@ print(okapi.get_scores(["refund", "order"]).round(3))
 # rank_bm25's Okapi IDF is ln((N - n + 0.5)/(n + 0.5)) with a floor for common terms,
 # so absolute scores differ from Lucene/bm25s. Rankings are usually close; do not mix scores.</code></pre>
 
-  <h2>6. The Postgres equivalent you already know</h2>
+  <h2>6. The same steps in Postgres full-text search</h2>
 
   <p>
-    Postgres full-text search (FTS) is the same pipeline:
+    Postgres full-text search (FTS) has the same stages built in:
   </p>
   <ul>
-    <li><code>to_tsvector</code> is the analyzer. It lowercases, removes stop words and reduces words to stems (lexemes) with the Snowball stemmer.</li>
+    <li><code>to_tsvector</code> is the analyzer. It lowercases, removes stop words and cuts words to their stems with the Snowball stemmer. Postgres calls the results lexemes.</li>
     <li>A GIN (Generalized Inverted Index) index is the inverted index: it maps each lexeme to the rows that contain it.</li>
     <li><code>ts_rank</code> is the weighting.</li>
   </ul>
@@ -348,8 +389,9 @@ print(okapi.get_scores(["refund", "order"]).round(3))
     There is one important difference.
     <code>ts_rank</code> and <code>ts_rank_cd</code> score by how often and how close together the query lexemes occur.
     They can also normalize by length.
-    They use <strong>no corpus statistics</strong>, though, so a rare term counts the same as a common one.
-    That makes them closer to normalized TF than to BM25.
+    They use <strong>no corpus statistics</strong>, though: they never check how many other rows contain the word.
+    A rare term therefore counts the same as a common one.
+    In the terms of this page, they have the TF part but no IDF.
   </p>
   <p>
     Two extensions bring real BM25 into Postgres:
@@ -383,7 +425,7 @@ LIMIT 20;</code></pre>
   <ul>
     <li><strong>Postgres FTS</strong> when search is a secondary feature over data already in Postgres.</li>
     <li><strong>A BM25 extension</strong> when relevance matters and you want to stay in one database.</li>
-    <li><strong>Elasticsearch or OpenSearch</strong> when you need per-language analyzers, facets, typo tolerance and scale beyond one node.</li>
+    <li><strong>Elasticsearch or OpenSearch</strong> when you need per-language analyzers, counts per category next to the results (facets), typo tolerance and scale beyond one node.</li>
   </ul>
 
   <h2>7. When sparse features still beat embeddings</h2>
@@ -391,27 +433,29 @@ LIMIT 20;</code></pre>
   <table class="libs">
     <tr><th>Situation</th><th>Why sparse wins</th></tr>
     <tr><td>Exact identifiers: order IDs, product codes (SKUs), error codes, ticket numbers, security advisory (CVE) IDs</td><td>An embedding model maps <code>E-4471</code> and <code>E-4417</code> to nearly the same vector. BM25 matches the exact token.</td></tr>
-    <tr><td>Rare or new words: product names, drug names, new jargon</td><td>The embedding model never saw them. IDF makes them the strongest signal.</td></tr>
-    <tr><td>Tiny training sets for classification</td><td>TF-IDF plus logistic regression with a few hundred labels is a strong, stable baseline (<a href="../04-classification/tfidf-linear-baseline.html">M4.2</a>).</td></tr>
-    <tr><td>Strict latency, or CPU only</td><td>Sparse dot products and inverted-index lookups take microseconds. No model inference runs.</td></tr>
+    <tr><td>Rare or new words: product names, drug names, new jargon</td><td>The embedding model never saw them. In BM25, a rare word gets a high IDF, so it counts the most.</td></tr>
+    <tr><td>Tiny training sets for classification</td><td>TF-IDF plus logistic regression with a few hundred labels is a strong, stable baseline (the TF-IDF baseline, <a href="../04-classification/tfidf-linear-baseline.html">M4.2</a>).</td></tr>
+    <tr><td>Strict latency, or CPU only</td><td>Multiplying the few non-zero cells, or looking up a word in the index, takes microseconds. No neural model runs.</td></tr>
     <tr><td>Explainability</td><td>Every score breaks down into named terms and their weights.</td></tr>
     <tr><td>Exact-phrase or boolean requirements (legal, compliance search)</td><td>Users expect "this phrase, this document", not "similar meaning".</td></tr>
   </table>
 
   <p>
-    Embeddings win on paraphrase ("money back" vs "refund"), on matching across languages and on conceptual queries.
+    Embeddings win when the words differ but the meaning is the same ("money back" vs "refund").
+    They also win across languages, and on queries that describe an idea instead of naming it.
     In practice you use both.
   </p>
 
-  <h2>8. Select features: chi-squared</h2>
+  <h2>8. Select features: keep the most useful terms</h2>
 
   <p>
     With word and character n-grams, the vocabulary reaches hundreds of thousands of columns.
     Linear models with regularization (a penalty on large weights) handle that well.
     Feature selection still helps for small data, smaller models and readable explanations.
-    The <strong>chi-squared (χ²) test</strong> scores how strongly each term's presence depends on the class.
+    The <strong>chi-squared (χ²) test</strong> scores how strongly a term is tied to a class.
+    "refund" appears mostly in billing tickets, so it scores high. "hello" appears everywhere, so it scores low.
     <code>SelectKBest(chi2, k=...)</code> keeps the top k terms.
-    Fit it inside the pipeline, so it sees only the training folds.
+    Fit it inside the pipeline, so it sees only training data and never the test set.
   </p>
 
 <pre><code>import numpy as np
@@ -439,19 +483,24 @@ for label in sorted(df["label"].unique())[:3]:
     print(label, list(top))
 # billing  ['refund', 'charged', 'charged twice', 'invoice', 'card', 'payment']   (illustrative)</code></pre>
 
-  <h2>9. Where this goes: hybrid search</h2>
+  <h2>9. Combine with embeddings: hybrid search</h2>
 
   <p>
-    BM25 and dense retrieval fail on different queries.
-    Combining them is therefore the standard production retriever.
+    BM25 misses synonyms. Search by embeddings (dense retrieval) can miss exact codes.
+    Because they fail on different queries, production search usually runs both.
     Each method returns its own top-k list, and you merge the lists.
     Scores from the two methods are on different scales.
-    The robust merge is <strong>reciprocal rank fusion (RRF)</strong>, which uses only the ranks.
-    <a href="../07-similarity-search/hybrid-search-and-reranking.html">M7.2</a> builds the full pipeline with a re-ranker.
+    Adding the scores would let one method drown out the other.
+    <strong>Reciprocal rank fusion (RRF)</strong> avoids this by using only the position in each list.
+    A document gets 1 / (k + rank) points from each list, where k is a constant, usually 60.
+    Documents near the top of both lists win.
+    The hybrid search lesson (<a href="../07-similarity-search/hybrid-search-and-reranking.html">M7.2</a>) builds the full pipeline.
+    It adds a re-ranker, a model that sorts the best results again more carefully.
   </p>
   <p>
     Learned sparse models such as SPLADE sit between the two.
-    A transformer produces sparse term weights, and those weights still go into an inverted index.
+    A neural model (a transformer) decides the weight of each term, and may add related terms that the text does not contain.
+    Those weights still go into an inverted index.
   </p>
 
 <pre><code>def rrf(rankings: list[list[str]], k: int = 60, top: int = 10) -&gt; list[tuple[str, float]]:
@@ -478,7 +527,7 @@ print(rrf([bm25_ids, dense_ids])[:3])
     <tr><td>rank_bm25</td><td>Minimal BM25 in pure Python, for small corpora and tests</td><td>bm25s</td></tr>
     <tr><td>PyStemmer</td><td>Snowball stemmers for the BM25 analyzer</td><td>NLTK stemmers, spaCy lemmas</td></tr>
     <tr><td>Postgres FTS, pg_textsearch, pg_search</td><td>Analyzer, GIN inverted index and ranking inside the database</td><td>A separate search engine</td></tr>
-    <tr><td><code>SelectKBest(chi2)</code></td><td>Keeps the terms that depend most on the class</td><td>Logistic regression with L1 regularization</td></tr>
+    <tr><td><code>SelectKBest(chi2)</code></td><td>Keeps the terms that depend most on the class</td><td>Logistic regression with L1 regularization (a penalty that sets weak weights to zero)</td></tr>
   </table>
 
   <h2>In production</h2>
@@ -488,30 +537,31 @@ print(rrf([bm25_ids, dense_ids])[:3])
       The vocabulary dictionary takes most of the memory, so set <code>min_df</code> and <code>max_features</code>.
       Use <code>HashingVectorizer</code> or Spark when the vocabulary does not fit.</li>
     <li><strong>Fit once, transform everywhere.</strong> Fit the vectorizer on training data.
-      Save it inside the same Pipeline as the model (<a href="classical-models.html">M1.4</a>).
+      Save it inside the same Pipeline as the model (classical models, <a href="classical-models.html">M1.4</a>).
       At serving time, call only <code>transform</code>.
       Refitting on serving data changes what each column means.</li>
     <li><strong>BM25 parameters.</strong> The defaults (k1 around 1.2 to 1.5, b = 0.75) work well.
       Tune them only with a labeled query set.
       Short fields such as titles often need a lower b.
-      Measure with nDCG@10 (a rank-weighted relevance score) or recall@k
+      Measure with nDCG@10 (how good the top 10 are, with more weight on the first places) or recall@k (how many relevant documents are in the top k)
       (<a href="../07-similarity-search/hybrid-search-and-reranking.html">M7.2</a>).</li>
     <li><strong>Index updates.</strong> IDF and avgdl depend on the whole corpus.
       Search engines update them incrementally.
       With bm25s or a fitted <code>TfidfVectorizer</code>, you rebuild the index on a schedule.
       New terms stay invisible until the next rebuild.</li>
-    <li><strong>Analyzer parity.</strong> The query must go through exactly the same analyzer as the documents:
+    <li><strong>Use one analyzer for queries and documents.</strong> The query must go through exactly the same analyzer as the documents:
       same stemmer, same stop words, same lowercasing.
-      Most "search does not find it" bugs are an analyzer mismatch.</li>
+      If documents are stemmed to "refund" and the query stays "refunds", they never match.
+      Most "search does not find it" bugs have this cause.</li>
   </ul>
 
   <div class="pitfall callout">
     <div class="co-head">Pitfalls</div>
-    <p><strong>Fitting the vectorizer on all data before the split.</strong> IDF and the vocabulary then contain test-set information, so test scores come out too high. Put the vectorizer inside the Pipeline and cross-validate the whole Pipeline.</p>
+    <p><strong>Fitting the vectorizer on all data before the split.</strong> IDF and the vocabulary then contain test-set information, so test scores come out too high. Put the vectorizer inside the Pipeline and test the whole Pipeline on several train/test splits (cross-validation).</p>
     <p><strong>The built-in English stop-word list.</strong> It removes "not", "no", "never" and other words that carry sentiment and intent. Prefer <code>max_df</code> or a list you have reviewed.</p>
     <p><strong>Default token_pattern on codes.</strong> It drops one-character tokens and splits "A-4471" on the hyphen. Set a pattern that keeps the identifiers your users search for.</p>
-    <p><strong>Densifying.</strong> <code>.toarray()</code>, centering scalers and some libraries convert CSR to dense without warning. Memory then runs out. Check the type after every pipeline step.</p>
-    <p><strong>Comparing scores across systems.</strong> BM25 scores from rank_bm25, bm25s, Lucene and ts_rank are on different scales. Fuse results by rank, not by raw score.</p>
+    <p><strong>Turning the sparse matrix dense.</strong> <code>.toarray()</code>, scalers that subtract the mean (centering) and some libraries store every zero cell, without a warning. Memory then runs out. Check the type after every pipeline step.</p>
+    <p><strong>Comparing scores across systems.</strong> BM25 scores from rank_bm25, bm25s, Lucene and ts_rank are on different scales. Merge results by rank, not by raw score.</p>
   </div>
 
   <div class="xref callout">
@@ -529,7 +579,7 @@ print(rrf([bm25_ids, dense_ids])[:3])
   <p>
     Sparse features count terms and give rare terms more weight.
     Use TF-IDF for classification features.
-    Use BM25 for ranking, with saturation (k1) and length normalization (b).
+    Use BM25 for ranking. Its k1 limits the effect of repeated words, and its b corrects for document length.
     Sparse features are cheap, exact and explainable.
     They still win on IDs, codes and rare words.
     That is why production search combines them with embeddings instead of replacing them.
@@ -541,7 +591,7 @@ print(rrf([bm25_ids, dense_ids])[:3])
     <details>
       <summary>Explain BM25 and what k1 and b do.</summary>
       <div>
-        <p>BM25 scores a document for a query. The score is a sum over query terms of IDF times a saturating term-frequency function. IDF is high for terms that occur in few documents. k1 controls saturation. The TF part rises with the count but never exceeds k1 + 1, so the tenth occurrence adds little. k1 = 0 reduces it to plain presence. b controls length normalization. The formula scales k1 by the document's length relative to the average. With b = 0.75, a long document needs more occurrences to score as well as a short one. With b = 0, length is ignored. Lucene's defaults are k1 = 1.2 and b = 0.75.</p>
+        <p>BM25 scores a document for a query. For each query term, it multiplies the IDF by a term-frequency part that levels off (saturates). It then adds up the results. IDF is high for terms that occur in few documents. k1 controls saturation. The TF part rises with the count but never exceeds k1 + 1, so the tenth occurrence adds little. k1 = 0 reduces it to plain presence. b controls length normalization. The formula scales k1 by the document's length relative to the average. With b = 0.75, a long document needs more occurrences to score as well as a short one. With b = 0, length is ignored. Lucene's defaults are k1 = 1.2 and b = 0.75.</p>
       </div>
     </details>
 
@@ -555,7 +605,7 @@ print(rrf([bm25_ids, dense_ids])[:3])
     <details>
       <summary>Why can a TF-IDF matrix with a million columns train on a laptop?</summary>
       <div>
-        <p>It is stored sparse. Each document has maybe a hundred distinct terms. The CSR format stores only those values, plus their column indices and row pointers. That is about a thousand times smaller than a dense matrix. Linear models and matrix-vector products visit only the non-zeros. Cost therefore scales with the number of non-zeros, not with rows times columns. You must avoid operations that make the matrix dense, such as mean-centering or calling <code>toarray()</code>.</p>
+        <p>It is stored sparse. Each document has maybe a hundred distinct terms. The Compressed Sparse Row (CSR) format stores only those values, plus their column numbers and the start of each row. That is about a thousand times smaller than a dense matrix. Linear models and matrix-vector products visit only the non-zeros. Cost therefore grows with the number of non-zeros, not with rows times columns. You must avoid operations that make the matrix dense, such as subtracting the mean or calling <code>toarray()</code>.</p>
       </div>
     </details>
 
@@ -567,9 +617,9 @@ print(rrf([bm25_ids, dense_ids])[:3])
     </details>
 
     <details>
-      <summary>When do sparse lexical methods beat dense embeddings?</summary>
+      <summary>When do sparse, word-based (lexical) methods beat dense embeddings?</summary>
       <div>
-        <p>They win when exact tokens matter. Examples are order IDs, product codes, error codes, legal phrases, and rare or new terms the embedding model never saw. Embeddings put near-identical codes close together, which is wrong for lookup. They may also ignore an unseen product name. Sparse methods also win on latency, CPU-only deployment, tiny training sets and explainability. Embeddings win on paraphrases and conceptual queries. That is why the production default is hybrid retrieval: fuse both lists with reciprocal rank fusion (RRF), then re-rank.</p>
+        <p>They win when exact tokens matter. Examples are order IDs, product codes, error codes, legal phrases, and rare or new terms the embedding model never saw. Embeddings put near-identical codes close together, which is wrong for lookup. They may also ignore an unseen product name. Sparse methods also win on latency, CPU-only deployment, tiny training sets and explainability. Embeddings win when the query and the document use different words for the same idea. That is why the production default is hybrid retrieval: fuse both lists with reciprocal rank fusion (RRF), then re-rank.</p>
       </div>
     </details>
 

@@ -13,9 +13,11 @@
   <h1>LoRA, QLoRA &amp; PEFT</h1>
 
   <p>
-    M7.2 ended on an open problem. Fully fine-tuning a 7B model needs ~110+ GB of memory,
-    while running it needs 14 GB. This page resolves that gap with one of the most useful
-    ideas in applied machine learning (ML) this decade:
+    Fine-tuning means training an existing model a little more on your own data. For large
+    models it needs a lot of memory. Fully fine-tuning a 7B model (7 billion parameters) needs ~110+ GB,
+    while running it needs 14 GB (<a href="../07-compute-and-scale/model-memory-math.html">memory math, M7.2</a>). The reason is that training stores several
+    extra numbers for every parameter it changes. This page shows a widely used solution:
+    change far fewer parameters.
   </p>
   <ul>
     <li><strong>Low-Rank Adaptation (LoRA)</strong> adapts a multi-billion-parameter model
@@ -26,36 +28,41 @@
       methods that train a small add-on instead of the whole model.</li>
   </ul>
   <p>
-    The math is M1.3's matrix arithmetic. The real insight is <em>why so few parameters
+    The math is ordinary matrix multiplication (<a href="../01-math/matrices-transform.html">M1.3</a>). The interesting question is <em>why so few parameters
     are enough</em>.
   </p>
 
-  <h2>The insight: weight CHANGES are simple</h2>
+  <h2>Why it works: the change in the weights is simple</h2>
 
   <p>
-    Full fine-tuning learns ΔW for every weight matrix. ΔW is the difference between the
-    adapted and the original weights. LoRA's hypothesis is that <strong>ΔW is
-    low-rank</strong>: it acts along only a few directions. Experiments confirm this for
+    Full fine-tuning changes every weight matrix W. Call the change ΔW ("delta W"): the
+    new weights minus the original ones. LoRA assumes that <strong>ΔW is
+    low-rank</strong>. That means the big table of changes can be built from a few simple
+    patterns. Experiments confirm this for
     typical fine-tuning tasks. The change is simple even though the knowledge is not.
   </p>
   <p>
-    Why would that be? Fine-tuning does not rebuild language skill. It <em>steers</em>
-    machinery that already exists. Examples: "pay more attention to legal terms" or "use
-    this response format". Such steering touches a few directions in the representation
-    space, not all 4,096. A matrix that acts in only r directions can be written as the
-    product of two thin matrices. Thin matrices are cheap to train.
+    Why would that be? Fine-tuning does not teach language again. It <em>adjusts</em>
+    skills the model already has. Examples: "pay more attention to legal terms" or "use
+    this response format". Inside the model, each token is a vector of 4,096 numbers. Such an adjustment moves these
+    vectors in a few directions, not in all 4,096.
+  </p>
+  <p>
+    There is a useful fact about such matrices. If a matrix acts in only r directions, you can write it as the
+    product of two thin matrices, one with r rows and one with r columns. The number r is called the rank.
+    Thin matrices hold few numbers, so they are cheap to train.
   </p>
 
   <div class="formula">
     <div class="math">W_effective = W_frozen + (α/r) · B·A &nbsp;&nbsp; A: r×d, B: d×r, r ≪ d</div>
     <div class="plain">
       <b>In plain words:</b> leave the large pretrained W untouched. Add a thin side path
-      next to it. Matrix A compresses the input to r numbers, and matrix B expands it back.
+      next to it. Matrix A compresses the input from d numbers to r numbers, and matrix B expands it back to d.
       The side path's output is added to W's output. Only A and B train. The factor α/r
-      scales how strongly the side path contributes.
+      sets how strongly the side path contributes (α is a number you choose). The sign ≪ means "much smaller than".
       <br><b>Example:</b> for d=4096 and r=16, A and B hold 131k parameters, next to W's
-      16.8M. That is <b>0.8%</b>. Because the path is added (like M5.5's residual
-      connection), the model keeps its original behavior unless training changes A and B.
+      16.8M. That is <b>0.8%</b>. Because the path is added (like a residual
+      connection, <a href="../05-transformer/residuals-layernorm-ffn.html">M5.5</a>), the model keeps its original behavior unless training changes A and B.
     </div>
   </div>
 
@@ -107,67 +114,71 @@
         svg: "#fig-lora svg",
         caption: "#fig-lr8-cap",
         steps: [
-          { caption: "One attention matrix in an 8B model holds 16.8M parameters. LoRA freezes it. It gets no gradients and no optimizer state, and training cannot overwrite what it knows." },
+          { caption: "One attention matrix in an 8B model holds 16.8M parameters. LoRA freezes it. Frozen means it does not change. So training needs no gradients and no optimizer state for it, and cannot overwrite what it knows." },
           { caption: "The side path compresses the input to rank r=16 (matrix A), expands it back (matrix B), and ADDS the result to W's output. Only these thin matrices train. B starts at zero, so on step one the model behaves EXACTLY like the original.", show: ["#bypass"], holdMs: 6600 },
-          { caption: "The count: 131k trainable parameters beside 16.8M frozen ones. Across a whole 8B model with r=16, attention matrices alone give ~14M trainable parameters. All linear layers give ~42M, about two MiniLMs' worth, steering an 8B model.", show: ["#counts"] },
-          { caption: "M7.2's bill shrinks. Gradients and Adam state exist only for the ~0.5% that trains. Full fine-tuning's ~130 GB becomes ~18 GB. QLoRA (next section) cuts further.", show: ["#mem-collapse"], holdMs: 6400 }
+          { caption: "The count: 131k trainable parameters beside 16.8M frozen ones. Across a whole 8B model with r=16, attention matrices alone give ~14M trainable parameters. All linear layers (every weight matrix in the blocks) give ~42M. That is about 0.5% of the model.", show: ["#counts"] },
+          { caption: "Training memory shrinks (M7.2). Gradients and optimizer state (Adam's running averages) exist only for the ~0.5% that trains. Full fine-tuning's ~130 GB becomes ~18 GB. QLoRA (next section) cuts further.", show: ["#mem-collapse"], holdMs: 6400 }
         ]
       });
     });
   </script>
 
-  <h2>The knobs, and QLoRA's final squeeze</h2>
+  <h2>LoRA's settings, deployment options, and QLoRA</h2>
 
   <p>
     LoRA has three main settings:
   </p>
   <ul>
     <li><strong>r (rank)</strong> is the side path's width. Typical values are 8–64. Higher
-      r allows a more complex change but adds parameters. Returns drop off quickly, and
-      r=16 is the common default.</li>
+      r allows a more complex change but adds parameters. Going higher soon helps very little, and
+      r=16 is a common default.</li>
     <li><strong>alpha (α)</strong> scales the side path's output by α/r. A common convention
-      is α = 2r. Because the factor divides by r, raising r alone shrinks each direction's
-      contribution. Rank-stabilized LoRA (rsLoRA) divides by √r instead, so higher ranks
-      keep learning. In <code>peft</code> you enable it with <code>use_rslora=True</code>.</li>
-    <li><strong>target_modules</strong> lists which matrices get a side path. Minimal recipes
-      target attention's W_Q and W_V. The modern default is every linear layer, including
-      the Feed-Forward Network (FFN). Recall M5.5: the FFN holds about ⅔ of the parameters.</li>
+      is α = 2r. Because the factor divides by r, raising r alone makes each direction
+      count less. At high ranks the side path can then learn too slowly. Rank-stabilized LoRA (rsLoRA) divides by √r instead, which avoids this. In <code>peft</code> you enable it with <code>use_rslora=True</code>.</li>
+    <li><strong>target_modules</strong> lists which matrices get a side path. Small setups
+      choose only two attention matrices, W_Q (queries) and W_V (values). The modern default is every linear layer, including
+      the Feed-Forward Network (FFN), the part of each block that holds about ⅔ of the parameters (M5.5).</li>
   </ul>
   <p>
     <strong>Deployment options.</strong> After training you have two choices:
   </p>
   <ul>
-    <li><strong>Merge</strong> the adapter into the base: W' = W + (α/r)·BA. Inference then
-      has no extra cost and behaves like a full fine-tune. In <code>peft</code> this is
-      <code>merge_and_unload()</code>. The catch: you cannot merge cleanly into a 4-bit base.
+    <li><strong>Merge</strong> the adapter (the trained A and B) into the base (the original model): W' = W + (α/r)·BA. You compute the sum once
+      and save it. Running the model then costs nothing extra. In <code>peft</code> this is
+      <code>merge_and_unload()</code>. The catch: merging into a base stored in 4-bit (see
+      QLoRA below) loses accuracy.
       Load the base in 16-bit, merge, then quantize again if you need to.</li>
     <li><strong>Keep adapters separate.</strong> One frozen base serves <em>many</em> tasks,
-      and the server swaps in small adapter files (tens of MB) per request. This
-      multi-tenant fine-tuning is a real product architecture.</li>
+      and the server loads the right small adapter file (tens of MB) for each request. Companies
+      use this to give each customer a separately tuned model.</li>
   </ul>
   <p>
-    Other PEFT methods attach to different points of the model. Examples are prefix tuning,
-    prompt tuning and IA³ (which rescales activations). LoRA became the default because it
-    is simple and it can merge.
+    Other PEFT methods add their trainable numbers elsewhere. Prompt tuning and prefix tuning
+    add trained vectors in front of the input or of each attention layer. IA³ multiplies the results inside each layer by trained numbers. LoRA became the default because it
+    is simple and can be merged.
   </p>
   <p>
-    <strong>QLoRA</strong> adds one more idea. The base is frozen anyway, so store it
-    <strong>quantized to 4-bit</strong>. It uses a 4-bit format called NormalFloat (NF4),
-    covered in M11.3. Only the LoRA math stays in 16-bit. 4-bit is about 4× smaller than
+    <strong>QLoRA</strong> adds one more idea. The base is frozen, so it never needs tiny,
+    exact updates. So you can store it <strong>quantized to 4-bit</strong>: each weight is rounded to one of 16 values. It uses a 4-bit format called NormalFloat (NF4),
+    covered in <a href="../11-llm-era/quantization-and-inference-stack.html">quantization, M11.3</a>. Only the LoRA math stays in 16-bit.
+  </p>
+  <p>
+    4-bit is 4× smaller than
     16-bit. In practice an 8B base drops from 16 GB to ~5 GB, a bit more than a quarter.
-    The extra comes from per-block scaling constants and layers kept in 16-bit, such as
-    the embeddings. QLoRA also quantizes those scaling constants (double quantization),
+    There are two reasons for the extra. Some layers, such as the embeddings, stay in 16-bit. And each small group
+    (block) of weights also stores a scaling constant, which is needed to turn the 4-bit codes back into real
+    values. QLoRA quantizes those constants too (double quantization),
     which saves ~0.37 bits per parameter.
   </p>
   <p>
-    Total training memory lands at ~6–8 GB. <em>A 24 GB card fine-tunes an 8B model with
+    Total training memory is then ~6–8 GB. <em>A 24 GB card fine-tunes an 8B model with
     room to spare, and a free 16 GB Colab T4 can run it too.</em> The quality cost is small:
-    the QLoRA paper matched 16-bit fine-tuning on its benchmarks. Most hobbyist and
-    startup fine-tuning uses this stack: a 4-bit frozen base plus LoRA.
+    the QLoRA paper matched 16-bit fine-tuning on its benchmarks. Many hobbyists and
+    startups fine-tune this way: a 4-bit frozen base plus LoRA.
   </p>
 
   <figure class="anim" id="fig-qlora">
-    <div class="fig-title">Animation · QLoRA's memory ladder</div>
+    <div class="fig-title">Animation · How each step cuts the training memory</div>
     <svg viewBox="0 0 640 400" aria-labelledby="fig-ql-t">
       <title id="fig-ql-t">Training memory collapsing from full fine-tune through LoRA to QLoRA</title>
       <text x="30" y="40" font-size="18" class="sv-ink" font-weight="700">fine-tuning an 8B model: the same job, four budgets</text>
@@ -208,12 +219,12 @@
         svg: "#fig-qlora svg",
         caption: "#fig-ql-cap",
         steps: [
-          { caption: "The starting bill, from M7.2: fully fine-tuning an 8B model needs ~128 GB for weights, gradients, Adam's moments and 32-bit float (fp32) master weights. That needs several GPUs. (FT in the chart means fine-tuning.)" },
-          { caption: "LoRA freezes the base. 99.5% of the parameters need no gradients and no optimizer state. The bar shrinks to the 16 GB of frozen weights plus a thin slice of adapter state.", show: ["#ql-lora"] },
-          { caption: "QLoRA's step: the base is frozen, so it need not be 16-bit. Quantizing it to NF4 takes 16 GB down to ~5 GB, about 4× smaller for the quantized layers. M11.3 explains why frozen weights tolerate 4-bit.", show: ["#ql-nf4"] },
-          { caption: "Mixed precision by role: the adapters, where gradients flow, stay in 16-bit bfloat16 (bf16). During each forward pass, the 4-bit weights are expanded to bf16 for the matrix multiplication. Learning keeps full precision, and storage stays small.", show: ["#ql-bf16"] },
+          { caption: "The starting point, from M7.2: fully fine-tuning an 8B model needs ~128 GB. That covers the weights, the gradients, two running averages per weight for the Adam optimizer, and a 32-bit float (fp32) master copy of the weights. That needs several GPUs. (FT in the chart means fine-tuning.)" },
+          { caption: "LoRA freezes the base. 99.5% of the parameters need no gradients and no optimizer state. The bar shrinks to the 16 GB of frozen weights plus a small part for the adapter.", show: ["#ql-lora"] },
+          { caption: "QLoRA's step: the base is frozen, so it need not be 16-bit. Quantizing it to NF4 takes 16 GB down to ~5 GB, about 4× smaller for the quantized layers. M11.3 explains why frozen weights still work well in 4-bit.", show: ["#ql-nf4"] },
+          { caption: "Different parts use different precision. The adapters, the part that learns, stay in 16-bit bfloat16 (bf16). During each forward pass, the 4-bit weights are expanded to bf16 for the matrix multiplication. So learning stays accurate, and storage stays small.", show: ["#ql-bf16"] },
           { caption: "A paged optimizer moves optimizer state to the Central Processing Unit's (CPU's) RAM when GPU memory briefly spikes, for example on a long sequence. It moves it back when needed. This prevents out-of-memory crashes. Total: ~6–8 GB. A free Colab T4 now fine-tunes what needed a cluster in 2022.", show: ["#ql-paged"] },
-          { caption: "The design lesson: freeze, quantize the frozen part, page the spikes. Each INDEPENDENT technique removes one line item. Stacking unrelated savings turns an impossible budget into a weekend project.", show: ["#ql-punch"], holdMs: 6200 }
+          { caption: "The summary: freeze the base, store it in 4-bit, and move optimizer state to RAM when memory is short. Each technique reduces a DIFFERENT part of the memory, so the savings add up.", show: ["#ql-punch"], holdMs: 6200 }
         ]
       });
     });
@@ -227,30 +238,30 @@
         bf16, versus 16 GB for a full checkpoint.</li>
       <li><strong>Memory:</strong> full fine-tuning ≈ 130+ GB, LoRA ≈ 18 GB, QLoRA ≈ <strong>6–8 GB</strong>.</li>
       <li><strong>Quality</strong> on typical instruction-tuning evals: LoRA lands within
-        <strong>~1–2%</strong> of full fine-tuning, and QLoRA within ~1% of LoRA. Gaps grow on
-        heavy domain shifts such as large-scale code or math training.</li>
+        <strong>~1–2%</strong> of full fine-tuning, and QLoRA within ~1% of LoRA. The gap is larger when
+        the new task is very different from what the model knows, such as large-scale code or math training.</li>
       <li><strong>Serving:</strong> 100 customer-specific adapters on ONE base model take
-        16 GB + 100 × 84 MB ≈ 24 GB in total. 100 full copies would take 1.6 TB. That math
-        makes per-customer fine-tuning a viable business.</li>
+        16 GB + 100 × 84 MB ≈ 24 GB in total. 100 full copies would take 1.6 TB. That is why
+        offering a separate fine-tune to each customer is affordable.</li>
     </ul>
   </div>
 
   <div class="connect callout">
     <div class="co-head">Connect the dots</div>
     <p>
-      Several course threads meet here:
+      This page uses ideas from earlier lessons:
     </p>
     <ul>
-      <li>The side path is a <strong>residual connection</strong> (M5.5) applied to weights.</li>
-      <li>Freezing is M8.1's freeze-or-train dial at its finest setting.</li>
-      <li>Starting B at 0 follows the "start as the identity" principle again (M1.3 → M5.5).</li>
-      <li>The memory win removes specific bars of M7.2's bill.</li>
+      <li>The side path is like a <strong>residual connection</strong> (M5.5): its output is added to the main path's output.</li>
+      <li>Freezing part of a model was introduced in <a href="transfer-learning-and-heads.html">transfer learning (M8.1)</a>. LoRA freezes all the original weights.</li>
+      <li>Starting B at 0 means the side path adds nothing at first, so training starts from the original model.</li>
+      <li>The memory saving comes from gradients, optimizer state and master weights, three of the items counted in M7.2.</li>
     </ul>
     <p>
-      You will see this page everywhere. Hugging Face's <code>peft</code> library, "adapters"
-      on a model hub, and fine-tuning services priced surprisingly low all rely on it. The
-      M9.5 capstone does not need it, because MiniLM is tiny. Once you change a Large
-      Language Model's (LLM's) weights, this is how you do it.
+      You will meet LoRA in many places: Hugging Face's <code>peft</code> library, "adapters"
+      on model download sites, and low-priced fine-tuning services. The
+      project in <a href="../09-sentence-embeddings/evaluating-and-tuning-embeddings.html">M9.5</a> does not need it, because MiniLM, the model it trains, is tiny. To change a Large
+      Language Model's (LLM's) weights, LoRA is the usual first choice.
     </p>
   </div>
 
@@ -289,11 +300,11 @@ SFTTrainer(model=model, args=SFTConfig("qlora-demo", num_train_epochs=3,
 model.save_pretrained("my-adapter")      # a few tens of MB = your entire fine-tune
 </code></pre>
     <p>
-      Compare generations on your format before and after training. 100 examples visibly
-      lock in the JavaScript Object Notation (JSON) structure. That is supervised
-      fine-tuning teaching format (M8.3's lesson), through LoRA's mechanism. Then look at
-      <code>my-adapter/</code>. A few tens of megabytes steer half a billion parameters.
-      Swap in real tickets from your domain, and this demo becomes a pattern you can ship.
+      Compare the model's answers before and after training. After 100 examples it
+      reliably writes the JavaScript Object Notation (JSON) structure. This is supervised
+      fine-tuning on example answers (<a href="instruction-tuning-sft.html">SFT, M8.3</a>), done with LoRA. Then look at
+      <code>my-adapter/</code>. A few tens of megabytes change the behavior of half a billion parameters.
+      Replace the examples with real, varied tickets from your own work to make it useful.
     </p>
   </div>
 
@@ -301,30 +312,32 @@ model.save_pretrained("my-adapter")      # a few tens of MB = your entire fine-t
   <p>
     LoRA freezes W and trains a thin low-rank side path B·A, added to W's output. It works
     because fine-tuning's <em>changes</em> are simple even when the model is not. About 0.5%
-    of parameters train, and quality drops ~1–2%. Adapters either merge into the base at no
-    inference cost or swap per request for many tenants. QLoRA applies the same idea on a
-    4-bit frozen base, so 8B fine-tuning fits a free GPU. It is all matrix math you already know.
+    of parameters train, and quality drops ~1–2%. You can merge an adapter into the base, so it costs nothing extra to run. Or you can keep many adapters
+    and load the right one per request. QLoRA applies the same idea on a
+    4-bit frozen base, so 8B fine-tuning fits a free GPU.
   </p>
 
   <div class="interview">
     <h2>Interview questions</h2>
     <details>
       <summary>Explain LoRA from first principles — why does low rank suffice?</summary>
-      <div><p>LoRA freezes the pretrained W and learns an additive update ΔW = (α/r)·BA. A (r×d) projects down, B (d×r) projects up, and r ≪ d. Only A and B train. It works because fine-tuning's weight CHANGES are low-rank in practice. Adaptation steers existing features, such as format, domain emphasis or style. It does not build new skills. So the update acts in few directions of the representation space. Aghajanyan et al.'s intrinsic-dimension work and LoRA's own ablations support this: task adaptation lives in a tiny subspace of parameter space.</p></div>
+      <div><p>LoRA freezes the pretrained W and learns an additive update ΔW = (α/r)·BA. A (r×d) projects down, B (d×r) projects up, and r ≪ d. Only A and B train. It works because fine-tuning's weight CHANGES are low-rank in practice. Fine-tuning adjusts what the model can already do, such as format, domain emphasis or style. It does not build new skills. So the update acts in only a few directions. Two studies support this. Aghajanyan et al. measured how few free numbers a fine-tuning task really needs (its intrinsic dimension). The LoRA paper found that small values of r already work well.</p></div>
     </details>
     <details>
-      <summary>Where do LoRA's memory savings actually come from? Be precise against the training-memory bill.</summary>
-      <div><p>They come from the terms that scale with trainable parameters (M7.2). Gradients, Adam's two moments and fp32 master weights exist only for A and B, ~0.5% of parameters. For an 8B model that shrinks ~112 GB of training state (16 + 64 + 32 GB) to under 1 GB. The savings do NOT come from:</p>
+      <summary>Where do LoRA's memory savings actually come from? Name each part of the
+      training memory.</summary>
+      <div><p>They come from the parts that grow with the number of trainable parameters (M7.2). Gradients, Adam's two moments and fp32 master weights exist only for A and B, ~0.5% of parameters. For an 8B model that shrinks ~112 GB of training state (16 + 64 + 32 GB) to under 1 GB. The savings do NOT come from:</p>
       <ul>
         <li>the weights: the base still loads, 16 GB in fp16, or ~5 GB in QLoRA's 4-bit;</li>
-        <li>activations: the forward pass is unchanged, so they still depend on batch and sequence length, and checkpointing still applies.</li>
+        <li>activations: the forward pass is unchanged, so they still depend on batch size and sequence length. Gradient checkpointing (recomputing them instead of storing them) still helps.</li>
       </ul>
-      <p>Full fine-tuning ~130 GB → LoRA ~18 GB → QLoRA ~7 GB. Name which line of the bill each step removes.</p></div>
+      <p>Full fine-tuning ~130 GB → LoRA ~18 GB → QLoRA ~7 GB. Say which part each step
+      removes.</p></div>
     </details>
     <details>
       <summary>Why is B initialized to zero, and what does merging adapters mean?</summary>
-      <div><p>With B = 0, BA = 0 at the start. A starts random, so gradients can still flow into B. On step one the adapted model equals the base exactly. Training departs smoothly from known-good behavior instead of from noise. This is the same identity-first principle behind residual connections.</p>
-      <p>Merging means computing W' = W + (α/r)·BA once after training and saving W'. Inference then has zero LoRA overhead, with no extra matmuls, and behaves like a full fine-tune. With a 4-bit QLoRA base, merge into a 16-bit copy of the base. Merging into the 4-bit weights adds rounding error. The alternative is to keep adapters unmerged and swap them per request. That is the multi-tenant serving pattern: one base and N adapters of ~50–100 MB.</p></div>
+      <div><p>With B = 0, BA = 0 at the start. A starts random, so B still gets useful gradients (if both were zero, neither could learn). On step one the adapted model equals the base exactly. So training starts from a model that works, not from random changes.</p>
+      <p>Merging means computing W' = W + (α/r)·BA once after training and saving W'. Inference then has zero LoRA overhead, with no extra matmuls, and behaves like a full fine-tune. With a 4-bit QLoRA base, merge into a 16-bit copy of the base. Merging into the 4-bit weights adds rounding error. The alternative is to keep adapters unmerged and swap them per request. That is how one server can handle many customers (multi-tenant serving): one base and N adapters of ~50–100 MB.</p></div>
     </details>
     <details>
       <summary>How do you choose r, alpha, and target modules in practice?</summary>
@@ -334,23 +347,24 @@ model.save_pretrained("my-adapter")      # a few tens of MB = your entire fine-t
         <li>Drop to r=8 for tiny datasets or style-only changes.</li>
         <li>Expect little gain above r=64.</li>
       </ul>
-      <p>Then follow M8.2's discipline. Use a learning rate of ~1e-4, because adapters tolerate a higher rate than full fine-tuning. Watch the curves. Run 3 seeds before you trust a difference. LoRA changes the parameterization, not the discipline.</p></div>
+      <p>Then follow the normal recipe (<a href="the-finetune-recipe.html">M8.2</a>). Use a learning rate of ~1e-4, because adapters tolerate a higher rate than full fine-tuning. Watch the curves. Repeat with 3 random seeds before you trust a difference.</p></div>
     </details>
     <details>
       <summary>Design serving for 500 customer-specific fine-tunes of one base model.</summary>
       <div><p>Never deploy 500 full copies (500 × 16 GB = 8 TB). The architecture:</p>
       <ul>
         <li>One frozen base (16 GB) stays loaded on each GPU.</li>
-        <li>Per-customer LoRA adapters (~50–100 MB each) live on fast disk or object storage. The server loads them into VRAM on demand. A least-recently-used (LRU) cache keeps the most active tenants loaded.</li>
-        <li>Requests route by customer ID. Modern servers such as vLLM and LoRAX batch requests for DIFFERENT adapters in one forward pass. The base's matmuls are shared, and each request's adapter applies to its own rows. This keeps continuous-batching economics (M7.5).</li>
+        <li>Per-customer LoRA adapters (~50–100 MB each) live on fast disk or object storage. The server loads them into VRAM on demand. A least-recently-used (LRU) cache keeps the most active customers' adapters loaded.</li>
+        <li>Requests route by customer ID. Modern LLM servers such as vLLM and LoRAX put requests for DIFFERENT adapters in one batch. The base's matrix multiplications are shared, and each request's adapter applies only to its own rows. So you keep the low cost of batching (<a href="../07-compute-and-scale/inference-economics.html">inference economics, M7.5</a>).</li>
       </ul>
       <p>Capacity math: 16 GB base + ~50 loaded adapters ≈ 21 GB on one 24 GB card. Trade-offs to name:</p>
       <ul>
         <li>Swapping an adapter in adds latency to that request. The cache reduces it.</li>
-        <li>Your few highest-traffic tenants can get merged models with dedicated capacity and zero overhead.</li>
-        <li>Adapter files are the deployable artifact. They are small, easy to version and quick to roll back.</li>
+        <li>Your few highest-traffic customers can get merged models on their own GPUs, with no adapter overhead.</li>
+        <li>You deploy adapter files, not whole models. They are small, easy to version and quick to roll back.</li>
       </ul>
-      <p>The question checks whether you learned LoRA's serving story, not only its training story.</p></div>
+      <p>The question checks whether you know what LoRA changes when you run a model, not
+      only when you train it.</p></div>
     </details>
     <details>
       <summary>When is full fine-tuning still worth it over LoRA?</summary>
@@ -358,10 +372,10 @@ model.save_pretrained("my-adapter")      # a few tens of MB = your entire fine-t
       <ul>
         <li>continued pretraining on a new domain or language with millions of documents, where the update is NOT low-rank. Studies of code and math training found LoRA learns less than full fine-tuning there, though it also forgets less;</li>
         <li>adding a major new capability;</li>
-        <li>small models, where full fine-tuning is cheap anyway (MiniLM-class; M9.5 fine-tunes every weight);</li>
-        <li>squeezing the last 1–2% on a high-value task with ample compute.</li>
+        <li>small models such as MiniLM, where full fine-tuning is cheap anyway (M9.5 trains every weight);</li>
+        <li>getting the last 1–2% of quality on an important task when you have plenty of compute.</li>
       </ul>
-      <p>Wanting a single merged artifact is not a reason, because a merged LoRA gives you that too. The default today is LoRA or QLoRA first. Move to full fine-tuning only with evidence that the low-rank limit binds. A sign: training loss stops improving early despite data and learning-rate sweeps.</p></div>
+      <p>Wanting a single model file is not a reason, because a merged LoRA gives you that too. The default today is LoRA or QLoRA first. Move to full fine-tuning only with evidence that the low rank is what holds you back. A sign: training loss stops improving early, whatever data and learning rate you try.</p></div>
     </details>
   </div>
 

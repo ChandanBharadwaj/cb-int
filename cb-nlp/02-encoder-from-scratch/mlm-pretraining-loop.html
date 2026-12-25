@@ -13,24 +13,38 @@
   <h1>The MLM Pretraining Loop</h1>
 
   <p>
-    This page writes <code>train_mlm.py</code>. It is the loop that turns the randomly initialized
-    <code>EncoderForMLM</code> from <a href="../02-encoder-from-scratch/the-encoder-in-pytorch.html">M2.2</a>
-    into a pretrained encoder. It pretrains with masked language modeling (MLM): it hides tokens and
-    trains the model to guess them, using the masked batches from
-    <a href="../02-encoder-from-scratch/data-and-tokenizer-pipeline.html">M2.1</a>. At its core is the
-    same four-beat loop as any PyTorch training: forward, loss, backward, step. Pretraining adds the
-    parts that make it work in practice:
+    This page writes <code>train_mlm.py</code>, the script that pretrains our encoder. An encoder is a
+    model that reads a text and outputs one vector per token (a word or word piece). At the start all its
+    weights are random numbers. Pretraining teaches it language with a guessing game called masked language modeling
+    (MLM): hide some tokens and train the model to guess them.
+  </p>
+  <p>
+    Read first: <a href="../02-encoder-from-scratch/data-and-tokenizer-pipeline.html">Data &amp; Tokenizer Pipeline</a> (M2.1),
+    which builds the masked batches, and
+    <a href="../02-encoder-from-scratch/the-encoder-in-pytorch.html">The Encoder in PyTorch</a> (M2.2), which builds the model.
+  </p>
+  <p>
+    Every PyTorch training loop repeats the same four actions:
+  </p>
+  <ol>
+    <li>Forward: run the model on a batch.</li>
+    <li>Loss: compute one number that says how wrong the guesses are.</li>
+    <li>Backward: compute the gradient, which says for each weight how a small change would affect the loss.</li>
+    <li>Step: let the optimizer change every weight a little, so the loss goes down.</li>
+  </ol>
+  <p>
+    Pretraining adds the parts below. Each one keeps a long run stable, fast or restartable. The page explains them one by one:
   </p>
   <ul>
-    <li>weight-decay groups;</li>
-    <li>learning-rate warmup;</li>
-    <li>mixed precision in bf16, a 16-bit number format;</li>
-    <li>gradient accumulation and clipping;</li>
-    <li><code>torch.compile</code>;</li>
+    <li>weight decay, which keeps the weights small, for some weights only;</li>
+    <li>learning-rate warmup: start with tiny steps and make them bigger;</li>
+    <li>mixed precision in bf16, a 16-bit number format that is faster than the usual 32 bits;</li>
+    <li>gradient accumulation (a big batch in small parts) and clipping (a limit on step size);</li>
+    <li><code>torch.compile</code>, which makes the model run faster;</li>
     <li>a proper evaluation;</li>
     <li>checkpoints you can resume from;</li>
     <li>logging;</li>
-    <li>a compute budget.</li>
+    <li>an estimate of time and cost.</li>
   </ul>
   <p>
     At the end, the same run is written two more ways. One uses <code>accelerate</code> for multiple
@@ -42,7 +56,7 @@
   <div class="flow" role="list" aria-label="MLM pretraining run">
     <div class="stage in" role="listitem">
       <span class="st-name">Setup</span>
-      <span class="st-lib">torch · seed, TF32, make_loaders</span>
+      <span class="st-lib">torch · seed, make_loaders</span>
       <span class="st-note">device, data, TrainConfig</span>
     </div>
     <div class="stage" role="listitem">
@@ -119,8 +133,9 @@
     One dataclass holds all run settings, and every checkpoint saves a copy of it. So you can trace
     any result back to its exact configuration. The plan is 40,000 optimizer steps. Each step sees 256
     sequences × 128 tokens. That adds up to about 1.3B tokens, roughly ten passes over WikiText-103.
-    Setup also allows TF32 (TensorFloat-32), a faster reduced-precision format that NVIDIA Ampere and
-    newer GPUs use for 32-bit matrix multiplies.
+    Setup also allows TF32 (TensorFloat-32). This is a slightly less precise but faster way to multiply
+    32-bit matrices on NVIDIA GPUs from the Ampere generation (2020) or newer.
+    Do not worry if some settings in the code mean nothing to you yet. The next sections explain them.
   </p>
 
 <pre><code># train_mlm.py: Setup
@@ -174,13 +189,17 @@ def setup(tc: TrainConfig) -&gt; str:
   <h3>AdamW with weight-decay groups</h3>
 
   <p>
-    AdamW is the Adam optimizer with weight decay applied directly to the weights, separate from the
-    adaptive gradient step (see
+    The optimizer decides how to change each weight. Adam is the usual choice: it keeps running averages
+    of past gradients and uses them to pick a step size for each weight. AdamW is Adam plus weight decay (see
     <a href="../../cb-ml-transformers/03-neural-nets/optimizers-and-regularization.html">Optimizers &amp; Regularization</a>).
-    Weight decay pulls every weight a little toward zero at each step. It should shrink weight
-    matrices, not biases or LayerNorm gains. A LayerNorm scale pulled toward zero works against the
-    normalization. The rule "decay only tensors with two or more dimensions" captures that in one
-    line. The tied embedding is a 2-D matrix, so it is decayed, as in BERT.
+    Weight decay pulls every weight a little toward zero at each step. Small weights make the model
+    less likely to memorize its training data.
+  </p>
+  <p>
+    Decay should shrink the big weight matrices only. It should not touch biases, or the scale values in LayerNorm.
+    LayerNorm brings each vector to a normal size, and decay would push its scale toward zero and work against that.
+    So the code makes two groups, one with decay and one without. The rule is short: "decay only
+    tensors with two or more dimensions". The tied embedding is a 2-D matrix, so it is decayed, as in BERT.
   </p>
 
 <pre><code># train_mlm.py: Optimizer with weight-decay parameter groups
@@ -200,14 +219,18 @@ def build_optimizer(model: torch.nn.Module, tc: TrainConfig) -&gt; torch.optim.A
   <h3>Linear warmup and decay</h3>
 
   <p>
-    At step 0, Adam's moment estimates (its running averages of gradients) are noise, and the
-    weights are random. Large updates can then push the model into a bad region it never leaves.
-    Warmup ramps the learning rate from near zero to its peak over the first few percent of steps.
-    After that, the rate decays so the model can settle into a minimum. Linear decay to zero is the
-    BERT and RoBERTa recipe. ModernBERT and several recent encoders use warmup-stable-decay (WSD),
-    also called trapezoidal. WSD holds the peak for most of training, then decays quickly at the
-    end. You can then extend a run, or branch off checkpoints, without fixing the total length up
-    front.
+    The learning rate sets how big each weight change is. In the first steps the weights are random and
+    Adam's running averages rest on very few gradients, so they are unreliable. Large steps can then
+    damage the model so much that it never recovers. Warmup avoids this: the learning rate rises
+    from near zero to its peak over the first few percent of steps.
+  </p>
+  <p>
+    After that, the rate falls again (decay). Small steps at the end let the model settle on good
+    values instead of jumping around them. Linear decay to zero is the BERT and RoBERTa recipe.
+    ModernBERT and several recent encoders use warmup-stable-decay (WSD), also called trapezoidal.
+    WSD holds the peak for most of training, then decays quickly at the end. The advantage: you do not
+    have to fix the total length before you start. You can train longer, or start a decay from any saved checkpoint.
+    The code below has both versions.
   </p>
 
 <pre><code># train_mlm.py: Learning-rate schedules (multipliers on peak_lr)
@@ -235,19 +258,20 @@ def lr_wsd(step: int, tc: TrainConfig, decay_frac: float = 0.1) -&gt; float:
   <h3>Mixed precision</h3>
 
   <p>
-    Mixed precision runs most of the math in 16-bit numbers instead of 32-bit ones. On GPUs with
-    tensor cores, 16-bit matrix multiplies (matmuls) roughly double throughput and halve activation
-    memory. <code>torch.autocast</code> runs eligible ops, such as matmuls and attention, in low
-    precision. It keeps precision-sensitive ops, such as softmax, LayerNorm and losses, in fp32
-    (32-bit floats). The weights themselves stay in fp32.
+    Mixed precision runs most of the math in 16-bit numbers instead of 32-bit ones. On modern GPUs this
+    roughly doubles the speed of matrix multiplies (matmuls). It also halves the memory for
+    intermediate results (activations). But some steps need exact numbers. So
+    <code>torch.autocast</code> decides per operation. Matmuls and attention run in 16 bits. Softmax,
+    LayerNorm and losses stay in fp32 (32-bit floats). The weights themselves stay in fp32 too.
   </p>
   <p>
-    There are two 16-bit formats. <strong>bf16</strong> (bfloat16, the "brain floating point" format) has the same exponent range as
-    fp32. Gradients do not underflow, so no loss scaling is needed. Use it on Ampere GPUs (A100,
-    RTX 30xx) and newer. <strong>fp16</strong> (standard 16-bit floating point) has a narrow range. Small gradients flush to zero
-    unless you first multiply the loss by a large factor. <code>torch.amp.GradScaler</code> does that,
-    and it backs off automatically when it sees inf or NaN (not a number). Our model computes the loss
-    on <code>logits.float()</code> for the same reason.
+    There are two 16-bit formats. <strong>bf16</strong> (bfloat16, the "brain floating point" format) can store numbers as small
+    and as large as fp32, only with fewer digits. Use it on Ampere GPUs (A100, RTX 30xx) and newer.
+    <strong>fp16</strong> (standard 16-bit floating point) has more digits but a narrow range. Many gradients are tiny,
+    and fp16 rounds them to zero (underflow), so those weights stop learning. The fix is loss scaling:
+    multiply the loss by a large factor, so all gradients grow with it, and divide them again before the step.
+    <code>torch.amp.GradScaler</code> does that. It lowers the factor when the numbers get too big and
+    become inf or NaN (not a number). bf16 does not need any of this.
   </p>
 
 <pre><code># train_mlm.py: Mixed precision helpers
@@ -260,22 +284,27 @@ def amp_tools(tc: TrainConfig, device: str):
   <h3>The loop: accumulation, clipping, compile</h3>
 
   <p>
-    <em>Gradient accumulation</em> runs several micro-batches before each optimizer step and sums
-    their gradients. An effective batch of 256 then fits in the memory needed for 128. Divide each
-    micro-batch loss by the number of micro-batches, so the sum equals the mean.
+    <em>Gradient accumulation</em> splits a big batch into small parts (micro-batches). It runs them one after
+    another, sums their gradients and only then takes one optimizer step. A batch of 256 then fits in
+    the memory needed for 128. Divide each micro-batch loss by the number of micro-batches. The summed
+    gradient then equals the average, as it would for one big batch.
   </p>
   <p>
-    <em>Gradient clipping</em> rescales the whole gradient when its norm exceeds 1.0. This caps the
-    damage from a rare bad batch. Log the norm before clipping, because a rising norm is the earliest
-    sign of instability. With fp16, unscale the gradients before clipping, so the threshold applies
+    <em>Gradient clipping</em> limits the size of one step. The norm is one number for the size of the
+    whole gradient. If it exceeds 1.0, the code shrinks the gradient to 1.0. One strange batch then
+    cannot ruin the weights. Log the norm before clipping. If it keeps rising, training is about to
+    become unstable, and you see it here first. With fp16, unscale the gradients before clipping, so the threshold applies
     to real gradient values.
   </p>
   <p>
-    <code>torch.compile</code> traces the model and fuses its operations into fewer GPU kernels.
-    Expect a one-off compile of tens of seconds. In return, small models get a noticeable speed-up,
-    because Python overhead and many small kernels dominate their run time. Keep a handle on the
-    uncompiled module for saving. The compiled wrapper adds the prefix <code>_orig_mod.</code> to
-    every state-dict key.
+    <code>torch.compile</code> analyzes the model once and merges many small GPU operations into fewer,
+    larger ones. The first step then takes tens of seconds longer. In return, small models get
+    noticeably faster, because they spend much of their time starting small operations from Python.
+    Keep a variable for the original model (<code>raw_model</code>) and use it for saving. The compiled
+    version adds the prefix <code>_orig_mod.</code> to every weight name.
+  </p>
+  <p>
+    The block below puts all of this together. The inner <code>for</code> loop is the accumulation.
   </p>
 
 <pre><code># train_mlm.py: Train step and main loop
@@ -330,33 +359,35 @@ def train(tc: TrainConfig) -&gt; None:
             save_checkpoint(f"{tc.out_dir}/latest.pt", raw_model, opt, sched, scaler, step, tc)</code></pre>
 
   <div class="keypoint callout">
-    <div class="co-head">Accumulation is not quite free</div>
+    <div class="co-head">Accumulation is not exactly the same as a big batch</div>
     <p>
-      Dividing by <code>grad_accum</code> averages the per-micro-batch means. Dynamic masking selects a
-      slightly different number of tokens in each micro-batch. So the result weights tokens very
-      slightly differently from one big batch. To match exactly, sum the per-token losses and divide
+      Each micro-batch loss is an average over its hidden tokens. Masking is random, so one micro-batch may hide 2,400
+      tokens and the next 2,500. Each token in the smaller one then counts slightly more than it would in one big batch. To match exactly, sum the per-token losses and divide
       by the total number of masked tokens across all micro-batches. With about 2,500 masked tokens
-      per micro-batch (15% of 128 × 128), the difference is negligible. For small batches or token
-      classification it can matter.
+      per micro-batch (15% of 128 × 128), the difference is too small to notice. For small batches, or tasks with one label per token, it can matter.
     </p>
   </div>
 
   <h2>Evaluate</h2>
 
   <p>
-    Evaluate on held-out text with <em>fixed</em> masks. Otherwise the eval loss moves with the random
-    mask draw, and you cannot compare step 10,000 with step 20,000. Report three numbers:
+    Evaluate on text that was not used for training (held-out), and hide the <em>same</em> tokens every time.
+    Some tokens are easier to guess than others. With new random masks, the score would change even if
+    the model did not, and you could not compare step 10,000 with step 20,000. Report three numbers:
   </p>
   <ul>
-    <li><strong>MLM loss</strong>: the mean cross-entropy over masked positions.</li>
+    <li><strong>MLM loss</strong>: the average cross-entropy over masked positions. Cross-entropy is low when the model gives the correct token a high probability.</li>
     <li><strong>Masked-token accuracy</strong>: how often the top prediction is the original token.</li>
-    <li><strong>Perplexity</strong>: the exponential of the loss. People often report <code>exp(MLM loss)</code>,
-      but it is not comparable to a decoder model's perplexity.</li>
+    <li><strong>Perplexity</strong>: the exponential of the loss. It says between how many tokens, on average, the model is undecided.
+      People often report <code>exp(MLM loss)</code>. Do not compare it with the perplexity of a
+      text generator (decoder), which only sees the words before the hidden one.</li>
   </ul>
   <p>
-    For masked models, the principled measure is <strong>pseudo-perplexity</strong> (Salazar et al.,
-    2020). Mask each token in turn and score it given all the others. Then exponentiate the mean
-    negative log-likelihood. This costs one forward pass per token, so run it on a small sample.
+    A fairer number for comparing masked models is <strong>pseudo-perplexity</strong> (Salazar et al.,
+    2020). It does not depend on a mask rate. Hide one token, ask for its probability given all the
+    others, and repeat for every token. Average the negative logs of these probabilities and take the
+    exponential. This runs the model once per token, so use a small sample.
+    The first block below computes the three numbers. The second computes pseudo-perplexity.
   </p>
 
 <pre><code># train_mlm.py: Evaluate: fixed eval batches, MLM loss, masked accuracy
@@ -409,18 +440,18 @@ def pseudo_perplexity(model, tokenizer, texts: list[str], device: str, chunk: in
 
   <p>A resumable checkpoint holds more than the weights:</p>
   <ul>
-    <li>the optimizer moments;</li>
-    <li>the scheduler position;</li>
+    <li>the optimizer's running averages (moments);</li>
+    <li>the position in the learning-rate schedule;</li>
     <li>the fp16 loss scaler;</li>
     <li>the step counter;</li>
     <li>both configs;</li>
     <li>the random number generator (RNG) state.</li>
   </ul>
   <p>
-    Write to a temporary file, then rename it. A crash mid-write then never corrupts
-    <code>latest.pt</code>. This version resumes the schedule and optimizer exactly. After a resume,
-    the data order is a fresh shuffle, which is fine for pretraining. For an exact data-order resume,
-    seed the sampler per epoch and skip the batches already consumed.
+    Write to a temporary file, then rename it. If the job crashes while writing, the old
+    <code>latest.pt</code> is still complete. This version resumes the schedule and optimizer exactly. After a resume,
+    the data order is a fresh shuffle, which is fine for pretraining. If you need exactly the same data order, use a fixed random seed for each pass over the data and
+    skip the batches already used.
     <code>accelerate.skip_first_batches</code> does the skipping.
   </p>
 
@@ -470,11 +501,11 @@ def maybe_resume(path, raw_model, opt, sched, scaler) -&gt; int:
   <p>Three tools cover most teams:</p>
   <ul>
     <li>Weights &amp; Biases (<code>wandb</code>) is the most common choice for training curves.</li>
-    <li>MLflow fits teams that already use it as a model registry
-      (<a href="../10-production/versioning-ci-and-registry.html">M10.3</a>).</li>
+    <li>MLflow fits teams that already use it to store and version models
+      (model registry, <a href="../10-production/versioning-ci-and-registry.html">M10.3</a>).</li>
     <li>TensorBoard needs no account.</li>
   </ul>
-  <p>A tiny adapter keeps the loop independent of the choice.</p>
+  <p>The small class below hides the choice, so the training loop looks the same for all three.</p>
 
 <pre><code># train_mlm.py: Logger adapter for wandb, mlflow or tensorboard
 class Logger:
@@ -509,15 +540,15 @@ if __name__ == "__main__":
   <h2>What a healthy loss curve looks like</h2>
 
   <p>
-    MLM loss starts at about <code>ln(16,384) ≈ 9.7</code>, the loss of a uniform guess. In the first
-    few hundred steps it falls fast to the level of a <em>unigram</em> model. A unigram model predicts
-    frequent tokens ("the", ",", ".") and ignores context. Fill-mask output at this stage is all
-    punctuation and function words. Small models can sit on that plateau for a while.
+    MLM loss starts at about <code>ln(16,384) ≈ 9.7</code>. That is the loss of a model that gives all
+    16,384 tokens the same probability. In the first few hundred steps it falls fast, because the model
+    learns which tokens are frequent. It now guesses "the", "," or "." everywhere and ignores the
+    context. A model that knows only word frequencies is called a <em>unigram</em> model. Small models
+    can stay at this level for a while (a plateau).
   </p>
   <p>
-    Then the model starts using context, and the loss declines steadily. The decline is roughly
-    linear against the logarithm of the step count. Eval loss tracks train loss closely, because the
-    corpus is large relative to the model. Masked accuracy rises as the loss falls. Near the end of
+    Then the model starts using context, and the loss declines steadily. Progress slows over time: going from 1,000 to 10,000 steps helps about as much as going from 100 to 1,000.
+    Eval loss stays close to train loss, because the corpus is too large for this small model to memorize. Masked accuracy rises as the loss falls. Near the end of
     a linear or WSD decay, the loss often drops a little faster as the learning rate approaches zero.
   </p>
   <p>
@@ -527,23 +558,23 @@ if __name__ == "__main__":
   </p>
 
   <table class="libs">
-    <tr><th>Signature</th><th>Likely cause</th><th>First thing to check</th></tr>
+    <tr><th>What you see</th><th>Likely cause</th><th>First thing to check</th></tr>
     <tr><td>Loss stuck at ~9.7 from the start</td><td>No learning. The learning rate (LR) is zero, gradients do not reach the weights, or all labels are -100.</td><td><code>sched.get_last_lr()</code>. Also <code>(labels != -100).float().mean()</code>, which should be ~0.15.</td></tr>
     <tr><td>Loss collapses toward 0 within minutes</td><td>Label leakage: labels set at unmasked positions, or masked inputs not actually replaced</td><td>The collator rate test from M2.1</td></tr>
     <tr><td>Long plateau at the unigram level. Fill-mask returns only "the" and ",".</td><td>The model ignores context. Causes: attention mask inverted, positions missing, LR too low or too high.</td><td>The padding-invariance and overfit-one-batch tests from M2.2</td></tr>
-    <tr><td>Sudden spikes, then NaN</td><td>LR too high, warmup too short, fp16 overflow, or post-norm with a large LR</td><td>The gradient-norm log. Then switch to bf16, lower the peak LR, lengthen warmup, or use pre-norm.</td></tr>
+    <tr><td>Sudden spikes, then NaN</td><td>LR too high, warmup too short, fp16 overflow, or a large LR with the older post-norm layout (LayerNorm after the residual addition)</td><td>The gradient-norm log. Then switch to bf16, lower the peak LR, lengthen warmup, or use pre-norm.</td></tr>
     <tr><td>Eval loss rises while train loss falls</td><td>Overfitting after many passes over a small corpus</td><td>More data, fewer epochs, or keep dropout at 0.1</td></tr>
-    <tr><td>Tokens per second far below expectation</td><td>The data loader is the bottleneck, <code>torch.compile</code> has graph breaks, or padding masks force a slower kernel</td><td>Time the loader alone. Check GPU utilization. Run with <code>TORCH_LOGS=graph_breaks</code>.</td></tr>
+    <tr><td>Tokens per second far below expectation</td><td>The data loader is the bottleneck, <code>torch.compile</code> could not merge the whole model (graph breaks), or padding masks force slower attention code</td><td>Time the loader alone. Check GPU utilization. Run with <code>TORCH_LOGS=graph_breaks</code>.</td></tr>
   </table>
 
   <h2>Sanity check</h2>
 
   <p>
     Numbers can look fine while the model has learned something useless. So at every eval, print a
-    few fill-mask predictions. One glance tells you which stage the model is at:
+    few fill-mask predictions. The answers show which stage the model is at:
   </p>
   <ul>
-    <li>still at the unigram stage;</li>
+    <li>still at the unigram stage, with "the" and "," everywhere;</li>
     <li>has learned syntax ("she [MASK] to the store" → went, walked);</li>
     <li>has picked up facts.</li>
   </ul>
@@ -581,16 +612,18 @@ for s in ["the capital of france is [MASK] .",
   <h2>Budget: compute, time and cost</h2>
 
   <p>
-    Training compute for a transformer is about <code>6 × N × D</code> floating-point operations
-    (FLOPs). N is the number of parameters that take part in matrix multiplies. D is the number of
-    training tokens. The 6 splits into 2 for the forward pass and 4 for the backward pass. For us, N
+    You can estimate time and cost before you start. Training a transformer needs about
+    <code>6 × N × D</code> floating-point operations (FLOPs), which are single additions or
+    multiplications. N is the number of parameters that take part in matrix multiplies. D is the number of
+    training tokens. Why 6? In the forward pass, each parameter does one multiplication and one addition per token,
+    so 2. The backward pass costs about twice as much, so 4. For us, N
     is the blocks plus the head, including the tied output projection: about 17.1M. The embedding
-    lookup itself costs no FLOPs.
+    step only looks up rows in a table, so it costs no FLOPs.
   </p>
   <p>
-    Divide the total by the GPU's peak throughput times the fraction of it you actually achieve.
-    That fraction is the model FLOPs utilization (MFU). Small models rarely reach high MFU, so treat
-    the result as a lower bound on time.
+    Then divide by the FLOPs your GPU really does per second. The data sheet gives the peak, but a
+    real program reaches only part of it. That part is called model FLOPs utilization (MFU).
+    Small models rarely reach a high MFU, so the real run usually takes longer than the estimate.
     <a href="../../cb-ml-transformers/07-compute-and-scale/scaling-laws-and-chinchilla.html">Scaling Laws &amp; Chinchilla</a>
     explains where the formula comes from.
   </p>
@@ -613,8 +646,7 @@ print(budget(17.1e6, tokens, peak_flops=312e12, mfu=0.10, usd_per_hour=2.0))   #
     <div class="co-head">Rough numbers for this build</div>
     <p>
       This is arithmetic, not a benchmark. The run needs about 1.3 × 10¹⁷ FLOPs. On one A100-class
-      GPU that is under an hour to a few hours. The spread depends on achieved utilization, eval
-      frequency and loader speed. A recent 24&nbsp;GB consumer card needs a few hours. Cloud cost is
+      GPU that is under an hour to a few hours. The exact time depends on how well the GPU is used, how often you evaluate and how fast the data loads. A recent 24&nbsp;GB consumer card needs a few hours. Cloud cost is
       single-digit dollars at typical on-demand prices. For contrast, ModernBERT-base saw 2 trillion
       tokens with about 149M parameters. That is roughly 1,500 times our tokens and 9 times our
       parameters, so on the order of 10,000 times our compute.
@@ -624,17 +656,18 @@ print(budget(17.1e6, tokens, peak_flops=312e12, mfu=0.10, usd_per_hour=2.0))   #
   <h2>Scaling to multiple GPUs with accelerate</h2>
 
   <p>
-    With data parallelism, each GPU holds a full copy of the model and processes its own slice of
-    the batch. Before every step, an all-reduce operation averages the gradients across GPUs.
+    With data parallelism, each GPU holds a full copy of the model and processes its own part of
+    the batch. Before every step, the GPUs exchange their gradients and average them, so all copies
+    stay the same. This exchange is called all-reduce.
     <a href="../../cb-ml-transformers/07-compute-and-scale/training-at-scale.html">Training at Scale</a>
-    covers the strategies, including Fully Sharded Data Parallel (FSDP) for models that do not fit
-    on one GPU. <code>accelerate</code> handles four jobs for you:
+    covers other methods, including Fully Sharded Data Parallel (FSDP), which splits a model that does not fit
+    on one GPU. <code>accelerate</code>, a library from Hugging Face, does four jobs for you:
   </p>
   <ul>
-    <li>it wraps the model in DistributedDataParallel (DDP);</li>
-    <li>it shards the DataLoader across GPUs;</li>
-    <li>it handles autocast;</li>
-    <li>it skips the all-reduce on non-final micro-batches during accumulation.</li>
+    <li>it wraps the model in DistributedDataParallel (DDP), PyTorch's class for data parallelism;</li>
+    <li>it gives each GPU its own part of the data;</li>
+    <li>it handles mixed precision;</li>
+    <li>during accumulation, it exchanges gradients only once, after the last micro-batch.</li>
   </ul>
   <p>
     Keep the global batch at 256 when you add GPUs: 4 GPUs × 64 sequences × 1 accumulation step.
@@ -699,8 +732,8 @@ accelerate launch --multi_gpu --num_processes 4 --mixed_precision bf16 train_mlm
   <p>
     <code>transformers</code> can do all of the above in about 30 lines, with
     <code>BertForMaskedLM</code> as the model. Its architecture is post-norm BERT with segment
-    embeddings. Its parameter count differs from ours by a few hundred. It lets you compare your
-    from-scratch loop against a well-tested reference on identical data. <code>Trainer</code> sets up
+    embeddings. Its parameter count differs from ours by a few hundred. Post-norm means that LayerNorm sits after each block's addition, not before the block's layers as in ours.
+    With this run you can compare your own loop with well-tested code on the same data. <code>Trainer</code> sets up
     these parts for you:
   </p>
   <ul>
@@ -708,7 +741,7 @@ accelerate launch --multi_gpu --num_processes 4 --mixed_precision bf16 train_mlm
     <li>the warmup schedule;</li>
     <li>bf16 autocast;</li>
     <li>accumulation and clipping;</li>
-    <li>checkpoint rotation and resume.</li>
+    <li>checkpoints: save, delete old ones, and resume.</li>
   </ul>
 
 <pre><code># train_hf.py: reference run with transformers Trainer
@@ -756,11 +789,11 @@ trainer.train()                           # resume later: trainer.train(resume_f
 
   <table class="libs">
     <tr><th>Concern</th><th>Hand-written loop</th><th>Trainer</th></tr>
-    <tr><td>Control and transparency</td><td>Every line is visible. Easy to add sparse prediction, custom schedules or unusual losses.</td><td>Override <code>compute_loss</code> or use callbacks</td></tr>
-    <tr><td>Checkpoint and resume</td><td>Yours to get right</td><td>Built in, including data-order skipping</td></tr>
+    <tr><td>Control and transparency</td><td>Every line is visible. Easy to add your own schedules, unusual losses, or a head that scores only the hidden tokens.</td><td>Override <code>compute_loss</code> or use callbacks</td></tr>
+    <tr><td>Checkpoint and resume</td><td>You write and test it yourself</td><td>Built in, including data-order skipping</td></tr>
     <tr><td>Multi-GPU</td><td>Add <code>accelerate</code> (above)</td><td>Same script under <code>accelerate launch</code> or <code>torchrun</code></td></tr>
     <tr><td>Eval metrics</td><td>Computed inline on GPU</td><td>Needs <code>preprocess_logits_for_metrics</code>. Without it, Trainer keeps all logits in memory.</td></tr>
-    <tr><td>When to use</td><td>Learning, research, unusual objectives</td><td>Standard objectives, team code, fine-tuning (<a href="../08-fine-tuning/full-finetune-with-trainer.html">M8.1</a>)</td></tr>
+    <tr><td>When to use</td><td>Learning, research, unusual objectives</td><td>Standard objectives, team code, fine-tuning (full fine-tune with Trainer, <a href="../08-fine-tuning/full-finetune-with-trainer.html">M8.1</a>)</td></tr>
   </table>
 
   <h2>Libraries on this page</h2>
@@ -776,7 +809,7 @@ trainer.train()                           # resume later: trainer.train(resume_f
   <h2>In production</h2>
 
   <ul>
-    <li><strong>Pretraining is rare. Continued pretraining is common.</strong> Few teams pretrain an encoder from scratch. Many run the same loop from a public checkpoint, on in-domain text, for a few thousand steps at a lower learning rate. That is domain-adaptive pretraining (<a href="../08-fine-tuning/debugging-and-domain-adaptation.html">M8.4</a>).</li>
+    <li><strong>Pretraining is rare. Continued pretraining is common.</strong> Few teams pretrain an encoder from scratch. Many run the same loop from a public checkpoint, on in-domain text, for a few thousand steps at a lower learning rate. That is domain-adaptive pretraining (domain adaptation, <a href="../08-fine-tuning/debugging-and-domain-adaptation.html">M8.4</a>).</li>
     <li><strong>Spot and preemptible GPUs</strong> are discounted, by up to 90% on some clouds, but the provider can stop them at any time. They are fine for this job if you checkpoint often and have tested resume. Kill the job on purpose once and resume it before you trust a long run.</li>
     <li><strong>Watch throughput, not only loss.</strong> Tokens per second and MFU tell you whether you are paying for a GPU that waits on the loader.</li>
     <li><strong>Pin versions.</strong> Record the <code>torch</code>, <code>transformers</code> and CUDA (NVIDIA's GPU toolkit) versions in the run config. Kernel selection and compile behavior change between releases.</li>
@@ -789,15 +822,15 @@ trainer.train()                           # resume later: trainer.train(resume_f
     <p><strong>Not dividing the loss by the accumulation steps.</strong> Gradients become <code>grad_accum</code> times too large. That acts like a larger learning rate and can destabilize training, with loss spikes or NaN.</p>
     <p><strong>Clipping fp16 gradients before unscaling.</strong> The norm you measure is still multiplied by the loss scale, which starts at 65,536 by default. Clipping then shrinks every gradient by roughly that factor, and training barely moves. Call <code>scaler.unscale_(opt)</code> first, or use bf16.</p>
     <p><strong>Decaying LayerNorm and bias parameters.</strong> Weight decay pulls LayerNorm gains toward zero. That works against the normalization and slightly degrades training. Use parameter groups.</p>
-    <p><strong>Evaluating with fresh random masks.</strong> The eval loss then wobbles by more than the improvement you are trying to measure. Fix the masks once.</p>
+    <p><strong>Evaluating with fresh random masks.</strong> The eval loss then moves up and down by more than the improvement you are trying to measure. Fix the masks once.</p>
   </div>
 
   <div class="xref callout">
     <div class="co-head">Go deeper</div>
     <ul>
-      <li><span class="trk">Missing Middle</span> <a href="../../cb-ml-transformers/06-model-families/bert-and-masked-lm.html">BERT &amp; Masked Language Modeling</a>: the objective, its 15% signal density and ELECTRA's alternative.</li>
+      <li><span class="trk">Missing Middle</span> <a href="../../cb-ml-transformers/06-model-families/bert-and-masked-lm.html">BERT &amp; Masked Language Modeling</a>: the objective, why only 15% of tokens teach the model, and ELECTRA's alternative.</li>
       <li><span class="trk">Missing Middle</span> <a href="../../cb-ml-transformers/06-model-families/pretraining-the-big-idea.html">Pretraining: the big idea</a>: why loss against tokens is how you steer a run.</li>
-      <li><span class="trk">Missing Middle</span> <a href="../../cb-ml-transformers/03-neural-nets/gradient-descent-training-loop.html">The Gradient Descent Training Loop</a>: the four-beat loop and how to read loss curves.</li>
+      <li><span class="trk">Missing Middle</span> <a href="../../cb-ml-transformers/03-neural-nets/gradient-descent-training-loop.html">The Gradient Descent Training Loop</a>: the four actions of the loop and how to read loss curves.</li>
       <li><span class="trk">Missing Middle</span> <a href="../../cb-ml-transformers/07-compute-and-scale/training-at-scale.html">Training at Scale</a>: mixed precision, accumulation, DDP, FSDP and ZeRO (Zero Redundancy Optimizer).</li>
       <li><span class="trk">AI/ML &amp; GenAI</span> <a href="../../cb-ml/p4-mlops-production.html">MLOps in production</a>: experiment tracking and registries.</li>
     </ul>
@@ -806,9 +839,9 @@ trainer.train()                           # resume later: trainer.train(resume_f
   <h2>If you remember one thing</h2>
 
   <p>
-    A pretraining loop is the ordinary training loop plus guard rails. Use warmup, decay and bf16.
+    A pretraining loop is the ordinary training loop plus safety measures for a long run. Use warmup, decay and bf16.
     Divide the loss correctly when you accumulate. Clip gradients and log the norm. Evaluate with
-    fixed masks. Write atomic checkpoints, and test that you can resume from them. Budget the run with
+    fixed masks. Write each checkpoint to a temporary file first, and test that you can resume. Budget the run with
     <code>6 × N × D</code> before you start. Read the fill-mask output, not only the loss.
   </p>
 
@@ -818,28 +851,28 @@ trainer.train()                           # resume later: trainer.train(resume_f
     <details>
       <summary>Why do transformers need learning-rate warmup?</summary>
       <div>
-        <p>Early in training, Adam's second-moment estimates rest on very few gradients. So the effective step size per parameter is unreliable. The randomly initialized network also produces large, poorly conditioned gradients. A full learning rate at that point can push the weights into a region where activations or attention logits blow up. Post-norm models are most at risk, because every update passes through LayerNorm on the residual path. Warmup ramps the learning rate up over the first few percent of steps, so the optimizer statistics settle first. Pre-norm models tolerate shorter warmup, but nearly every recipe keeps some.</p>
+        <p>Adam sets the step size of each weight from running averages of past gradients (moments). Early in training these averages rest on very few gradients, so the step sizes are unreliable. The randomly initialized network also produces large and uneven gradients. A full learning rate at that point can push the weights to values where the numbers inside the model blow up. Post-norm models are most at risk, because every update passes through LayerNorm on the residual path. Warmup ramps the learning rate up over the first few percent of steps, so the optimizer statistics settle first. Pre-norm models tolerate shorter warmup, but nearly every recipe keeps some.</p>
       </div>
     </details>
 
     <details>
       <summary>bf16 vs fp16 mixed precision: what is the difference and when do you need a GradScaler?</summary>
       <div>
-        <p>Both formats use 16 bits. bf16 keeps fp32's 8-bit exponent and has only 7 mantissa bits. fp16 has a 5-bit exponent and 10 mantissa bits. So bf16 has the same range as fp32, and gradients rarely underflow. It trains without loss scaling, and it is the default on Ampere and newer GPUs. fp16 is more precise, but small gradients underflow to zero. So you multiply the loss by a large factor before backward and unscale before the optimizer step. You also skip steps that overflow. <code>GradScaler</code> automates all three. In both cases, autocast keeps the master weights and precision-sensitive ops in fp32.</p>
+        <p>Both formats use 16 bits. A float splits its bits into an exponent (the range) and a mantissa (the digits). bf16 keeps fp32's 8-bit exponent and has only 7 mantissa bits. fp16 has a 5-bit exponent and 10 mantissa bits. So bf16 has the same range as fp32, and gradients rarely become zero by rounding (underflow). It trains without loss scaling, and it is the default on Ampere and newer GPUs. fp16 is more precise, but small gradients underflow to zero. So you multiply the loss by a large factor before backward and unscale before the optimizer step. You also skip steps that overflow. <code>GradScaler</code> automates all three. In both cases, autocast keeps the master weights and precision-sensitive ops in fp32.</p>
       </div>
     </details>
 
     <details>
       <summary>How does gradient accumulation work, and is it exactly equivalent to a larger batch?</summary>
       <div>
-        <p>You run k micro-batches forward and backward without stepping the optimizer. Their gradients sum in <code>.grad</code>, and you scale each loss by 1/k. Then you step once. If each loss is a mean over a fixed number of items, the result equals one batch k times larger. It is not exactly equivalent when the number of contributing items varies between micro-batches. Examples are masked tokens in MLM and tokens in variable-length sequence tasks. It also differs when the model has batch-dependent layers like BatchNorm. In data-parallel training, you also skip the gradient all-reduce on non-final micro-batches. <code>accelerator.accumulate</code> or DDP's <code>no_sync</code> does that.</p>
+        <p>You run k micro-batches forward and backward without stepping the optimizer. Their gradients sum in <code>.grad</code>, and you scale each loss by 1/k. Then you step once. If each loss is a mean over a fixed number of items, the result equals one batch k times larger. It is not exactly equivalent when the number of contributing items varies between micro-batches. Examples are masked tokens in MLM and tokens in variable-length sequence tasks. It also differs when the model has batch-dependent layers like BatchNorm. In data-parallel training, you also exchange gradients between GPUs only after the last micro-batch, not after each one. <code>accelerator.accumulate</code> or DDP's <code>no_sync</code> does that.</p>
       </div>
     </details>
 
     <details>
       <summary>What metrics would you track during MLM pretraining, and what is pseudo-perplexity?</summary>
       <div>
-        <p>Every few dozen steps, track training loss, learning rate, gradient norm and throughput. On a held-out set with fixed masks, track MLM loss and masked-token accuracy. Qualitative fill-mask examples catch problems the numbers hide. Decoder-style perplexity does not apply, because MLM does not define a left-to-right probability of the sequence. People often report <code>exp(MLM loss)</code>, but it depends on the mask rate. Pseudo-perplexity masks each token in turn and scores it given all the others. It then exponentiates the average negative log-likelihood. It is comparable across masked models but costs one forward pass per token. In the end, the metric that matters is downstream fine-tuning performance.</p>
+        <p>Every few dozen steps, track training loss, learning rate, gradient norm and throughput. On a held-out set with fixed masks, track MLM loss and masked-token accuracy. Qualitative fill-mask examples catch problems the numbers hide. Decoder-style perplexity does not apply, because MLM does not define a left-to-right probability of the sequence. People often report <code>exp(MLM loss)</code>, but it depends on the mask rate. Pseudo-perplexity masks each token in turn and scores it given all the others. It then exponentiates the average negative log-likelihood. It is comparable across masked models but costs one forward pass per token. In the end, what counts is how well the model does after fine-tuning on the real task.</p>
       </div>
     </details>
 

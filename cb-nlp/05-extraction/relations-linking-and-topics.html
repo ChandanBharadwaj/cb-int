@@ -13,22 +13,33 @@
   <h1>Relations, Entity Linking &amp; Topics</h1>
 
   <p>
-    Entities alone are a list of unconnected strings. The structure people actually query sits one
-    level up:
+    An entity is a named thing in a text, such as a company, a person or a product.
+    A list of entities is only a list of separate strings. People usually ask questions that need more structure:
   </p>
 
   <ul>
     <li>which company acquired which,</li>
     <li>which product a complaint is about,</li>
-    <li>which canonical record both "MSFT" and "Microsoft Corp." mean,</li>
-    <li>what a corpus of 200,000 reviews talks about this month.</li>
+    <li>which record in the database both "MSFT" and "Microsoft Corp." mean,</li>
+    <li>what a collection of 200,000 reviews talks about this month.</li>
   </ul>
 
   <p>
-    This page covers relation extraction and a small knowledge graph (entities as nodes, relations
-    as edges), with a short look at event extraction. It then covers entity linking to canonical ids,
-    coreference, keyphrase extraction and topic modeling with BERTopic. Each sub-task has its own
-    flow and code. Inputs are text. If a source is a PDF, assume its text is already extracted.
+    Each question has its own method, and each method has its own flow and code below:
+  </p>
+
+  <ul>
+    <li><strong>Relation extraction</strong> finds how two entities are connected, for example "Globex acquired Initech". The results form a <strong>knowledge graph</strong>, where entities are nodes and relations are edges.</li>
+    <li><strong>Entity linking</strong> maps a name in the text to one fixed id in your database (the canonical id).</li>
+    <li><strong>Coreference</strong> finds which words, such as "it" or "the company", mean the same entity.</li>
+    <li><strong>Keyphrase extraction</strong> picks the phrases that best describe one document.</li>
+    <li><strong>Topic modeling</strong> finds the common themes in many documents.</li>
+  </ul>
+
+  <p>
+    You can read the sections on their own. The entities come from Named Entity Recognition (NER),
+    covered in <a href="ner-and-gliner-pipelines.html">NER &amp; GLiNER Pipelines (M5.1)</a>.
+    Inputs are text. If a source is a PDF, assume its text is already extracted.
   </p>
 
   <h2>Pipeline at a glance</h2>
@@ -62,22 +73,22 @@
   </div>
 
   <p>
-    Keyphrases and topics are a separate strand that works on whole collections of documents
-    (corpora). They summarize what many documents are about, not what one sentence states. The second
-    half of the page covers them.
+    The knowledge graph flow works on single sentences. NIL means "no matching record".
+    Keyphrases and topics are not part of this flow. They describe what a whole document or a whole collection of documents (a corpus)
+    is about. The second half of the page covers them.
   </p>
 
   <h2>Relation extraction</h2>
 
   <p>
     Relation extraction (RE) classifies how two entities in the same text are related, for example
-    <code>(Globex, acquired, Initech)</code>. There are three families:
+    <code>(Globex, acquired, Initech)</code>. Such a result is called a triple: head entity, relation, tail entity. There are three families of methods:
   </p>
 
   <ul>
-    <li>A <strong>pipeline</strong> runs Named Entity Recognition (NER), lists candidate entity pairs, and classifies each pair. The classifier is an encoder that sees the sentence with markers around the two entities.</li>
-    <li>A <strong>joint</strong> model finds entities and relations together. GLiNER is a compact encoder that finds entities for any label names you pass in. GLiREL applies the same idea to pairs: it scores relation labels for given entities, zero-shot (with no training examples). REBEL-style sequence-to-sequence (seq2seq) models generate the triples as text.</li>
-    <li>A <strong>Large Language Model (LLM) with a triples schema</strong> handles open or nuanced relations with no training data.</li>
+    <li>A <strong>pipeline</strong> first finds the entities with NER, then lists possible pairs, then classifies each pair. The classifier is an encoder, a model that reads text and scores labels. It sees the sentence with markers around the two entities.</li>
+    <li>A <strong>joint</strong> model finds entities and relations together. GLiNER is a small encoder that finds entities for any label names you pass in. GLiREL applies the same idea to pairs: it scores relation labels for given entities, zero-shot (with no training examples). REBEL is a sequence-to-sequence (seq2seq) model: it reads the text and writes the triples as new text.</li>
+    <li>A <strong>Large Language Model (LLM) with a triples schema</strong> writes triples in a fixed format. It handles new or subtle relations with no training data.</li>
   </ul>
 
   <div class="flow-title">Relation extraction</div>
@@ -113,11 +124,11 @@
 
   <p>
     The number of pairs grows with the square of the number of entities. For example, 20 entities
-    give 380 ordered pairs. So prune first. Keep only type pairs that can hold a relation, and only
-    pairs within one sentence or a short window. Then insert entity markers, so the classifier knows
-    which two spans it is judging. A fine-tuned encoder with markers is the strongest option when you
+    give 380 ordered pairs. Classifying all of them is slow, so remove impossible pairs first. Keep only type pairs that can have a relation, such as person and company, and only
+    pairs that are close together in the text. Then insert entity markers, so the classifier knows
+    which two spans to look at: "[H] Globex [/H] has acquired [T] Initech [/T]". A fine-tuned encoder with markers is the strongest option when you
     have labeled pairs. It is an <code>AutoModelForSequenceClassification</code>, trained like any
-    classifier in <a href="../04-classification/fine-tuned-encoder-classifier.html">M4.4</a>.
+    text classifier (<a href="../04-classification/fine-tuned-encoder-classifier.html">fine-tuned encoder classifier, M4.4</a>).
   </p>
 
 <pre><code>from itertools import permutations
@@ -153,11 +164,15 @@ def classify_pairs(text: str, ents: list[dict], min_score: float = 0.6) -&gt; li
   <h3>Joint and zero-shot: GLiREL and REBEL</h3>
 
   <p>
-    GLiREL (<code>pip install glirel</code>) takes three inputs: tokens, entity spans as inclusive
-    token indices, and relation labels as strings. It scores every entity pair against every label.
+    GLiREL (<code>pip install glirel</code>) takes three inputs. They are the words of the text (tokens), the first and last word number of
+    each entity, and the relation labels as strings. It scores every entity pair against every label.
     Like GLiNER, it needs no training for a first result. You can restrict each label to allowed head
-    and tail types. Knowledgator's <code>gliner-relex</code> checkpoints do NER and relations in one
-    model. You load them through the <code>gliner</code> package. GLiNER2 also offers
+    and tail types. The code uses spaCy, a Python NLP library, to split the text into words.
+  </p>
+
+  <p>
+    Two alternatives find entities and relations in one step. Knowledgator's <code>gliner-relex</code> models do NER and relations in one
+    model. You load them through the <code>gliner</code> package. GLiNER2, the successor of GLiNER, also offers
     <code>extract_relations</code>.
   </p>
 
@@ -190,13 +205,14 @@ for r in sorted(rels, key=lambda r: -r["score"]):
 # Globex -- acquired -&gt; Initech 0.91</code></pre>
 
   <p>
-    REBEL (<code>Babelscape/rebel-large</code>) is a BART model fine-tuned to emit triples as text:
-    <code>&lt;triplet&gt; head &lt;subj&gt; tail &lt;obj&gt; relation</code>. BART is a seq2seq
-    transformer. REBEL covers about 200 relation types from Wikidata, and it needs no NER step. The
-    catch: its relations are Wikidata's, not yours. Its license (CC BY-NC-SA 4.0) is also
-    non-commercial. So it is mostly a baseline and a source of silver training data (labels produced
-    by a model, not by people).
+    REBEL (<code>Babelscape/rebel-large</code>) is built on BART, a seq2seq transformer, and trained to write triples as text:
+    <code>&lt;triplet&gt; head &lt;subj&gt; tail &lt;obj&gt; relation</code>. It covers about 200 relation types from Wikidata, a public knowledge base, and it needs no NER step. The
+    catch: you cannot choose the relations. Its license (CC BY-NC-SA 4.0) also
+    forbids commercial use. So use it mostly as a comparison point, or to create training labels for experiments (labels produced
+    by a model and not by people are called silver data).
   </p>
+
+  <p>In the code, <code>parse_rebel</code> turns the generated text back into a list of triples.</p>
 
 <pre><code>from transformers import AutoModelForSeq2SeqLM, AutoTokenizer
 
@@ -235,10 +251,10 @@ print(parse_rebel(rtok.batch_decode(gen, skip_special_tokens=False)[0]))
   <h3>LLM with a triples schema</h3>
 
   <p>
-    For a domain relation set with no labeled data, the fastest start is an LLM constrained to a
-    triples schema. <a href="structured-extraction-with-llms.html">M5.2</a> explains the mechanisms.
-    Make the relation an enum. Ask for an evidence quote per triple. Then check that the quote and
-    both entity strings exist in the text.
+    If you need your own relation types and have no labeled data, the fastest start is an LLM. A JSON
+    schema limits its output to triples. <a href="structured-extraction-with-llms.html">M5.2</a> explains how this works.
+    Allow only a fixed list of relations (an enum). Ask for an evidence quote per triple. Then check that the quote and
+    both entity names exist in the text, because an LLM can invent facts.
   </p>
 
 <pre><code>from typing import Literal
@@ -273,11 +289,14 @@ triples = [t for t in Triples.model_validate_json(r.choices[0].message.content).
   <h3>Build a small knowledge graph</h3>
 
   <p>
-    First link both ends of each triple to canonical ids (next section). Otherwise "Globex" and
-    "Globex Corp." become two nodes. Store each edge with its provenance: document, offsets,
-    extractor and score. Then any fact can be traced and retracted. <code>networkx</code> handles
-    analysis of thousands of nodes in memory. In production, edges usually live in Postgres. A graph
-    database pays off when multi-hop queries (queries that follow several edges) dominate.
+    First link both ends of each triple to canonical ids (see Entity linking below). Otherwise "Globex" and
+    "Globex Corp." become two nodes. With each edge, store where it came from: document, position,
+    extractor and score. You can then check any fact and remove it if it was wrong.
+  </p>
+
+  <p>
+    <code>networkx</code>, a Python graph library, can analyze thousands of nodes in memory, as in the first block. In production, edges usually live in Postgres, as in the second. A graph
+    database is worth it when most queries follow several edges (multi-hop), such as "suppliers of companies that Globex bought".
   </p>
 
 <pre><code>import networkx as nx
@@ -316,9 +335,9 @@ CREATE INDEX ON kg_edge (tail_id, relation);</code></pre>
   <p>
     An event is a relation with more than two participants and a trigger word. An acquisition has an
     acquirer, a target, a price and a date: "Globex <em>acquired</em> Initech for $2.1bn on 3 March".
-    Classic systems first detect the trigger and classify the event type. Then span classifiers fill
-    the argument roles. In applied work, the usual approach is one schema per event type. An LLM or
-    GLiNER2's <code>extract_json</code> fills it. Ground the arguments as spans and normalize them as
+    Older systems first find the trigger word, then classify the event type, then find who did what.
+    Today, the usual approach is one schema per event type, like the class below. An LLM or
+    GLiNER2's <code>extract_json</code> fills it. Check that each value really occurs in the text, and convert dates and amounts as
     in <a href="ner-and-gliner-pipelines.html">M5.1</a>.
   </p>
 
@@ -334,19 +353,19 @@ CREATE INDEX ON kg_edge (tail_id, relation);</code></pre>
   <h2>Entity linking</h2>
 
   <p>
-    Entity linking (also called normalization or resolution) maps a mention to a canonical record in
-    your knowledge base (KB). If the entity is not in the KB, it returns NIL, meaning "no match". It
+    A mention is a name as it appears in the text. Entity linking (also called normalization or resolution) maps a mention to one record in
+    your knowledge base (KB), a table of known entities. If the entity is not in the KB, it returns NIL, meaning "no match". It
     has two stages:
   </p>
 
   <ul>
-    <li><strong>Candidate generation</strong> aims for recall (missing nothing). It combines exact alias lookup after normalization, fuzzy string match for typos and suffixes, and embedding search. Embedding search compares meaning vectors, so it finds paraphrases such as "the Cupertino iPhone maker".</li>
-    <li><strong>Disambiguation</strong> aims for precision (few wrong links). A cross-encoder or an LLM reads the mention in context with each candidate's description. (A cross-encoder is a model that reads two texts together and outputs one score.) It picks one candidate, or returns NIL below a threshold.</li>
+    <li><strong>Candidate generation</strong> collects all records that could match. It aims for recall (missing nothing). It combines three searches. The first looks up known names (aliases). The second is a fuzzy match, which tolerates typos. The third is an embedding search, which compares meaning, so it finds "the Cupertino iPhone maker".</li>
+    <li><strong>Disambiguation</strong> picks the right one. It aims for precision (few wrong links). A cross-encoder is a model that reads two texts together and outputs one score. It scores the sentence with the mention against each candidate's description. An LLM can do the same. The best candidate wins. If its score is below a threshold, the result is NIL.</li>
   </ul>
 
   <p>
-    The running example: a complaint mentions "Apple". Your KB has Apple Inc. and also an "Apple"
-    fruit-juice brand that you sell.
+    The example: a complaint mentions "Apple". Your KB has Apple Inc. and also an "Apple"
+    fruit-juice brand that you sell. The first block below finds the candidates, and the second picks one of them.
   </p>
 
   <div class="flow-title">Entity linking</div>
@@ -443,10 +462,10 @@ print(link("Apple", "The Apple multipack was leaking and the cartons were sticky
 # ('brand:apple-orchard', 3.1)   scores are illustrative raw logits</code></pre>
 
   <p>
-    An LLM is a strong disambiguator when descriptions are rich and volume is moderate. Send the
-    mention, its context and the candidate list. Constrain the answer to the candidate ids plus
-    <code>"NIL"</code>. Use a choice constraint, such as the vLLM <code>structured_outputs</code>
-    choice or an enum in the schema. Cache answers by (normalized mention, context hash), because the
+    An LLM is also good at picking the right candidate when the KB has detailed descriptions and volume is moderate. Send the
+    mention, its context and the candidate list. Allow only the candidate ids and
+    <code>"NIL"</code> as answers. An enum in the schema does this, and so does the <code>structured_outputs</code>
+    option of vLLM, a server for running LLMs. Cache answers by (normalized mention, context hash), because the
     same mentions repeat constantly.
   </p>
 
@@ -455,12 +474,15 @@ print(link("Apple", "The Apple multipack was leaking and the cartons were sticky
   <p>
     Coreference resolution groups mentions that refer to the same thing, such as "Globex", "the
     company" and "it". It matters here for two reasons. Relations are often stated through pronouns,
-    as in "It also bought a stake in Hooli". And PII pseudonymization
-    (<a href="pii-detection-and-redaction.html">M5.3</a>) needs "Priya Sharma" and "Priya" to get one
-    placeholder. <code>fastcoref</code> provides two English models. <code>FCoref</code> is fast.
+    as in "It also bought a stake in Hooli". And when you hide personal data (PII, Personally Identifiable Information,
+    <a href="pii-detection-and-redaction.html">M5.3</a>), "Priya Sharma" and "Priya" must get the same
+    placeholder. The library <code>fastcoref</code> provides two English models. <code>FCoref</code> is fast.
     <code>LingMessCoref</code> is larger and more accurate. An LLM can resolve coreference for
-    low-volume or non-English text. Use the clusters to copy the linked id from the named mention to
-    every other mention in its cluster.
+    low-volume or non-English text.   </p>
+
+  <p>
+    The output is a list of clusters: groups of mentions that mean the same thing.
+    If one mention in a cluster is linked to an id, copy that id to all the others, as the code does.
   </p>
 
   <div class="flow-title">Coreference</div>
@@ -515,9 +537,9 @@ print(offset_to_id)
   </p>
 
   <ul>
-    <li><strong>YAKE</strong> (Yet Another Keyword Extractor) is unsupervised and statistical. It scores terms by position, frequency, casing and how widely they spread across contexts. It needs no model and works in many languages. Lower scores are better.</li>
-    <li><strong>KeyBERT</strong> embeds the document and candidate n-grams (short word sequences) with a sentence-transformer. It picks the candidates closest to the document. Maximal Marginal Relevance (MMR) then removes near-duplicates by penalizing candidates similar to ones already picked.</li>
-    <li>An <strong>LLM</strong> produces the most readable phrases. It can also be abstractive, writing phrases that are not in the text. That helps tagging but is a risk for search, where a phrase must match the text.</li>
+    <li><strong>YAKE</strong> (Yet Another Keyword Extractor) uses only counts, with no model and no training. It scores terms by position, frequency, upper or lower case, and in how many different contexts they appear. It works in many languages. Lower scores are better.</li>
+    <li><strong>KeyBERT</strong> turns the document and many short word sequences from it (n-grams) into vectors with an embedding model. It picks the sequences whose vectors are closest to the document. Maximal Marginal Relevance (MMR) then avoids near-duplicates: a phrase loses points if it is similar to one already picked.</li>
+    <li>An <strong>LLM</strong> produces the most readable phrases. It can also write phrases that are not in the text (abstractive). That helps tagging but is a risk for search, where a phrase must match the text.</li>
   </ul>
 
   <div class="flow-title">Keyphrases</div>
@@ -572,20 +594,28 @@ print(kb.extract_keywords(review, keyphrase_ngram_range=(1, 3), stop_words="engl
   <h2>Topic modeling</h2>
 
   <p>
-    Topic modeling finds the themes of a corpus without labels. LDA (Latent Dirichlet Allocation)
-    models each document as a mix of topics, and each topic as a distribution over words. It is
-    fitted on bag-of-words counts. LDA is fast and interpretable. But it ignores word order and
-    meaning, so it struggles with short texts like reviews and tickets.
+    Topic modeling finds the themes in a collection of documents without any labels. The older method is LDA (Latent Dirichlet Allocation).
+    It treats each document as a mix of topics, and each topic as a list of words with probabilities.
+    It uses only word counts. LDA is fast, and its topics are easy to read. But it ignores word order and
+    meaning. Short texts such as reviews and tickets contain few words to count, so it does poorly on them.
   </p>
 
   <p>
-    <strong>BERTopic</strong> is the common modern choice. It embeds each document and reduces the
-    embedding dimension. It then clusters documents that sit close together. It describes each
-    cluster with class-based TF-IDF (c-TF-IDF). TF-IDF (term frequency-inverse document frequency)
-    scores how specific a word is to a document. c-TF-IDF joins each cluster's documents into one
-    "class document" before scoring. Optionally, an LLM writes a readable label.
-    <a href="../07-similarity-search/clustering-and-text-matching.html">M7.3</a> covers clustering
-    itself.
+    <strong>BERTopic</strong>, a Python library, is the common choice today. It works in steps:
+  </p>
+
+  <ol>
+    <li><strong>Embed:</strong> turn each document into a vector that captures its meaning.</li>
+    <li><strong>Reduce:</strong> shorten the vectors from hundreds of numbers to about 5 with a method called UMAP. Documents that were close stay close. Grouping works better on short vectors.</li>
+    <li><strong>Cluster:</strong> group documents that are close together. Each group is a topic.</li>
+    <li><strong>Describe:</strong> find the words that are typical for each group. TF-IDF (term frequency-inverse document frequency)
+    scores how specific a word is to a document. The class-based version (c-TF-IDF) treats all documents of a group as one big document.</li>
+    <li><strong>Label:</strong> optionally, an LLM writes a readable name.</li>
+  </ol>
+
+  <p>
+    The clustering lesson (<a href="../07-similarity-search/clustering-and-text-matching.html">M7.3</a>) covers the grouping step
+    in detail. The code below configures each step separately and then runs them all with <code>fit_transform</code>.
   </p>
 
   <div class="flow-title">BERTopic</div>
@@ -682,8 +712,8 @@ print(topic_model.get_topic_info()[["Topic", "Count", "Name", "LLM"]].head(4))
   </ul>
 
   <p>
-    <strong>Dynamic topics</strong> keep the topics fixed and recompute each topic's c-TF-IDF per
-    time bin. You see both a topic's volume and how its wording shifts. For example, a "delivery"
+    <strong>Dynamic topics</strong> show how topics change. The topics stay the same, but the typical words are computed again for each
+    period, such as each month. You see how many documents a topic has and how its wording changes. For example, a "delivery"
     topic might move from "late" to "damaged" after a carrier change.
   </p>
 
@@ -704,19 +734,20 @@ week_topics, _ = topic_model.transform(new_docs, emb_model.encode(new_docs, norm
   <h3>Evaluating topics</h3>
 
   <p>
-    There is no gold answer, so combine automatic signals with human review:
+    There is no correct answer to compare with, so combine automatic scores with human review:
   </p>
 
   <ul>
-    <li><strong>Coherence</strong> measures whether a topic's top words appear together in the corpus. Common measures are NPMI (normalized pointwise mutual information) and C_v.</li>
-    <li><strong>Diversity</strong> is the share of unique words across all topics' top words. Low diversity means redundant topics.</li>
-    <li><strong>Outlier share</strong> tells you how much of the corpus is unexplained.</li>
+    <li><strong>Coherence</strong> measures whether a topic's top words often appear in the same documents. "Battery" and "charger" do; "battery" and "refund" less so. Common measures are NPMI (normalized pointwise mutual information) and C_v.</li>
+    <li><strong>Diversity</strong> is the share of unique words across all topics' top words. Low diversity means several topics are about the same thing.</li>
+    <li><strong>Outlier share</strong> tells you how many documents belong to no topic.</li>
   </ul>
 
   <p>
-    None of these says the topics are useful. Human inspection does. Read 10 to 20 documents per
-    topic. Run a word or document intrusion test: can a reviewer spot the item that does not belong?
-    Check that the labels support the decision the analysis is for.
+    None of these scores tells you whether the topics are useful. Only people can judge that. Read 10 to 20 documents per
+    topic. Run an intrusion test: mix one wrong word or document into a topic and see whether a reviewer can spot it.
+    Check that the labels help with the decision you need to make.
+    The code computes the three scores with <code>gensim</code>, a topic-modeling library.
   </p>
 
 <pre><code>from gensim.corpora import Dictionary
@@ -743,31 +774,31 @@ print(f"NPMI={npmi:.3f}  diversity={diversity:.2f}  outliers={outlier_share:.1%}
     <tr><th>Library</th><th>What it does here</th><th>Alternative</th></tr>
     <tr><td>glirel</td><td>Zero-shot relation classification between given entities</td><td>gliner-relex checkpoints, GLiNER2 <code>extract_relations</code></td></tr>
     <tr><td>transformers</td><td>Marker-based pair classifier. REBEL seq2seq triples.</td><td>spaCy with a custom relation component</td></tr>
-    <tr><td>pydantic + OpenAI-compatible client</td><td>LLM triples and events with a schema</td><td>instructor, outlines</td></tr>
-    <tr><td>networkx</td><td>In-memory knowledge graph for analysis</td><td>Postgres edge table, Neo4j</td></tr>
+    <tr><td>pydantic + OpenAI-compatible client</td><td>LLM triples and events with a schema</td><td>instructor, outlines (two libraries for schema-shaped LLM output)</td></tr>
+    <tr><td>networkx</td><td>In-memory knowledge graph for analysis</td><td>Postgres edge table; Neo4j, a graph database</td></tr>
     <tr><td>rapidfuzz</td><td>Fuzzy alias matching for link candidates</td><td>Postgres <code>pg_trgm</code>, Elasticsearch fuzzy queries</td></tr>
     <tr><td>sentence-transformers (bi- and cross-encoder)</td><td>Embedding candidate search and context re-ranking</td><td>faiss for large KBs, or LLM disambiguation</td></tr>
     <tr><td>fastcoref</td><td>Coreference clusters with character offsets</td><td>LLM-based resolution, spacy-experimental coref</td></tr>
-    <tr><td>yake, keybert</td><td>Statistical and embedding keyphrases</td><td>LLM keyphrases, pke</td></tr>
+    <tr><td>yake, keybert</td><td>Statistical and embedding keyphrases</td><td>LLM keyphrases; pke, a keyphrase library</td></tr>
     <tr><td>bertopic, umap-learn, hdbscan</td><td>Embed → reduce → cluster → c-TF-IDF → label</td><td>LDA (gensim, scikit-learn), Top2Vec, plain k-means + LLM labels</td></tr>
-    <tr><td>gensim</td><td>Topic coherence (NPMI, C_v)</td><td>OCTIS for broader topic-model evaluation</td></tr>
+    <tr><td>gensim</td><td>Topic coherence (NPMI, C_v)</td><td>OCTIS, a library with more topic-model scores</td></tr>
   </table>
 
   <h2>In production</h2>
 
   <ul>
     <li><strong>Relation extraction cost.</strong> Pair classification cost grows with the number of candidate pairs. So type and distance filters matter more than model size. LLM triples cost one call per chunk. Cache by document hash and re-extract only changed documents.</li>
-    <li><strong>Linking is a data product.</strong> The alias table and descriptions need owners, a curation queue for NIL mentions, and versioning. The KB usually limits link quality more than the model does.</li>
+    <li><strong>Linking depends on good data.</strong> Someone must own the alias table and the descriptions, keep versions of them, and regularly review the mentions that got NIL. Gaps in the KB usually cause more wrong links than the model does.</li>
     <li><strong>Precompute for linking.</strong> Embed the KB offline and serve it from a vector index (<a href="../07-similarity-search/hybrid-search-and-reranking.html">M7.2</a>). Re-rank only the top candidates. Cache mention-to-id decisions, because mentions repeat heavily.</li>
-    <li><strong>Topic models drift.</strong> Refit on a schedule, for example monthly. Map new topics to old ones by c-TF-IDF or centroid similarity, so dashboards keep stable ids. Between refits, assign daily documents with <code>transform</code>.</li>
+    <li><strong>Topics go out of date.</strong> New themes appear, so fit the model again on a schedule, for example monthly. Topic numbers change on each fit. Match new topics to old ones by their typical words or average vectors, so dashboards keep stable ids. Between refits, assign daily documents with <code>transform</code>.</li>
     <li><strong>Scale (illustrative).</strong> Embedding is the expensive BERTopic step. A few hundred thousand short documents embed in minutes on one graphics processor (GPU). UMAP (Uniform Manifold Approximation and Projection) uses a lot of memory on millions of points. Fit it on a sample and <code>transform</code> the rest, or use the GPU versions of UMAP and HDBSCAN in cuML.</li>
   </ul>
 
   <div class="pitfall callout">
     <div class="co-head">Pitfalls</div>
-    <p><strong>Graphs without linking.</strong> Unlinked triples create one node per spelling, so facts about one company are split across several nodes. Link to canonical ids before adding edges. Keep the surface form on the edge.</p>
+    <p><strong>Graphs without linking.</strong> Unlinked triples create one node per spelling, so facts about one company are split across several nodes. Link to canonical ids before adding edges. Store the original spelling on the edge.</p>
     <p><strong>No NIL option.</strong> A linker that always returns its best candidate maps every unknown startup to the nearest famous company. Tune a NIL threshold on a dev set that contains mentions missing from the KB.</p>
-    <p><strong>Trusting relation names from REBEL or an LLM.</strong> Generated relation strings drift: "acquired", "acquisition of", "bought". Constrain them to an enum, or map them to your ontology (your fixed list of relation types). Ground every triple in an evidence quote.</p>
+    <p><strong>Trusting relation names from REBEL or an LLM.</strong> A model that writes free text uses many names for one relation: "acquired", "acquisition of", "bought". Constrain them to an enum, or map them to your ontology (your fixed list of relation types). Ground every triple in an evidence quote.</p>
     <p><strong>Reading topic words as truth.</strong> Topics depend on the embedding model, <code>min_cluster_size</code>, stop words and random seeds. Fix seeds, compare runs and read documents. Never present a single run's topic counts as a measured fact.</p>
     <p><strong>Ignoring the outlier topic.</strong> Topic <code>-1</code> can hold a third of the corpus, including the rare complaint you most need to see. Report it, and inspect or reassign it on purpose.</p>
   </div>
@@ -775,20 +806,20 @@ print(f"NPMI={npmi:.3f}  diversity={diversity:.2f}  outliers={outlier_share:.1%}
   <div class="xref callout">
     <div class="co-head">Go deeper</div>
     <ul>
-      <li><span class="trk">Missing Middle</span> <a href="../../cb-ml-transformers/10-ner/gliner-architecture.html">GLiNER architecture</a>: the label-as-input idea that GLiREL applies to entity pairs.</li>
+      <li><span class="trk">Missing Middle</span> <a href="../../cb-ml-transformers/10-ner/gliner-architecture.html">GLiNER architecture</a>: how a model can take the label names as input, which GLiREL does for entity pairs.</li>
       <li><span class="trk">Missing Middle</span> <a href="../../cb-ml-transformers/09-sentence-embeddings/embeddings-in-production.html">Embeddings in production</a>: the bi-encoders (models that embed each text on its own) behind link candidates and BERTopic.</li>
       <li><span class="trk">Missing Middle</span> <a href="../../cb-ml-transformers/12-your-stack/reranking-and-retrieval-quality.html">Reranking and retrieval quality</a>: cross-encoders, which do the same job as the disambiguation step in linking.</li>
-      <li><span class="trk">Design Atlas</span> <a href="../../cb-sys-design/system-design/systems/search-engine.html">Search engine</a>: where keyphrases, linked entities and topics become search facets.</li>
+      <li><span class="trk">Design Atlas</span> <a href="../../cb-sys-design/system-design/systems/search-engine.html">Search engine</a>: how keyphrases, linked entities and topics become search filters.</li>
     </ul>
   </div>
 
   <h2>If you remember one thing</h2>
 
   <p>
-    Structure above entities is a chain. Resolve coreference first. Then link mentions to canonical
-    ids, with a NIL option. Then extract relations with evidence, so the graph has one node per real
-    thing. For corpora, BERTopic gives readable topics quickly. But topics are a view for people to
-    inspect, not a measurement.
+    To connect entities, work in this order. First find out what "it" and "the company" mean. Then link each mention to one
+    id in your knowledge base, or to NIL. Then extract relations with evidence. The graph then has one node per real
+    thing. For large collections of documents, BERTopic gives readable topics quickly. But different settings give different topics,
+    so use them to explore the data, not as exact measurements.
   </p>
 
   <div class="interview">
@@ -797,14 +828,14 @@ print(f"NPMI={npmi:.3f}  diversity={diversity:.2f}  outliers={outlier_share:.1%}
     <details>
       <summary>How would you build a knowledge graph of company relationships from news articles?</summary>
       <div>
-        <p>I run NER for companies and people. I resolve coreference, so "the company" and "it" attach to names. I link mentions to canonical ids with an alias table, fuzzy and embedding candidates, a cross-encoder or LLM disambiguator, and a NIL threshold. I extract relations from a fixed ontology (acquired, subsidiary_of, ceo_of). I start with GLiREL or an LLM constrained to a triples schema, with a required evidence quote. Once I have labeled data, I train a pair classifier. I store edges with document, offsets, extractor version and score, so facts can be traced and retracted. Repeated evidence for the same fact raises its confidence. I evaluate linking precision and relation precision separately on a sample of articles.</p>
+        <p>I run NER for companies and people. I resolve coreference, so "the company" and "it" attach to names. I link mentions to canonical ids with an alias table, fuzzy and embedding candidates, a cross-encoder or LLM disambiguator, and a NIL threshold. I extract relations from a fixed list, the ontology (acquired, subsidiary_of, ceo_of). I start with GLiREL or an LLM constrained to a triples schema, with a required evidence quote. Once I have labeled data, I train a pair classifier. I store edges with document, offsets, extractor version and score, so facts can be traced and retracted. Repeated evidence for the same fact raises its confidence. I evaluate linking precision and relation precision separately on a sample of articles.</p>
       </div>
     </details>
 
     <details>
       <summary>Design entity linking for product and company names, including unknown ones.</summary>
       <div>
-        <p>Two stages. Candidate generation aims for recall. I normalize the mention (casefold, strip legal suffixes and punctuation) and look up exact aliases. I add fuzzy matches from rapidfuzz for typos and variants. I add embedding search over name plus description for paraphrases. The union gives a few dozen candidates. Disambiguation aims for precision. A cross-encoder scores the mention in context against each candidate description, optionally with a popularity prior. At lower volume, an LLM choosing among candidate ids plus NIL works well. A tuned NIL threshold sends unknown mentions to a curation queue that grows the KB. I measure accuracy on in-KB mentions separately from NIL precision and recall.</p>
+        <p>Two stages. Candidate generation aims for recall. I normalize the mention (casefold, strip legal suffixes and punctuation) and look up exact aliases. I add fuzzy matches from rapidfuzz for typos and variants. I add embedding search over name plus description for paraphrases. The union gives a few dozen candidates. Disambiguation aims for precision. A cross-encoder scores the mention in context against each candidate description, optionally with a small bonus for entities that are mentioned often. At lower volume, an LLM choosing among candidate ids plus NIL works well. A tuned NIL threshold sends unknown mentions to a curation queue that grows the KB. I measure accuracy on in-KB mentions separately from NIL precision and recall.</p>
       </div>
     </details>
 
@@ -818,21 +849,21 @@ print(f"NPMI={npmi:.3f}  diversity={diversity:.2f}  outliers={outlier_share:.1%}
     <details>
       <summary>Walk through the BERTopic pipeline and the main knobs.</summary>
       <div>
-        <p>First, embed documents with a sentence-transformer. Second, reduce them to around 5 dimensions with UMAP, because density-based clustering works poorly in high dimensions. Third, cluster with HDBSCAN. It finds clusters of varying density and marks unclear documents as outliers (-1). Fourth, describe each cluster with c-TF-IDF over the joined cluster documents. Optionally, refine the labels with KeyBERTInspired and an LLM. The embedding model and UMAP n_neighbors set how local or global the structure is. HDBSCAN min_cluster_size and min_samples set topic size and outlier share. The vectorizer's stop words and n-grams shape the topic words. I fix random seeds, then use outlier reduction, topic merging and topics_over_time as needed.</p>
+        <p>First, embed documents with a sentence-transformer. Second, reduce the vectors to around 5 dimensions with UMAP. HDBSCAN, the next step, looks for areas with many points close together, and this works poorly on long vectors. Third, cluster with HDBSCAN. It marks unclear documents as outliers (-1). Fourth, describe each cluster with c-TF-IDF over the joined cluster documents. Optionally, refine the labels with KeyBERTInspired and an LLM. The embedding model and UMAP n_neighbors set how local or global the structure is. HDBSCAN min_cluster_size and min_samples set topic size and outlier share. The vectorizer's stop words and n-grams shape the topic words. I fix random seeds, then use outlier reduction, topic merging and topics_over_time as needed.</p>
       </div>
     </details>
 
     <details>
       <summary>How do you evaluate a topic model?</summary>
       <div>
-        <p>With several weak signals plus people. Coherence (NPMI or C_v) checks that top words appear together. Diversity checks that topics are not redundant. Outlier share shows how much is unexplained. Stability across seeds shows whether topics are real or artifacts of one run. Then comes human evaluation. I read a sample of documents per topic, run intrusion tests, and judge whether the labels answer the business question. I use automatic scores to compare configurations, not as absolute quality measures.</p>
+        <p>With several automatic scores plus human review. Coherence (NPMI or C_v) checks that top words appear together. Diversity checks that topics are not redundant. Outlier share shows how much is unexplained. I also run the model with several random seeds. Topics that appear every time are more likely to be real. Then comes human evaluation. I read a sample of documents per topic, run intrusion tests (can a reviewer spot a wrong word in the topic?), and judge whether the labels answer the business question. I use automatic scores to compare configurations, not as absolute quality measures.</p>
       </div>
     </details>
 
     <details>
       <summary>YAKE, KeyBERT or an LLM for keyphrases?</summary>
       <div>
-        <p>YAKE needs no model, is fast and works in many languages. It is a good baseline for tagging at scale. But it relies on surface statistics and can pick odd fragments. KeyBERT uses embeddings to choose phrases close in meaning to the document, and MMR for diversity. It gives better phrases, at the cost of running an embedding model. An LLM gives the most readable phrases, possibly ones not in the text, and can follow a controlled vocabulary. It costs more and can invent terms. For search, I keep phrases extractive and check that they occur in the text. The choice depends on volume, language coverage and whether phrases must be verbatim.</p>
+        <p>YAKE needs no model, is fast and works in many languages. It is a good baseline for tagging at scale. But it relies only on counts and positions, so it can pick odd fragments. KeyBERT uses embeddings to choose phrases close in meaning to the document, and MMR for diversity. It gives better phrases, at the cost of running an embedding model. An LLM gives the most readable phrases, possibly ones not in the text, and can follow a controlled vocabulary. It costs more and can invent terms. For search, I accept only phrases that occur in the text. The choice depends on volume, on the languages, and on whether phrases must be copied exactly.</p>
       </div>
     </details>
   </div>

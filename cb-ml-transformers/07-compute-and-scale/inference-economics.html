@@ -13,35 +13,43 @@
   <h1>Inference Economics</h1>
 
   <p>
-    This page closes the module, and it is the one closest to your invoices. A lab trains
+    This page explains what it costs to run a Large Language Model (LLM), and why API providers
+    price it the way they do. A lab trains
     a model once. <strong>Inference, running the model to answer requests, goes on for as
-    long as the model is in use.</strong> Its cost has a precise structure:
+    long as the model is in use.</strong> Three facts explain most of its cost:
   </p>
   <ul>
-    <li>two phases with opposite bottlenecks;</li>
-    <li>a price gap between input and output tokens that you already pay;</li>
+    <li>an LLM works in two phases, reading the prompt and writing the answer, and each is slowed by a different part of the hardware;</li>
+    <li>output tokens cost more than input tokens (a token is a word or a piece of a word);</li>
     <li>one serving technique (continuous batching) that decides whether a Graphics
       Processing Unit (GPU) serves 3 users or 40.</li>
   </ul>
   <p>
-    By the end, you will price your own Retrieval-Augmented Generation (RAG) queries from
-    first principles.
+    By the end, you will be able to calculate the price of a Retrieval-Augmented Generation (RAG)
+    query yourself. RAG means the system finds relevant documents and puts them in the
+    prompt. It helps to have read
+    <a href="tensors-gpus-and-batching.html">tensors, GPUs and batching (M7.1)</a> first.
   </p>
 
-  <h2>Two phases, opposite bottlenecks</h2>
+  <h2>Two phases: reading the prompt, then writing the answer</h2>
 
   <p>
-    M5.7 split generation into two phases. <strong>Prefill</strong> processes the whole
-    prompt in one parallel pass. <strong>Decode</strong> runs one serial pass per output
-    token. The systems view adds a key detail: the two phases hit different hardware limits.
+    An LLM handles a request in two phases (<a href="../05-transformer/decoder-masking-and-generation.html">generation, M5.7</a>). <strong>Prefill</strong> processes the whole
+    prompt in one parallel pass. <strong>Decode</strong> writes the answer. It runs one pass through the whole model per output
+    token, one after another, because each token depends on the ones before it. The two phases are limited by different
+    parts of the hardware.
   </p>
   <p>
-    Prefill is <strong>compute-bound</strong>. Large (n × d) matrix multiplications
-    (matmuls) keep the cores fully busy. Decode is <strong>memory-bandwidth-bound</strong>.
-    To produce ONE token, the GPU must read all of an 8B model's ~16 GB of weights from its
+    Prefill is <strong>compute-bound</strong>. That means the speed of the GPU's cores is the limit. All the
+    prompt tokens are processed together in large matrix multiplications
+    (matmuls), which keep the cores fully busy.
+  </p>
+  <p>
+    Decode is <strong>memory-bandwidth-bound</strong>. That means the limit is how fast
+    numbers can be read from memory. To produce ONE token, the GPU must read all of an 8B model's ~16 GB of weights from its
     own memory (Video RAM, VRAM) into the compute units. It then does a comparatively tiny matmul. During
-    decode the chip mostly <em>waits on memory</em>. This one asymmetry explains most of
-    serving engineering.
+    decode the cores mostly <em>wait for memory</em>. This difference between the phases
+    explains most of the work that goes into serving LLMs.
   </p>
 
   <figure class="anim" id="fig-phase">
@@ -94,9 +102,9 @@
         svg: "#fig-phase svg",
         caption: "#fig-ph-cap",
         steps: [
-          { caption: "Your 2,000-token RAG prompt arrives. Prefill processes ALL of it in one parallel pass. The GPU is fully busy for a fraction of a second." },
-          { caption: "Then decode starts. Each output token requires streaming the ENTIRE model's weights through the compute units for one small matmul. Tokens come out one at a time, at ~20–100 tokens per second.", show: ["#decode"] },
-          { caption: "Two phases give two bottlenecks and two user-visible metrics. Prefill sets the time to the first token. Decode's bandwidth limit sets the streaming rate. Every serving optimization targets one or the other.", show: ["#labels-ph"], holdMs: 6200 }
+          { caption: "A prompt of 2,000 tokens arrives. Prefill processes ALL of it in one parallel pass. The GPU is fully busy for a fraction of a second." },
+          { caption: "Then decode starts. For each output token, the GPU must read ALL the model's weights from memory, and then do only a small matrix multiplication (matmul) with them. Tokens come out one at a time, at ~20–100 tokens per second.", show: ["#decode"] },
+          { caption: "Two phases, two limits, and two delays that users notice. Prefill sets the time to the first token. Decode's bandwidth limit sets the streaming rate. Most ways to speed up serving target one or the other.", show: ["#labels-ph"], holdMs: 6200 }
         ]
       });
     });
@@ -105,38 +113,41 @@
   <h2>Why output tokens cost 3–8× input tokens</h2>
 
   <p>
-    This explains the provider price sheet. Input tokens go through prefill. Thousands
-    of them share each weight read, the hardware runs full, and the cost per token is low.
-    Each output token needs its own full decode pass, with poor hardware use. Output tokens
-    also hold the GPU and a growing Key-Value (KV) cache (M11.2) for the whole generation.
+    LLM APIs charge separately for input tokens (your prompt) and output tokens (the answer).
+    The two phases explain the difference in price. Input tokens go through prefill. The GPU reads the weights once for thousands
+    of them, its cores are fully used, and the cost per token is low.
+    Each output token needs its own full decode pass, in which most cores sit idle. Output tokens
+    also occupy GPU memory for the whole generation. That memory holds the Key-Value (KV) cache, saved
+    results for every earlier token (<a href="../11-llm-era/context-windows-and-kv-cache.html">KV cache, M11.2</a>).
     So providers price input low and output high, typically 3–8× higher.
   </p>
   <p>
     The design consequence: <strong>long prompts are much cheaper than long outputs</strong>.
-    Adding 10 retrieved chunks to the context often costs less than an answer that is
+    In a RAG system, adding 10 retrieved passages (chunks) to the prompt often costs less than an answer that is
     longer than it needs to be.
   </p>
 
-  <h2>The latency dashboard: TTFT, TPOT, throughput</h2>
+  <h2>Three numbers to measure: TTFT, TPOT and throughput</h2>
 
   <p>
-    Serving teams watch three numbers. Knowing them by name helps in every discussion of
-    "the API feels slow" (API: Application Programming Interface):
+    Teams that run LLMs watch three numbers. When someone says "the API feels slow", these
+    names let you say which part is slow:
   </p>
   <ul>
-    <li><strong>Time To First Token (TTFT)</strong> is queueing plus prefill. It grows with
-      prompt length and provider load. It decides whether a chat interface feels slow or fast.</li>
-    <li><strong>Time Per Output Token (TPOT)</strong> is the decode interval. It is roughly
-      model bytes ÷ memory bandwidth and nearly constant per token. Users see it as the
+    <li><strong>Time To First Token (TTFT)</strong> is the wait before the first word appears. It is the time in the queue plus prefill. It grows with
+      prompt length and provider load. It largely decides whether a chat interface feels slow or fast.</li>
+    <li><strong>Time Per Output Token (TPOT)</strong> is the time between two tokens during decode. It is roughly
+      model bytes ÷ memory bandwidth (the time to read all the weights once) and nearly constant per token. Users see it as the
       streaming speed.</li>
     <li><strong>Throughput</strong> is total tokens per second across all users on a GPU.
-      It is the provider's revenue metric.</li>
+      It decides how much a provider can earn from each GPU.</li>
   </ul>
   <p>
-    Throughput <em>trades against</em> TPOT. Bigger batches share each weight read, so
-    throughput rises. But each user's tokens interleave with more neighbors, so TPOT rises
-    slightly. "Provisioned throughput" products sell you a guaranteed spot in this trade.
-    The whole dashboard reduces to one cost formula:
+    Improving throughput usually makes TPOT a little <em>worse</em>. A bigger batch means more users
+    share each read of the weights, so throughput rises. But each step then has more work
+    to do, so every user's tokens arrive slightly later. Some providers sell
+    "provisioned throughput": you pay for a reserved share of capacity.
+    Throughput also gives you the cost per token:
   </p>
 
   <div class="formula">
@@ -145,13 +156,13 @@
       <b>In plain words:</b> divide a GPU's hourly rent by every token it serves that hour,
       across all users. Example (illustrative): an H100 at ~$2–4/hr serving a well-batched
       5–10k tokens/sec costs <b>~$0.06–0.22 per million tokens</b> of raw compute. Compare
-      that with API list prices. The difference covers the provider's margin, engineering,
+      that with the prices an API provider publishes. The difference covers the provider's margin, engineering,
       uptime and idle capacity.
     </div>
   </div>
 
   <figure class="anim" id="fig-ttft">
-    <div class="fig-title">Animation · Anatomy of one API call</div>
+    <div class="fig-title">Animation · Where the time goes in one API call</div>
     <svg viewBox="0 0 640 380" aria-labelledby="fig-tt-t">
       <title id="fig-tt-t">A request timeline with queueing, prefill, interleaved decode and cost coloring</title>
       <g id="tt-axis">
@@ -198,31 +209,34 @@
         svg: "#fig-ttft svg",
         caption: "#fig-tt-cap",
         steps: [
-          { caption: "A request starts in the provider's queue. You cannot see the queue, but it counts toward your TTFT. It is why identical calls vary in latency." },
+          { caption: "A request starts in the provider's queue. You cannot see the queue, but it counts toward your time to first token (TTFT). It is why identical calls vary in latency." },
           { caption: "Prefill's width grows with YOUR prompt length. When prefill ends, the first token appears. TTFT is everything left of the red line.", show: ["#tt-prefill"] },
-          { caption: "Then decode ticks, one tick per output token. Their spacing, TPOT, is nearly constant: model bytes ÷ memory bandwidth. Users see it as the streaming speed.", show: ["#tt-decode"] },
-          { caption: "Between your ticks, other users' tokens share the same weight reads. Continuous batching fills every gap. It slows you only slightly and spreads the GPU cost across many users.", show: ["#tt-inter"] },
-          { caption: "Color by cost. Blue prefill is parallel and cheap per token. Each amber tick is a full bandwidth-bound pass. This is the price sheet's output premium, drawn.", show: ["#tt-cost"] },
-          { caption: "The practical summary: TTFT is a PROMPT problem, and total latency is mostly an OUTPUT problem. A lower max_tokens and a request for short answers gain more speed than most prompt trimming.", show: ["#tt-punch"], holdMs: 6200 }
+          { caption: "Then decode starts. Each amber bar is one output token. The spacing between bars is the time per output token (TPOT). It is nearly constant: model bytes ÷ memory bandwidth. Users see it as the streaming speed.", show: ["#tt-decode"] },
+          { caption: "Other users' tokens share the same weight reads as yours. This is continuous batching, explained in the next section. It slows you only slightly and spreads the GPU cost across many users.", show: ["#tt-inter"] },
+          { caption: "Color by cost. Blue prefill is parallel and cheap per token. Each amber bar is a full pass through the model, limited by memory speed. That is why output tokens have a higher price.", show: ["#tt-cost"] },
+          { caption: "The practical summary: TTFT is a PROMPT problem, and total latency is mostly an OUTPUT problem. A lower max_tokens (the setting that caps answer length) and a request for short answers gain more speed than most prompt trimming.", show: ["#tt-punch"], holdMs: 6200 }
         ]
       });
     });
   </script>
 
-  <h2>Continuous batching: the technique that made serving profitable</h2>
+  <h2>Continuous batching: serving many users on one GPU</h2>
 
   <p>
-    Naive serving runs one conversation per GPU at a time. Because decode is
-    bandwidth-bound, ~95% of the compute sits idle. The fix applies M7.1's lesson:
+    The simplest server runs one conversation per GPU at a time. Because decode mostly waits
+    for memory, ~95% of the compute sits idle. The fix is the batching idea from M7.1,
+    which processes many inputs in one pass:
     <strong>batch many users' decode steps together</strong>. One weight read then produces
     the next token for 40 conversations at once.
   </p>
   <p>
-    <em>Continuous batching</em> (from the Orca paper, popularized by vLLM) made this
-    practical. The server does not wait for a whole batch to finish. When any conversation
-    completes, a waiting request takes its slot immediately. It works like a conveyor belt,
-    not a bus that leaves only when full. Add paged KV-cache memory management
-    (PagedAttention), and GPU throughput rises ~10–25× versus naive serving. This is one
+    But users do not start and finish together. With a fixed batch, a user with a short
+    answer would leave an empty slot until the longest answer is done.
+    <em>Continuous batching</em> solves this. It comes from the Orca paper, and vLLM, an open-source LLM server, made it popular.
+    When any conversation
+    completes, a waiting request takes its slot at the next step. vLLM also stores the KV cache in
+    small fixed-size blocks, so less memory is wasted
+    (PagedAttention). Together they raise GPU throughput ~10–25× versus the simplest server. This is one
     major reason per-token API prices fell ~100× or more in three years. Smaller models,
     quantization, newer hardware and competition explain the rest.
   </p>
@@ -233,15 +247,16 @@
       A typical query has three steps:
     </p>
     <ol>
-      <li>Embed the question with self-hosted MiniLM: ~<strong>$0.000001</strong>, effectively free.</li>
-      <li>Run the vector search: infrastructure cost, near zero at your scale.</li>
-      <li>Call the Large Language Model (LLM) with 2,000 input tokens and 300 output tokens.</li>
+      <li>Turn the question into a vector (embed it) with MiniLM, a small model you host yourself: ~<strong>$0.000001</strong>, effectively free.</li>
+      <li>Search for the document passages with the closest vectors: near zero for a small or medium collection.</li>
+      <li>Call the LLM with 2,000 input tokens and 300 output tokens.</li>
     </ol>
     <p>
       Use illustrative mid-tier API prices of ~$0.25 per million input tokens and ~$1.25 per
       million output tokens. Input costs <strong>$0.0005</strong> and output costs
       <strong>$0.000375</strong>, so a query costs ≈ <strong>$0.0009</strong>. The 300 output
-      tokens cost 75% as much as the 2,000 input tokens. That is the price gap in action.
+      tokens cost 75% as much as the 2,000 input tokens. So 15% as many tokens cost almost
+      as much, because each output token is priced 5× higher.
     </p>
     <p>
       At 100k queries per month the bill is ~$90. Doubling the retrieved context adds $50 per
@@ -253,17 +268,20 @@
   <div class="connect callout">
     <div class="co-head">Connect the dots</div>
     <p>
-      Several behaviors you have seen now have explanations:
+      If you have used a chat model or an LLM API, you may have noticed these effects:
     </p>
     <ul>
-      <li>Big prompts cause a long pause before the first word. That pause is the prefill of YOUR large RAG context.</li>
+      <li>Big prompts cause a long pause before the first word. That pause is mostly
+      prefill.</li>
       <li>After the pause, streaming is smooth, because decode produces tokens at a steady rate.</li>
       <li><code>max_tokens</code> caps cost noticeably, while prompt trimming often matters less than you expect.</li>
-      <li>Batch-embedding your corpus was cheap, but the LLM layer dominates your bill.</li>
+      <li>In a RAG system, embedding all your documents is cheap. The LLM calls make up
+      most of the bill.</li>
     </ul>
     <p>
-      One strategic point too. M7.4's overtrained small models exist because decode cost grows
-      with parameter count. The whole industry is organized around this page's asymmetry.
+      This also explains why labs train small models on far more data than the training budget alone
+      would suggest (<a href="scaling-laws-and-chinchilla.html">scaling laws, M7.4</a>). Decode cost grows
+      with parameter count, so a small model is cheaper on every request.
     </p>
   </div>
 
@@ -284,10 +302,10 @@ rag_query_cost(output_toks=150)                    # shorter answers
 rag_query_cost(price_in=3.0, price_out=15.0)       # illustrative frontier-tier prices
 </code></pre>
     <p>
-      Plug in your real token counts (your API logs have them) and your provider's prices.
-      For most teams the output-share line is the key result: answer length is a cost line
-      item. Then run the frontier-price row. It shows why model tier (M6.5's decision) is
-      usually the biggest lever on the whole bill.
+      Put in your real token counts (your API logs have them) and your provider's prices.
+      For most teams the output-share line is the key result, because it shows how much you pay for answer
+      length. Then look at the last call, with prices for a frontier (top-tier) model. The choice of model
+      (<a href="../06-model-families/the-model-zoo-map.html">the model zoo map, M6.5</a>) usually changes the bill more than anything else.
     </p>
   </div>
 
@@ -300,59 +318,67 @@ rag_query_cost(price_in=3.0, price_out=15.0)       # illustrative frontier-tier 
     <li><strong>bandwidth-bound decode</strong>, which sets streaming speed and is expensive per token. That is why output tokens cost more.</li>
   </ul>
   <p>
-    Continuous batching packs many users into each weight read. Without it, serving would
-    not pay. Training is a one-time cost, but inference cost recurs with every request.
-    Design your prompts, outputs and model tiers around it.
+    Continuous batching lets many users share each read of the weights. Without it, serving would
+    cost far more. Training is a one-time cost, but you pay for inference on every request.
+    Keep that in mind when you choose prompt length, answer length and model size.
   </p>
 
   <div class="interview">
     <h2>Interview questions</h2>
     <details>
       <summary>Why is LLM decode memory-bandwidth-bound rather than compute-bound?</summary>
-      <div><p>Generating one token requires reading ALL model weights from VRAM, because every layer takes part. The resulting matmuls are small: batch 1 × one position. Arithmetic intensity (FLOPs per byte moved) sits far below the GPU's compute-to-bandwidth ratio. So the cores wait on memory. An H100 doing single-stream decode may use under 5% of its floating-point operations (FLOPs) capacity. Prefill processes thousands of positions per weight read, so its intensity is high and it is compute-bound. Remedies for decode:</p>
+      <div><p>Generating one token requires reading ALL model weights from VRAM, because every layer takes part. The resulting matmuls are small: batch 1 × one position. Arithmetic intensity is the number of floating-point operations (FLOPs) done per byte read. Here it is far below what the GPU could do in the time it takes to read a byte. So the cores wait for memory. An H100 (a data-center GPU) serving one user at a time may use under 5% of its FLOPs capacity. Prefill processes thousands of positions per weight read, so its intensity is high and it is compute-bound. Remedies for decode:</p>
       <ul>
         <li>batch users so they share each weight read;</li>
-        <li>quantize to move fewer bytes (M11.3);</li>
+        <li>quantize, which means store each weight in fewer bits, to move fewer bytes (<a
+        href="../11-llm-era/quantization-and-inference-stack.html">quantization,
+        M11.3</a>);</li>
         <li>use speculative decoding, where a small draft model proposes several tokens and the large model checks them in one pass.</li>
       </ul></div>
     </details>
     <details>
-      <summary>Explain the input-vs-output token pricing asymmetry from first principles.</summary>
-      <div><p>Input tokens go through parallel prefill. Thousands share each full weight read, the hardware runs full, and the marginal cost is low. Each output token needs its own serial, bandwidth-bound pass. It also holds the GPU and KV-cache memory for the whole generation, which limits batching. So the provider's cost per output token really is several times higher. Prices (typically 3–8×) reflect that. The design rule: rich context is cheap and long generation is not. Move work into prompts and constrain outputs.</p></div>
+      <summary>Why do output tokens cost more than input tokens? Explain it from how the
+      hardware works.</summary>
+      <div><p>Input tokens go through parallel prefill. Thousands share each full weight read, the hardware is fully used, and each extra token costs little. Each output token needs its own serial, bandwidth-bound pass. It also holds the GPU and KV-cache memory for the whole generation, which limits batching. So the provider's cost per output token really is several times higher. Prices (typically 3–8×) reflect that. The design rule: rich context is cheap and long generation is not. Move work into prompts and constrain outputs.</p></div>
     </details>
     <details>
-      <summary>What is continuous batching and why was it such a leap?</summary>
-      <div><p>It is a serving technique from the Orca paper, popularized by vLLM. The server rebuilds each decode step's batch from the active conversations. When any sequence finishes, it admits a queued one at once. It does not wait for the whole batch to complete. Paged KV-cache allocation removes memory gaps (fragmentation). Together they keep every weight read shared across a full batch. The result is ~10–25× throughput over static batching. That gain fed directly into the large per-token price drops of 2022–2025. It applies M7.1's batching principle continuously to decode's bandwidth limit.</p></div>
+      <summary>What is continuous batching and why was it such a big
+      improvement?</summary>
+      <div><p>It is a serving technique from the Orca paper, popularized by vLLM. The server rebuilds each decode step's batch from the active conversations. When any sequence finishes, it admits a queued one at once. It does not wait for the whole batch to complete. Paged KV-cache allocation removes memory gaps (fragmentation). Together they keep every weight read shared across a full batch. The result is ~10–25× throughput over static batching. That gain contributed to the large per-token price drops of 2022–2025.</p></div>
     </details>
     <details>
       <summary>Your product's time-to-first-token is bad but streaming is smooth. Diagnose and fix.</summary>
       <div><p>TTFT ≈ queueing + prefill. Smooth streaming means decode is fine. Suspects:</p>
       <ul>
-        <li>The prompt is too large, for example too many RAG chunks. Trim or re-rank chunks harder (M12.2).</li>
-        <li>The model loads cold.</li>
+        <li>The prompt is too large, for example too many RAG chunks. Send fewer chunks, and use a re-ranker, a model that keeps only the best ones (<a href="../12-your-stack/reranking-and-retrieval-quality.html">reranking, M12.2</a>).</li>
+        <li>The model was not in GPU memory yet and had to load first (a cold start).</li>
         <li>The provider's queue is congested.</li>
-        <li>Prefix caching is missing. Many providers and servers cache a shared system-prompt prefix. Put the static part first and keep it byte-identical.</li>
+        <li>Prefix caching is missing. Many providers and servers can save the prefill work for the start of a prompt if it repeats. Put the part that never changes, such as the system prompt, first and keep it byte-identical.</li>
       </ul>
-      <p>To measure, log prompt tokens against TTFT. If they correlate linearly, prefill is the cause, so cut context or pick a faster tier. The question tests whether you map user metrics onto the two phases.</p></div>
+      <p>To measure, log prompt tokens against TTFT. If TTFT grows in line with prompt length, prefill is the cause, so shorten the prompt or pick a faster model. The question tests whether you can connect what users feel to the two phases.</p></div>
     </details>
     <details>
-      <summary>P50 latency is fine but P99 is awful — which serving mechanisms do you suspect?</summary>
+      <summary>P50 latency is fine but P99 is very bad — which parts of the serving system
+      do you suspect?</summary>
       <div><p>The median (P50) hides the slowest 1% of requests (P99). Problems in that tail usually come from one of five places:</p>
       <ol>
-        <li>Queueing spikes. Batch slots fill at peak, so requests wait and the queue segment stretches.</li>
+        <li>Queueing spikes. Batch slots fill at peak hours, so requests wait longer in
+        the queue.</li>
         <li>Prefill outliers. Your longest prompts, with the largest RAG contexts, add TTFT in proportion to length.</li>
-        <li>Continuous-batching contention. A burst of long generations holds the slots and delays new requests.</li>
-        <li>KV-cache memory pressure. Long contexts force evictions, preemptions or smaller batches.</li>
+        <li>Competition for batch slots. A burst of long generations holds the slots and delays new requests.</li>
+        <li>KV-cache memory pressure. Long contexts fill the memory. The server must then
+        pause some requests, drop their cache, or run smaller batches.</li>
         <li>Cold starts. Replicas scaled to zero must load the model first.</li>
       </ol>
-      <p>To diagnose, correlate P99 cases with prompt length, time of day and output length. Each cause leaves a distinct pattern. The fixes follow: cap prompt and output lengths, buy provisioned throughput, use prefix caching and add admission control.</p></div>
+      <p>To diagnose, correlate P99 cases with prompt length, time of day and output length. Each cause leaves a distinct pattern. The fixes follow: cap prompt and output lengths, buy reserved capacity (provisioned throughput), use prefix caching, and limit how many requests enter at once (admission control).</p></div>
     </details>
     <details>
       <summary>Why does halving max_tokens roughly halve total latency while halving the prompt barely moves it?</summary>
-      <div><p>Total latency ≈ TTFT + output_tokens × TPOT. Decode dominates. 300 output tokens at ~30 ms each take ≈ 9 s. A 2,000-token prompt prefills in a few hundred ms. So halving the output removes seconds, while halving the prompt removes tenths of a second. Halving the prompt DOES cut TTFT and cost noticeably. It does not cut total wall-clock time much. Practical consequences:</p>
+      <div><p>Total latency ≈ TTFT + output_tokens × TPOT. Decode dominates. 300 output tokens at ~30 ms each take ≈ 9 s. A 2,000-token prompt prefills in a few hundred ms. So halving the output removes seconds, while halving the prompt removes tenths of a second. Halving the prompt DOES cut TTFT and cost noticeably. It does not cut the total time much. Practical consequences:</p>
       <ul>
         <li>Answer length is the main item in the latency budget.</li>
-        <li>"Be concise" instructions and a tight max_tokens are performance engineering.</li>
+        <li>A "be concise" instruction and a low max_tokens are real performance
+        improvements.</li>
         <li>Streaming exists so users wait only for TTFT, not the full decode.</li>
       </ul></div>
     </details>
@@ -360,10 +386,11 @@ rag_query_cost(price_in=3.0, price_out=15.0)       # illustrative frontier-tier 
       <summary>Self-host an 8B or call an API — how do you frame the decision quantitatively?</summary>
       <div><p>Compute both cost curves:</p>
       <ul>
-        <li><strong>API:</strong> tokens per month × prices. Linear, with no fixed cost, and it scales elastically.</li>
+        <li><strong>API:</strong> tokens per month × prices. The cost grows in line with
+        use, with no fixed cost, and the provider handles traffic peaks.</li>
         <li><strong>Self-host:</strong> GPU cost (for example ~$1–2/hr for a 24–48 GB card) ÷ achievable throughput. With continuous batching that may be 1–5k tokens/s in aggregate. Convert to cost per million tokens and add engineering time.</li>
       </ul>
-      <p>The break-even depends on sustained utilization. Bursty or low volume favors the API. Steady high volume, latency control or data-locality needs favor self-hosting. State your assumptions, such as utilization % and batching efficiency. The framework matters more than the number.</p></div>
+      <p>The break-even point depends on how busy you keep the GPU over the whole month. Bursty or low volume favors the API. Steady high volume, latency control or data-locality needs favor self-hosting. State your assumptions, such as utilization % and batching efficiency. The way you compare matters more than the exact number.</p></div>
     </details>
   </div>
 

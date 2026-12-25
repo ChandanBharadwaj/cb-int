@@ -15,10 +15,18 @@
   <p>
     This page holds the most useful arithmetic in the course. The question "will it fit
     on my Graphics Processing Unit (GPU)?" decides what you can run, fine-tune and afford.
-    The answer is a few multiplications you can do on a napkin. By the end of this page
+    The answer is a few multiplications you can do on paper. By the end of this page
     you will estimate any model's memory in seconds. You will see why training needs about
-    8x the memory of inference. You will also read an out-of-memory (OOM) error as a line
-    item that overflowed.
+    8x the memory of inference. You will also know, for any out-of-memory (OOM) error, which part of the memory
+    use grew too large.
+  </p>
+  <p>
+    The idea in short: a model is a long list of numbers, called parameters or weights. To
+    run a model (inference), you store those numbers. To train it, you store several more
+    numbers for each one. This page counts the bytes. It helps to know
+    <a href="../03-neural-nets/backprop-intuition.html">what a gradient is (M3.4)</a> and
+    <a href="../03-neural-nets/optimizers-and-regularization.html">what the Adam optimizer does (M3.5)</a>.
+    A reminder of each comes where it is needed.
   </p>
 
   <h2>Inference: parameters × bytes</h2>
@@ -28,15 +36,17 @@
     <div class="plain">
       <b>Bytes per number, by format:</b> 32-bit float (fp32) = 4, 16-bit float
       (fp16 or bfloat16, written bf16) = 2, 8-bit integer (int8) = 1, 4-bit integer (int4) = 0.5.
-      This gives the standard rule of thumb: <b>a 7B (7-billion-parameter) model needs about 14 GB in fp16</b>.
-      It needs 7 GB in int8 and 3.5 GB in int4. Add about 10–20% for activations, the
-      Key-Value (KV) cache and the runtime. That overhead is why a 14.0 GB model does not
+      Fewer bytes means less memory but less exact numbers. This gives the standard rule
+      of thumb: <b>a 7B (7-billion-parameter) model needs about 14 GB in fp16</b>.
+      It needs 7 GB in int8 and 3.5 GB in int4. Add about 10–20% for three other things: activations (the
+      results each layer computes), the Key-Value (KV) cache (saved attention results, explained below) and the runtime. That overhead is why a 14.0 GB model does not
       fit in 14.0 GB of memory.
     </div>
   </div>
 
   <figure class="anim" id="fig-mem">
-    <div class="fig-title">Animation · The training memory bill, itemized</div>
+    <div class="fig-title">Animation · What takes up memory in training, item by
+    item</div>
     <svg viewBox="0 0 640 420" aria-labelledby="fig-mm-t">
       <title id="fig-mm-t">Memory stacking from inference weights to full training state</title>
       <text x="30" y="40" font-size="18" class="sv-ink" font-weight="700">a 7B model, fp16/bf16 · full fine-tuning with Adam</text>
@@ -84,12 +94,12 @@
         svg: "#fig-mem svg",
         caption: "#fig-mm-cap",
         steps: [
-          { caption: "Inference needs only the weights: 7B × 2 bytes = 14 GB. That fits a 24 GB consumer card with room left for the KV cache. This is why anyone with a gaming GPU can run a 7B model." },
-          { caption: "Training cost #1 is gradients: one number per parameter (M3.4's blame ledger). That adds another 14 GB.", show: ["#bar-g"] },
-          { caption: "Cost #2: the Adam optimizer keeps TWO running averages per parameter (momentum and magnitude, M3.5). They usually live in fp32: 8 bytes per parameter = 56 GB. The optimizer alone is 4× the weights.", show: ["#bar-o"] },
-          { caption: "Cost #3: mixed-precision training keeps an fp32 master copy of the weights so small updates do not round away. That adds 28 GB (details in M7.3).", show: ["#bar-m"] },
-          { caption: "Cost #4: the backward pass needs activations saved from the forward pass (M3.4's local slopes). They grow with batch size × sequence length. This is the knob you turn first on an OOM error.", show: ["#bar-a"] },
-          { caption: "Sum: ~120–140 GB to fine-tune a model that runs in 14 GB. This gap, not model size alone, is why Low-Rank Adaptation (LoRA) and its quantized variant QLoRA (M8.5) exist. They shrink the red and orange bars, not the blue one.", show: ["#total"], holdMs: 6400 }
+          { caption: "Inference needs only the weights: 7B × 2 bytes = 14 GB. That fits a 24 GB consumer card with room left for the KV cache. The KV cache is saved attention results. This is why anyone with a gaming GPU can run a 7B model." },
+          { caption: "Training cost #1 is gradients. A gradient says how much each parameter contributed to the error, and in which direction to change it (M3.4). That is one number per parameter, so another 14 GB.", show: ["#bar-g"] },
+          { caption: "Cost #2: the optimizer, the code that updates the weights. The usual one, Adam, keeps TWO running averages per parameter: the recent direction of its gradients and their recent size (M3.5). They usually live in fp32: 8 bytes per parameter = 56 GB. The optimizer alone is 4× the weights.", show: ["#bar-o"] },
+          { caption: "Cost #3: mixed-precision training does the fast math in 16-bit but also keeps a 32-bit (fp32) master copy of the weights. A tiny update would round to zero in 16-bit. The copy adds 28 GB (details in M7.3).", show: ["#bar-m"] },
+          { caption: "Cost #4: activations, the results each layer computes on the way forward. The backward pass, which computes the gradients, needs them again, so they are saved. They grow with batch size × sequence length. This is the first thing to reduce on an out-of-memory (OOM) error.", show: ["#bar-a"] },
+          { caption: "Sum: ~120–140 GB to fine-tune a model that runs in 14 GB. This gap, not model size alone, is why Low-Rank Adaptation (LoRA) and its quantized variant QLoRA (M8.5) exist. They train only a small set of added weights, so they shrink the red and orange bars, not the blue one.", show: ["#total"], holdMs: 6400 }
         ]
       });
     });
@@ -108,58 +118,65 @@
   <p>
     Activations come on top and depend on batch size × sequence length. A 7B model
     therefore needs about 112–140 GB. Inference needs 2 bytes per parameter, so training
-    costs about 8× more. That multiplier shapes how the whole industry adapts models.
-    M7.3's sharding exists to spread this bill across GPUs. M8.5's QLoRA exists to avoid
-    paying it.
+    costs about 8× more. Two later techniques exist because of that multiplier. Sharding splits the training
+    memory across several GPUs (<a href="training-at-scale.html">training at scale, M7.3</a>). QLoRA avoids most of it by training
+    only a few small added matrices (<a href="../08-fine-tuning/lora-and-peft.html">LoRA and QLoRA, M8.5</a>).
   </p>
   <p>
-    Notice <em>what</em> each term scales with. Every term except activations scales with
-    parameter count. Only activations scale with your batch. So "reduce the batch" is the
-    first OOM fix. It cannot help when the optimizer state alone exceeds the GPU's memory
-    (Video RAM, VRAM).
+    Notice <em>what</em> makes each item grow. Every item except activations grows with the
+    parameter count. Only activations grow with your batch, the number of examples processed
+    together. So "reduce the batch" is the first OOM fix, because it is the easiest thing to
+    change. It cannot help when the optimizer state alone exceeds the GPU's memory (Video RAM, VRAM).
   </p>
 
-  <h2>The OOM playbook</h2>
+  <h2>What to do about an out-of-memory error</h2>
 
   <p>
-    When you hit a CUDA (NVIDIA's GPU programming platform) out-of-memory error, the itemized bill tells you what each fix
+    You will see this error as "CUDA out of memory". CUDA is NVIDIA's GPU programming platform. The list of memory items above tells you what each fix
     does. Try them in this order:
   </p>
   <ul>
-    <li><strong>Smaller batch.</strong> Activations shrink linearly. Gradient
-      accumulation (M7.3) keeps the effective batch size, so you only pay in wall-clock time.</li>
+    <li><strong>Smaller batch.</strong> Activations shrink linearly. Training quality can suffer from tiny batches. Gradient
+      accumulation (M7.3) solves that: it adds up the gradients of several small batches before one update. You pay only in time.</li>
     <li><strong>Shorter sequences.</strong> Activations scale with sequence length.
       Attention's n² score matrices shrink even faster.</li>
     <li><strong>Gradient checkpointing.</strong> The model discards most saved activations
       and recomputes them in the backward pass. You pay ~30% more compute for a large memory saving.</li>
     <li><strong>Low-Rank Adaptation (LoRA) or Quantized LoRA (QLoRA).</strong> You freeze the base weights and train small add-on matrices. Frozen weights need no gradients and no optimizer
       state (the M8.5 story).</li>
-    <li><strong>Quantize the base model.</strong> Storing weights in fewer bits halves or
-      quarters the blue bar (M11.3).</li>
+    <li><strong>Quantize the base model.</strong> Storing each weight in fewer bits halves or
+      quarters the blue bar (<a href="../11-llm-era/quantization-and-inference-stack.html">quantization, M11.3</a>).</li>
     <li><strong>More or bigger GPUs.</strong> Use this only after the steps above.</li>
   </ul>
   <p>
-    Ask "which bar overflowed?" for every OOM error. That question turns guesswork into debugging.
+    For every OOM error, ask "which bar got too big?". The answer tells you which fix can
+    help.
   </p>
 
-  <h2>The KV cache: inference's second line item</h2>
+  <h2>The KV cache: the second memory cost of inference</h2>
 
   <p>
-    The inference bill above leaves out one item on purpose. At modern context lengths it
-    is often the largest one. During generation, each new token's attention needs the key
-    and value vectors of <em>every previous token</em> (M5.7). Recomputing them at every
-    step would make generation cost grow with the square of the length. So the runtime
-    stores them in the <strong>Key-Value (KV) cache</strong> (mechanics in M11.2). You can
-    size it on a napkin too. Unlike the weights, it <strong>grows with the conversation</strong>:
+    The inference estimate above leaves out one item on purpose. With long texts it
+    is often the largest one. A language model writes one token (a word or word piece) at a
+    time. For each new token, attention looks back at every token before it. To do that it
+    needs two vectors for <em>every previous token</em>, called the key and the value
+    (<a href="../05-transformer/decoder-masking-and-generation.html">generation, M5.7</a>).
+  </p>
+  <p>
+    Computing them again at every step would repeat almost all the work of the step before.
+    So the runtime stores them in the <strong>Key-Value (KV) cache</strong> (details in
+    <a href="../11-llm-era/context-windows-and-kv-cache.html">the KV cache, M11.2</a>). You can
+    calculate its size too. Unlike the weights, it <strong>grows with the conversation</strong>:
   </p>
 
   <div class="formula">
     <div class="math">KV bytes = 2 · layers · kv_heads · head_dim · seq_len · bytes-per-number</div>
     <div class="plain">
       <b>In plain words:</b> the cache holds two vectors (K and V) per layer, per KV head,
-      per token in context. The model config fixes every factor except <b>seq_len</b>.
-      So the cache is a per-token cost that grows as the context fills. Each concurrent
-      user pays it separately.
+      per token in context. That is where the 2 comes from. A head is one of several attention
+      calculations that run side by side, and head_dim is the length of its vectors.
+      The model config fixes every factor except <b>seq_len</b>, the number of tokens so far.
+      So the cache grows as the text grows. Each concurrent user needs a separate cache.
     </div>
   </div>
 
@@ -203,44 +220,46 @@
           { caption: "Now the growing cost. At 8k context: 2 × 32 layers × 8 KV heads × 128 dims × 8,192 tokens × 2 bytes ≈ 1.1 GB. Barely visible.", show: ["#kv-small"] },
           { caption: "Let the conversation grow to 64k tokens. The cache reaches ≈ 8.6 GB, half the weights, for one chat.", show: ["#kv-mid"] },
           { caption: "At the full 128k window the cache reaches ≈ 17 GB. It is now larger than the weights.", show: ["#kv-big"] },
-          { caption: "Users cannot share caches, so each concurrent user pays separately. At long context the cache, not the weights, caps how many users one server handles. Grouped-Query Attention (GQA, M5.4), cache paging and quantized caches all exist to shrink it (M11.2).", show: ["#kv-punch"], holdMs: 6400 }
+          { caption: "Users cannot share caches, so each concurrent user pays separately. At long context the cache, not the weights, caps how many users one server handles. Several techniques exist to shrink it (M11.2). Grouped-Query Attention (GQA, M5.4) lets groups of heads share one set of keys and values. Cache paging wastes less space, and quantized caches use fewer bits.", show: ["#kv-punch"], holdMs: 6400 }
         ]
       });
     });
   </script>
 
   <div class="realnum callout">
-    <div class="co-head">Real numbers: the napkin, applied</div>
+    <div class="co-head">Real numbers: common model sizes</div>
     <p>
       What fits where (fp16 weights plus some headroom):
     </p>
     <ul>
       <li><strong>MiniLM, 22M parameters → 0.05 GB.</strong> Runs anywhere, including phones.</li>
       <li><strong>1B → 2 GB.</strong> Any laptop GPU.</li>
-      <li><strong>7–8B → ~16 GB.</strong> An RTX 4090 or T4-class card. At int4 it needs about 5 GB, which is how Ollama runs it on laptops.</li>
+      <li><strong>7–8B → ~16 GB.</strong> An RTX 4090 or T4-class card. At int4 it needs about 5 GB. That is how Ollama, a tool for running models locally, runs it on laptops.</li>
       <li><strong>70B → 140 GB.</strong> Two 80 GB A100s in fp16, or ~40 GB in int4 (one large card, tight).</li>
-      <li><strong>405B → 810 GB.</strong> Needs a multi-GPU node or a cluster.</li>
+      <li><strong>405B → 810 GB.</strong> Needs a multi-GPU node (one server with several
+      GPUs) or a cluster.</li>
     </ul>
     <p>
       For full fine-tuning, multiply each row by about 7–8×. So "we fine-tuned 70B"
-      implies a GPU cluster, while "we trained a QLoRA adapter on 70B" fits on one node.
+      implies a GPU cluster. "We trained a QLoRA adapter on 70B" fits on one node, because an
+      adapter is only the small set of added weights.
     </p>
   </div>
 
   <div class="connect callout">
     <div class="co-head">Connect the dots</div>
     <p>
-      Several things you have heard now turn into arithmetic:
+      Several common facts now follow from this arithmetic:
     </p>
     <ul>
       <li>Ollama downloads for "7B" models are ~4–5 GB because int4 is 7 × 0.5 GB plus overhead.</li>
-      <li>Colab's free T4 card (16 GB) can fine-tune a 7B model only with QLoRA.</li>
-      <li>M5.6's parameter counting pays off, because parameters become bytes with one multiplication.</li>
-      <li>Your embedding model never strains any machine, because it needs 0.05 GB.</li>
+      <li>Google Colab's free T4 card (16 GB) can fine-tune a 7B model only with QLoRA.</li>
+      <li>If you can count a model's parameters (<a href="../05-transformer/the-encoder-block-and-stacking.html">M5.6</a>), you can find its size with one multiplication.</li>
+      <li>A small embedding model such as MiniLM runs on almost any machine, because it needs 0.05 GB.</li>
     </ul>
     <p>
-      The KV cache was missing from the first bill. At long context it becomes the largest
-      inference cost, and M11.2 starts from exactly that problem.
+      The KV cache was missing from the first estimate. With long texts it becomes the largest
+      inference cost. M11.2 starts from that problem.
     </p>
   </div>
 
@@ -277,9 +296,10 @@ for m, p in [("MiniLM", 0.022), ("Llama-8B", 8), ("Llama-70B", 70)]:
   <p>
     <strong>Inference = parameters × bytes, plus ~15%. Full training costs about 7–8× that.</strong>
     The training bill has four extra items: gradients, Adam's two moments, fp32 master
-    weights and saved activations. Every OOM error means one of those bars overflowed.
-    Every memory technique targets a specific bar: quantization, LoRA, checkpointing and
-    smaller batches. Do the napkin math before you trust folklore.
+    weights and saved activations. Every OOM error means these items together no longer
+    fit.
+    Every memory technique shrinks a specific one: quantization, LoRA, checkpointing and
+    smaller batches. Calculate first, before you trust what people say will fit.
   </p>
 
   <div class="interview">
@@ -294,27 +314,30 @@ for m, p in [("MiniLM", 0.022), ("Llama-8B", 8), ("Llama-70B", 70)]:
         <li>fp32 master weights: 52 GB;</li>
         <li>activations on top, for a total of 210+ GB.</li>
       </ul>
-      <p>That needs several GPUs with sharding, or LoRA to remove most training-state terms. Interviewers look for the itemized bill, not only the total.</p></div>
+      <p>That needs several GPUs that split the work (sharding), or LoRA, which removes most of the training-only items. Interviewers want to hear each item, not only the total.</p></div>
     </details>
     <details>
       <summary>Why does Adam specifically inflate training memory?</summary>
-      <div><p>Adam stores two values per parameter that persist across steps. They are running averages of the gradient and of the squared gradient (M3.5's momentum and magnitude). It usually keeps them in fp32 for numerical stability. That costs 8 bytes per parameter, versus 2 for the bf16 weights. So the optimizer alone is 4× the model. Mitigations:</p>
+      <div><p>Adam stores two values per parameter that persist across steps. They are running averages of the gradient and of the squared gradient, also called momentum and magnitude (M3.5). It usually keeps them in fp32 for numerical stability. That costs 8 bytes per parameter, versus 2 for the bf16 weights. So the optimizer alone is 4× the model. Mitigations:</p>
       <ul>
-        <li>8-bit optimizers (bitsandbytes stores the moments in 8 bits);</li>
-        <li>Adafactor, which stores a compressed (factorized) second moment;</li>
+        <li>8-bit optimizers (the bitsandbytes library stores the averages in 8
+        bits);</li>
+        <li>Adafactor, an optimizer that stores the squared-gradient average (the second
+        moment) in a compressed form;</li>
         <li>freezing most parameters with LoRA, so frozen weights need no gradients or moments.</li>
       </ul></div>
     </details>
     <details>
       <summary>What exactly are "activations" in the memory bill and what controls their size?</summary>
-      <div><p>Activations are the intermediate tensors from the forward pass. Backpropagation needs them to compute local slopes (M3.4). They are roughly every layer's inputs and outputs. Their size is proportional to batch × seq_len × hidden × layers. Attention's n×n score maps add a term that grows with the square of seq_len. The controls are:</p>
+      <div><p>Activations are the intermediate tensors from the forward pass. Backpropagation, the step that computes gradients, needs them (M3.4). They are roughly every layer's inputs and outputs. Their size is proportional to batch × seq_len × hidden × layers. Attention's n×n score maps add a term that grows with the square of seq_len. The controls are:</p>
       <ul>
         <li>batch size (linear);</li>
         <li>sequence length (linear to quadratic);</li>
-        <li>gradient checkpointing, which stores about 1/√L of them and recomputes the rest for ~30% extra compute;</li>
+        <li>gradient checkpointing, which stores about 1/√L of them (L is the number of
+        layers) and recomputes the rest for ~30% extra compute;</li>
         <li>the precision used for activations.</li>
       </ul>
-      <p>Activations are the only training-memory term that does NOT scale with parameter count. That is why small-batch tricks can rescue big models.</p></div>
+      <p>Activations are the only training-memory term that does NOT scale with parameter count. That is why a smaller batch can make a big model fit.</p></div>
     </details>
     <details>
       <summary>Compute the KV cache for an 8B GQA model at 128k context — what does the result imply for serving?</summary>
@@ -322,24 +345,27 @@ for m, p in [("MiniLM", 0.022), ("Llama-8B", 8), ("Llama-70B", 70)]:
       <ul>
         <li>Long-context serving runs out of memory because of the cache, not the model.</li>
         <li>Users per node = (VRAM − weights) ÷ per-user cache. Ten full-window users need ~170 GB beyond the weights.</li>
-        <li>Each KV-shrinking technique reduces one factor of the formula. GQA cuts kv_heads (4× fewer here than full Multi-Head Attention, MHA). Cache quantization cuts bytes per number. Sliding windows cap seq_len. PagedAttention removes wasted gaps between allocations (fragmentation).</li>
+        <li>Each KV-shrinking technique reduces one factor of the formula. GQA cuts kv_heads (4× fewer here than full Multi-Head Attention, MHA). Cache quantization cuts bytes per number. Sliding windows keep only the most recent tokens, which caps seq_len. PagedAttention removes wasted gaps between allocations (fragmentation).</li>
       </ul>
-      <p>Bonus point: without GQA this model's cache would be 68 GB. The formula shows why GQA shipped.</p></div>
+      <p>Bonus point: without GQA this model's cache would be 68 GB. That number shows why
+      the model uses GQA.</p></div>
     </details>
     <details>
-      <summary>Your 7B fine-tune OOMs on a 24 GB card. Give the escalation ladder.</summary>
+      <summary>Your 7B fine-tune OOMs on a 24 GB card. What do you try, and in what
+      order?</summary>
       <div><ol>
-        <li>Confirm the bill. Full fine-tuning needs ~110+ GB, so it could never fit. Set expectations.</li>
-        <li>Use LoRA. Freeze the base (14 GB in fp16) and train ~0.1% of parameters as adapters. That fits with a modest batch.</li>
+        <li>Calculate the memory first. Full fine-tuning needs ~110+ GB, so it could never
+        fit. Say so.</li>
+        <li>Use LoRA. Keep the original weights fixed (14 GB in fp16) and train ~0.1% as many parameters in small added matrices (adapters). That fits with a modest batch.</li>
         <li>Use QLoRA. A 4-bit base (~4 GB) plus LoRA fits comfortably and frees room for larger batches.</li>
         <li>Inside any setup: reduce the batch with gradient accumulation, cap sequence length, turn on gradient checkpointing and use an 8-bit optimizer.</li>
         <li>Only if quality requires full fine-tuning: shard across GPUs (M7.3's Zero Redundancy Optimizer, ZeRO, or Fully Sharded Data Parallel, FSDP).</li>
       </ol>
-      <p>The ladder shows you change technique before you buy hardware.</p></div>
+      <p>This order shows that you change technique before you buy hardware.</p></div>
     </details>
     <details>
       <summary>Why can a phone run a 3B model but not train a 100M one comfortably?</summary>
-      <div><p>Inference needs only the weights: a 3B model in int4 is ≈ 1.5 GB. That fits in mobile RAM with quantized kernels. Training needs 4–8× more memory for gradients, optimizer state and activations. It also needs higher precision for stability. It needs sustained compute that phones cannot hold without overheating. The rule: inference cost grows with parameters. Training cost grows with parameters × optimizer state × activation budget. The two need different classes of hardware.</p></div>
+      <div><p>Inference needs only the weights: a 3B model in int4 is ≈ 1.5 GB. That fits in mobile RAM, and phone software can compute directly on such low-bit weights. Training needs 4–8× more memory for gradients, optimizer state and activations. It also needs higher precision for stability. It needs sustained compute that phones cannot hold without overheating. The rule: inference cost grows with parameters. Training cost grows with parameters × optimizer state × activation budget. The two need different classes of hardware.</p></div>
     </details>
   </div>
 

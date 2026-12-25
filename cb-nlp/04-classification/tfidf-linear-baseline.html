@@ -13,24 +13,25 @@
   <h1>The TF-IDF + Linear Baseline</h1>
 
   <p>
-    This baseline is a scikit-learn pipeline with two parts.
-    The first turns text into term frequency-inverse document frequency (TF-IDF) features.
-    The second is a linear classifier on those features.
+    A baseline is a first, cheap model that later models must beat.
+    This one is built with scikit-learn, the standard Python library for classical machine learning. It has two parts.
+    The first turns text into numbers with term frequency-inverse document frequency (TF-IDF), which gives each word a weight.
+    The second is a linear classifier: it multiplies each number by a learned weight and adds them up to get a score per class.
     It trains in seconds on a laptop and serves a prediction in under a millisecond.
-    On many ticket, spam and topic tasks it scores within a few points of a fine-tuned transformer.
-    Build it first in every classification project, and build it properly: tuned, cross-validated, error-analyzed and served.
+    On many ticket, spam and topic tasks it scores within a few points of a fine-tuned transformer, a much larger neural network.
+    Build it first in every classification project, and build it with care. Tune it, read its mistakes, and make it ready to serve.
     It gives you three things:
   </p>
 
   <ul>
     <li>Its score tells you how hard the task is.</li>
     <li>Its mistakes tell you how clean your labels are.</li>
-    <li>It sets the bar that every heavier approach in this module has to clear.</li>
+    <li>It gives the score that every heavier approach in this module has to beat.</li>
   </ul>
 
   <p>
-    M1.3 and M1.4 explain the features and models.
-    This page gives the full production recipe on the M4 ticket dataset.
+    The lessons on classical features (<a href="../01-text-foundations/classical-features-tfidf-bm25.html">M1.3</a>) and classical models (<a href="../01-text-foundations/classical-models.html">M1.4</a>) explain the parts in detail.
+    This page gives the full production recipe on the ticket dataset from <a href="../04-classification/framing-and-labelling.html">M4.1</a>. In it, each support ticket has one of 11 customer intents.
   </p>
 
   <h2>Pipeline at a glance</h2>
@@ -76,19 +77,26 @@
   <h2>Recap: why this works on text</h2>
 
   <p>
-    TF-IDF turns a ticket into a sparse vector with one dimension per n-gram (a sequence of n words or characters).
+    TF-IDF turns a ticket into a long list of numbers (a vector) with one position per n-gram.
+    An n-gram is a sequence of n words or characters: "charged twice" is a word 2-gram.
+    Most positions are zero, because one ticket uses few of all possible n-grams. Such a vector is called sparse.
     An n-gram gets a higher weight when it is frequent in this ticket.
-    It gets a lower weight when it is common across all tickets
+    It gets a lower weight when it is common across all tickets, as "order" is, because then it says little about the class
     (<a href="../01-text-foundations/classical-features-tfidf-bm25.html">M1.3</a>).
     A linear model learns one weight per n-gram per class
     (<a href="../01-text-foundations/classical-models.html">M1.4</a>;
     for logistic regression in general, see <a href="../../cb-ml/p1-classical-ml.html">Classical Machine Learning</a>).
     A typical setup has tens of thousands of sparse features and a few thousand examples.
-    There, linear models are hard to beat on speed and do well on quality.
-    The reason is that a few phrases signal many intents, such as "charged twice" or "where is my parcel".
+    On data like this, linear models are very fast and do well on quality.
+    The reason is that a few phrases, such as "charged twice" or "where is my parcel", are enough to reveal many intents.
   </p>
 
   <h2>Load splits</h2>
+
+  <p>
+    Load the four files made in M4.1. Training (train) and validation (val) data are joined here, because the tuning step below makes its own splits.
+    The two test files stay untouched until the end.
+  </p>
 
 <pre><code>import pandas as pd
 from taxonomy import LABELS            # the versioned enum from M4.1
@@ -108,12 +116,12 @@ print(len(dev), len(test), len(test_recent))
   <h2>Vectorize and classify</h2>
 
   <p>
-    Two vectorizers run side by side in a <code>FeatureUnion</code>, which concatenates their outputs.
-    Word unigrams and bigrams capture phrases.
+    Two vectorizers run side by side in a <code>FeatureUnion</code>, which joins their outputs into one longer vector.
+    Single words and word pairs (unigrams and bigrams) capture phrases.
     Character n-grams inside word boundaries (<code>char_wb</code>) catch what the word vocabulary misses.
     That includes misspellings, word endings and product codes, such as "refnd", "refunded" and "A-4471".
-    <code>sublinear_tf</code> replaces each raw count with 1 + log(count).
-    So a word repeated ten times in an angry ticket does not outweigh everything else.
+    <code>sublinear_tf</code> replaces each raw count with 1 + log(count), which grows slowly.
+    A word repeated ten times then counts about 3 times as much as a word used once, not 10 times.
   </p>
 
 <pre><code>from sklearn.pipeline import Pipeline, FeatureUnion
@@ -139,28 +147,35 @@ print("word features:", n_word)
 
   <p>
     <strong>LogisticRegression or LinearSVC?</strong> Both are linear.
-    A linear support vector machine (SVM) uses hinge loss.
+    They differ in the training error they minimize (the loss).
+    A linear support vector machine (SVM) uses hinge loss, which stops caring about an example once it is on the correct side by a safe distance.
     On text it is often about one point more accurate and very fast.
-    It gives no probabilities, though.
-    Logistic regression gives probabilities directly, and you need them for thresholds and routing.
+    It gives raw scores, though, not probabilities.
+    Logistic regression gives probabilities directly. You need them for rules such as "send to a human below 0.7".
     Try both in the search.
-    If the SVM wins, wrap it in a calibrator (see below).
+    If the SVM wins, add a step that turns its scores into probabilities (see Calibrate below).
   </p>
 
   <p>
-    <code>class_weight="balanced"</code> weights each class by the inverse of its frequency.
-    This raises recall on <code>double_charge</code> and costs some precision.
-    <a href="../04-classification/imbalance-thresholds-calibration.html">M4.6</a> compares ways to handle class imbalance.
+    <code>class_weight="balanced"</code> makes mistakes on rare classes cost more in training: the rarer the class, the higher the cost.
+    The model then finds more of the real <code>double_charge</code> tickets (higher recall). It also raises more false alarms (lower precision).
+    The lesson on imbalance (<a href="../04-classification/imbalance-thresholds-calibration.html">M4.6</a>) compares ways to handle class imbalance.
   </p>
 
   <h2>Tune</h2>
 
   <p>
-    Search over the few hyperparameters that matter.
-    Use stratified folds so every fold contains the rare classes.
+    Hyperparameters are settings you choose before training. A few of them matter, so try several values of each (a grid search).
+    To score each setting fairly, use <strong>cross-validation</strong>. It cuts the data into 5 parts (folds), trains on 4, tests on the fifth, and repeats until every fold was the test once.
+    Stratified folds keep the class shares equal, so every fold contains the rare classes.
+  </p>
+
+  <p>
     Score with <strong>macro-F1</strong>: the plain average of the per-class F1 scores.
-    With it, small classes count as much as big ones.
-    The regularization strength <code>C</code> matters most, and n-gram ranges come second.
+    F1 is one number that is high only when both precision and recall are high.
+    With macro-F1, small classes count as much as big ones.
+    The setting <code>C</code> matters most. A small <code>C</code> keeps the weights small, which prevents the model from memorizing the training data (regularization).
+    N-gram ranges come second.
   </p>
 
 <pre><code>from sklearn.model_selection import GridSearchCV, StratifiedKFold
@@ -195,7 +210,8 @@ best = search.best_estimator_</code></pre>
   <div class="keypoint callout">
     <div class="co-head">Read the standard deviation</div>
     <p>
-      Compare the top five configurations across folds.
+      The standard deviation shows how much a score changes from fold to fold.
+      Compare the top five configurations.
       If they are within one standard deviation of each other, treat them as the same model.
       Pick the simplest one and stop tuning.
       Large variation from fold to fold usually means a rare class has very few examples per fold.
@@ -206,10 +222,11 @@ best = search.best_estimator_</code></pre>
 
   <p>
     Evaluate once on the held-out test set and once on the recent-weeks set.
-    <code>classification_report</code> gives precision, recall and F1 per class.
-    The confusion matrix shows which classes the model mixes up.
+    <code>classification_report</code> gives three scores per class: precision (how many predictions are right), recall (how many real cases are found) and F1.
+    The confusion matrix counts each pair of true and predicted class, so it shows which classes the model mixes up.
     <a href="../../cb-ml-transformers/03-neural-nets/measuring-models.html">Measuring Models</a>
     and <a href="../09-evaluation/classification-metrics.html">M9.2</a> define the metrics.
+    The code prints both scores, the report, and the five most common mix-ups.
   </p>
 
 <pre><code>import numpy as np
@@ -239,14 +256,14 @@ for n, true, guess in sorted(off, reverse=True)[:5]:
   <h3>Read the worst mistakes</h3>
 
   <p>
-    Aggregate metrics do not tell you <em>why</em> the model fails.
+    One average score does not tell you <em>why</em> the model fails.
     Sort test errors by how confident the model was, and read the top 30 to 50.
     Confident errors are often one of two things:
   </p>
 
   <ul>
-    <li>Label errors. Send them to the relabel queue from <a href="../04-classification/framing-and-labelling.html">M4.1</a>.</li>
-    <li>Overlaps in the taxonomy. Fix the definitions.</li>
+    <li>Label errors. The model is right and the label is wrong. Send these tickets back for relabeling (<a href="../04-classification/framing-and-labelling.html">M4.1</a>).</li>
+    <li>Labels that overlap. Fix the label definitions (the taxonomy).</li>
   </ul>
 
   <p>
@@ -272,11 +289,11 @@ print(errors[["text", "intent", "pred", "conf"]].head(30))
   <h3>Read the top coefficients</h3>
 
   <p>
-    You can inspect a linear model directly.
-    The largest weights for a class are the n-grams that push a ticket into that class.
-    They reveal shortcuts and leaks.
+    You can inspect a linear model directly, because it has one weight (coefficient) per n-gram and class.
+    The largest weights for a class belong to the n-grams that push a ticket into that class.
+    Read them to find shortcuts: words that predict the label in your data but have nothing to do with the customer's problem.
     Examples are a signature line, an agent's name, or a template phrase that only one queue uses.
-    Such features will not exist in production input, so the model fails there.
+    New tickets will not contain these words, so a model that depends on them fails in production.
   </p>
 
 <pre><code>def top_features(pipeline, k=12):
@@ -298,10 +315,11 @@ top_features(best)
 
   <p>
     A learning curve plots the score against training-set size.
-    It turns the baseline into a planning tool.
+    It helps you decide what to do next.
     If the curve still rises steeply at the right edge, more labels will help, so label more.
     If it is flat, more of the same data will not help.
     Better labels, better features or a stronger model might.
+    The code trains the best model on 10%, 25%, 50%, 75% and 100% of the training data.
   </p>
 
 <pre><code>from sklearn.model_selection import learning_curve
@@ -320,10 +338,10 @@ for n, s in zip(sizes, val_scores.mean(1)):
   <table class="libs">
     <tr><th>Baseline result</th><th>What it usually means</th><th>Next step</th></tr>
     <tr><td>Macro-F1 above about 0.95</td><td>The words used separate the classes</td><td>Ship it, or check for leakage if it seems too good</td></tr>
-    <tr><td>0.80 to 0.90, with errors concentrated in a few class pairs</td><td>Typical; some classes need meaning and context, not keywords</td><td>Try embeddings or a fine-tuned encoder (M4.3, M4.4), and fix those definitions</td></tr>
+    <tr><td>0.80 to 0.90, with errors concentrated in a few class pairs</td><td>Typical; some classes need meaning and context, not keywords</td><td>Try embeddings, which are vectors that capture meaning (M4.3), or a fine-tuned encoder (M4.4), and fix those definitions</td></tr>
     <tr><td>Much lower than human agreement</td><td>Classes expressed in many different wordings; little data</td><td>Pretrained models will help a lot</td></tr>
-    <tr><td>Close to human agreement, but low in absolute terms</td><td>Label noise or an overlapping taxonomy</td><td>Fix the labels; a bigger model will not help</td></tr>
-    <tr><td>Test is fine, recent-weeks test much worse</td><td>Drift: new products, new phrasing</td><td>Set a retraining schedule and monitoring (M10.4)</td></tr>
+    <tr><td>Close to human agreement, but still a low score</td><td>Label noise or an overlapping taxonomy</td><td>Fix the labels; a bigger model will not help</td></tr>
+    <tr><td>Test is fine, recent-weeks test much worse</td><td>Drift: new products, new phrasing</td><td>Set a retraining schedule and monitoring (<a href="../10-production/monitoring-drift-and-feedback.html">M10.4</a>)</td></tr>
   </table>
 
   <h2>Calibrate</h2>
@@ -332,12 +350,17 @@ for n, s in zip(sizes, val_scores.mean(1)):
     A model is <strong>calibrated</strong> when its scores match reality.
     For example, about 80% of the tickets it scores at 0.8 are correct.
     You need calibration before you use scores for thresholds or routing.
-    LinearSVC outputs margins (distances from the decision boundary), not probabilities.
-    <code>CalibratedClassifierCV</code> learns a mapping from margins to probabilities on held-out folds.
-    The mapping is either a sigmoid (Platt scaling) or a step-wise increasing function (isotonic regression).
+    LinearSVC outputs margins, which say how far a ticket is from the border between two classes. They are not probabilities.
+    <code>CalibratedClassifierCV</code> looks at data the model did not train on and learns which margin matches which probability.
+    The mapping is either an S-shaped curve (sigmoid, also called Platt scaling) or a staircase that only goes up (isotonic regression).
     Logistic regression is often reasonably calibrated.
     However, <code>class_weight="balanced"</code> shifts its probabilities towards rare classes, so check it too.
-    <a href="../04-classification/imbalance-thresholds-calibration.html">M4.6</a> covers reliability diagrams, expected calibration error (ECE) and temperature scaling.
+    <a href="../04-classification/imbalance-thresholds-calibration.html">M4.6</a> shows how to plot calibration, measure it with one number, and fix it for neural models.
+  </p>
+
+  <p>
+    The code calibrates the SVM and prints two scores.
+    Log loss and Brier score both measure how far the predicted probabilities are from what really happened. Lower is better for both.
   </p>
 
 <pre><code>from sklearn.metrics import log_loss, brier_score_loss
@@ -356,9 +379,9 @@ print("Brier (double_charge vs rest):", round(brier_score_loss(y_idx == k, p[:, 
   <h2>Persist &amp; serve</h2>
 
   <p>
-    Save the whole fitted pipeline as one artifact.
+    Save the whole trained pipeline as one file (an artifact), so the vectorizer and the model always stay together.
     Save metadata with it so you can reproduce it: library versions, taxonomy version, training data hash and test scores.
-    Pickle, and <code>joblib</code> which uses it, runs code when it loads a file.
+    Pickle is Python's built-in format for saving objects, and <code>joblib</code> uses it. Loading a pickle file can run any code hidden in it.
     So only load artifacts you produced yourself.
     <code>skops.io</code> is a safer format: it refuses unknown types unless you mark them as trusted.
     A pickle only loads reliably with the scikit-learn version that wrote it, so pin that version in the serving image.
@@ -386,12 +409,12 @@ with open(f"intent-tfidf-{version}.json", "w") as f:
     json.dump(meta, f, indent=2)</code></pre>
 
   <p>
-    A FastAPI service wraps the model.
-    FastAPI runs plain <code>def</code> endpoints in a thread pool, which suits CPU-bound scikit-learn calls.
+    FastAPI, a Python web framework, exposes the model as an HTTP endpoint.
+    It runs plain <code>def</code> endpoints in a pool of threads, so a prediction that keeps the CPU busy does not block other requests.
     Return the top few labels with probabilities, plus the model version.
     Callers can then apply their own thresholds, and you can trace every decision.
     A Spring Boot caller can run the same pipeline in-process instead.
-    Export it to Open Neural Network Exchange (ONNX) format with <code>skl2onnx</code>
+    Export it with <code>skl2onnx</code> to Open Neural Network Exchange (ONNX), a model format that Java and other languages can run
     (<a href="../10-production/nlp-from-java-and-spring.html">M10.5</a>).
   </p>
 
@@ -439,31 +462,31 @@ def classify(req: ClassifyIn) -&gt; ClassifyOut:
 
   <table class="libs">
     <tr><th>Library</th><th>What it does here</th><th>Alternative</th></tr>
-    <tr><td>scikit-learn</td><td><code>TfidfVectorizer</code>, <code>FeatureUnion</code>, <code>Pipeline</code>, <code>LogisticRegression</code>, <code>LinearSVC</code>, <code>GridSearchCV</code>, <code>CalibratedClassifierCV</code>, metrics</td><td>fastText (supervised mode) for very large data; Vowpal Wabbit for streaming</td></tr>
-    <tr><td>pandas</td><td>Loads the parquet splits; builds error tables</td><td>polars</td></tr>
+    <tr><td>scikit-learn</td><td><code>TfidfVectorizer</code>, <code>FeatureUnion</code>, <code>Pipeline</code>, <code>LogisticRegression</code>, <code>LinearSVC</code>, <code>GridSearchCV</code>, <code>CalibratedClassifierCV</code>, metrics</td><td>fastText, a fast word-vector classifier, for very large data; Vowpal Wabbit, which learns from a stream of examples</td></tr>
+    <tr><td>pandas</td><td>Loads the parquet splits; builds error tables</td><td>polars, a faster table library</td></tr>
     <tr><td>joblib / skops</td><td>Saves the fitted pipeline; skops for safer loading</td><td>ONNX via skl2onnx for serving from other languages</td></tr>
-    <tr><td>fastapi + uvicorn</td><td>HTTP endpoint with pydantic request and response models</td><td>BentoML; a Spring Boot service calling ONNX Runtime (M10.5)</td></tr>
-    <tr><td>mlflow (optional)</td><td>Logs parameters, metrics and the artifact for each run</td><td>Weights &amp; Biases; a model registry table in Postgres (M10.3)</td></tr>
+    <tr><td>fastapi + uvicorn</td><td>HTTP endpoint with pydantic request and response models</td><td>BentoML, a model-serving framework; a Spring Boot service calling ONNX Runtime, the engine that runs ONNX files (M10.5)</td></tr>
+    <tr><td>mlflow (optional)</td><td>Logs parameters, metrics and the artifact for each run</td><td>Weights &amp; Biases, a hosted service for the same job; a table of model versions in Postgres (M10.3)</td></tr>
   </table>
 
   <h2>In production</h2>
 
   <ul>
     <li><strong>Speed.</strong> Fitting one configuration on about 10,000 short tickets takes seconds on a laptop central processing unit (CPU). The full grid above runs in minutes. Inference takes well under a millisecond per ticket. In batches, one core handles thousands of tickets per second (illustrative orders of magnitude).</li>
-    <li><strong>Size.</strong> Character n-gram vocabularies grow large. To bound memory, cap <code>max_features</code>. Or replace the vectorizer with <code>HashingVectorizer</code> plus a TF-IDF weighting step. A saved model of tens of megabytes is typical.</li>
+    <li><strong>Size.</strong> Character n-gram vocabularies grow large. To limit memory, cap <code>max_features</code>. Or use <code>HashingVectorizer</code>, which maps n-grams to a fixed number of positions and stores no vocabulary. Add a TF-IDF weighting step after it. A saved model of tens of megabytes is typical.</li>
     <li><strong>Retraining is cheap.</strong> Retrain on a schedule, weekly or monthly, with the latest reviewed labels. Block deployment in continuous integration (CI) unless test and recent-test macro-F1 pass (<a href="../10-production/versioning-ci-and-registry.html">M10.3</a>).</li>
     <li><strong>It often stays in production</strong>, in one of three roles:
       <ul>
         <li>the fallback when the graphics processing unit (GPU) service is down;</li>
         <li>a cheap first stage that sends only uncertain tickets to a bigger model;</li>
-        <li>a canary that flags drift when its agreement with the main model drops.</li>
+        <li>an early warning: when it suddenly agrees less often with the main model, the incoming text has probably changed (drift).</li>
       </ul>
     </li>
     <li><strong>Failure modes.</strong>
       <ul>
-        <li>The model cannot see new vocabulary, such as a new product name, until you retrain.</li>
-        <li>Negation and paraphrase are weak spots, for example "not charged twice, once but the wrong amount".</li>
-        <li>Very short inputs such as "help!!" carry no signal for any model.</li>
+        <li>The model ignores new words, such as a new product name, until you retrain.</li>
+        <li>It handles negation and rewording poorly, because it sees phrases and not meaning. An example is "not charged twice, once but the wrong amount".</li>
+        <li>Very short inputs such as "help!!" do not contain enough information for any model.</li>
       </ul>
     </li>
   </ul>
@@ -471,7 +494,7 @@ def classify(req: ClassifyIn) -&gt; ClassifyOut:
   <h3>How the M4 approaches compare</h3>
 
   <p>
-    The same table ends every approach page in this module.
+    The table compares all the approaches in this module. Every approach page repeats it.
     It describes the running ticket dataset: 11 intents, about 12,000 labeled tickets, short English texts.
     All numbers are illustrative orders of magnitude, not benchmark results.
     Measure on your own data.
@@ -489,11 +512,11 @@ def classify(req: ClassifyIn) -&gt; ClassifyOut:
 
   <div class="pitfall callout">
     <div class="co-head">Pitfalls</div>
-    <p><strong>Fitting the vectorizer outside the pipeline.</strong> Suppose you call <code>fit_transform</code> on all the data before cross-validation. Then test vocabulary and inverse document frequency (IDF) statistics leak into training, and scores come out too high. Keep vectorizers inside the <code>Pipeline</code> so each fold fits its own.</p>
+    <p><strong>Fitting the vectorizer outside the pipeline.</strong> Suppose you call <code>fit_transform</code> on all the data before cross-validation. Then training already uses words and word frequencies (the IDF part of TF-IDF) from the test data. This leak makes scores too high. Keep vectorizers inside the <code>Pipeline</code> so each fold fits its own.</p>
     <p><strong>Accuracy on imbalanced classes.</strong> A model that never predicts <code>double_charge</code> loses only 2% accuracy. Use macro-F1 to select models, and read the recall of each class.</p>
-    <p><strong>Trusting LinearSVC "probabilities".</strong> <code>decision_function</code> margins are not probabilities. If you threshold them as if they were, routing decisions become arbitrary. Calibrate first.</p>
-    <p><strong>Ignoring shortcut features.</strong> Signatures, templates and agent names in the text can make the baseline look great offline. It then fails live, where those cues are missing. Read the top coefficients, and strip boilerplate during cleaning (<a href="../01-text-foundations/cleaning-and-normalisation.html">M1.1</a>).</p>
-    <p><strong>Skipping it because "we will use a transformer anyway".</strong> Without the baseline, a 0.86 from a fine-tuned model means nothing. You cannot tell if it is excellent or barely better than a model that trains in 30 seconds.</p>
+    <p><strong>Treating LinearSVC scores as probabilities.</strong> Its <code>decision_function</code> returns margins. A margin of 0.8 does not mean 80% sure, so a rule such as "route above 0.8" has no real meaning. Calibrate first.</p>
+    <p><strong>Ignoring shortcut features.</strong> Signatures, templates and agent names in the text can make the baseline look great offline. It then fails live, where those cues are missing. Read the top coefficients, and remove repeated template text during cleaning (<a href="../01-text-foundations/cleaning-and-normalisation.html">M1.1</a>).</p>
+    <p><strong>Skipping it because "we will use a transformer anyway".</strong> Without the baseline, you cannot judge a 0.86 from a fine-tuned model. You do not know if it is excellent or barely better than a model that trains in 30 seconds.</p>
   </div>
 
   <div class="xref callout">
@@ -509,9 +532,9 @@ def classify(req: ClassifyIn) -&gt; ClassifyOut:
   <h2>If you remember one thing</h2>
 
   <p>
-    Build the TF-IDF + linear pipeline first, and build it properly.
+    Build the TF-IDF + linear pipeline first, and build it with care.
     That means word and character n-grams and stratified cross-validation on macro-F1.
-    It also means reading the worst errors and top coefficients, calibrating, and serving the artifact.
+    It also means reading the worst errors and top coefficients, calibrating, and putting the model behind an endpoint.
     Twenty minutes of work tells you how hard the task is and how clean the labels are.
     It also gives the number that every heavier model must beat.
   </p>
@@ -522,28 +545,28 @@ def classify(req: ClassifyIn) -&gt; ClassifyOut:
     <details>
       <summary>Why start a text classification project with TF-IDF and logistic regression in 2026?</summary>
       <div>
-        <p>It is cheap and informative. It trains in seconds, so you get a real number and a sense of task difficulty on day one. Its errors and coefficients expose label noise, taxonomy overlaps and shortcut features before you spend GPU time. It sets the bar that a fine-tuned encoder or LLM must beat by enough to justify its cost. It also often stays in production as a fallback, a cheap first stage or a drift canary. On keyword-driven tasks it can score within a few points of a transformer.</p>
+        <p>It is cheap and informative. It trains in seconds, so you get a real number and a sense of task difficulty on day one. Its errors and coefficients expose label noise, overlapping labels and shortcut words before you spend GPU time. A fine-tuned encoder or LLM must beat its score by enough to justify the extra cost. It also often stays in production as a fallback, a cheap first stage or an early warning for drift. On keyword-driven tasks it can score within a few points of a transformer.</p>
       </div>
     </details>
 
     <details>
       <summary>Why combine word and character n-grams?</summary>
       <div>
-        <p>Word n-grams capture phrases and short-range word order, such as "charged twice" or "not arrived". Character n-grams within word boundaries still match when users misspell words, change word endings or use unseen word forms. They also pick up codes and partial tokens. A FeatureUnion concatenates both, so the linear model gets both signals. On noisy user text this usually adds one or two points. The cost is a much larger feature space, which you control with min_df and max_features.</p>
+        <p>Word n-grams capture phrases and short-range word order, such as "charged twice" or "not arrived". Character n-grams within word boundaries still match when users misspell words, change word endings or use unseen word forms. They also pick up codes and partial tokens. A FeatureUnion joins both vectors, so the linear model gets both signals. On noisy user text this usually adds one or two points. The cost is a much larger feature space, which you control with min_df and max_features.</p>
       </div>
     </details>
 
     <details>
       <summary>How do you avoid leakage when tuning a TF-IDF model with cross-validation?</summary>
       <div>
-        <p>I put the vectorizer inside the scikit-learn Pipeline so it is refit on each training fold. Otherwise the IDF weights and vocabulary come from data that includes the validation fold. I deduplicate and group-split before any cross-validation, so near-identical tickets cannot sit on both sides. I use the test set once, after model selection. I keep a separate recent-period test set to check for drift. The hyperparameter search only ever sees the development data.</p>
+        <p>I put the vectorizer inside the scikit-learn Pipeline so it is refit on each training fold. Otherwise the IDF weights and vocabulary come from data that includes the validation fold. I remove duplicates and keep each customer in one split before any cross-validation, so near-identical tickets cannot sit on both sides. I use the test set once, after model selection. I keep a separate recent-period test set to check for drift. The hyperparameter search only ever sees the development data.</p>
       </div>
     </details>
 
     <details>
       <summary>LinearSVC beats logistic regression by one point of macro-F1 but you need probabilities for routing. What do you do?</summary>
       <div>
-        <p>I wrap the SVM pipeline in CalibratedClassifierCV. It fits a mapping from the decision function to probabilities on held-out folds, either a Platt sigmoid or isotonic regression. Sigmoid is safer with little data per class. Isotonic is more flexible but needs more data. Then I check calibration with a reliability diagram or log loss on the test set. If the one-point gain is within cross-validation noise, I use logistic regression instead and skip the extra component.</p>
+        <p>I wrap the SVM pipeline in CalibratedClassifierCV. It learns how to turn the SVM's raw scores into probabilities, using held-out folds. The mapping is either a Platt sigmoid (an S-curve) or isotonic regression (an increasing staircase). Sigmoid is safer with little data per class. Isotonic is more flexible but needs more data. Then I check calibration on the test set, with log loss or a reliability diagram (a plot of confidence against real accuracy). If the one-point gain is within cross-validation noise, I use logistic regression instead and skip the extra component.</p>
       </div>
     </details>
 
