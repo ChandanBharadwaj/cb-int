@@ -24,14 +24,25 @@
     judges and human evaluation are on the next page
     (<a href="../09-evaluation/llm-judges-faithfulness-human-eval.html">LLM Judges, Faithfulness &amp; Human Eval, M9.5</a>).
   </p>
-  <p>Words used in every section:</p>
-  <ul>
-    <li><strong>Hypothesis</strong>: the text that the model produced. Other names are candidate and prediction.</li>
-    <li><strong>Reference</strong>: the human-written answer to compare it with.</li>
-    <li><strong>n-gram</strong>: a run of n words in a row. "the cat" is a 2-gram (bigram). One word is a unigram.</li>
-    <li><strong>Precision, recall, F-score</strong>: here, the share of the hypothesis found in the reference, the share of the reference found in the hypothesis, and both combined. <a href="../09-evaluation/classification-metrics.html">Classification Metrics (M9.2)</a> explains them in general.</li>
-    <li><strong>Learned metric</strong>: a neural network that scores text, often trained on human ratings.</li>
-  </ul>
+  <div class="keyterms" aria-label="Key terms on this page">
+    <div class="keyterms__title">Key terms on this page</div>
+    <dl>
+      <div><dt>Hypothesis</dt><dd>The text that the model produced. Other names are candidate and prediction.</dd></div>
+      <div><dt>Reference</dt><dd>A good answer written by a person, to compare the hypothesis with.</dd></div>
+      <div><dt>n-gram</dt><dd>A run of n words in a row. "the cat" is a 2-gram (bigram). One word is a unigram.</dd></div>
+      <div><dt>Precision and recall</dt><dd>Here: the share of the hypothesis found in the reference, and the share of the reference found in the hypothesis. The F-score combines both.</dd></div>
+      <div><dt>Segment and corpus</dt><dd>A segment is one output, often one sentence. The corpus is the whole test set.</dd></div>
+      <div><dt>Edit distance</dt><dd>The smallest number of changes that turn one text into the other.</dd></div>
+      <div><dt>Learned metric</dt><dd>A neural network that scores text, often trained on human ratings.</dd></div>
+      <div><dt>Faithfulness</dt><dd>The output states only what the source supports. Also called factual consistency.</dd></div>
+      <div><dt>Perplexity <span class="abbr">(PPL)</span></dt><dd>How surprised a language model is by a text. Lower means a better fit.</dd></div>
+    </dl>
+  </div>
+
+  <p>
+    <a href="../09-evaluation/classification-metrics.html">Classification Metrics (M9.2)</a> explains precision, recall and
+    the F-score in general.
+  </p>
 
   <h2>Pipeline at a glance</h2>
 
@@ -139,6 +150,9 @@ json.dump({"config": GEN, "prompt": PROMPT_V, "outputs": outputs},
     Smoothing replaces such a zero with a small number. The default <em>exp</em> smoothing in the sacreBLEU library uses 1/(2 × 4) = 0.125 here. That gives
     exp(¼(log 0.714 + log 0.5 + log 0.2 + log 0.125)) = <strong>30.74</strong>.
     Now an example of the brevity penalty: hypothesis "the cat" has p<sub>1</sub> = p<sub>2</sub> = 100%, but BP = e<sup>1 − 6/2</sup> = 0.135, so BLEU = 13.5.
+    That output has no 3-grams at all, so this score uses only n = 1 and 2 (<em>effective order</em>). sacreBLEU does this in
+    <code>sentence_bleu</code>. In <code>corpus_score</code> it is off by default, and a corpus with only this output scores 0. In a real test set, other segments supply
+    the longer n-grams.
   </p>
   <p>
     <strong>Corpus vs sentence level.</strong> Corpus BLEU sums n-gram counts over all segments, then computes one
@@ -155,7 +169,40 @@ json.dump({"config": GEN, "prompt": PROMPT_V, "outputs": outputs},
     <li>it scores summarization, chat replies or LLM answers, where it correlates poorly with human judgment.</li>
   </ul>
 
-  <p>The code computes corpus BLEU and prints the signature. The last lines score a single sentence, the example from above.</p>
+  <p>
+    BLEU is short enough to write yourself. This version has no smoothing. It scores two outputs against one reference:
+  </p>
+
+<pre data-run><code>import math
+from collections import Counter
+
+def ngrams(tokens, n):
+    return [tuple(tokens[i:i + n]) for i in range(len(tokens) - n + 1)]
+
+def bleu_by_hand(hyp, ref):
+    hyp, ref = hyp.split(), ref.split()
+    log_sum = 0.0
+    for n in range(1, 5):
+        h, r = Counter(ngrams(hyp, n)), Counter(ngrams(ref, n))
+        matches = (h &amp; r).total()                     # &amp; keeps the smaller count: this is clipping
+        if matches == 0:
+            return 0.0                                # log 0 is minus infinity
+        log_sum += math.log(matches / h.total()) / 4
+    bp = 1.0 if len(hyp) &gt; len(ref) else math.exp(1 - len(ref) / len(hyp))
+    return 100 * bp * math.exp(log_sum)
+
+ref = "the customer was billed twice and wants a refund"
+print("one word changed:", round(bleu_by_hand("the customer was billed twice and wants no refund", ref), 1))
+print("good paraphrase: ", round(bleu_by_hand("client got a duplicate charge and asks for money back", ref), 1))
+#> one word changed: 75.1
+#> good paraphrase:  0.0</code></pre>
+
+  <p>
+    The first output says the opposite of the reference and scores 75. The second is correct and scores 0. (With sacreBLEU's
+    smoothing it gets 5.) BLEU sees shared words, not meaning.
+  </p>
+
+  <p>The next code computes corpus BLEU with the library and prints the signature. The last lines score a single sentence, the example from above.</p>
 
 <pre><code>import sacrebleu
 from sacrebleu.metrics import BLEU, CHRF, TER
@@ -417,7 +464,13 @@ comet-compare -s src.txt -t sysA.txt sysB.txt -r ref.txt</code></pre>
   </p>
   <p><strong>Misleads when:</strong> compared across tokenizers or test sets. It also misleads when used to rank chat models. Their training teaches them to follow instructions, not to predict ordinary text. Text the model saw in training gets an unrealistically low perplexity.</p>
 
-  <p>The code computes perplexity for texts longer than the model's window. It moves the window forward in steps and counts each token only once.</p>
+  <p>The first block repeats the example by hand. The second computes perplexity for texts longer than the model's window. It moves the window forward in steps and counts each token only once.</p>
+
+<pre data-run><code>import numpy as np
+
+p_next = np.array([0.5, 0.25, 0.5, 0.125])            # the example by hand
+print("perplexity", round(float(np.exp(-np.log(p_next).mean())), 2))
+#> perplexity 3.36</code></pre>
 
 <pre><code>import math, torch
 from transformers import AutoTokenizer, AutoModelForCausalLM
@@ -471,17 +524,9 @@ print(round(perplexity(in_domain_texts), 2), round(perplexity(new_domain_texts),
   <p><strong>By hand:</strong> a text has 100 words, 5 sentences and 150 syllables. Flesch Reading Ease = 206.835 − 20.3 − 126.9 = <strong>59.6</strong>; plain English is roughly 60 to 70. The Flesch–Kincaid grade = 7.8 + 17.7 − 15.59 = <strong>9.9</strong>.</p>
   <p><strong>Misleads when:</strong> used as a quality score, because short words in short sentences can still be wrong or rude. It also misleads on non-English text, and on text full of codes, URLs and lists.</p>
 
-  <p>The code implements the diversity checks as small functions and collects all statistics for one test set.</p>
+  <p>The first block implements the diversity checks as small functions; <code>ngrams</code> comes from the BLEU code. The second block collects all statistics for one test set.</p>
 
-<pre><code>from collections import Counter
-import numpy as np
-import sacrebleu
-import textstat
-
-def ngrams(tokens, n):
-    return [tuple(tokens[i:i + n]) for i in range(len(tokens) - n + 1)]
-
-def distinct_n(texts, n):
+<pre data-run><code>def distinct_n(texts, n):
     grams = [g for t in texts for g in ngrams(t.lower().split(), n)]
     return len(set(grams)) / max(1, len(grams))
 
@@ -489,14 +534,22 @@ def repetition_rate(text, n=3):
     grams = ngrams(text.lower().split(), n)
     return 1 - len(set(grams)) / max(1, len(grams))
 
+replies = ["thanks for reaching out", "thanks for your patience"]
+print("distinct-1", distinct_n(replies, 1), " distinct-2", round(distinct_n(replies, 2), 3))
+loop = "please restart the app please restart the app please restart the app"
+print("repetition", round(repetition_rate(loop), 2), "vs", repetition_rate("please restart the app and sign in again"))
+#> distinct-1 0.75  distinct-2 0.833
+#> repetition 0.6 vs 0.0</code></pre>
+
+<pre><code>import numpy as np
+import sacrebleu
+import textstat
+
 def self_bleu(texts, sample=200, seed=0):
     rng = np.random.default_rng(seed)
     idx = rng.choice(len(texts), size=min(sample, len(texts)), replace=False)
     scores = [sacrebleu.sentence_bleu(texts[i], [texts[j] for j in idx if j != i]).score for i in idx]
     return float(np.mean(scores))
-
-print(distinct_n(["thanks for reaching out", "thanks for your patience"], 1))   # 0.75
-print(distinct_n(["thanks for reaching out", "thanks for your patience"], 2))   # 0.833
 
 stats = {
     "distinct_2": distinct_n(hyps, 2),
@@ -632,9 +685,9 @@ errant_compare -hyp hyp.m2 -ref ref.m2 -cat 2   # per error type</code></pre>
   <p><strong>By hand:</strong> n = 10 samples, c = 3 pass. pass@1 = 0.30. pass@5 = 1 − C(7,5)/C(10,5) = 1 − 21/252 = <strong>0.917</strong>.</p>
   <p><strong>Misleads when:</strong> the test database is tiny, so a wrong query happens to return the right rows; test with several versions of the data. It also misleads when unit tests are weak, or when you report pass@k with large k for a product that shows users one answer.</p>
 
-  <p>The code runs both queries in read-only mode and compares the rows. It stops queries that run too long. The last function is the pass@k formula.</p>
+  <p>The code runs both queries in read-only mode and compares the rows. It stops queries that run too long. The example shows the trap from above: a wrong query passes on a tiny database and fails when one more row is added. The last function is the pass@k formula.</p>
 
-<pre><code>import sqlite3
+<pre data-run><code>import os, sqlite3, tempfile
 from collections import Counter
 from math import comb
 
@@ -642,31 +695,45 @@ def run(db_path: str, sql: str):
     con = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)   # read-only
     con.set_progress_handler(lambda: 1, 10_000_000)              # abort runaway queries
     try:
-        return Counter(map(tuple, con.execute(sql).fetchall())), None
+        return con.execute(sql).fetchall(), None
     except sqlite3.Error as e:
         return None, str(e)
     finally:
         con.close()
 
 def execution_match(db_path: str, gold_sql: str, pred_sql: str, ordered=False) -&gt; bool:
-    g, _ = run(db_path, gold_sql)
-    p, err = run(db_path, pred_sql)
-    if err or p is None:
+    gold_rows, gold_err = run(db_path, gold_sql)
+    if gold_err:
+        raise ValueError(f"the gold query itself fails: {gold_err}")
+    pred_rows, pred_err = run(db_path, pred_sql)
+    if pred_err:
         return False
     if ordered:
-        con = sqlite3.connect(db_path)
-        same = con.execute(gold_sql).fetchall() == con.execute(pred_sql).fetchall()
-        con.close()
-        return same
-    return g == p                       # multiset of rows, order ignored
+        return gold_rows == pred_rows
+    return Counter(gold_rows) == Counter(pred_rows)      # same rows, any order
 
-ex_acc = sum(execution_match(ex["db"], ex["gold_sql"], ex["pred_sql"], "order by" in ex["gold_sql"].lower())
-             for ex in sql_gold) / len(sql_gold)
+def make_db(rows):
+    path = os.path.join(tempfile.mkdtemp(), "orders.db")
+    con = sqlite3.connect(path)
+    con.execute("CREATE TABLE orders (id INTEGER, city TEXT, total REAL)")
+    con.executemany("INSERT INTO orders VALUES (?, ?, ?)", rows)
+    con.commit(); con.close()
+    return path
+
+gold_sql = "SELECT id FROM orders WHERE city = 'Leeds' AND total &gt; 50"
+wrong_sql = "SELECT id FROM orders WHERE city = 'Leeds'"           # forgets the amount
+tiny = make_db([(1, "Leeds", 80), (2, "York", 20)])
+larger = make_db([(1, "Leeds", 80), (2, "York", 20), (3, "Leeds", 10)])
+print("tiny database:  ", execution_match(tiny, gold_sql, wrong_sql))
+print("larger database:", execution_match(larger, gold_sql, wrong_sql))
+#> tiny database:   True
+#> larger database: False
 
 def pass_at_k(n: int, c: int, k: int) -&gt; float:
-    return 1.0 if n - c &lt; k else 1 - comb(n - c, k) / comb(n, k)
+    return 1 - comb(n - c, k) / comb(n, k)               # comb is 0 when fewer than k samples fail
 
-print(pass_at_k(10, 3, 1), round(pass_at_k(10, 3, 5), 3))      # 0.3 0.917</code></pre>
+print("pass@1", round(pass_at_k(10, 3, 1), 3), " pass@5", round(pass_at_k(10, 3, 5), 3))
+#> pass@1 0.3  pass@5 0.917</code></pre>
 
   <h2>Which metrics track human judgment, for which task</h2>
 

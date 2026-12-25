@@ -26,6 +26,22 @@
     <a href="../08-fine-tuning/full-finetune-with-trainer.html">Full Fine-Tuning With Hugging Face Trainer (M8.1)</a>.
   </p>
 
+  <div class="keyterms" aria-label="Key terms on this page">
+    <div class="keyterms__title">Key terms on this page</div>
+    <dl>
+      <div><dt>Teacher and student</dt><dd>The teacher is the large model that writes the labels. The student is the small model that learns from them.</dd></div>
+      <div><dt>Hard label</dt><dd>One class per text, such as "refund".</dd></div>
+      <div><dt>Soft label</dt><dd>A probability for each class, such as 80% refund and 20% billing.</dd></div>
+      <div><dt>Self-consistency</dt><dd>Asking the teacher the same question several times and counting the votes.</dd></div>
+      <div><dt>Gold set</dt><dd>Examples that humans labeled. It is the only independent check of both models.</dd></div>
+      <div><dt>Quality gate</dt><dd>A check that removes or fixes bad teacher labels before the student sees them.</dd></div>
+      <div><dt>Knowledge-distillation loss <span class="abbr">(KD loss)</span></dt><dd>The training error for the student. It mixes the hard label with the teacher's probabilities.</dd></div>
+      <div><dt>Shadow deploy</dt><dd>The new model runs on live requests, but only its logs are used. Users never see its answers.</dd></div>
+      <div><dt>Cascade</dt><dd>The cheap model answers when it is confident. The expensive model gets the rest.</dd></div>
+      <div><dt>Coverage</dt><dd>The share of requests that the student answers itself.</dd></div>
+    </dl>
+  </div>
+
   <h2>Pipeline at a glance</h2>
 
   <div class="flow-title">Build the student (offline)</div>
@@ -86,16 +102,6 @@
     </div>
   </div>
 
-  <p>
-    Some terms in the diagrams:
-  </p>
-  <ul>
-    <li><strong>Hard label</strong>: one class per text, such as "refund". <strong>Soft label</strong>: a probability per class, such as 80% refund and 20% billing.</li>
-    <li><strong>Shadow deploy</strong>: the new model runs on live requests, but only its logs are used. Users never see its answers.</li>
-    <li><strong>Cascade</strong>: the cheap model answers when it is confident, and the expensive one gets the rest.</li>
-    <li><strong>KD loss</strong>: the knowledge-distillation training objective, explained under "Train student".</li>
-  </ul>
-
   <h2>Collect</h2>
 
   <p>
@@ -111,7 +117,7 @@
     designing the teacher prompt or training. It is your only independent check of both models.
   </p>
   <p>
-    The code samples up to 4,000 tickets per month and source, so that one busy week does not dominate. It then removes personal data with
+    The code samples up to 4,000 tickets per month and source, so that one busy week does not fill the whole sample. It then removes personal data with
     presidio, a library that finds names, emails and similar data. It sets 1,000 tickets aside as the gold set.
   </p>
 
@@ -122,14 +128,14 @@ from presidio_anonymizer import AnonymizerEngine
 
 logs = pd.read_parquet("logs/tickets_2026.parquet")             # text, source, created_at
 logs = logs.drop_duplicates(subset="text")
-# stratify by month and source so one busy week does not dominate
-pool = (logs.groupby([logs.created_at.dt.to_period("M"), "source"], group_keys=False)
-            .apply(lambda g: g.sample(min(len(g), 4000), random_state=42)))
+# shuffle, then keep at most 4,000 per month and source, so one busy week is not over-represented
+pool = (logs.sample(frac=1, random_state=42)
+            .groupby([logs.created_at.dt.to_period("M"), "source"]).head(4000))
 
 analyzer, anonymizer = AnalyzerEngine(), AnonymizerEngine()
 def redact(t):
     return anonymizer.anonymize(text=t, analyzer_results=analyzer.analyze(text=t, language="en")).text
-pool["text"] = pool["text"].map(redact)
+pool = pool.assign(text=pool["text"].map(redact)).drop_duplicates(subset="text")   # redacting can make two texts equal
 
 gold = pool.sample(1000, random_state=7)              # → human labeling, then frozen
 unlabelled = pool.drop(gold.index)
@@ -159,7 +165,9 @@ personas = ["first-time buyer", "angry repeat customer", "small business owner",
 lengths  = ["one short sentence", "two or three sentences", "a rambling paragraph with a typo"]
 channels = ["email", "chat", "app review"]
 
-def synth(cls, n_per_combo=1):
+# SCENARIOS[cls]: a situation in words, e.g. "the customer sees the same payment twice on the card"
+# CLASS_WORDS[cls]: words that would give the class away, e.g. {"billing", "charge", "invoice"}
+def synth(cls):
     out = []
     for p, l, c in random.Random(0).sample(list(itertools.product(personas, lengths, channels)), 12):
         r = client.chat.completions.create(model="generator-model", temperature=0.9, messages=[{
@@ -188,7 +196,7 @@ def near_dup_mask(new_texts, ref_texts, thr=0.9):
   <p>
     Give the teacher the same label definitions your annotators use, including boundary cases. Constrain the output
     with a JSON schema. Ask for a short <strong>reason (rationale) before the label</strong>. The model then has to
-    look at the evidence before it decides, which improves the label. It also lets a human check the label quickly.
+    look at the evidence before it decides, which often improves the label. It also lets a human check the label quickly.
     You can ask for a confidence too, but do not trust the number. When an LLM says it is 90% sure, it is often right
     less than 90% of the time (poorly calibrated).
     For soft labels, prefer <strong>self-consistency</strong>: ask the same question several times and count the
@@ -200,11 +208,12 @@ def near_dup_mask(new_texts, ref_texts, thr=0.9):
 <pre><code># Stage: Teacher label
 from typing import Literal
 from collections import Counter
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict
 
 LABELS = ["billing", "refund", "shipping", "technical", "account", "other"]
 
 class TeacherLabel(BaseModel):
+    model_config = ConfigDict(extra="forbid")   # strict schemas must not allow extra keys
     rationale: str                     # one sentence quoting the deciding words
     label: Literal["billing", "refund", "shipping", "technical", "account", "other"]
     confidence: float                  # 0..1, stated by the model in words: use only as a weak signal
@@ -295,6 +304,34 @@ clean.drop(index=suspects[:300]).to_parquet("labels/train_clean.parquet")</code>
     0.75 and 0.25, so the student also learns from the teacher's second choice.
   </p>
 
+  <p>
+    Why add the second term? Suppose 4 of 5 teacher votes say "refund" and 1 says "billing". The code compares two
+    students. Student A is almost certain of "refund". Student B is as unsure as the teacher.
+  </p>
+
+<pre data-run><code>import torch
+
+teacher = torch.tensor([0.8, 0.2])                # votes: 4 x refund, 1 x billing
+students = {"A": torch.tensor([0.98, 0.02]), "B": torch.tensor([0.8, 0.2])}
+
+for name, s in students.items():
+    ce = -torch.log(s[0])                         # hard label "refund": minus log of its probability
+    kl = (teacher * torch.log(teacher / s)).sum() # soft label: 0 when both distributions are equal
+    print(name, "hard-label loss", round(ce.item(), 2), " soft-label loss", round(kl.item(), 2))
+#> A hard-label loss 0.02  soft-label loss 0.3
+#> B hard-label loss 0.22  soft-label loss 0.0
+
+def soften(p, T):                                 # make probabilities more even
+    q = p ** (1 / T)
+    return q / q.sum()
+print(soften(torch.tensor([0.9, 0.1]), T=2))
+#> tensor([0.7500, 0.2500])</code></pre>
+
+  <p>
+    With hard labels alone, A looks better and training rewards certainty, even on an ambiguous text. The soft-label term
+    prefers B. That matters later, because the cascade decides by the student's confidence.
+  </p>
+
   <div class="formula">
     <div class="math">L = α · CE(y, softmax(z<sub>s</sub>)) + (1 − α) · T² · KL( p<sub>t</sub><sup>(T)</sup> ‖ softmax(z<sub>s</sub> / T) )</div>
     <div class="plain"><b>In plain words:</b> α sets how much the hard label counts, and 1 − α how much the teacher's probabilities count. <b>y</b> is the hard label. <b>z<sub>s</sub></b> are the student's raw scores (logits), and softmax turns them into probabilities. <b>p<sub>t</sub><sup>(T)</sup></b> is the teacher distribution, evened out by T. For an LLM teacher without logits, raise each probability to the power 1/T, then divide by their sum. A higher T makes the KL term's training signal smaller, and <b>T²</b> corrects for that. Start with <b>α</b> around 0.5 and T around 2.</div>
@@ -343,8 +380,10 @@ args = TrainingArguments("runs/student", learning_rate=3e-5, num_train_epochs=4,
                          per_device_train_batch_size=32, warmup_steps=0.06, weight_decay=0.01,
                          bf16=True, remove_unused_columns=False,   # keep teacher_probs in the batch
                          save_strategy="epoch", report_to="none", seed=42)
-DistillTrainer(model=student, args=args, train_dataset=train, processing_class=tok,
-               temperature=2.0, alpha=0.5).train()</code></pre>
+trainer = DistillTrainer(model=student, args=args, train_dataset=train, processing_class=tok,
+                         temperature=2.0, alpha=0.5)
+trainer.train()
+trainer.save_model("models/student")             # weights, config with label names, tokenizer</code></pre>
 
   <p>
     People often miss <code>remove_unused_columns=False</code>. By default, Trainer drops any column that the model's
@@ -376,7 +415,7 @@ DistillTrainer(model=student, args=args, train_dataset=train, processing_class=t
 from sklearn.metrics import f1_score
 from transformers import pipeline
 
-clf = pipeline("text-classification", model="runs/student", top_k=None, device=0)
+clf = pipeline("text-classification", model="models/student", top_k=None, device=0)
 g = gold.merge(pd.read_csv("gold/human_labels.csv"), on="text")         # human label column: y_true
 g["teacher"] = [label_one(t, n=1)["label"] for t in g.text]
 probs = [{d["label"]: d["score"] for d in out} for out in clf(g.text.tolist(), truncation=True)]
@@ -410,20 +449,57 @@ for thr in [0.5, 0.7, 0.8, 0.9, 0.95]:
     Calibrate the student first (<a href="../04-classification/imbalance-thresholds-calibration.html">Class Imbalance, Thresholds &amp; Calibration, M4.6</a>), so
     that a probability of 0.9 really means about 90% correct. <a href="../11-pipelines/intent-router-with-llm-fallback.html">Intent Router with LLM Fallback (M11.7)</a>
     shows the full pattern. In the code, <code>pick_threshold</code> finds the lowest threshold at which the student is almost as
-    accurate as the teacher, and <code>classify</code> uses it.
+    accurate as the teacher.
+  </p>
+  <p>
+    Compare both models <strong>on the same requests</strong>: the ones the student would answer. Those are the easier
+    ones, and the teacher does well on them too. If you compare the student's score on easy requests with the
+    teacher's score on all requests, the student looks better than it is. The simulation shows the difference.
   </p>
 
-<pre><code># Stage: Cascade
+<pre data-run><code># Stage: Cascade
+import numpy as np
+import pandas as pd
+
 def pick_threshold(g, max_drop=0.01):
-    """Smallest threshold whose covered accuracy is within max_drop of the teacher's."""
-    teacher_acc = (g.teacher == g.y_true).mean()
+    """Smallest threshold at which the student is within max_drop of the teacher on the covered items."""
     for thr in np.arange(0.50, 0.99, 0.01):
         m = g.conf &gt;= thr
-        if m.any() and (g.student[m] == g.y_true[m]).mean() &gt;= teacher_acc - max_drop:
+        if not m.any():
+            break
+        student_acc = (g.student[m] == g.y_true[m]).mean()
+        teacher_acc = (g.teacher[m] == g.y_true[m]).mean()      # same items, not the whole set
+        if student_acc &gt;= teacher_acc - max_drop:
             return round(float(thr), 2), float(m.mean())
     return None, 0.0
 
-THR, coverage = pick_threshold(g)
+# Simulated gold set: easy items get high confidence, and both models do better on them
+rng = np.random.default_rng(0)
+conf = rng.beta(4, 1, 50_000)
+sim = pd.DataFrame({"conf": conf, "y_true": 1,
+                    "student": (rng.random(50_000) &lt; conf).astype(int),
+                    "teacher": (rng.random(50_000) &lt; 0.70 + 0.29 * conf).astype(int)})
+
+print("teacher, all items:", round((sim.teacher == 1).mean(), 3))
+at_082 = sim[sim.conf &gt;= 0.82]
+print("threshold 0.82: student", round((at_082.student == 1).mean(), 3),
+      "teacher", round((at_082.teacher == 1).mean(), 3))
+print("pick_threshold:", pick_threshold(sim))
+#> teacher, all items: 0.93
+#> threshold 0.82: student 0.924 teacher 0.966
+#> pick_threshold: (0.94, 0.22)</code></pre>
+
+  <p>
+    At 0.82, the student scores 0.924. That looks almost as good as the teacher's 0.93 on all items. But on the
+    same easy items the teacher scores 0.966, so switching would add 4 errors per 100 requests. The fair rule asks for
+    0.94, and this weak simulated student then covers only 22% of the traffic. A well-trained student covers far more.
+  </p>
+  <p>
+    On your own data, pick the threshold on one half of the gold set and check the accuracy on the other half.
+    Otherwise the threshold fits the random errors of the set it was chosen on. The function <code>classify</code> then uses the threshold for each live request.
+  </p>
+
+<pre><code>THR, coverage = pick_threshold(g)
 print(THR, coverage)       # 0.86 0.91  → ~9% of traffic still goes to the teacher (illustrative)
 
 def classify(text):
@@ -526,7 +602,7 @@ def classify(text):
   <div class="xref callout">
     <div class="co-head">Go deeper</div>
     <ul>
-      <li><span class="trk">Missing Middle</span> <a href="../../cb-ml-transformers/09-sentence-embeddings/distillation-the-minilm-part.html">Distillation: A Small Model Learns From a Large One</a>: soft targets, dark knowledge, temperature, and distilling attention.</li>
+      <li><span class="trk">Missing Middle</span> <a href="../../cb-ml-transformers/09-sentence-embeddings/distillation-the-minilm-part.html">Distillation: A Small Model Learns From a Large One</a>: soft targets, what the teacher's second choices teach the student, temperature, and distilling attention.</li>
       <li><span class="trk">Missing Middle</span> <a href="../../cb-ml-transformers/10-ner/gliner-vs-llm-extraction.html">GLiNER vs LLM extraction</a>: choosing the student for span tasks.</li>
       <li><span class="trk">Missing Middle</span> <a href="../../cb-ml-transformers/07-compute-and-scale/inference-economics.html">Inference economics</a>: the cost model behind the arithmetic above.</li>
       <li><span class="trk">AI/ML &amp; GenAI</span> <a href="../../cb-ml/p4-mlops-production.html">MLOps &amp; production</a>: registries, shadow deployments and retraining loops.</li>
@@ -560,7 +636,7 @@ def classify(text):
     <details>
       <summary>How do you choose the confidence threshold for a student-with-fallback cascade?</summary>
       <div>
-        <p>On a human-labeled gold set, I compute two things for a range of thresholds: the share of items the student covers, and its accuracy on that covered slice. I also compute the teacher's accuracy on the full set. I pick the lowest threshold whose covered accuracy is within an agreed tolerance of the teacher's. That maximizes the share of traffic the cheap model handles. I calibrate the student first, for example with temperature scaling, so a probability of 0.9 means about 90% correct. I check the threshold per class, because rare classes often need a stricter one. I revisit it on each retrain and monitor the fallback rate as a drift signal.</p>
+        <p>On a human-labeled gold set, I compute two things for a range of thresholds: the share of items the student covers, and its accuracy on those covered items. I also compute the teacher's accuracy on the same covered items, because they are the easier ones. I pick the lowest threshold whose covered accuracy is within an agreed tolerance of the teacher's. That maximizes the share of traffic the cheap model handles. I calibrate the student first, for example with temperature scaling, so a probability of 0.9 means about 90% correct. I check the threshold per class, because rare classes often need a stricter one. I revisit it on each retrain and monitor the fallback rate as a drift signal.</p>
       </div>
     </details>
 
@@ -574,7 +650,7 @@ def classify(text):
     <details>
       <summary>Can a distilled student outperform its teacher?</summary>
       <div>
-        <p>On the gold set it sometimes can. Training on many teacher labels averages out the teacher's random inconsistencies. The quality gates may also have corrected some errors through human review. The student cannot recover from systematic teacher errors that nobody caught. It also falls short on inputs that need knowledge, reasoning or context the small model lacks. In practice the expectation is "close to the teacher on the covered slice", with the cascade sending the rest to the teacher.</p>
+        <p>On the gold set it sometimes can. Training on many teacher labels averages out the teacher's random inconsistencies. The quality gates may also have corrected some errors through human review. The student cannot recover from systematic teacher errors that nobody caught. It also falls short on inputs that need knowledge, reasoning or context the small model lacks. In practice the expectation is "close to the teacher on the requests it covers", with the cascade sending the rest to the teacher.</p>
       </div>
     </details>
 

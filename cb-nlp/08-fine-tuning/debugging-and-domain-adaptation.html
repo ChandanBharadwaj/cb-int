@@ -28,9 +28,23 @@
     You need the normal training script first:
     <a href="../08-fine-tuning/full-finetune-with-trainer.html">Full Fine-Tuning With Hugging Face Trainer (M8.1)</a>. The code here
     uses its variables, such as <code>trainer</code>, <code>ds</code> (the dataset splits) and <code>tok</code> (the tokenizer).
-    Two words come up often. The <strong>loss</strong> is the error that training tries to reduce. <strong>Validation</strong> data (val)
-    is data that the model does not train on, used to check its quality during training.
   </p>
+
+  <div class="keyterms" aria-label="Key terms on this page">
+    <div class="keyterms__title">Key terms on this page</div>
+    <dl>
+      <div><dt>Loss</dt><dd>The error that training tries to reduce.</dd></div>
+      <div><dt>Validation data <span class="abbr">(val)</span></dt><dd>Data that the model does not train on. It is used to check quality during training.</dd></div>
+      <div><dt>Overfitting</dt><dd>The model memorizes the training examples and does worse on new ones.</dd></div>
+      <div><dt>Leakage</dt><dd>Test or validation texts, or near-copies of them, are also in the training data. Scores are then too high.</dd></div>
+      <div><dt>Train/serve skew</dt><dd>Production prepares the text differently than training did.</dd></div>
+      <div><dt>Slice</dt><dd>One part of the data, such as long texts or one language, scored on its own.</dd></div>
+      <div><dt>Gradient norm</dt><dd>The overall size of the weight change that one training step asks for.</dd></div>
+      <div><dt>Domain-adaptive pretraining <span class="abbr">(DAPT)</span></dt><dd>Continuing a model's pretraining on unlabeled text from your field, before you fine-tune it.</dd></div>
+      <div><dt>Catastrophic forgetting</dt><dd>Training on new data makes the model worse at what it could do before.</dd></div>
+      <div><dt>Replay</dt><dd>Mixing a sample of old data into the new training data, to prevent forgetting.</dd></div>
+    </dl>
+  </div>
 
   <h2>Pipeline at a glance</h2>
 
@@ -86,7 +100,7 @@
     <tr><td>One class never predicted</td><td>Imbalance (the class is rare); a label-mapping bug; class missing from the train split</td><td>Per-class counts per split; <code>id2label</code>; the confusion-matrix row</td><td>Stratify; class weights or resampling; threshold tuning</td></tr>
     <tr><td>Metric no better than always predicting the most common class (majority baseline)</td><td>The model predicts one class for everything (LR too high), or the input is empty or truncated</td><td>Count the predictions per class; decode a batch back to text</td><td>Lower LR; fix the text column; check <code>num_labels</code></td></tr>
     <tr><td>Out of memory</td><td>Batch × length too large; eval logits kept on GPU; optimizer state</td><td><code>torch.cuda.max_memory_allocated()</code> at train and eval</td><td>Accumulation, checkpointing, shorter max_length, 8-bit optimizer, <code>eval_accumulation_steps</code></td></tr>
-    <tr><td>Slow training</td><td>Static padding; no mixed precision; CPU-bound dataloader; tokenizing inside the loop</td><td>GPU utilization (<code>nvidia-smi</code>); step time vs batch size</td><td>Dynamic padding, bf16, <code>map</code> once, more workers, <code>group_by_length</code></td></tr>
+    <tr><td>Slow training</td><td>Static padding; no mixed precision; CPU-bound dataloader; tokenizing inside the loop</td><td>GPU utilization (<code>nvidia-smi</code>); step time vs batch size</td><td>Dynamic padding, bf16, <code>map</code> once, more workers, <code>train_sampling_strategy="group_by_length"</code> (batches of similar length)</td></tr>
   </table>
 
   <h3>Loss not decreasing</h3>
@@ -112,6 +126,20 @@
     large, such as id 6 with 6 classes (0 to 5), cause a GPU error (a CUDA device-side assert) whose message points somewhere unrelated.
     Run one batch on CPU to get a readable error.
   </p>
+  <p>
+    You can reproduce the expected starting loss and the first two NaN causes in three lines:
+  </p>
+
+<pre data-run><code>import torch
+import torch.nn.functional as F
+
+even = torch.zeros(2, 6)                                          # 2 texts, 6 classes, all equally likely
+print(round(F.cross_entropy(even, torch.tensor([0, 3])).item(), 2))   # ln(6), the expected starting loss
+print(F.cross_entropy(even, torch.tensor([-100, -100])).item())       # every label ignored
+print(torch.tensor(70_000.0).half().item())                           # too large for fp16
+#> 1.79
+#> nan
+#> inf</code></pre>
 
   <h3>Train good, validation bad</h3>
   <p>
@@ -147,7 +175,7 @@
   <p>
     <a href="../08-fine-tuning/full-finetune-with-trainer.html">M8.1</a> lists the settings that fix out-of-memory (OOM)
     errors. <a href="../../cb-ml-transformers/07-compute-and-scale/model-memory-math.html">Model Memory Math</a> shows the
-    arithmetic. For speed, the three largest gains are padding each batch only to its own longest text (dynamic padding), 16-bit
+    arithmetic. For speed, the three largest gains are putting texts of similar length into one batch and padding only to the longest one, 16-bit
     training (bf16), and tokenizing once with <code>map</code>. Check GPU utilization before you buy a bigger GPU. If the GPU is often
     idle, it is waiting for data, and a bigger one will wait too.
   </p>
@@ -202,8 +230,47 @@ for step in range(60):
     opt.step(); opt.zero_grad()
     if step % 10 == 0:
         print(step, round(loss.item(), 4))
-# 0 1.80 / 10 0.95 / 20 0.12 / 30 0.01 ...   loss → ~0 means forward pass, labels and backward pass are wired correctly
+# 0 1.80 / 10 0.95 / 20 0.12 / 30 0.01 ...   loss → ~0 means that the model, the loss and the weight updates work together
 # Reload the model before real training: it has now memorized this batch.</code></pre>
+
+  <p>
+    Know what this test can and cannot find. The small example trains a tiny network on one batch in three ways.
+    The labels are correct, then shuffled, then correct with a frozen network (a typical code bug).
+  </p>
+
+<pre data-run><code>from torch import nn
+
+torch.manual_seed(0)
+x = torch.randn(32, 20)                       # one batch: 32 examples, 20 features
+y = x[:, :6].argmax(dim=1)                    # correct labels, 6 classes
+shuffled = y[torch.randperm(32)]              # each example gets another example's label
+
+def overfit(y, frozen=False, steps=200):
+    torch.manual_seed(0)
+    net = nn.Sequential(nn.Linear(20, 64), nn.ReLU(), nn.Linear(64, 6))
+    if frozen:                                # bug: only the last bias can still change
+        net.requires_grad_(False)
+        net[-1].bias.requires_grad_(True)
+    opt = torch.optim.AdamW([p for p in net.parameters() if p.requires_grad], lr=1e-2)
+    losses = []
+    for step in range(steps + 1):
+        loss = F.cross_entropy(net(x), y)
+        if step % 100 == 0:
+            losses.append(round(loss.item(), 2))
+        opt.zero_grad(); loss.backward(); opt.step()
+    return losses
+
+print("correct labels ", overfit(y))
+print("shuffled labels", overfit(shuffled))
+print("frozen network ", overfit(y, frozen=True))
+#> correct labels  [1.74, 0.0, 0.0]
+#> shuffled labels [1.81, 0.0, 0.0]
+#> frozen network  [1.74, 1.64, 1.64]</code></pre>
+
+  <p>
+    The test finds the frozen network. It does <strong>not</strong> find the shuffled labels, because a network can
+    memorize wrong labels too. Only check 1 above, reading decoded texts next to their labels, finds that bug.
+  </p>
 
 <p>
     The LR range test helps you choose a learning rate. It starts with a tiny rate, raises it a little at every step, and
@@ -387,7 +454,8 @@ collator = DataCollatorForLanguageModeling(tok, mlm=True, mlm_probability=0.30) 
 args = TrainingArguments(
     output_dir="runs/dapt", learning_rate=5e-5, warmup_steps=0.06, weight_decay=0.01,
     per_device_train_batch_size=32, gradient_accumulation_steps=4,               # effective batch: 128 blocks
-    max_steps=20_000, bf16=True, eval_strategy="steps", eval_steps=2_000,
+    max_steps=20_000,                  # 20,000 x 128 x 512 = 1.3 billion tokens in total, over several passes
+    bf16=True, eval_strategy="steps", eval_steps=2_000,
     save_strategy="steps", save_steps=2_000, save_total_limit=2, logging_steps=100, report_to="mlflow")
 trainer = Trainer(model=mlm, args=args, train_dataset=lm_ds["train"], eval_dataset=lm_ds["test"],
                   data_collator=collator, processing_class=tok)
@@ -421,7 +489,7 @@ from tokenizers import AddedToken
 
 terms = ["pembrolizumab", "HbA1c", "eGFR", "nivolumab"]
 old_ids = {t: tok(t, add_special_tokens=False)["input_ids"] for t in terms}
-terms = [t for t in terms if len(old_ids[t]) &gt;= 3]                 # only heavily fragmented terms
+terms = [t for t in terms if len(old_ids[t]) &gt;= 3]                 # only terms cut into 3 or more pieces
 tok.add_tokens([AddedToken(t, single_word=True) for t in terms])
 mlm.resize_token_embeddings(len(tok), pad_to_multiple_of=64)
 emb = mlm.get_input_embeddings().weight
@@ -462,6 +530,9 @@ with torch.no_grad():
   <p>
     How you combine chunk predictions follows the label's meaning. Use the <em>mean</em> for "what is the document
     about", because all parts should count. Use the <em>max</em> for "does any part mention X", because one part is enough.
+    For example, four chunks get the probabilities 0.1, 0.1, 0.9 and 0.1 for "mentions a legal threat". The mean is 0.3 and hides
+    the threat. The max is 0.9 and finds it. The catch with max: every extra chunk is one more chance for a
+    false alarm, so long documents need a higher threshold.
   </p>
 
 <pre><code># Chunk with overlap, predict per chunk, combine
@@ -556,7 +627,7 @@ update_args = TrainingArguments(output_dir="runs/2026-11", learning_rate=1e-5,  
 
   <table class="libs">
     <tr><th>Library</th><th>What it does here</th><th>Alternative</th></tr>
-    <tr><td>transformers</td><td>Trainer, <code>AutoModelForMaskedLM</code>, <code>DataCollatorForLanguageModeling</code>, translation pipelines</td><td>Plain PyTorch loops</td></tr>
+    <tr><td>transformers</td><td>Trainer, <code>AutoModelForMaskedLM</code>, <code>DataCollatorForLanguageModeling</code>, <code>generate()</code> for translation</td><td>Plain PyTorch loops</td></tr>
     <tr><td>torch</td><td>Overfit-one-batch and LR range test loops</td><td>PyTorch Lightning's LR finder</td></tr>
     <tr><td>scikit-learn</td><td><code>DummyClassifier</code> baseline, F1 by slice</td><td>evaluate</td></tr>
     <tr><td>pandas / scipy</td><td>Slicing, confusion pairs, top-loss lists</td><td>Polars; Argilla or Label Studio for reviewing rows</td></tr>
@@ -600,7 +671,7 @@ update_args = TrainingArguments(output_dir="runs/2026-11", learning_rate=1e-5,  
   <h2>If you remember one thing</h2>
 
   <p>
-    Before you blame the model, prove the pipeline works. Decode a batch, beat the majority baseline, and overfit one
+    Before you change the model, prove that the pipeline works. Decode a batch, beat the majority baseline, and overfit one
     batch. Then let error analysis, not intuition, pick the fix. Most of the time, the fix is in the data.
   </p>
 
@@ -610,7 +681,7 @@ update_args = TrainingArguments(output_dir="runs/2026-11", learning_rate=1e-5,  
     <details>
       <summary>Your classifier's loss is flat from the first step. How do you debug it?</summary>
       <div>
-        <p>First I check whether the flat value is about ln(number of classes). That means the model predicts all classes equally and learns nothing. Then I decode a training batch to confirm that text and labels line up. I check that the tokenizer matches the checkpoint, that the right column is tokenized, and that parameters are trainable. Next I try to overfit a single batch: I train on it repeatedly until the model memorizes it. If the loss does not go near zero, the bug is in the code or the data loading. Only after that do I look at the learning rate, using a short LR range test.</p>
+        <p>First I check whether the flat value is about ln(number of classes). That means the model predicts all classes equally and learns nothing. Then I decode a training batch to confirm that text and labels line up. I check that the tokenizer matches the checkpoint, that the right column is tokenized, and that parameters are trainable. Next I try to overfit a single batch: I train on it repeatedly until the model memorizes it. If the loss does not go near zero, the bug is in the code. If it does, the labels can still be wrong, because a model can memorize wrong labels too. Only after that do I look at the learning rate, using a short LR range test.</p>
       </div>
     </details>
 

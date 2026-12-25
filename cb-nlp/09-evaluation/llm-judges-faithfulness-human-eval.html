@@ -31,6 +31,22 @@
     <a href="../09-evaluation/classification-metrics.html">Classification Metrics (M9.2)</a>.
   </p>
 
+  <div class="keyterms" aria-label="Key terms on this page">
+    <div class="keyterms__title">Key terms on this page</div>
+    <dl>
+      <div><dt>LLM judge</dt><dd>A large language model that you prompt to grade the output of another model.</dd></div>
+      <div><dt>Rubric</dt><dd>The written rules that a judge or a person grades by.</dd></div>
+      <div><dt>Pointwise and pairwise</dt><dd>Pointwise: grade one output alone. Pairwise: say which of two outputs is better.</dd></div>
+      <div><dt>Position bias</dt><dd>The judge prefers the answer in one slot (first or second), whatever it says.</dd></div>
+      <div><dt>Cohen's kappa <span class="abbr">(κ)</span></dt><dd>Agreement between two graders, corrected for luck. 1 is perfect, 0 is chance level.</dd></div>
+      <div><dt>Recall on human FAILs</dt><dd>Of the outputs that people failed, the share that the judge failed too.</dd></div>
+      <div><dt>Claim</dt><dd>One fact from an output that can be checked on its own.</dd></div>
+      <div><dt>Faithfulness</dt><dd>The share of claims that the given source supports. Also called groundedness.</dd></div>
+      <div><dt>Entailment</dt><dd>Text A entails text B if B must be true when A is true. An NLI model predicts this.</dd></div>
+      <div><dt>Bradley-Terry model</dt><dd>Turns many "A beat B" results into one strength rating per system.</dd></div>
+    </dl>
+  </div>
+
   <h2>Pipeline at a glance</h2>
 
   <div class="flow-title">Building a judge you can trust</div>
@@ -302,23 +318,36 @@ print({k: results.count(k) for k in ("x", "y", "tie")})</code></pre>
     human-human κ on the same items.
   </p>
   <p>
-    The code prints these numbers per criterion. It adds a bootstrap interval for κ: it draws the items again at random 2,000 times and
-    looks at how much κ changes. It then lists the failures that the judge missed.
+    The code rebuilds this table. It adds a bootstrap interval for κ: it draws the items again at random 2,000 times and
+    looks at how much κ changes.
   </p>
 
-<pre><code>import numpy as np
-import pandas as pd
-from sklearn.metrics import cohen_kappa_score, confusion_matrix, classification_report
+<pre data-run><code>import numpy as np
+from sklearn.metrics import cohen_kappa_score, confusion_matrix
+
+human = np.array(["PASS"] * 140 + ["FAIL"] * 60)
+judge_says = np.array(["PASS"] * 130 + ["FAIL"] * 10 + ["PASS"] * 25 + ["FAIL"] * 35)
+
+def bootstrap_kappa(h, j, n=2000, seed=0):
+    rng = np.random.default_rng(seed); ks = []
+    for _ in range(n):
+        s = rng.integers(0, len(h), len(h))              # draw len(h) items, with repeats
+        ks.append(cohen_kappa_score(h[s], j[s]))
+    return np.percentile(ks, [2.5, 97.5])
+
+lo, hi = bootstrap_kappa(human, judge_says)
+print(f"kappa {cohen_kappa_score(human, judge_says):.2f}, 95% interval [{lo:.2f}, {hi:.2f}]")
+#> kappa 0.55, 95% interval [0.41, 0.68]</code></pre>
+
+  <p>
+    Even with 200 items, κ could be anywhere from about 0.41 to 0.68. So a change from 0.55 to 0.60 after a rubric edit proves nothing.
+  </p>
+  <p>The next code prints the numbers per criterion for your own labels. It then lists the failures that the judge missed.</p>
+
+<pre><code>import pandas as pd
 
 df = pd.read_parquet("judge_validation.parquet")   # item_id, criterion, human, judge, split
 test = df[df.split == "heldout"]                   # rubric was tuned on split == "dev"
-
-def bootstrap_kappa(h, j, n=2000, seed=0):
-    rng = np.random.default_rng(seed); idx = np.arange(len(h)); ks = []
-    for _ in range(n):
-        s = rng.choice(idx, size=len(idx), replace=True)
-        ks.append(cohen_kappa_score(h[s], j[s]))
-    return np.percentile(ks, [2.5, 97.5])
 
 for crit, g in test.groupby("criterion"):
     h, j = g.human.to_numpy(), g.judge.to_numpy()
@@ -342,7 +371,12 @@ print("human-human kappa", round(cohen_kappa_score(both.human, both.human_2), 2)
       A judge that is wrong in a known way can still give a useful pass rate. If its confusion matrix against humans is stable, you can correct the pass rate it reports on new
       data. The same formula is used for medical tests that are sometimes wrong: true pass rate ≈ (judge pass rate − FPR) / (TPR − FPR).
       Here TPR (true positive rate) is the judge's PASS rate on human PASSes, and FPR (false positive rate) is its PASS rate on human FAILs.
-      With the numbers above, (0.775 − 0.417) / (0.929 − 0.417) ≈ 0.70. That is the true human pass rate. Validate again whenever the judge model, the rubric or the kind of outputs changes.
+      With the numbers above, (0.775 − 0.417) / (0.929 − 0.417) ≈ 0.70. That is the true human pass rate.
+    </p>
+    <p>
+      Now new data arrives, and the judge passes 62% of it. The corrected rate is (0.62 − 0.417) / (0.929 − 0.417) ≈ 0.40.
+      The quality dropped by 30 points, but the judge's own number fell by only 15 points. The correction also has a cost: it enlarges the
+      random error, here about two times, because it divides by 0.512. Validate again whenever the judge model, the rubric or the kind of outputs changes.
     </p>
   </div>
 
@@ -381,7 +415,7 @@ print("human-human kappa", round(cohen_kappa_score(both.human, both.human_2), 2)
     <div class="math">faithfulness = |claims supported by the context| / |claims in the answer|</div>
     <div class="plain">This is the definition used by RAGAS, a Python library for RAG metrics. <b>By hand:</b> an answer has 4 claims. 3 are entailed by the retrieved chunks, and 1 ("refunds take 24 hours") appears nowhere in them. Faithfulness = 3/4 = <b>0.75</b>.</div>
   </div>
-  <p><strong>Misleads when:</strong> the LLM that splits the answer drops or merges claims, because the score depends on that list. It also misleads when the answer is faithful to a retrieved chunk that is itself wrong or outdated: faithful is not the same as correct. A refusal ("I don't know") has zero claims and can score 1.0. Always report faithfulness together with answer relevance and correctness.</p>
+  <p><strong>Misleads when:</strong> the LLM that splits the answer drops or merges claims, because the score depends on that list. It also misleads when the answer is faithful to a retrieved chunk that is itself wrong or outdated: faithful is not the same as correct. A refusal ("I don't know") has zero claims, and tools treat this differently: deepeval gives it 1.0, and ragas returns "not a number" (NaN). Always report faithfulness together with answer relevance and correctness.</p>
 
   <p>The code follows the three steps: split into claims, check each claim against each chunk with an NLI model, and compute the share that is supported.</p>
 
@@ -513,20 +547,28 @@ asyncio.run(main())</code></pre>
   </p>
   <div class="formula">
     <div class="math">P(i beats j) = 1 / (1 + 10<sup>(R<sub>j</sub> − R<sub>i</sub>)/400</sup>),&nbsp;&nbsp; Elo update: R<sub>i</sub> ← R<sub>i</sub> + K (S<sub>i</sub> − E<sub>i</sub>)</div>
-    <div class="plain"><b>R</b> is a rating. <b>S<sub>i</sub></b> is the real result (1 for a win, 0 for a loss), <b>E<sub>i</sub></b> is the expected result from the first formula, and <b>K</b> sets how far one result can move a rating. <b>By hand:</b> a system rated 1100 is expected to beat one rated 1000 in 1/(1 + 10<sup>−0.25</sup>) = 64% of comparisons. Take two systems at 1000 with K = 32, and A wins. The expected score E is 0.5, so A moves to 1016 and B to 984.</div>
+    <div class="plain"><b>R</b> is a rating. <b>S<sub>i</sub></b> is the real result (1 for a win, 0 for a loss), <b>E<sub>i</sub></b> is the expected result from the first formula, and <b>K</b> sets how far one result can move a rating. <b>By hand:</b> a system rated 1100 is expected to beat one rated 1000 in 1 / (1 + 10<sup>−0.25</sup>) = 64% of comparisons. Take two systems at 1000 with K = 32, and A wins. The expected score E is 0.5, so A moves to 1016 and B to 984.</div>
   </div>
 
   <p>
     A Bradley-Terry model is a logistic regression with one weight per system. In each row, the first system gets +1 and the second gets −1. The code fits it, converts
     the weights to an Elo-like scale, and repeats the fit on 500 random resamples to get intervals.
+    The data is simulated: 600 comparisons between three prompts whose real ratings we know. With your own data, load the results and either drop ties
+    or count each one as half a win for both sides.
   </p>
 
-<pre><code>import numpy as np
+<pre data-run><code>import numpy as np
 import pandas as pd
 from sklearn.linear_model import LogisticRegression
 
-battles = pd.read_csv("pairwise.csv")        # system_a, system_b, winner in {"a","b","tie"}
-battles = battles[battles.winner != "tie"]   # or duplicate ties as half-wins
+rng = np.random.default_rng(0)
+real = {"prompt-v3": 1000, "prompt-v4": 1070, "prompt-v5": 1100}
+rows = []
+for _ in range(600):
+    a, b = rng.choice(list(real), 2, replace=False)
+    p_a = 1 / (1 + 10 ** ((real[b] - real[a]) / 400))
+    rows.append((a, b, "a" if rng.random() &lt; p_a else "b"))
+battles = pd.DataFrame(rows, columns=["system_a", "system_b", "winner"])
 systems = sorted(set(battles.system_a) | set(battles.system_b))
 ix = {s: i for i, s in enumerate(systems)}
 
@@ -542,7 +584,16 @@ point = bt_ratings(battles)
 boots = np.array([bt_ratings(battles.sample(frac=1, replace=True, random_state=s)) for s in range(500)])
 lo, hi = np.percentile(boots, [2.5, 97.5], axis=0)
 for s, p, l, h in sorted(zip(systems, point, lo, hi), key=lambda t: -t[1]):
-    print(f"{s:&lt;16} {p:7.1f}  [{l:.1f}, {h:.1f}]")</code></pre>
+    print(f"{s:&lt;10} {p:5.0f}  [{l:.0f}, {h:.0f}]")
+#> prompt-v4   1027  [1006, 1050]
+#> prompt-v5   1023  [1002, 1045]
+#> prompt-v3    949  [924, 972]</code></pre>
+
+  <p>
+    Only differences between ratings have a meaning; the average of 1,000 is a choice. The fit shows that v3 is worse than the other two.
+    It cannot order v4 and v5: their intervals overlap almost completely, and the point estimates are even in the wrong order. With a real gap of 30 points,
+    v5 wins only 54% of the direct comparisons, so 600 comparisons are far too few.
+  </p>
 
   <h3>Sample sizes and cost</h3>
   <p>
@@ -629,7 +680,7 @@ tests:
     <tr><td>Open-ended replies, regression testing</td><td>Pass rate per binary rubric criterion from a validated judge</td><td>Judge recall on human FAILs; small rubric changes that make old and new numbers incomparable</td></tr>
     <tr><td>Choosing between two prompts or models</td><td>Pairwise win rate with order swap, ties reported, bootstrap CI</td><td>Position inconsistency rate; verbosity</td></tr>
     <tr><td>Ranking many systems</td><td>Bradley-Terry ratings with bootstrap intervals</td><td>Too few comparisons per pair; Elo depends on the order</td></tr>
-    <tr><td>RAG answers</td><td>Faithfulness, answer relevance, context precision/recall, correctness on a reference set</td><td>Refusals scoring 1.0; faithful answers built on wrong sources</td></tr>
+    <tr><td>RAG answers</td><td>Faithfulness, answer relevance, context precision/recall, correctness on a reference set</td><td>Refusals scoring 1.0 or left out of the average; faithful answers built on wrong sources</td></tr>
     <tr><td>Answers with citations</td><td>Citation precision and recall</td><td>Citations to passages that only partly support the sentence</td></tr>
     <tr><td>Summaries</td><td>Claim-level faithfulness (min over sentences), coverage criterion, length</td><td>Claims lost when splitting the text; long sources getting cut off</td></tr>
     <tr><td>Safety</td><td>Violation rate and over-refusal rate per policy category, red-team pass rate</td><td>Measuring only one of the two rates</td></tr>
@@ -716,7 +767,7 @@ tests:
     <details>
       <summary>How is RAG faithfulness measured, and what are its limits?</summary>
       <div>
-        <p>An LLM splits the answer into single claims. An NLI model or an LLM verifier checks whether the retrieved context supports (entails) each claim. Faithfulness is the fraction of claims supported, which is the RAGAS definition. Its limits: the score depends on the LLM that splits the answer, which can drop or merge claims. An answer faithful to a wrong or outdated chunk scores perfectly. A refusal makes no claims, so it scores as fully faithful. NLI models need the context chunked when it is long. So I pair faithfulness with answer relevance, correctness on a reference set, and retrieval metrics.</p>
+        <p>An LLM splits the answer into single claims. An NLI model or an LLM verifier checks whether the retrieved context supports (entails) each claim. Faithfulness is the fraction of claims supported, which is the RAGAS definition. Its limits: the score depends on the LLM that splits the answer, which can drop or merge claims. An answer faithful to a wrong or outdated chunk scores perfectly. A refusal makes no claims, so some tools score it as fully faithful and others return no score. NLI models need the context chunked when it is long. So I pair faithfulness with answer relevance, correctness on a reference set, and retrieval metrics.</p>
       </div>
     </details>
 

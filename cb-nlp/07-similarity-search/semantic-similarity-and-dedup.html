@@ -6,6 +6,7 @@
   <title>Semantic Similarity &amp; Dedup — Applied NLP</title>
   <link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22>📝</text></svg>">
   <link rel="stylesheet" href="../assets/css/site.css">
+  <link rel="stylesheet" href="../../cb-ml/assets/viz/viz.css">
 </head>
 <body data-page="07-similarity-search/semantic-similarity-and-dedup">
 <main id="content">
@@ -14,7 +15,7 @@
 
   <p>
     Semantic similarity turns two texts into vectors (lists of numbers that stand for meaning). It then
-    compares the two vectors with one number: a high number means the texts say similar things. That number
+    compares the two vectors with one number: a high number means the texts say similar things. This number
     answers questions such as "is this the same question again?", "have we already answered this
     prompt?" and "which of these 4 million records say the same thing?". This page covers the applied
     side. You will learn how to encode text well and which distance to use. You will also learn how to
@@ -27,6 +28,31 @@
     "billed two times" share no words, but their vectors land close together. Above a cut-off value
     (the threshold), you treat two texts as the same. People label sample pairs so you can choose that value.
   </p>
+
+  <div class="keyterms" aria-label="Key terms on this page">
+    <div class="keyterms__title">Key terms on this page</div>
+    <dl>
+      <div><dt>Embedding</dt><dd>A vector (list of numbers) that a model computes from a text, so that texts with similar meaning get nearby vectors.</dd></div>
+      <div><dt>Cosine similarity</dt><dd>Compares the direction of two vectors. 1 means the same direction, 0 means unrelated.</dd></div>
+      <div><dt>Threshold</dt><dd>The cut-off score. Pairs at or above it are treated as "the same".</dd></div>
+      <div><dt>Approximate Nearest Neighbor search <span class="abbr">(ANN)</span></dt><dd>Finds the closest vectors quickly without checking all of them. It may miss a few.</dd></div>
+      <div><dt>Hierarchical Navigable Small World <span class="abbr">(HNSW)</span></dt><dd>A common ANN index. It links each vector to its near neighbors and walks along those links.</dd></div>
+      <div><dt>Quantization</dt><dd>Storing each number of a vector in fewer bits, to save memory and time.</dd></div>
+      <div><dt>Bi-encoder</dt><dd>A model that turns each text into its own vector. The vectors can be stored and searched.</dd></div>
+      <div><dt>Cross-encoder</dt><dd>A model that reads two texts together and returns one score. More accurate, but it runs once per pair.</dd></div>
+      <div><dt>Blocking</dt><dd>A cheap first step that proposes likely pairs, so you do not have to compare every text with every other.</dd></div>
+      <div><dt>MinHash with Locality-Sensitive Hashing <span class="abbr">(LSH)</span></dt><dd>A blocking method for texts that share many word sequences. It uses short signatures and buckets.</dd></div>
+    </dl>
+  </div>
+
+  <div class="ig" role="group" aria-label="One vector per text, three uses">
+    <p class="ig-title">One vector per text, three uses</p>
+    <div class="ig-cards">
+      <div class="ig-card t-1"><div class="ig-h"><i class="ig-i i-repeat" aria-hidden="true"></i><span>Find duplicates</span></div><ul><li>Compare all pairs above a similarity limit.</li><li>The limit decides everything. Set it on labeled pairs.</li></ul></div>
+      <div class="ig-card t-2"><div class="ig-h"><i class="ig-i i-search" aria-hidden="true"></i><span><a href="hybrid-search-and-reranking.html">Search</a></span></div><ul><li>Compare one question with all documents.</li><li>Works best together with keyword search.</li></ul></div>
+      <div class="ig-card t-3"><div class="ig-h"><i class="ig-i i-split" aria-hidden="true"></i><span><a href="clustering-and-text-matching.html">Group and match</a></span></div><ul><li>Find topics nobody defined, or match two lists.</li><li>Somebody must check that groups make sense.</li></ul></div>
+    </div>
+  </div>
 
   <h2>Pipeline at a glance</h2>
 
@@ -70,15 +96,6 @@
     </div>
   </div>
 
-  <p>
-    Some terms in the diagram:
-  </p>
-  <ul>
-    <li><strong>Cosine</strong> similarity compares the direction of two vectors. 1 means the same direction, 0 means unrelated.</li>
-    <li><strong>ANN</strong> (Approximate Nearest Neighbor) search finds the closest vectors quickly. It may miss a few.</li>
-    <li><strong>HNSW</strong> is the most common ANN index. It links each vector to its near neighbors and walks along those links.</li>
-  </ul>
-
   <div class="connect callout">
     <div class="co-head">Useful background</div>
     <p>
@@ -113,8 +130,8 @@
 
 # Encode: a small, widely deployed English model (384 dims, 512-token limit)
 model = SentenceTransformer("BAAI/bge-small-en-v1.5", device="cuda")
-print(model.max_seq_length, model.get_sentence_embedding_dimension())
-# 512 384
+print(model.max_seq_length, model.get_embedding_dimension())
+# 512 384     (before v5.4 the method was called get_sentence_embedding_dimension)
 
 tickets = [
     "I was charged twice for order A-4471",
@@ -125,7 +142,7 @@ tickets = [
 emb = model.encode(
     tickets,
     batch_size=128,               # GPU: 128-512; CPU: 16-64
-    normalize_embeddings=True,    # unit length, so dot product == cosine
+    normalize_embeddings=True,    # length 1, so dot product == cosine
     convert_to_numpy=True,
     show_progress_bar=False,
 )
@@ -252,12 +269,40 @@ fast = mrl.encode(["search_query: refund"], precision="ubinary")</code></pre>
 
   <div class="formula">
     <div class="math">cos(a, b) = a·b / (‖a‖ ‖b‖) &nbsp;&nbsp;&nbsp; ‖a − b‖² = 2 − 2·cos(a, b) &nbsp;(when ‖a‖ = ‖b‖ = 1)</div>
-    <div class="plain"><b>In plain words:</b> cosine is the dot product divided by both lengths. When both lengths are 1, all three give the same ranking. For example, cosine 0.8 means dot product 0.8 and squared distance 0.4. Normalize once when you write the vector, then query with the cheapest operator (dot product).</div>
+    <div class="plain"><b>In plain words:</b> cosine is the dot product divided by both lengths. When both lengths are 1, all three give the same ranking. For example, cosine 0.8 means dot product 0.8 and squared distance 2 − 1.6 = 0.4. Normalize once when you write the vector, then query with the cheapest operator (dot product).</div>
   </div>
 
   <p>
-    The three metrics differ only when vectors are not normalized. Dot product then favors long
-    vectors. Some retrieval models use this on purpose: the vector length encodes something like "how
+    Here is the arithmetic on three tiny vectors. Vector b points the same way as a, but it is twice
+    as long. Vector c points in a slightly different direction and is much longer.
+  </p>
+
+<pre data-run><code>import numpy as np
+
+a = np.array([3.0, 4.0])        # length 5
+b = np.array([6.0, 8.0])        # same direction as a, length 10
+c = np.array([20.0, 10.0])      # other direction, length 22.4
+
+def cosine(u, v):
+    return u @ v / (np.linalg.norm(u) * np.linalg.norm(v))
+
+print("cosine   ", round(cosine(a, b), 2), round(cosine(a, c), 2))
+print("dot      ", a @ b, a @ c)
+print("euclidean", round(np.linalg.norm(a - b), 2), round(np.linalg.norm(a - c), 2))
+#> cosine    1.0 0.89
+#> dot       50.0 100.0
+#> euclidean 5.0 18.03
+
+# After scaling to length 1, all three agree that b is closer to a than c is
+ua, ub, uc = (v / np.linalg.norm(v) for v in (a, b, c))
+print("dot      ", round(ua @ ub, 2), round(ua @ uc, 2))
+print("euclidean", round(np.linalg.norm(ua - ub), 2), round(np.linalg.norm(ua - uc), 2))
+#> dot       1.0 0.89
+#> euclidean 0.0 0.46</code></pre>
+
+  <p>
+    Before scaling, the dot product ranks c above b, only because c is longer.
+    The three metrics differ only when vectors are not normalized. Some retrieval models use length on purpose: it encodes something like "how
     informative this passage is". Use the metric named on the model card (the model's documentation page). In pgvector, each metric
     has its own query operator. You also name the metric when you build the index, through the
     operator class (opclass). The two must match. If they differ, Postgres ignores the index and
@@ -318,7 +363,8 @@ print(f"Spearman = {rho:.3f}")
   <p>
     Label 300 to 1,000 pairs drawn from the candidate generator you will run in production. Do not
     label random pairs: almost all of them are easy non-duplicates, so they tell you nothing about the
-    hard cases. The precision-recall curve lists precision and recall at every possible threshold.
+    hard cases. The candidate generator is the step that proposes likely pairs. The section
+    "Candidate pairs at scale" below shows how to build one. The precision-recall curve lists precision and recall at every possible threshold.
     The code keeps the thresholds that reach 95% precision and picks the one with the best recall.
   </p>
 
@@ -344,6 +390,7 @@ print(f"threshold={thresholds[best]:.3f} precision={precision[best]:.3f} recall=
 # threshold=0.874 precision=0.951 recall=0.62    illustrative
 
 # Save the threshold WITH the model id; it is meaningless for any other model
+# (in production, set revision to a commit hash: "main" can change)
 cfg = {"model": "BAAI/bge-small-en-v1.5", "revision": "main", "dup_threshold": float(thresholds[best])}</code></pre>
 
   <div class="keypoint callout">
@@ -366,9 +413,13 @@ cfg = {"model": "BAAI/bge-small-en-v1.5", "revision": "main", "dup_threshold": f
     compare them with a dot product. A <strong>cross-encoder</strong> reads both texts together in one
     model run and outputs one score. It can compare word with word. So it catches negation and small,
     important differences, such as "cancel my subscription" vs "cancel my order". A bi-encoder has
-    already averaged each text into one vector, and that averaging blurs such details. The catch: a
-    cross-encoder must run once per pair. It produces no vector per text, so there is nothing to index. The standard design uses the bi-encoder to find
-    candidates and the cross-encoder to check the uncertain band.
+    already averaged each text into one vector, and that averaging blurs such details.
+  </p>
+  <p>
+    The catch: a cross-encoder must run once per pair. It produces no vector per text, so there is
+    nothing to index. Take 100,000 stored questions and one new question. A bi-encoder embeds the new
+    question once and searches the index. A cross-encoder would need 100,000 model runs. The standard
+    design therefore uses the bi-encoder to find candidates and the cross-encoder to check the uncertain band.
     <a href="../../cb-ml-transformers/09-sentence-embeddings/siamese-networks-sbert.html">Siamese Networks &amp; SBERT</a> explains the mechanics.
   </p>
   <p>
@@ -399,7 +450,7 @@ def is_duplicate(cos: float, pair: tuple[str, str], lo: float = 0.80, hi: float 
   <h2>Candidate pairs at scale</h2>
 
   <p>
-    Comparing all pairs of n texts takes n²/2 comparisons. For 316k documents that is 50 billion.
+    Comparing all pairs of n texts takes about n²/2 comparisons. For 316k documents that is 50 billion.
     Dedup at scale uses <strong>blocking</strong>: a cheap step proposes pairs that are likely to
     match, and only those pairs get an exact score. Two blocking families cover most needs:
   </p>
@@ -459,6 +510,27 @@ def is_duplicate(cos: float, pair: tuple[str, str], lo: float = 0.80, hi: float 
     <li>Avoid comparing every signature with every other. <strong>LSH</strong> puts similar signatures into the same bucket, and only texts that share a bucket get compared.</li>
   </ul>
   <p>
+    How does LSH choose the bucket? It cuts each signature into bands. Two texts become a candidate
+    pair when at least one whole band is equal. For a threshold of 0.8 and 128 numbers, the
+    <code>datasketch</code> library uses 9 bands of 13 numbers. One number matches with probability s,
+    the Jaccard similarity. A whole band matches with probability s¹³. The chance that at least one of
+    the 9 bands matches is 1 − (1 − s¹³)⁹.
+  </p>
+
+<pre data-run><code>for s in (0.5, 0.7, 0.8, 0.9, 0.95):
+    print(s, round(1 - (1 - s**13) ** 9, 2))     # chance that LSH proposes the pair
+#> 0.5 0.0
+#> 0.7 0.08
+#> 0.8 0.4
+#> 0.9 0.93
+#> 0.95 1.0</code></pre>
+
+  <p>
+    So the threshold is not a sharp line. A pair exactly at 0.8 is found only 40% of the time. If
+    missing a pair is costly, set the LSH threshold lower, for example 0.6. Then compute the
+    similarity of each candidate pair and drop the ones that are too low.
+  </p>
+  <p>
     Web crawlers use the same technique to find near-duplicate pages (see <a href="../../cb-sys-design/system-design/systems/web-crawler.html">Web Crawler</a>).
   </p>
 
@@ -482,7 +554,7 @@ by_hash: dict[str, list[str]] = {}
 for i, t in norm.items():
     by_hash.setdefault(hashlib.sha1(t.encode()).hexdigest(), []).append(i)
 
-# MinHash LSH: Jaccard above about 0.8
+# MinHash LSH: proposes most pairs with Jaccard well above 0.8
 lsh = MinHashLSH(threshold=0.8, num_perm=128)
 sigs = {}
 for i, t in norm.items():
@@ -515,7 +587,7 @@ ORDER BY n DESC;</code></pre>
     <code>util.community_detection</code> takes the embeddings and returns duplicate groups. Every member of a group scores above a threshold against the
     group's center. For larger collections, build an ANN index and query the nearest neighbors of each item. FAISS
     (Facebook AI Similarity Search) is a library that keeps such an index in memory. pgvector keeps it
-    in Postgres. 
+    in Postgres.
   </p>
 
 <pre><code>from sentence_transformers import SentenceTransformer, util
@@ -558,7 +630,7 @@ semantic_pairs = {(min(i, int(j)), max(i, int(j)), float(s))
 
     def find(self, a: int) -&gt; int:
         while self.parent[a] != a:
-            self.parent[a] = self.parent[self.parent[a]]   # path halving
+            self.parent[a] = self.parent[self.parent[a]]   # shorten the path to the root
             a = self.parent[a]
         return a
 
@@ -588,7 +660,7 @@ dupe_groups = [c for c in clusters.values() if len(c) &gt; 1]</code></pre>
     If Postgres is your system of record, store vectors next to the rows. You keep transactions,
     joins, row-level security and one backup. The Interview Atlas page
     <a href="../../atlas/sql/pgvector-similarity-search.html">pgvector &amp; similarity search</a>
-    covers index internals and the filter trap: the index finds the nearest rows first, and your
+    covers index internals and a common problem with filters: the index finds the nearest rows first, and your
     <code>WHERE</code> clause may then remove most of them. Below is a production schema for duplicate tickets.
     It uses an HNSW index (Hierarchical Navigable Small World, a graph-based ANN index). Every row
     stores the model version.
@@ -604,7 +676,7 @@ dupe_groups = [c for c in clusters.values() if len(c) &gt; 1]</code></pre>
 CREATE TABLE ticket_embedding (
   ticket_id     bigint PRIMARY KEY REFERENCES tickets(id) ON DELETE CASCADE,
   tenant_id     int          NOT NULL,
-  model_id      text         NOT NULL,          -- 'bge-small-en-v1.5@main'
+  model_id      text         NOT NULL,          -- 'BAAI/bge-small-en-v1.5' (cfg["model"])
   embedding     vector(384)  NOT NULL,          -- normalized at write time
   embedded_at   timestamptz  NOT NULL DEFAULT now()
 );
@@ -664,18 +736,26 @@ with psycopg.connect("postgresql://app@db/support") as conn:
     index on a computed value) holds the binary copy, so you need no extra column.
   </p>
 
-<pre data-lang="sql"><code>CREATE INDEX ON ticket_embedding
+<pre data-lang="sql"><code>SET hnsw.ef_search = 200;        -- must be at least the shortlist size (default 40)
+
+CREATE INDEX ON ticket_embedding
   USING hnsw ((binary_quantize(embedding)::bit(384)) bit_hamming_ops);
 
 SELECT ticket_id, -(embedding &lt;#&gt; $1) AS cosine
 FROM (
   SELECT ticket_id, embedding
   FROM ticket_embedding
-  ORDER BY binary_quantize(embedding)::bit(384) &lt;~&gt; binary_quantize($1)
+  ORDER BY binary_quantize(embedding)::bit(384) &lt;~&gt; binary_quantize($1::vector)
   LIMIT 200                      -- coarse: Hamming distance on 48-byte codes
 ) shortlist
 ORDER BY embedding &lt;#&gt; $1        -- fine: exact inner product on 200 rows
 LIMIT 10;</code></pre>
+
+  <p>
+    Do not skip the first line. In pgvector 0.8, with iterative scans off (the default there), an index
+    scan returns at most <code>ef_search</code> rows. <code>LIMIT 200</code> would then return only
+    40 candidates, and no error would tell you.
+  </p>
 
   <h2>Semantic caching for LLM calls</h2>
 
@@ -795,7 +875,7 @@ SELECT count(*) FILTER (WHERE embedding_v2 IS NULL) AS missing FROM ticket_embed
     <p><strong>Reusing a threshold after a model change.</strong> 0.85 from model A is not 0.85 from model B. Re-derive every threshold from the same labeled pairs after every embedding change.</p>
     <p><strong>Forgetting the prompt or prefix.</strong> E5 without <code>query:</code> or <code>passage:</code> loses quality with no error. So does an instruction model without its instruction. Prefer <code>encode_query</code> and <code>encode_document</code> when the model ships prompts.</p>
     <p><strong>Mixing vector spaces.</strong> A half-finished re-embed leaves old and new vectors in one index, and the nearest neighbors stop making sense. Filter on <code>model_id</code> and switch in one step.</p>
-    <p><strong>Labeling random pairs.</strong> Random pairs are almost all obvious non-duplicates, so any threshold looks perfect on them. Label pairs from your candidate generator, with extra weight on the uncertain band.</p>
+    <p><strong>Labeling random pairs.</strong> Random pairs are almost all easy non-duplicates, so any threshold looks perfect on them. Label pairs from your candidate generator, with extra weight on the uncertain band.</p>
     <p><strong>A semantic cache that matches too easily.</strong> Two prompts that differ in one entity (country, product, date) get the same cached answer, which is wrong for one of them. Scope the cache, keep the threshold high and log hits for review.</p>
   </div>
 

@@ -32,6 +32,21 @@
     if embeddings and cosine similarity are new to you.
   </p>
 
+  <div class="keyterms" aria-label="Key terms on this page">
+    <div class="keyterms__title">Key terms on this page</div>
+    <dl>
+      <div><dt>Chunk</dt><dd>A piece of a document, often one section or a few paragraphs. It is the unit you index, retrieve and show.</dd></div>
+      <div><dt>BM25</dt><dd>A formula that ranks texts by matching words. Rare words count more, and long texts get no unfair advantage.</dd></div>
+      <div><dt>Sparse and dense retrieval</dt><dd>Sparse means searching by words. Dense means searching by embedding vectors, which stand for meaning.</dd></div>
+      <div><dt>Hybrid search</dt><dd>Running a sparse and a dense search for the same query, then merging the two result lists.</dd></div>
+      <div><dt>Reciprocal Rank Fusion <span class="abbr">(RRF)</span></dt><dd>Merges ranked lists by position. Each list gives a document 1/(60 + its rank) points.</dd></div>
+      <div><dt>Cross-encoder <span class="abbr">(re-ranker)</span></dt><dd>A model that reads the query and one chunk together and returns one relevance score.</dd></div>
+      <div><dt>Recall@k</dt><dd>The share of all relevant chunks that appear in the first k results.</dd></div>
+      <div><dt>Access Control List <span class="abbr">(ACL)</span></dt><dd>The list of users or groups who may see a document. Search must respect it.</dd></div>
+      <div><dt>Maximal Marginal Relevance <span class="abbr">(MMR)</span></dt><dd>Picks results one at a time and avoids results that repeat the ones already picked.</dd></div>
+    </dl>
+  </div>
+
   <h2>Pipeline at a glance</h2>
 
   <p>Two pipelines share one index. Ingestion (loading documents into the index) runs when documents change. The query pipeline runs on every search. "Sparse" means the keyword side and "dense" means the vector side.</p>
@@ -169,6 +184,7 @@ def chunk_document(doc_id: str, title: str, markdown: str) -&gt; list[dict]:
                 "doc_id": doc_id,
                 "parent_key": f"{doc_id}:{path}",            # parent-child: return the section
                 "ord": i,
+                "heading_path": path,
                 "body": piece,
                 # Contextualize: the header goes into the embedded and indexed text
                 "indexed_text": f"{title}\n{path}\n\n{piece}",
@@ -219,8 +235,13 @@ def semantic_chunks(text: str, pct: float = 15, max_sents: int = 12) -&gt; list[
     <a href="../../atlas/sql/search-engines.html">Search engines</a> compares Postgres FTS with Elasticsearch.
   </p>
   <p>
-    The table below also gets one index per kind of lookup. A GIN index maps each word to the rows that
-    contain it. An HNSW index is a graph that finds nearby vectors quickly.
+    The <code>tsv</code> column covers the title, the heading path and the body. So the keyword side sees
+    the same chunk header as the embedding. <code>setweight</code> marks where a word came from: matches
+    in the title or heading path (weight A) count more than matches in the body (weight B).
+  </p>
+  <p>
+    The table below also gets one index per kind of lookup. A GIN index (Generalized Inverted Index) maps each word to the rows that
+    contain it. An HNSW index (Hierarchical Navigable Small World) is a graph that finds nearby vectors quickly.
   </p>
 
 <pre data-lang="sql"><code>CREATE EXTENSION IF NOT EXISTS vector;
@@ -235,11 +256,13 @@ CREATE TABLE chunk (
   product      text,
   updated_at   timestamptz NOT NULL,
   title        text   NOT NULL,
+  heading_path text   NOT NULL DEFAULT '',      -- "Billing &gt; Refunds &gt; EU orders"
   body         text   NOT NULL,
   model_id     text   NOT NULL,                 -- embedding model version
   embedding    vector(384) NOT NULL,
   tsv          tsvector GENERATED ALWAYS AS (
-                 setweight(to_tsvector('english', coalesce(title, '')), 'A') ||
+                 setweight(to_tsvector('english', title), 'A') ||
+                 setweight(to_tsvector('english', heading_path), 'A') ||
                  setweight(to_tsvector('english', body), 'B')) STORED
 );
 
@@ -266,10 +289,10 @@ def index_document(conn: psycopg.Connection, doc: dict) -&gt; None:
         with conn.cursor() as cur:
             cur.executemany(
                 """INSERT INTO chunk (doc_id, parent_key, tenant_id, acl_groups, product, updated_at,
-                                      title, body, model_id, embedding)
-                   VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)""",
+                                      title, heading_path, body, model_id, embedding)
+                   VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)""",
                 [(doc["id"], c["parent_key"], doc["tenant_id"], doc["acl_groups"], doc["product"],
-                  doc["updated_at"], doc["title"], c["body"], "bge-small-en-v1.5", v)
+                  doc["updated_at"], doc["title"], c["heading_path"], c["body"], "bge-small-en-v1.5", v)
                  for c, v in zip(chunks, vecs)])
 
 conn = psycopg.connect("postgresql://app@db/kb", autocommit=False)
@@ -347,6 +370,33 @@ def hyde_vector(query: str):
     in-memory BM25 library), FAISS (an in-memory vector library) and Qdrant (a vector database).
   </p>
 
+  <h3>The keyword query: all words or any word</h3>
+
+  <p>
+    BM25 engines score a document that contains <em>any</em> of the query words. Postgres is stricter.
+    <code>websearch_to_tsquery</code> joins the words with AND, so a chunk must contain <em>all</em> of
+    them. For "how long do refunds take in the EU" it drops the filler words and asks for
+    <code>'long' &amp; 'refund' &amp; 'take' &amp; 'eu'</code>. The chunk "refunds in the EU are paid within
+    5 days" lacks "long" and "take", so it does not match. The sparse list is then empty, and the
+    hybrid quietly becomes a dense-only search.
+  </p>
+  <p>
+    The fix is to join the words with OR and let the ranking sort the matches. Postgres then behaves
+    more like BM25:
+  </p>
+
+<pre data-lang="sql"><code>-- AND: every word must match. Good for short queries typed by hand.
+SELECT websearch_to_tsquery('english', 'how long do refunds take in the EU');
+-- 'long' &amp; 'refund' &amp; 'take' &amp; 'eu'
+
+-- OR: any word may match; ts_rank_cd puts chunks with more matches first. Good for questions.
+SELECT replace(plainto_tsquery('english', 'how long do refunds take in the EU')::text, '&amp;', '|')::tsquery;
+-- 'long' | 'refund' | 'take' | 'eu'</code></pre>
+
+  <p>
+    The catch: with OR, a common word matches many rows, and Postgres has to rank all of them.
+    Test the speed on your own data.
+  </p>
 
   <h2>Fuse</h2>
 
@@ -395,14 +445,14 @@ def hyde_vector(query: str):
     <li>BM25 scores have no upper bound and depend on query length.</li>
     <li>Cosines from many models sit in a narrow band, such as 0.75 to 0.9.</li>
     <li>Min-max scaling per query makes a list of uniformly bad results look as strong as a good list.</li>
-    <li>One outlier score squashes all the others toward zero under min-max scaling.</li>
+    <li>One very high score (an outlier) pushes all the others close to zero under min-max scaling.</li>
   </ul>
   <p>
-    Z-score normalization helps with outliers. It expresses each score as its distance from the list's average. Start with RRF. Move to tuned weights only when
-    an evaluation set shows a gain. The code has both methods, and the last lines reproduce the table above.
+    Z-score normalization helps with outliers. It expresses each score as its distance from the list's average, measured in standard deviations (the typical spread of the scores). Start with RRF. Move to tuned weights only when
+    an evaluation set shows a gain. The code has both methods. The first printout reproduces the table above. The second shows the outlier problem.
   </p>
 
-<pre><code>from collections import defaultdict
+<pre data-run><code>from collections import defaultdict
 import numpy as np
 
 def rrf(*ranked_lists: list[int], k: int = 60) -&gt; list[tuple[int, float]]:
@@ -424,8 +474,27 @@ def weighted_fusion(dense: dict[int, float], sparse: dict[int, float], alpha: fl
     fused = {i: alpha * nd.get(i, 0.0) + (1 - alpha) * ns.get(i, 0.0) for i in ids}
     return sorted(fused.items(), key=lambda kv: kv[1], reverse=True)
 
-print(rrf(["A", "B", "E", "X", "C"], ["C", "D", "A", "E", "Y"])[:3])
-# [('A', 0.03227), ('C', 0.03178), ('E', 0.03150)]</code></pre>
+for doc, s in rrf(["A", "B", "E", "X", "C"], ["C", "D", "A", "E", "Y"])[:3]:
+    print(doc, round(s, 5))
+#> A 0.03227
+#> C 0.03178
+#> E 0.0315
+
+dense_scores = {"A": 0.86, "B": 0.85, "E": 0.83, "C": 0.80}
+bm25_scores = {"C": 14.2, "D": 5.1, "A": 4.8, "E": 4.5}     # C is far above the rest
+for doc, s in weighted_fusion(dense_scores, bm25_scores):
+    print(doc, round(s, 2))
+#> A 0.61
+#> B 0.5
+#> C 0.4
+#> E 0.3
+#> D 0.02</code></pre>
+
+  <p>
+    Look at document A in the second printout. Its BM25 score of 4.8 becomes 0.03, because C's 14.2
+    stretches the scale. A gets almost no credit for its keyword match, although it is third in that list.
+    RRF gave it 1/63, nearly as much as first place.
+  </p>
 
   <h2>The whole hybrid in one Postgres query</h2>
 
@@ -439,23 +508,26 @@ print(rrf(["A", "B", "E", "X", "C"], ["C", "D", "A", "E", "Y"])[:3])
     <li><code>$2</code>: the query text</li>
     <li><code>$3</code>: the tenant</li>
     <li><code>$4</code>: the user's group ids</li>
+    <li><code>$5</code> and <code>$6</code>: the optional product and "updated after" filters. NULL means "no filter".</li>
   </ul>
 
 <pre data-lang="sql"><code>BEGIN;
 SET LOCAL hnsw.ef_search = 100;
-SET LOCAL hnsw.iterative_scan = relaxed_order;      -- pgvector 0.8+: filters do not starve the result
+SET LOCAL hnsw.iterative_scan = relaxed_order;      -- pgvector 0.8+: keep scanning when filters drop rows
 
 WITH dense AS (
   SELECT id, row_number() OVER (ORDER BY embedding &lt;=&gt; $1) AS r
   FROM chunk
   WHERE tenant_id = $3 AND acl_groups &amp;&amp; $4 AND model_id = 'bge-small-en-v1.5'
+    AND ($5::text IS NULL OR product = $5) AND ($6::date IS NULL OR updated_at &gt;= $6)
   ORDER BY embedding &lt;=&gt; $1
   LIMIT 50
 ),
 sparse AS (
   SELECT id, row_number() OVER (ORDER BY ts_rank_cd(tsv, q) DESC) AS r
-  FROM chunk, websearch_to_tsquery('english', $2) AS q
+  FROM chunk, websearch_to_tsquery('english', $2) AS q      -- or the OR version from above
   WHERE tsv @@ q AND tenant_id = $3 AND acl_groups &amp;&amp; $4
+    AND ($5::text IS NULL OR product = $5) AND ($6::date IS NULL OR updated_at &gt;= $6)
   ORDER BY ts_rank_cd(tsv, q) DESC
   LIMIT 50
 ),
@@ -473,7 +545,8 @@ COMMIT;</code></pre>
 
   <p>
     The <code>ORDER BY ... LIMIT</code> inside the dense CTE lets the planner use the HNSW index.
-    Ranking with a window function alone would scan every row. Run
+    Ranking with <code>row_number()</code> alone, without the LIMIT, would score every row. The
+    <code>&amp;&amp;</code> in the filters means "the two arrays share at least one element". Run
     <code>EXPLAIN (ANALYZE, BUFFERS)</code> and check that the plan shows an index scan on
     <code>chunk_vec_hnsw</code>.
   </p>
@@ -517,6 +590,9 @@ def rerank(query: str, candidates: list[dict], top_k: int = 10) -&gt; list[dict]
     )
     return [{**candidates[r["corpus_id"]], "rerank_score": float(r["score"])} for r in ranked]
 
+# bge-reranker scores lie in [0, 1]. The ms-marco models return raw scores, for example -4 to 9.
+# A minimum score that works for one re-ranker is wrong for another.
+
 # A hosted re-ranker has the same shape: (query, documents) in, (index, relevance_score) out.
 # Keep a fallback: on timeout, return the fused order instead of failing the search.</code></pre>
 
@@ -534,11 +610,10 @@ def rerank(query: str, candidates: list[dict], top_k: int = 10) -&gt; list[dict]
     being different from the picked items counts for 30%.
   </p>
 
-<pre><code>import numpy as np
+<pre data-run><code>import numpy as np
 
-def mmr(query_vec: np.ndarray, doc_vecs: np.ndarray, relevance: np.ndarray,
-        k: int = 5, lam: float = 0.7) -&gt; list[int]:
-    """Diversify: lam=1 is pure relevance, lam=0 pure novelty. Vectors are unit length."""
+def mmr(doc_vecs: np.ndarray, relevance: np.ndarray, k: int = 5, lam: float = 0.7) -&gt; list[int]:
+    """Diversify: lam=1 looks only at relevance, lam=0 only at difference. Vectors have length 1."""
     chosen: list[int] = []
     pool = list(range(len(doc_vecs)))
     while pool and len(chosen) &lt; k:
@@ -551,6 +626,12 @@ def mmr(query_vec: np.ndarray, doc_vecs: np.ndarray, relevance: np.ndarray,
         pool.remove(best)
     return chosen
 
+# Items 0 and 1 are near-copies (cosine 0.96). Item 2 is less relevant but different.
+vecs = np.array([[1.0, 0.0], [0.96, 0.28], [0.6, 0.8]])
+relevance = np.array([0.95, 0.94, 0.80])
+print(mmr(vecs, relevance, k=2, lam=1.0), mmr(vecs, relevance, k=2, lam=0.7))
+#> [0, 1] [0, 2]
+
 def one_per_parent(results: list[dict], min_score: float = 0.2) -&gt; list[dict]:
     seen, out = set(), []
     for r in results:
@@ -559,6 +640,12 @@ def one_per_parent(results: list[dict], min_score: float = 0.2) -&gt; list[dict]
         seen.add(r["parent_key"])
         out.append(r)
     return out</code></pre>
+
+  <p>
+    With <code>lam=1.0</code>, the two near-copies win. With 0.7, item 1 scores
+    0.7 · 0.94 − 0.3 · 0.96 = 0.37, and item 2 scores 0.7 · 0.80 − 0.3 · 0.6 = 0.38. So the different item gets the second place.
+    Relevance and similarity must be on the same scale, about 0 to 1, or one of them decides everything.
+  </p>
 
   <h2>Putting it together in Python</h2>
 
@@ -569,7 +656,8 @@ def one_per_parent(results: list[dict], min_score: float = 0.2) -&gt; list[dict]
 
 <pre><code>import time
 
-HYBRID_SQL = open("hybrid.sql").read()   # the CTE query above, with $1..$4 written as %(qvec)s, %(q)s, %(tenant)s, %(groups)s
+HYBRID_SQL = open("hybrid.sql").read()   # the WITH ... LIMIT query above, with $1..$6 written as
+# %(qvec)s, %(q)s, %(tenant)s, %(groups)s, %(product)s, %(after)s
 
 def search(conn, user, raw_query: str, k: int = 8) -&gt; dict:
     t = {"start": time.perf_counter()}
@@ -579,8 +667,11 @@ def search(conn, user, raw_query: str, k: int = 8) -&gt; dict:
     qvec = embedder.encode(pq.text, normalize_embeddings=True)
     with conn.transaction():
         conn.execute("SET LOCAL hnsw.ef_search = 100")
+        conn.execute("SET LOCAL hnsw.iterative_scan = relaxed_order")
         rows = conn.execute(HYBRID_SQL, {"qvec": qvec, "q": pq.text, "tenant": user.tenant_id,
-                                         "groups": user.group_ids}).fetchall()
+                                         "groups": user.group_ids, "product": pq.product,
+                                         "after": pq.updated_after}).fetchall()
+    # For multi-query, run the SQL once per text in pq.rewrites and fuse all lists with rrf()
     cols = ["id", "doc_id", "parent_key", "title", "body", "rrf", "dense_rank", "sparse_rank"]
     candidates = [dict(zip(cols, r)) for r in rows]
     t["retrieve_fuse"] = time.perf_counter()
@@ -680,7 +771,7 @@ hits = qd.query_points(
     <tr><th>Stage</th><th>Typical budget (illustrative)</th><th>Main lever</th></tr>
     <tr><td>Understand query (rules / symspell)</td><td>1-5 ms</td><td>Skip the LLM for short queries</td></tr>
     <tr><td>Understand query (LLM rewrite)</td><td>200-1,000 ms</td><td>Small model; cache by normalized query</td></tr>
-    <tr><td>Embed query (small encoder)</td><td>5-20 ms CPU, 2-5 ms GPU</td><td>ONNX/TEI; batch concurrent queries</td></tr>
+    <tr><td>Embed query (small encoder)</td><td>5-20 ms CPU, 2-5 ms GPU</td><td>Faster runtime: ONNX (a portable model format) or TEI (a server for embedding models); batch concurrent queries</td></tr>
     <tr><td>Sparse retrieve</td><td>5-30 ms</td><td>GIN index; fewer OR terms</td></tr>
     <tr><td>Dense retrieve (HNSW)</td><td>2-20 ms</td><td><code>ef_search</code>; index in memory</td></tr>
     <tr><td>Fuse</td><td>&lt; 1 ms</td><td>None needed</td></tr>
@@ -699,6 +790,11 @@ hits = qd.query_points(
     <li><strong>MRR</strong> (Mean Reciprocal Rank) averages 1/rank of the first relevant result. If the first relevant result is at rank 1 for one query and rank 4 for another, MRR is (1 + 0.25) / 2 = 0.625. It suits search with one right answer.</li>
     <li><strong>nDCG@10</strong> (normalized Discounted Cumulative Gain) handles graded relevance, such as 2 for "exact answer" and 1 for "related". Each result's grade counts less the lower it sits in the top 10. The total is divided by that of the best possible order, so 1.0 is perfect.</li>
   </ul>
+  <p>
+    A small nDCG example: the results at ranks 1, 2 and 3 have grades 1, 0 and 2. Each grade is
+    divided by log<sub>2</sub>(rank + 1), which is 1, 1.58 and 2. The sum is 1 + 0 + 1 = 2. The best order
+    (2, 1, 0) gives 2 + 0.63 = 2.63. So nDCG is 2 / 2.63 = 0.76. The system found the best document but showed it too low.
+  </p>
   <p>
     Compare dense-only, sparse-only, hybrid, and hybrid plus re-rank on the same queries. Before shipping, check that the gain is larger than random variation between queries (statistical
     significance, <a href="../09-evaluation/significance-online-and-tooling.html">Significance, Online Tests &amp; Tooling, M9.6</a>).
@@ -759,7 +855,7 @@ print(report)</code></pre>
 
   <ul>
     <li><strong>Hybrid is the safe default.</strong> Company documents are full of identifiers, codes and names. Dense-only search misses exact matches that users expect. Adding BM25 and RRF is cheap and rarely lowers quality. Verify it on your evaluation set.</li>
-    <li><strong>The re-ranker dominates latency and cost.</strong> Treat candidate count and maximum pair length as the settings that keep you inside your service-level objective (SLO). Put the re-ranker behind a timeout, with the fused order as the fallback.</li>
+    <li><strong>The re-ranker usually takes the most time and money.</strong> Treat candidate count and maximum pair length as the settings that keep you inside your service-level objective (SLO). Put the re-ranker behind a timeout, with the fused order as the fallback.</li>
     <li><strong>Re-index on change, not on a schedule.</strong> Drive ingestion from change events. Common sources are an outbox table (the app writes each change to a table that a worker reads) or change data capture (CDC), where a tool such as Debezium reads changes from the database log. Deletions and ACL changes then reach the index within seconds to minutes. A stale ACL is a security incident: users see documents they lost access to.</li>
     <li><strong>Log every stage.</strong> Store the query, parsed filters, dense and sparse ranks, re-rank scores and the clicked result. That log becomes your future evaluation set and fine-tuning data (<a href="../10-production/monitoring-drift-and-feedback.html">Monitoring, Drift &amp; Feedback Loops, M10.4</a>).</li>
     <li><strong>Watch zero-result and low-score rates</strong> per tenant and language. A spike usually means an ingestion failure. It can also mean a language mismatch in <code>to_tsvector</code>, such as German text parsed with the English config.</li>
@@ -767,7 +863,7 @@ print(report)</code></pre>
 
   <div class="pitfall callout">
     <div class="co-head">Pitfalls</div>
-    <p><strong>Filtering after the ANN search.</strong> A selective filter silently cuts 50 candidates down to a handful. Use iterative scans, partitions or a filter-aware engine, and test with a small tenant.</p>
+    <p><strong>Filtering after the ANN search.</strong> A selective filter cuts 50 candidates down to a handful. Use iterative scans, partitions or a filter-aware engine, and test with a small tenant.</p>
     <p><strong>ACLs applied only at the end.</strong> Restricted chunks still shape fusion, snippets and LLM context. Filter inside every retriever.</p>
     <p><strong>Adding raw scores across retrievers.</strong> A BM25 score of 14 plus a cosine of 0.8 is meaningless, because the two use different scales. Use RRF, or normalize and tune weights on labeled queries.</p>
     <p><strong>Re-ranking too few candidates.</strong> The re-ranker cannot recover what retrieval missed. Measure recall@50 of the fused list before you tune the re-ranker.</p>

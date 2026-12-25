@@ -31,9 +31,24 @@
     <strong>Read first</strong> if these are new: <a href="../09-evaluation/classification-metrics.html">Classification Metrics (M9.2)</a>.
   </p>
 
+  <div class="keyterms" aria-label="Key terms on this page">
+    <div class="keyterms__title">Key terms on this page</div>
+    <dl>
+      <div><dt>Span</dt><dd>A piece of text with a start, an end and a type, such as "New York" = location.</dd></div>
+      <div><dt>Gold</dt><dd>The correct answer, checked by humans.</dd></div>
+      <div><dt>Offset</dt><dd>A position in the text, counted in characters. "Characters 19 to 27" is a pair of offsets.</dd></div>
+      <div><dt>BIO tags</dt><dd>One tag per token: B begins an entity, I continues it, O is outside every entity.</dd></div>
+      <div><dt>Strict match</dt><dd>A prediction counts only if its start, end and type all equal the gold entity.</dd></div>
+      <div><dt>Partial match</dt><dd>A prediction that overlaps the gold entity gets some credit, usually half.</dd></div>
+      <div><dt>Comparator</dt><dd>The rule that decides if two field values count as equal, such as "same date in any format".</dd></div>
+      <div><dt>Hungarian matching</dt><dd>Finds the best one-to-one pairing between two lists.</dd></div>
+      <div><dt>Leak rate</dt><dd>The share of documents that still show personal data after redaction.</dd></div>
+    </dl>
+  </div>
+
   <h2>Pipeline at a glance</h2>
 
-  <p>Gold means the correct answer, checked by humans. Both flows compare predictions with gold, one for spans and one for JSON.</p>
+  <p>Both flows compare predictions with gold, one for spans and one for JSON.</p>
 
   <div class="flow-title">Span extraction (NER, PII, GLiNER, LLM spans)</div>
   <div class="flow" role="list" aria-label="Span extraction evaluation pipeline">
@@ -237,13 +252,16 @@ res_chars = Evaluator(gold_spans, pred_spans, tags=["PER", "LOC"], loader="dict"
 
   <p>
     The four schemas are a summary. A table of errors per entity type is more useful to the team that has to fix them, because it names the
-    problem: "LOC has 40 boundary errors". Put every wrong prediction and every missed gold entity into exactly one group (bucket), then count.
+    problem: "LOC has 40 boundary errors". Put every prediction and every missed gold entity into exactly one group (bucket), then count.
+    When a prediction overlaps several gold entities, the code compares it with the one that shares the most characters.
   </p>
 
-<pre><code>from collections import Counter
+<pre data-run><code>from collections import Counter
+import pandas as pd
 
 def overlap(a, b):
-    return a["start"] &lt; b["end"] and b["start"] &lt; a["end"]
+    """Number of characters that two spans share."""
+    return max(0, min(a["end"], b["end"]) - max(a["start"], b["start"]))
 
 def error_buckets(gold_docs, pred_docs):
     """gold_docs/pred_docs: list (per doc) of lists of {label, start, end} with end exclusive."""
@@ -255,7 +273,7 @@ def error_buckets(gold_docs, pred_docs):
             if not hits:
                 c[(p["label"], "spurious")] += 1
                 continue
-            g = hits[0]
+            g = max(hits, key=lambda g: overlap(p, g))
             used.add((g["start"], g["end"], g["label"]))
             same_span = (p["start"], p["end"]) == (g["start"], g["end"])
             same_type = p["label"] == g["label"]
@@ -268,12 +286,22 @@ def error_buckets(gold_docs, pred_docs):
                 c[(g["label"], "missed")] += 1
     return c
 
-import pandas as pd
-counts = error_buckets(gold_spans, pred_spans)
+# "Priya Shah of Acme Ltd flew to New York on 3 March."
+gold_ents = [[{"label": "PER", "start": 0, "end": 10}, {"label": "ORG", "start": 14, "end": 22},
+              {"label": "LOC", "start": 31, "end": 39}, {"label": "DATE", "start": 43, "end": 50}]]
+pred_ents = [[{"label": "PER", "start": 0, "end": 10}, {"label": "PER", "start": 14, "end": 22},
+              {"label": "LOC", "start": 31, "end": 34}]]
+
+counts = error_buckets(gold_ents, pred_ents)
 table = (pd.Series(counts).unstack(fill_value=0)
          .reindex(columns=["correct", "boundary_error", "type_error",
                            "type_and_boundary", "missed", "spurious"], fill_value=0))
-print(table)</code></pre>
+print(table)
+#>       correct  boundary_error  type_error  type_and_boundary  missed  spurious
+#> DATE        0               0           0                  0       1         0
+#> LOC         0               1           0                  0       0         0
+#> ORG         0               0           1                  0       0         0
+#> PER         1               0           0                  0       0         0</code></pre>
 
   <h2>Align &amp; normalize: scoring GLiNER and LLM span output</h2>
 
@@ -294,7 +322,7 @@ print(table)</code></pre>
     which entities are mentioned, without positions.
   </p>
 
-<pre><code>import re, unicodedata
+<pre data-run><code>import re, unicodedata
 
 LABEL_MAP = {"person": "PER", "location": "LOC", "date": "DATE", "money amount": "MONEY"}
 
@@ -325,7 +353,19 @@ def gliner_to_spans(ents: list[dict]) -&gt; list[dict]:
 def mention_f1(gold: list[tuple[str, str]], pred: list[tuple[str, str]]) -&gt; float:
     g = {(norm(t), l) for t, l in gold}; p = {(norm(t), l) for t, l in pred}
     tp = len(g &amp; p)
-    return 0.0 if tp == 0 else 2 * tp / (len(g) + len(p))</code></pre>
+    return 0.0 if tp == 0 else 2 * tp / (len(g) + len(p))
+
+source = "Priya Shah flew to New York on 3 March."
+print(llm_strings_to_spans(source, [{"text": "new york", "label": "location"},
+                                    {"text": "Paris", "label": "location"}]))
+print(round(mention_f1([("New York", "LOC")], [("new york.", "LOC"), ("Leeds", "LOC")]), 3))
+#> ([{'label': 'LOC', 'start': 19, 'end': 27}], 1)
+#> 0.667</code></pre>
+
+  <p>
+    The function found "new york" at characters 19 to 27 and counted "Paris" as invented. In the second example, one of two
+    predicted mentions is right and the one gold mention is found. So P = 0.5, R = 1.0 and F1 = 0.667.
+  </p>
 
   <h2>Structured (JSON) extraction metrics</h2>
 
@@ -391,15 +431,49 @@ def mention_f1(gold: list[tuple[str, str]], pred: list[tuple[str, str]]) -&gt; f
     Every field of the unmatched gold item counts as a false negative.
   </p>
   <p>
-    The code has three parts: a schema for the invoice, one comparator per field, and the counting. An invalid output becomes an
+    The code has two parts. The first part rewrites each value in one standard form:
+  </p>
+
+<pre data-run><code>import re
+from decimal import Decimal, InvalidOperation
+from dateutil import parser as dparser
+
+SUFFIX = re.compile(r"\b(ltd|limited|llc|inc|gmbh|plc)\.?$")
+CURRENCY = {"£": "GBP", "€": "EUR", "$": "USD"}
+
+def to_date(v):
+    iso = re.match(r"\d{4}-", v)                      # 2026-03-04 is always year-month-day
+    return dparser.parse(v, dayfirst=not iso).date().isoformat()
+
+def to_money(v):                                     # "£1,249.50" -&gt; ("GBP", 1249.50)
+    code = re.search(r"[A-Z]{3}", v)
+    symbol = re.search(r"[£€$]", v)
+    currency = code[0] if code else CURRENCY[symbol[0]] if symbol else None
+    return currency, Decimal(re.sub(r"[^\d.\-]", "", v))
+
+def to_name(v):  return SUFFIX.sub("", v.casefold().strip()).strip()
+def to_id(v):    return re.sub(r"[\s\-_/]", "", v.upper())
+
+print(to_date("3 March 2026"), to_date("2026-03-03"), to_date("03/04/2026"))
+print(to_money("£1,249.50"), to_money("1249.50 GBP"))
+print(to_name("ACME Limited"), "|", to_id("inv-0042"))
+#> 2026-03-03 2026-03-03 2026-04-03
+#> ('GBP', Decimal('1249.50')) ('GBP', Decimal('1249.50'))
+#> acme | INV0042
+
+print(dparser.parse("2026-03-04", dayfirst=True).date())   # the trap: 4 March became 3 April
+#> 2026-04-03</code></pre>
+
+  <p>
+    The last line shows why comparators need tests of their own. With <code>dayfirst=True</code>, dateutil also swaps day and
+    month in ISO dates. The amounts here use a dot for decimals. A German invoice writes "1.249,50", so it needs its own rule.
+  </p>
+  <p>
+    The second part holds the schema, one comparator per field, and the counting. An invalid output becomes an
     empty invoice, so all its fields count as missed.
   </p>
 
-<pre><code>from datetime import date
-from decimal import Decimal, InvalidOperation
-import re
-import numpy as np
-from dateutil import parser as dparser
+<pre><code>import numpy as np
 from pydantic import BaseModel, ValidationError
 from rapidfuzz import fuzz
 from scipy.optimize import linear_sum_assignment
@@ -417,18 +491,15 @@ class Invoice(BaseModel):
     po_number: str | None = None
     line_items: list[LineItem] = []
 
-SUFFIX = re.compile(r"\b(ltd|limited|llc|inc|gmbh|plc)\.?$")
-
-def to_date(v):  return dparser.parse(v, dayfirst=True).date().isoformat()
-def to_money(v): return Decimal(re.sub(r"[^\d.\-]", "", v)).quantize(Decimal("0.01"))
-def to_name(v):  return SUFFIX.sub("", v.casefold().strip()).strip()
-def to_id(v):    return re.sub(r"[\s\-_/]", "", v.upper())
+def same_money(g, p):
+    (g_cur, g_amt), (p_cur, p_amt) = to_money(g), to_money(p)
+    return g_cur == p_cur and abs(g_amt - p_amt) &lt; Decimal("0.005")
 
 COMPARE = {
     "invoice_number": lambda g, p: to_id(g) == to_id(p),
     "po_number":      lambda g, p: to_id(g) == to_id(p),
     "date":           lambda g, p: to_date(g) == to_date(p),
-    "total":          lambda g, p: abs(to_money(g) - to_money(p)) &lt; Decimal("0.005"),
+    "total":          same_money,
     "vendor":         lambda g, p: fuzz.token_sort_ratio(to_name(g), to_name(p)) &gt;= 90,
 }
 
@@ -480,7 +551,7 @@ print(f"field P={tp / (tp + fp):.3f} R={tp / (tp + fn):.3f} "
   </p>
   <p><strong>Misleads when:</strong> the real problem is entity extraction. If an entity is wrong, every relation that uses it is wrong too. Report entity F1 and relation F1 separately. Also measure relation F1 when the model is given the correct (gold) entities. Relaxed matching can also hide entity boundary problems.</p>
 
-<pre><code>def triple_prf(gold: set[tuple], pred: set[tuple], key=lambda t: t):
+<pre data-run><code>def triple_prf(gold: set[tuple], pred: set[tuple], key=lambda t: t):
     g = {key(t) for t in gold}; p = {key(t) for t in pred}
     tp = len(g &amp; p)
     prec = tp / len(p) if p else 0.0
@@ -490,9 +561,11 @@ print(f"field P={tp / (tp + fp):.3f} R={tp / (tp + fn):.3f} "
 gold = {("Acme", "acquired", "Beta Ltd"), ("Beta Ltd", "based_in", "Leeds")}
 pred = {("Acme", "acquired", "Beta"), ("Beta", "based_in", "York")}
 
-print(triple_prf(gold, pred))                                    # strict: (0.0, 0.0, 0.0)
-relaxed = lambda t: (to_name(t[0]), t[1], to_name(t[2]))         # to_name from the JSON block
-print(triple_prf(gold, pred, key=relaxed))                       # (0.5, 0.5, 0.5)</code></pre>
+print("strict ", triple_prf(gold, pred))
+relaxed = lambda t: (to_name(t[0]), t[1], to_name(t[2]))         # to_name from the JSON section
+print("relaxed", triple_prf(gold, pred, key=relaxed))
+#> strict  (0.0, 0.0, 0.0)
+#> relaxed (0.5, 0.5, 0.5)</code></pre>
 
   <h2>PII detection: recall first</h2>
 
@@ -517,7 +590,7 @@ print(triple_prf(gold, pred, key=relaxed))                       # (0.5, 0.5, 0.
   </p>
   <p><strong>Misleads when:</strong> you compute one recall over all types together (micro-average), so thousands of easy email addresses hide poor name recall. It also misleads when partial overlaps count as caught.</p>
 
-<pre><code>from collections import defaultdict
+<pre data-run><code>from collections import defaultdict
 
 def pii_report(docs):
     """docs: list of {"gold": [{label,start,end}], "redacted": [{start,end}]} (end exclusive)."""
@@ -540,10 +613,18 @@ def pii_report(docs):
     per_type = {k: found[k] / total[k] for k in total}
     return per_type, leaked_docs / len(docs)
 
+eval_docs = [   # two short documents: one fully redacted, one with a partly hidden name
+    {"gold": [{"label": "EMAIL", "start": 0, "end": 12}], "redacted": [{"start": 0, "end": 12}]},
+    {"gold": [{"label": "EMAIL", "start": 5, "end": 20}, {"label": "PERSON", "start": 30, "end": 40}],
+     "redacted": [{"start": 5, "end": 20}, {"start": 30, "end": 35}]},
+]
 per_type, leak = pii_report(eval_docs)
 for k, v in sorted(per_type.items(), key=lambda kv: kv[1]):
     print(f"{k:&lt;14} recall {v:.3f}")
-print(f"leak rate {leak:.3f}")</code></pre>
+print(f"leak rate {leak:.3f}")
+#> PERSON         recall 0.000
+#> EMAIL          recall 1.000
+#> leak rate 0.500</code></pre>
 
   <h2>Extractive QA: exact match and token F1</h2>
 
@@ -564,8 +645,7 @@ print(f"leak rate {leak:.3f}")</code></pre>
   </p>
   <p><strong>Misleads when:</strong> answers are generated rather than extracted. An LLM answer "It was on 3 March" is correct but gets low token F1; use an LLM judge or a model trained to decide whether two answers mean the same (<a href="../09-evaluation/llm-judges-faithfulness-human-eval.html">LLM Judges, Faithfulness &amp; Human Eval, M9.5</a>). It also misleads when numbers and units are formatted differently, or when you apply the English article rule to other languages.</p>
 
-<pre><code>import collections, re, string
-import evaluate
+<pre data-run><code>import collections, re, string
 
 def normalize_answer(s: str) -&gt; str:
     s = s.lower()
@@ -582,7 +662,14 @@ def squad_f1(pred: str, gold: str) -&gt; float:
     prec, rec = same / len(p), same / len(g)
     return 2 * prec * rec / (prec + rec)
 
-print(squad_f1("3rd March.", "the 3rd of March"))          # 0.8
+print(round(squad_f1("3rd March.", "the 3rd of March"), 2))
+print(round(squad_f1("It was on 3 March", "3 March"), 2))      # correct, but in a full sentence
+#> 0.8
+#> 0.57</code></pre>
+
+  <p>To report the official numbers, use the <code>evaluate</code> library:</p>
+
+<pre><code>import evaluate
 
 squad = evaluate.load("squad")
 print(squad.compute(
@@ -694,7 +781,7 @@ squad_v2 = evaluate.load("squad_v2")   # needs "no_answer_probability" in each p
     <details>
       <summary>How are SQuAD exact match and F1 defined, and when do they fail?</summary>
       <div>
-        <p>Both normalize the prediction and each gold answer: lowercase, remove punctuation and the articles a, an and the, and collapse whitespace. Exact match is 1 if the normalized strings are identical. F1 treats both as sets of words without order and computes precision and recall over the shared words. Both metrics take the best score over the gold answers. They fail for generative QA, where a correct answer phrased as a sentence gets low token F1. They also fail for numbers and dates in different formats, and for languages where the English article rule makes no sense.</p>
+        <p>Both normalize the prediction and each gold answer: lowercase, remove punctuation and the articles a, an and the, and collapse whitespace. Exact match is 1 if the normalized strings are identical. F1 ignores word order: it counts the words that both texts share and computes precision and recall over the shared words. Both metrics take the best score over the gold answers. They fail for generative QA, where a correct answer phrased as a sentence gets low token F1. They also fail for numbers and dates in different formats, and for languages where the English article rule makes no sense.</p>
       </div>
     </details>
 

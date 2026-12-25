@@ -26,15 +26,20 @@
     A table near the end lists, for every task in this track, the offline metric, the judge or human check, and the online metric.
     <strong>Read first</strong>: <a href="../09-evaluation/eval-design-and-gold-sets.html">Designing an Evaluation &amp; Gold Sets (M9.1)</a>.
   </p>
-  <p>Statistics words used on this page:</p>
-  <ul>
-    <li><strong>Confidence interval (CI)</strong>: a range of plausible values for a score. "0.84, 95% CI [0.82, 0.86]" means that the test set fits true scores between about 0.82 and 0.86. In this track CI also means continuous integration; the context shows which.</li>
-    <li><strong>Null hypothesis</strong>: the assumption that there is no real difference between A and B.</li>
-    <li><strong>p-value</strong>: how often chance alone would give a difference at least this large, if the null hypothesis were true. It is not the probability that B is better.</li>
-    <li><strong>α (significance level)</strong>: the limit for p, usually 0.05. You accept a 5% risk of a false alarm.</li>
-    <li><strong>Power</strong>: the chance that the test finds a difference that really exists, usually planned as 80%.</li>
-    <li><strong>Paired</strong>: both systems are scored on the same items.</li>
-  </ul>
+  <div class="keyterms" aria-label="Key terms on this page">
+    <div class="keyterms__title">Key terms on this page</div>
+    <dl>
+      <div><dt>Confidence interval <span class="abbr">(CI)</span></dt><dd>A range of plausible values for a score. In this track CI also means continuous integration; the context shows which.</dd></div>
+      <div><dt>Null hypothesis</dt><dd>The assumption that there is no real difference between A and B.</dd></div>
+      <div><dt>p-value</dt><dd>How often chance alone would give a difference at least this large, if the null hypothesis were true. It is not the probability that B is better.</dd></div>
+      <div><dt>Significance level <span class="abbr">(α)</span></dt><dd>The limit for p, usually 0.05. You accept a 5% risk of a false alarm.</dd></div>
+      <div><dt>Power</dt><dd>The chance that the test finds a difference that really exists, usually planned as 80%.</dd></div>
+      <div><dt>Paired</dt><dd>Both systems are scored on the same items.</dd></div>
+      <div><dt>Bootstrap</dt><dd>Draw the test items again at random, with repeats, to see how much the score varies.</dd></div>
+      <div><dt>A/B test</dt><dd>Real users are split at random. Each group gets one version, and you compare a business number.</dd></div>
+      <div><dt>Guardrail metric</dt><dd>A number that must not get worse during a release, such as error rate or latency.</dd></div>
+    </dl>
+  </div>
 
   <h2>Pipeline at a glance</h2>
 
@@ -110,13 +115,29 @@
   <p><strong>By hand</strong> (tiny): per-item correctness is [1, 1, 0, 1, 0], so accuracy is 0.6. Resamples such as [1, 1, 1, 0, 1] → 0.8, [0, 1, 0, 0, 1] → 0.4 and [1, 0, 1, 1, 1] → 0.8 vary a lot. Over thousands of resamples, the 2.5th and 97.5th percentiles give the interval. With 5 items it spans most of [0, 1], which shows how little 5 items tell you.</p>
   <p><strong>Misleads when:</strong> items are not independent and you resample the wrong unit. It also misleads on tiny test sets, because drawing the same few items again adds no information. In a third case, a few items decide most of the metric.</p>
 
-  <p>The function below does this for any metric. If you pass <code>groups</code>, it draws whole documents or users. The last lines show the version built into scipy.</p>
+  <p>
+    The function below does this for any metric. If you pass <code>groups</code>, it draws whole documents or users. The last lines show the version built into scipy.
+    The data is simulated: 1,000 items in three classes. Model A gets 82% right and model B gets 84% right.
+  </p>
 
-<pre><code>import numpy as np
+<pre data-run><code>import numpy as np
 from scipy import stats
-from sklearn.metrics import f1_score
 
 rng = np.random.default_rng(0)
+y_true = rng.choice(3, size=1000, p=[0.7, 0.2, 0.1])
+difficulty = rng.random(1000)                        # hard items are hard for both models
+
+def simulate_model(accuracy):
+    risk = 0.7 * difficulty + 0.3 * rng.random(1000)
+    wrong_label = (y_true + rng.integers(1, 3, 1000)) % 3
+    return np.where(risk &lt; np.quantile(risk, accuracy), y_true, wrong_label)
+
+pred_a, pred_b = simulate_model(0.82), simulate_model(0.84)
+
+def macro(y, pred, k=3):
+    """Macro-F1 from the confusion matrix. Same value as scikit-learn, but fast enough to call 10,000 times."""
+    cm = np.bincount(k * y + pred, minlength=k * k).reshape(k, k)
+    return float(np.mean(2 * np.diag(cm) / (cm.sum(0) + cm.sum(1))))
 
 def bootstrap_ci(y_true, y_pred, metric, n_boot=2000, groups=None):
     n = len(y_true); vals = []
@@ -131,14 +152,16 @@ def bootstrap_ci(y_true, y_pred, metric, n_boot=2000, groups=None):
             vals.append(metric(y_true[s], y_pred[s]))
     return metric(y_true, y_pred), np.percentile(vals, [2.5, 97.5])
 
-macro = lambda a, b: f1_score(a, b, average="macro", zero_division=0)
 point, (lo, hi) = bootstrap_ci(y_true, pred_b, macro)
-print(f"macro-F1 {point:.3f}  95% CI [{lo:.3f}, {hi:.3f}]")
+print(f"B: macro-F1 {point:.3f}  95% CI [{lo:.3f}, {hi:.3f}]")
+#> B: macro-F1 0.778  95% CI [0.743, 0.809]
 
 # scipy for simple statistics (BCa interval by default)
 correct = (pred_b == y_true).astype(float)
-res = stats.bootstrap((correct,), np.mean, n_resamples=5000, confidence_level=0.95)
-print(res.confidence_interval)</code></pre>
+res = stats.bootstrap((correct,), np.mean, n_resamples=5000, confidence_level=0.95, random_state=0)
+lo, hi = res.confidence_interval
+print(f"B: accuracy {correct.mean():.3f}  95% CI [{lo:.3f}, {hi:.3f}]")
+#> B: accuracy 0.840  95% CI [0.817, 0.862]</code></pre>
 
   <h2>Paired test</h2>
 
@@ -151,12 +174,9 @@ print(res.confidence_interval)</code></pre>
   <p><strong>By hand:</strong> suppose B beats A in 1,940 of 2,000 paired resamples. The one-sided p ≈ 60/2000 = 0.03. The interval of Δ comes from the same 2,000 differences. If the interval includes 0, you cannot claim B is better.</p>
   <p><strong>Misleads when:</strong> someone reads "p &lt; 0.05" as "the difference matters". On a big test set, a 0.3-point gain can be significant (unlikely to be chance) and still too small for users to notice. Always report the interval of Δ, not only p.</p>
 
-  <p>The function returns the difference, its interval and p. It is used twice: for macro-F1 of two classifiers and for BLEU of two translation systems.</p>
+  <p>The function returns the difference, its interval and p. The first use compares the macro-F1 of the two simulated classifiers.</p>
 
-<pre><code>import numpy as np
-import sacrebleu
-
-def paired_bootstrap(metric, y_true, pred_a, pred_b, n_boot=2000, seed=0):
+<pre data-run><code>def paired_bootstrap(metric, y_true, pred_a, pred_b, n_boot=2000, seed=0):
     rng = np.random.default_rng(seed); n = len(y_true); deltas = np.empty(n_boot)
     for i in range(n_boot):
         s = rng.integers(0, n, n)
@@ -165,7 +185,15 @@ def paired_bootstrap(metric, y_true, pred_a, pred_b, n_boot=2000, seed=0):
     return observed, np.percentile(deltas, [2.5, 97.5]), float(np.mean(deltas &lt;= 0))
 
 d, (lo, hi), p = paired_bootstrap(macro, y_true, pred_a, pred_b)
-print(f"delta macro-F1 = {d:+.3f}  95% CI [{lo:+.3f}, {hi:+.3f}]  one-sided p = {p:.3f}")
+print(f"delta macro-F1 = {d:+.3f}  95% CI [{lo:+.3f}, {hi:+.3f}]  one-sided p = {p:.2f}")
+#> delta macro-F1 = +0.020  95% CI [-0.009, +0.049]  one-sided p = 0.10</code></pre>
+
+  <p>
+    B is 2 points ahead, but the interval includes 0. So 1,000 items are not enough to claim that B is better.
+    The same function works for the BLEU score of two translation systems:
+  </p>
+
+<pre><code>import sacrebleu
 
 # Corpus BLEU: resample segment indices, recompute corpus BLEU for both systems
 refs, hyp_a, hyp_b = map(np.array, (refs, hyp_a, hyp_b))
@@ -188,17 +216,20 @@ print(paired_bootstrap(bleu, refs, hyp_a, hyp_b, n_boot=1000))
 
   <p>The code counts the four cases (both right, only A right, only B right, both wrong) and runs both versions of the test.</p>
 
-<pre><code>import numpy as np
-from statsmodels.stats.contingency_tables import mcnemar
+<pre data-run><code>from statsmodels.stats.contingency_tables import mcnemar
 
-a_ok = pred_a == y_true
-b_ok = pred_b == y_true
+# the example by hand: 800 both right, 30 only A right, 15 only B right, 155 both wrong
+a_ok = np.array([True] * 800 + [True] * 30 + [False] * 15 + [False] * 155)
+b_ok = np.array([True] * 800 + [False] * 30 + [True] * 15 + [False] * 155)
+# with real predictions:  a_ok = pred_a == y_true;  b_ok = pred_b == y_true
 table = np.array([[np.sum(a_ok &amp; b_ok),  np.sum(a_ok &amp; ~b_ok)],
                   [np.sum(~a_ok &amp; b_ok), np.sum(~a_ok &amp; ~b_ok)]])
 print(table)
 res = mcnemar(table, exact=False, correction=True)
-print(f"chi2={res.statistic:.2f}  p={res.pvalue:.3f}")       # chi2=4.36  p=0.037 for b=30, c=15
-print(mcnemar(table, exact=True).pvalue)                     # exact binomial version</code></pre>
+print(f"chi2={res.statistic:.2f}  p={res.pvalue:.3f}  exact p={mcnemar(table, exact=True).pvalue:.3f}")
+#> [[800  30]
+#>  [ 15 155]]
+#> chi2=4.36  p=0.037  exact p=0.036</code></pre>
 
   <h3>Approximate randomization (permutation test)</h3>
   <p><strong>Measures:</strong> how often random swaps produce a difference at least as large as the observed one. For each item, you randomly swap the A and B outputs. This imitates the null hypothesis: if the systems are equally good, it does not matter which one produced which output.</p>
@@ -211,10 +242,7 @@ print(mcnemar(table, exact=True).pvalue)                     # exact binomial ve
 
   <p>The function shows the test in plain numpy. The last lines use the scipy version, which works when each item has its own score.</p>
 
-<pre><code>import numpy as np
-from scipy import stats
-
-def approx_randomisation(metric, y_true, pred_a, pred_b, R=9999, seed=0):
+<pre data-run><code>def approx_randomisation(metric, y_true, pred_a, pred_b, R=9999, seed=0):
     rng = np.random.default_rng(seed)
     obs = abs(metric(y_true, pred_b) - metric(y_true, pred_a))
     hits = 0
@@ -224,13 +252,16 @@ def approx_randomisation(metric, y_true, pred_a, pred_b, R=9999, seed=0):
         hits += abs(metric(y_true, b2) - metric(y_true, a2)) &gt;= obs
     return (hits + 1) / (R + 1)
 
-print(approx_randomisation(macro, y_true, pred_a, pred_b))
+print("macro-F1, two-sided p =", round(approx_randomisation(macro, y_true, pred_a, pred_b), 2))
+#> macro-F1, two-sided p = 0.19
 
 # For per-item scores (judge scores, token F1), scipy runs the paired permutation directly
+scores_a, scores_b = (pred_a == y_true) * 1.0, (pred_b == y_true) * 1.0
 res = stats.permutation_test((scores_a, scores_b), lambda x, y: np.mean(y - x),
                              permutation_type="samples", n_resamples=9999,
                              alternative="two-sided", random_state=0)
-print(res.statistic, res.pvalue)</code></pre>
+print(f"accuracy difference {res.statistic:.3f}, p = {res.pvalue:.2f}")
+#> accuracy difference 0.020, p = 0.10</code></pre>
 
   <h2>Seeds &amp; multiplicity</h2>
 
@@ -246,15 +277,22 @@ print(res.statistic, res.pvalue)</code></pre>
   </p>
   <p>The code compares five runs of two configurations. The Mann-Whitney test checks whether the values of one group tend to be higher than those of the other.</p>
 
-<pre><code>import numpy as np
+<pre data-run><code>import numpy as np
 from scipy import stats
 
 runs = {"baseline": [0.812, 0.826, 0.804, 0.819, 0.821],      # macro-F1 for seeds 0-4 (illustrative)
         "new_loss": [0.829, 0.818, 0.835, 0.824, 0.831]}
 for k, v in runs.items():
     print(f"{k:&lt;9} {np.mean(v):.3f} ± {np.std(v, ddof=1):.3f}")
-print(stats.mannwhitneyu(runs["new_loss"], runs["baseline"], alternative="greater"))
-# With 5 seeds each, only large and consistent gains reach significance. That is the honest answer.</code></pre>
+test = stats.mannwhitneyu(runs["new_loss"], runs["baseline"], alternative="greater")
+print("p =", round(test.pvalue, 3))
+#> baseline  0.816 ± 0.009
+#> new_loss  0.827 ± 0.007
+#> p = 0.048</code></pre>
+
+  <p>
+    The new loss is about one point better, and p is slightly below 0.05. This is weak evidence. With 5 seeds each, only a large and consistent gain gives a much smaller p.
+  </p>
 
   <h3>Multiple comparisons</h3>
   <p>
@@ -271,15 +309,15 @@ print(stats.mannwhitneyu(runs["new_loss"], runs["baseline"], alternative="greate
   </p>
   <p>The code applies all three methods to eight p-values. Four are below 0.05, but only one is still significant after the correction.</p>
 
-<pre><code>from statsmodels.stats.multitest import multipletests
+<pre data-run><code>from statsmodels.stats.multitest import multipletests
 
 pvals = [0.003, 0.021, 0.04, 0.049, 0.12, 0.31, 0.44, 0.58]     # one per prompt variant vs baseline
 for method in ["bonferroni", "holm", "fdr_bh"]:
     reject, p_adj, _, _ = multipletests(pvals, alpha=0.05, method=method)
     print(f"{method:&lt;10} winners: {[i for i, r in enumerate(reject) if r]}")
-# bonferroni winners: [0]
-# holm       winners: [0]
-# fdr_bh     winners: [0]      (illustrative: raw p &lt; 0.05 would have claimed four)</code></pre>
+#> bonferroni winners: [0]
+#> holm       winners: [0]
+#> fdr_bh     winners: [0]</code></pre>
 
   <h3>Minimum detectable difference for a given test-set size</h3>
   <p>
@@ -407,23 +445,35 @@ bench = mteb.get_benchmark("MTEB(eng, v2)")      # a whole leaderboard benchmark
     <li><strong>Sample size and duration</strong>: compute them from the current rate (the baseline) and the smallest effect you care about. Run at least one or two full weekly cycles, even if you reach the sample size sooner.</li>
     <li><strong>Novelty and learning effects</strong>: users react to anything new at first. Look at the effect over time, and separately for new and returning users.</li>
     <li><strong>Sample ratio mismatch (SRM)</strong>: the real group sizes do not fit the planned split. If a 50/50 split gives 50.8/49.2 on large numbers, such as 100,000 users, assignment or logging is broken. Do not trust the result.</li>
-    <li>Decide the analysis before you look. If you check p every day and stop when it is below 0.05 (peeking), you get many more false alarms than 5%. Sequential testing methods allow repeated looks; normal tests do not.</li>
+    <li>Decide the analysis before you look. If you check p every day and stop when it is below 0.05 (peeking), you get many more false alarms than 5%. Sequential testing methods allow repeated looks; normal tests do not. A simulation further down shows how many false alarms peeking gives.</li>
   </ul>
   <p>
     <strong>By hand:</strong> the baseline thumbs-up rate is 60%, the smallest useful lift is +2 points, α = 0.05 and power is 80%.
-    n per arm ≈ 2.8² × (0.6 × 0.4 + 0.62 × 0.38) / 0.02² ≈ <strong>9,300</strong>. At 2,500 rated conversations per arm per day, that is
-    4 days of data. Run for at least a week anyway, because users behave differently on different weekdays.
+    n per arm ≈ 2.8² × (0.6 × 0.4 + 0.62 × 0.38) / 0.02² ≈ <strong>9,300</strong> independent ratings. (An arm is one of the two groups.)
+  </p>
+  <p>
+    But conversations of the same user are not independent. Some users like almost everything and others almost nothing, so a tenth rating
+    from one user tells you less than a first rating from a new user. You randomize users, so you must correct n with the <strong>design effect</strong>:
+  </p>
+  <div class="formula">
+    <div class="math">design effect = 1 + (m − 1) · ρ</div>
+    <div class="plain"><b>m</b> is the average number of rated conversations per user. <b>ρ</b> (rho) is the intraclass correlation: how similar the ratings of one user are, from 0 (not at all) to 1 (always the same). Measure both on past data.</div>
+  </div>
+  <p>
+    With m = 5 and ρ = 0.2 (illustrative), the design effect is 1 + 4 × 0.2 = 1.8. You need 9,300 × 1.8 ≈ <strong>16,800</strong> conversations per arm,
+    from about 3,400 users. At 2,500 rated conversations per arm per day, that is 7 days instead of 4. Run for full weeks,
+    because users behave differently on different weekdays.
   </p>
   <p>
     The code has three parts. The first assigns each user to a group with a hash, so a user always sees the same variant. The second computes the sample size. The third
-    runs after the test: it checks the group sizes, then prints the difference with its interval.
+    runs after the test, here on simulated users. It checks the group sizes. Then it computes one rate per user and compares the two groups of users.
   </p>
 
-<pre><code>import hashlib
+<pre data-run><code>import hashlib
 import numpy as np
 from scipy import stats
 from statsmodels.stats.power import NormalIndPower
-from statsmodels.stats.proportion import proportion_effectsize, proportions_ztest, confint_proportions_2indep
+from statsmodels.stats.proportion import proportion_effectsize, proportions_ztest
 
 def variant(user_id: str, experiment: str = "summ-v4", treat_share: float = 0.5) -&gt; str:
     h = int(hashlib.sha256(f"{experiment}:{user_id}".encode()).hexdigest()[:8], 16) / 0xFFFFFFFF
@@ -431,15 +481,55 @@ def variant(user_id: str, experiment: str = "summ-v4", treat_share: float = 0.5)
 
 h = proportion_effectsize(0.62, 0.60)
 n = NormalIndPower().solve_power(effect_size=h, alpha=0.05, power=0.8, ratio=1.0)
-print(f"{n:,.0f} per arm")                            # about 9,300
+per_user, rho = 5, 0.2
+n_conv = n * (1 + (per_user - 1) * rho)
+print(f"{n:,.0f} independent ratings, so {n_conv:,.0f} conversations from {n_conv / per_user:,.0f} users per arm")
+#> 9,335 independent ratings, so 16,802 conversations from 3,360 users per arm
 
-# After the test: SRM check first, then the effect with an interval
-n_a, n_b = 48_912, 49_377
-print("SRM p =", stats.chisquare([n_a, n_b]).pvalue)  # a very small p means broken assignment
-up_a, up_b = 29_480, 30_510
-z, p = proportions_ztest([up_b, up_a], [n_b, n_a])
-lo, hi = confint_proportions_2indep(up_b, n_b, up_a, n_a, method="wald")
-print(f"lift {up_b / n_b - up_a / n_a:+.4f}  95% CI [{lo:+.4f}, {hi:+.4f}]  p={p:.4f}")</code></pre>
+def simulate_users(rng, n_users, rate, rho=0.2):
+    """Thumbs-up count and number of rated conversations per user (5 on average)."""
+    rated = 1 + rng.poisson(4, n_users)
+    k = (1 - rho) / rho
+    own_rate = rng.beta(rate * k, (1 - rate) * k, n_users)      # each user has a personal rate
+    return rng.binomial(rated, own_rate), rated
+
+# After the test: check the split first (SRM), then the effect with an interval
+rng = np.random.default_rng(1)
+groups = [variant(f"user-{i}", "summ-v4") for i in range(7000)]
+n_a, n_b = groups.count("A"), groups.count("B")
+print("users:", n_a, n_b, " SRM p =", round(stats.chisquare([n_a, n_b]).pvalue, 2))   # a very small p = broken split
+#> users: 3468 3532  SRM p = 0.44
+up_a, rated_a = simulate_users(rng, n_a, 0.60)
+up_b, rated_b = simulate_users(rng, n_b, 0.62)
+test = stats.ttest_ind(up_b / rated_b, up_a / rated_a, equal_var=False)      # one number per user
+lo, hi = test.confidence_interval()
+print(f"lift {np.mean(up_b / rated_b) - np.mean(up_a / rated_a):+.3f}  95% CI [{lo:+.3f}, {hi:+.3f}]  p={test.pvalue:.4f}")
+#> lift +0.025  95% CI [+0.011, +0.040]  p=0.0005</code></pre>
+
+  <p>
+    What happens if you ignore the users and test single conversations? The next simulation runs 1,000 experiments in which both groups get the <em>same</em> model.
+    A correct test raises a false alarm in about 5% of them. The last part does the same for peeking: it looks at p every day for 14 days.
+  </p>
+
+<pre data-run><code>rng = np.random.default_rng(0)
+false_conv = false_user = 0
+for _ in range(1000):
+    up_a, rated_a = simulate_users(rng, 2000, 0.60)
+    up_b, rated_b = simulate_users(rng, 2000, 0.60)             # no real difference
+    false_conv += proportions_ztest([up_a.sum(), up_b.sum()], [rated_a.sum(), rated_b.sum()])[1] &lt; 0.05
+    false_user += stats.ttest_ind(up_a / rated_a, up_b / rated_b, equal_var=False).pvalue &lt; 0.05
+print(f"false alarms: per conversation {false_conv / 1000:.0%}, per user {false_user / 1000:.0%}")
+#> false alarms: per conversation 14%, per user 5%
+
+daily = rng.normal(size=(20_000, 14))                           # 20,000 experiments, 14 days, no effect
+z = daily.cumsum(axis=1) / np.sqrt(np.arange(1, 15))            # test statistic after each day
+print(f"false alarms: one look at the end {np.mean(np.abs(z[:, -1]) &gt; 1.96):.0%}, "
+      f"stop at the first p &lt; 0.05 {np.mean((np.abs(z) &gt; 1.96).any(axis=1)):.0%}")
+#> false alarms: one look at the end 5%, stop at the first p &lt; 0.05 22%</code></pre>
+
+  <p>
+    Testing conversations almost triples the false alarms. Daily peeking raises them more than four times.
+  </p>
 
   <h3>Interleaving for ranking</h3>
   <p>
@@ -450,7 +540,7 @@ print(f"lift {up_b / n_b - up_a / n_a:+.4f}  95% CI [{lo:+.4f}, {hi:+.4f}]  p={p
   </p>
   <p>The code implements team-draft interleaving. It works like choosing teams at school: the two rankers take turns, and each adds its best result that is not in the list yet.</p>
 
-<pre><code>import random
+<pre data-run><code>import random
 
 def team_draft_interleave(rank_a, rank_b, k=10, seed=None):
     """Team-draft interleaving: each round, a coin decides who picks first; each team adds its best unused doc."""
@@ -472,7 +562,11 @@ def team_draft_interleave(rank_a, rank_b, k=10, seed=None):
 def credit(team, clicked_docs):
     a = sum(team.get(d) == "A" for d in clicked_docs); b = sum(team.get(d) == "B" for d in clicked_docs)
     return "A" if a &gt; b else "B" if b &gt; a else "tie"
-# Aggregate credits over many sessions; a sign test on A-wins vs B-wins gives significance.</code></pre>
+
+shown, team = team_draft_interleave(["d1", "d2", "d3"], ["d2", "d4", "d1"], k=4, seed=1)
+print(shown, team, " click on d4:", credit(team, ["d4"]))
+#> ['d1', 'd2', 'd4', 'd3'] {'d1': 'A', 'd2': 'B', 'd4': 'B', 'd3': 'A'}  click on d4: B
+# Add up the credits of many sessions. A sign test on A-wins vs B-wins gives significance.</code></pre>
 
   <h3>Implicit feedback signals</h3>
   <p>Implicit feedback is what users do, not what they say. There is a lot of it, but each signal can mislead:</p>
@@ -506,12 +600,12 @@ def credit(team, clicked_docs):
   </p>
   <ul>
     <li>the main metric is above a fixed minimum (a floor);</li>
-    <li>there is no significant drop against the current production model;</li>
+    <li>there is no significant drop against the current production model (a drop that chance cannot explain);</li>
     <li>each slice (a group such as one language) is above its own minimum;</li>
     <li>zero failures on the regression set (every past bug).</li>
   </ul>
   <p>
-    Keep it fast: use cached production predictions and a few hundred items. Run the full gold set nightly.
+    Keep it fast: use cached production predictions and a few hundred items. Run the full gold set every night.
     <a href="../10-production/versioning-ci-and-registry.html">Versioning, CI &amp; Registry (M10.3)</a> covers the pipeline side (model registry, promotion).
   </p>
   <p>The pytest file below has one test per check. The second one uses the paired bootstrap from above.</p>
@@ -526,7 +620,7 @@ from myservice.classifier import predict_batch          # the same code path pro
 
 GOLD = [json.loads(l) for l in open("gold/gs-intent-v3.jsonl")]
 BASELINE = json.load(open("gold/baseline_preds_prod-2026-11.json"))   # {item_id: label}
-FLOOR, MAX_DROP, SLICE_FLOOR = 0.80, 0.01, 0.65
+FLOOR, SLICE_FLOOR = 0.80, 0.65
 
 @pytest.fixture(scope="module")
 def preds():
@@ -547,8 +641,8 @@ def test_no_significant_regression(preds):
     for _ in range(1000):
         s = rng.integers(0, len(y), len(y))
         deltas.append(macro(y[s], new[s]) - macro(y[s], old[s]))
-    lower = np.percentile(deltas, 5)                    # one-sided 95%
-    assert lower &gt; -MAX_DROP, f"possible regression: 5th percentile of delta = {lower:.3f}"
+    upper = np.percentile(deltas, 95)                   # one-sided 95%
+    assert upper &gt; 0, f"significant regression: 95% sure that delta is below {upper:.3f}"
 
 @pytest.mark.golden
 @pytest.mark.parametrize("lang", ["en", "de", "fr"])
@@ -560,6 +654,36 @@ def test_slice_floor(preds, lang):
 def test_regression_cases(preds):
     failures = [g["item_id"] for g, p in zip(GOLD, preds) if g.get("regression") and p != g["label"]]
     assert not failures, f"previously fixed bugs are back: {failures}"</code></pre>
+
+  <p>
+    Look closely at the second test. It fails only when the data <em>proves</em> a drop. A stricter rule sounds safer: "fail unless we can prove that the drop is
+    below 1 point". (This is called a non-inferiority test.) The simulation below tries both rules on 300 items, where the two models disagree on 10% of the items:
+  </p>
+
+<pre data-run><code>def block_rate(rule, true_drop, n, disagree=0.10, sims=500):
+    """Share of releases that the CI rule blocks. Per item: +1 = only the new model is right, -1 = only the old one."""
+    rng = np.random.default_rng(0); blocked = 0
+    for _ in range(sims):
+        d = rng.choice([-1, 0, 1], size=n, p=[(disagree + true_drop) / 2, 1 - disagree, (disagree - true_drop) / 2])
+        deltas = rng.choice(d, size=(400, n)).mean(axis=1)                 # paired bootstrap
+        blocked += rule(deltas)
+    return blocked / sims
+
+proven_drop = lambda deltas: np.percentile(deltas, 95) &lt; 0             # the rule in the test file
+not_proven_ok = lambda deltas: np.percentile(deltas, 5) &lt;= -0.01        # the stricter rule
+for true_drop in [0.0, 0.03, 0.05]:
+    print(f"true drop {true_drop:.0%}: proven drop blocks {block_rate(proven_drop, true_drop, 300):.0%}, "
+          f"strict rule blocks {block_rate(not_proven_ok, true_drop, 300):.0%}")
+#> true drop 0%: proven drop blocks 4%, strict rule blocks 87%
+#> true drop 3%: proven drop blocks 47%, strict rule blocks 100%
+#> true drop 5%: proven drop blocks 86%, strict rule blocks 100%</code></pre>
+
+  <p>
+    With 300 items, the strict rule blocks almost 9 of 10 models that are exactly as good as the old one. People then learn to ignore the test.
+    The rule in the test file blocks about 5% of them. Its weakness is the other direction: it misses about half of the 3-point drops.
+    So use it as a fast check on every change, and run the strict rule on the large gold set before a release. For a margin of 1 point and 10%
+    disagreement, the strict rule needs about 6.2 × 0.10 / 0.01² ≈ 6,200 items to pass 80% of the equally good models. (6.2 is (1.64 + 0.84)², for a one-sided 5% test with 80% power.)
+  </p>
 
   <h3>Continuous evaluation in production</h3>
   <ul>
@@ -658,7 +782,7 @@ with mlflow.start_run(run_name="modernbert-lr3e-5-seed0"):
   <table class="libs">
     <tr><th>Library</th><th>What it does here</th><th>Alternative</th></tr>
     <tr><td>numpy / scipy</td><td>Bootstrap, paired bootstrap, <code>stats.bootstrap</code>, <code>stats.permutation_test</code>, chi-square SRM check</td><td><code>arch.bootstrap</code></td></tr>
-    <tr><td>statsmodels</td><td><code>mcnemar</code>, <code>multipletests</code>, <code>NormalIndPower</code>, <code>proportions_ztest</code>, <code>confint_proportions_2indep</code></td><td><code>pingouin</code></td></tr>
+    <tr><td>statsmodels</td><td><code>mcnemar</code>, <code>multipletests</code>, <code>NormalIndPower</code>, <code>proportions_ztest</code></td><td><code>pingouin</code></td></tr>
     <tr><td>sacrebleu</td><td>Paired bootstrap and approximate randomization for translation metrics (<code>--paired-bs</code>, <code>--paired-ar</code>)</td><td><code>comet-compare</code> for COMET</td></tr>
     <tr><td>ranx</td><td>Ranking metrics, and comparison of many systems with significance tests</td><td><code>pytrec_eval</code>, <code>ir-measures</code>, <code>sklearn.metrics.ndcg_score</code></td></tr>
     <tr><td>mteb</td><td>Embedding benchmark runner (v2 API: <code>get_model</code>, <code>get_tasks</code>, <code>evaluate</code>)</td><td>BEIR toolkit, for retrieval only</td></tr>
@@ -681,7 +805,7 @@ with mlflow.start_run(run_name="modernbert-lr3e-5-seed0"):
     <div class="co-head">Pitfalls</div>
     <p><strong>Comparing two independent intervals.</strong> Overlapping 95% intervals do not mean "no difference". Use a paired test on the same items.</p>
     <p><strong>Picking the best of many variants on the test set.</strong> If you try 20 variants and report the best one's p-value, the result is too good. The best of many noisy scores is partly luck (the winner's curse). Correct for multiple comparisons, then confirm on fresh data.</p>
-    <p><strong>Request-level randomization.</strong> Users see both variants, and the requests of one user are similar to each other. The computed interval is then too narrow, so you are too sure of the result. Randomize by user or account.</p>
+    <p><strong>Request-level randomization or analysis.</strong> Users see both variants, and the requests of one user are similar to each other. The computed interval is then too narrow, so you are too sure of the result. Randomize by user or account, and compute one number per user before you test.</p>
     <p><strong>Peeking.</strong> Stopping an A/B test the first time p falls below 0.05 gives many false alarms. Fix the duration in advance, or use sequential testing.</p>
     <p><strong>A test set too small to answer the question.</strong> Compute the minimum detectable difference first. 1,000 items cannot confirm a 1-point gain.</p>
   </div>
@@ -726,7 +850,7 @@ with mlflow.start_run(run_name="modernbert-lr3e-5-seed0"):
     <details>
       <summary>How would you design an A/B test for a new LLM summarizer in an agent desktop?</summary>
       <div>
-        <p>I would randomize by agent or team, not by ticket, so each agent consistently sees one variant. I would fix the primary metric upfront, for example average handle time or the share of summaries used without edits. Guardrails would cover escalations, customer reopen rate, latency and cost. I would size the test from the baseline rate and the smallest effect worth shipping, and run at least two full weeks, so that the first reaction to something new has passed. I would check that the group sizes fit the planned split (sample ratio mismatch), and not stop early because p looks good (peeking). Before the A/B test, I would run shadow mode to catch failures. During it, a validated faithfulness judge would score sampled outputs.</p>
+        <p>I would randomize by agent or team, not by ticket, so each agent consistently sees one variant. I would fix the primary metric upfront, for example average handle time or the share of summaries used without edits. Guardrails would cover escalations, customer reopen rate, latency and cost. I would size the test from the baseline rate and the smallest effect worth shipping. Tickets of one agent are similar, so I would count agents and correct for this with the design effect. I would run at least two full weeks, so that the first reaction to something new has passed. I would check that the group sizes fit the planned split (sample ratio mismatch), and not stop early because p looks good (peeking). Before the A/B test, I would run shadow mode to catch failures. During it, a validated faithfulness judge would score sampled outputs.</p>
       </div>
     </details>
 
@@ -740,7 +864,7 @@ with mlflow.start_run(run_name="modernbert-lr3e-5-seed0"):
     <details>
       <summary>How do you put evaluation into CI for an NLP service?</summary>
       <div>
-        <p>A pytest suite runs on every change to the model, prompt, retrieval or post-processing. It scores a frozen, versioned golden set through the same code path production uses. It checks that the primary metric is above a fixed minimum. It checks that there is no significant drop against the production model, using the lower bound of a paired bootstrap. It also checks a minimum per slice and zero failures on the regression set of past bugs. For generative features, it adds validated judge checks on a small set. Results go to MLflow with the gold-set hash. The full gold set and expensive metrics run nightly.</p>
+        <p>A pytest suite runs on every change to the model, prompt, retrieval or post-processing. It scores a frozen, versioned golden set through the same code path production uses. It checks that the primary metric is above a fixed minimum. It checks that there is no significant drop against the production model: the paired bootstrap interval of new minus old must not lie completely below zero. On a few hundred items, "prove that it is not worse" would block most equally good models, so I run that stricter test on the full gold set before a release. It also checks a minimum per slice and zero failures on the regression set of past bugs. For generative features, it adds validated judge checks on a small set. Results go to MLflow with the gold-set hash. The full gold set and expensive metrics run nightly.</p>
       </div>
     </details>
 

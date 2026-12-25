@@ -44,6 +44,22 @@
     what supervised fine-tuning (SFT), training on example answers, can and cannot change.
   </p>
 
+  <div class="keyterms" aria-label="Key terms on this page">
+    <div class="keyterms__title">Key terms on this page</div>
+    <dl>
+      <div><dt>Low-Rank Adaptation <span class="abbr">(LoRA)</span></dt><dd>Fine-tuning that keeps the original weights unchanged (frozen) and trains small extra matrices.</dd></div>
+      <div><dt>Adapter</dt><dd>The file with those small trained matrices. It works only together with its base model.</dd></div>
+      <div><dt>Quantized LoRA <span class="abbr">(QLoRA)</span></dt><dd>LoRA on a base model stored in 4 bits per weight, which saves GPU memory.</dd></div>
+      <div><dt>Rank (r)</dt><dd>The size of the small matrices. A higher rank can learn larger changes and needs more memory.</dd></div>
+      <div><dt>Chat template</dt><dd>The exact text format, with special tokens, in which a model expects messages.</dd></div>
+      <div><dt>Completion</dt><dd>The assistant message in a training example. Only its tokens should count for the loss.</dd></div>
+      <div><dt>Supervised fine-tuning <span class="abbr">(SFT)</span></dt><dd>Training on example inputs together with the answers you want.</dd></div>
+      <div><dt>Gold set</dt><dd>Test examples with answers that people have checked. They are never used in training.</dd></div>
+      <div><dt>Prompt-only baseline</dt><dd>The score of a good prompt without any training. The tuned model must beat it.</dd></div>
+      <div><dt>Merging</dt><dd>Adding the adapter into the base weights, so that one normal model remains.</dd></div>
+    </dl>
+  </div>
+
   <h2>Pipeline at a glance</h2>
 
   <div class="flow" role="list" aria-label="QLoRA fine-tuning pipeline for a text task">
@@ -93,12 +109,12 @@
     <div class="co-head">Versions this page assumes</div>
     <p>
       Library versions: transformers 5.x, trl 1.x, and recent peft and bitsandbytes.
-      TRL is the Hugging Face library for supervised fine-tuning and preference training. These names changed in
+      TRL is the Hugging Face library for supervised fine-tuning and for training on pairs of better and worse answers (preference training). These names changed in
       recent versions. You need this list only if you adapt an older script:
     </p>
     <ul>
       <li><code>SFTConfig(max_seq_length=...)</code> became <code>max_length</code>.</li>
-      <li><code>DataCollatorForCompletionOnlyLM</code> is gone from recent TRL. Use <code>completion_only_loss</code> for prompt-completion data. Use <code>assistant_only_loss</code> for conversational data; it needs a chat template with generation markers.</li>
+      <li><code>DataCollatorForCompletionOnlyLM</code> is gone from recent TRL. Use <code>completion_only_loss</code> for prompt-completion data. Use <code>assistant_only_loss</code> for conversational data; it needs a chat template that marks which tokens the assistant wrote.</li>
       <li><code>torch_dtype=</code> became <code>dtype=</code>.</li>
       <li>On transformers v5, a warmup ratio goes in <code>warmup_steps</code> as a float below 1.</li>
     </ul>
@@ -119,7 +135,7 @@
 
   <table class="libs">
     <tr><th>Tuning is justified when</th><th>Tuning is not justified when</th></tr>
-    <tr><td><strong>Consistent format or style</strong>: the output must always follow a schema, a house tone or a fixed template, and with prompting alone 2 to 5% of outputs still break the rule</td><td>The prompt-only baseline already meets the target, or would if you let the model produce only output that fits a schema (<a href="../05-extraction/structured-extraction-with-llms.html">Structured Extraction with LLMs, M5.2</a>)</td></tr>
+    <tr><td><strong>Consistent format or style</strong>: the output must always follow a schema, your company's writing style or a fixed template, and with prompting alone 2 to 5% of outputs still break the rule</td><td>The prompt-only baseline already meets the target, or would if you let the model produce only output that fits a schema (<a href="../05-extraction/structured-extraction-with-llms.html">Structured Extraction with LLMs, M5.2</a>)</td></tr>
     <tr><td><strong>Domain language</strong>: clinical, legal or internal jargon that the base model misreads</td><td>The gap is <em>knowledge</em> that changes weekly, such as a product catalog, policies or prices. Use retrieval-augmented generation (RAG).</td></tr>
     <tr><td><strong>Cost</strong>: a tuned 1 to 8&nbsp;B model can replace a large hosted model on a narrow, high-volume task</td><td>Volume is low: a few thousand calls a day rarely pays back the tuning and hosting effort</td></tr>
     <tr><td><strong>Latency or location</strong>: the model must run on your GPUs, on-device, or in under 200&nbsp;ms</td><td>The task has a closed label set: an encoder classifier (a small model that only picks labels, <a href="../08-fine-tuning/full-finetune-with-trainer.html">M8.1</a>) is cheaper still</td></tr>
@@ -142,7 +158,7 @@
 
   <table class="libs">
     <tr><th>Goal</th><th>Examples (rule of thumb)</th><th>Notes</th></tr>
-    <tr><td>Output format, house style</td><td>200 to 1,000</td><td>Quality and consistency beat volume; one inconsistent example teaches inconsistency</td></tr>
+    <tr><td>Output format, writing style</td><td>200 to 1,000</td><td>Quality and consistency beat volume; one inconsistent example teaches inconsistency</td></tr>
     <tr><td>Narrow extraction, or classification done by generation</td><td>500 to 5,000</td><td>Cover every field and edge case; include "field absent" examples</td></tr>
     <tr><td>Replacing a large model (distillation)</td><td>2,000 to 20,000</td><td>Generated by the large model, then checked by people (<a href="../08-fine-tuning/distilling-llm-to-small-model.html">Distilling an LLM into a Small Model, M8.3</a>)</td></tr>
     <tr><td>Domain language</td><td>tens of thousands, or continued pretraining</td><td>Continued pretraining means more training on plain text. See <a href="../08-fine-tuning/debugging-and-domain-adaptation.html">Debugging Training &amp; Domain Adaptation (M8.4)</a></td></tr>
@@ -298,6 +314,32 @@ assert (labels != -100).sum() &gt; 0, "completion fully truncated: raise max_len
     limited (low-rank) changes, but these are usually enough for one task.
   </p>
   <p>
+    B starts as all zeros, so B·A is zero too. Before the first training step, the model with its adapter gives
+    exactly the same answers as the base model. The code builds one such layer by hand:
+  </p>
+
+<pre data-run><code>import torch
+
+torch.manual_seed(0)
+d, r, alpha = 512, 8, 16
+W = torch.randn(d, d) * 0.02          # frozen weight matrix
+A = torch.randn(r, d) * 0.01          # trainable, starts random
+B = torch.zeros(d, r)                 # trainable, starts at zero
+x = torch.randn(d)                    # one input vector
+
+def lora_layer(x):
+    return W @ x + (alpha / r) * (B @ (A @ x))
+
+print("trainable numbers:", A.numel() + B.numel(), "of", W.numel())
+print("same as base at the start:", torch.equal(lora_layer(x), W @ x))
+#> trainable numbers: 8192 of 262144
+#> same as base at the start: True
+
+B = torch.randn(d, r) * 0.01          # pretend that training changed B
+merged = W + (alpha / r) * B @ A      # what merging computes, see "Ship" below
+print("merged gives the same output:", torch.allclose(lora_layer(x), merged @ x, atol=1e-5))
+#> merged gives the same output: True</code></pre>
+  <p>
     A second setting, alpha, controls how strongly the change counts. PEFT multiplies that product by <code>lora_alpha / r</code> before adding it. So
     with r = 16 and alpha = 32, the update is scaled by 2. If you double r and keep alpha fixed, each update is
     scaled down by half. Keeping the ratio fixed avoids that shift. PEFT also offers
@@ -334,7 +376,7 @@ assert (labels != -100).sum() &gt; 0, "completion fully truncated: raise max_len
   </p>
 
   <table class="libs">
-    <tr><th>Base size</th><th>QLoRA (4-bit)</th><th>LoRA (bf16 base)</th><th>Full fine-tune (≈16 B/param + act.)</th><th>Smallest sensible GPU for QLoRA</th></tr>
+    <tr><th>Base size</th><th>QLoRA (4-bit)</th><th>LoRA (bf16 base)</th><th>Full fine-tune (≈16 bytes per parameter + activations)</th><th>Smallest sensible GPU for QLoRA</th></tr>
     <tr><td>0.5 to 1.5&nbsp;B</td><td>~4 to 8&nbsp;GB</td><td>~6 to 12&nbsp;GB</td><td>~10 to 30&nbsp;GB</td><td>T4 16&nbsp;GB</td></tr>
     <tr><td>3 to 4&nbsp;B</td><td>~8 to 14&nbsp;GB</td><td>~12 to 22&nbsp;GB</td><td>~60 to 80&nbsp;GB</td><td>L4 / A10G 24&nbsp;GB</td></tr>
     <tr><td>7 to 9&nbsp;B</td><td>~12 to 22&nbsp;GB</td><td>~22 to 35&nbsp;GB</td><td>multi-GPU</td><td>L4 / A10G 24&nbsp;GB (tight), L40S 48&nbsp;GB</td></tr>
@@ -477,15 +519,41 @@ print("tuned", score(llm.chat(convs, sp, lora_request=LoRARequest("extract", 1, 
     plain model with no adapter code at run time. Merge into a bf16 copy of the base, not the 4-bit one. Merging
     into 4-bit weights means rounding the result to 4 bits again. The LoRA update is small, and that rounding can erase part of it.
   </p>
+  <p>
+    The next block shows this with the matrices from the hand-made layer above. It uses a simple 4-bit rounding with 16 evenly
+    spaced values (NF4 spaces them differently, but the effect is the same). One step between two of these values
+    is about 12 times larger than a typical LoRA change.
+  </p>
 
-<pre><code># Merge: load the base in bf16 (NOT 4-bit), apply the adapter, fold it into the weights
+<pre data-run><code>def round_4bit(M, block=64):
+    """Store each block of 64 weights with 16 possible values."""
+    m = M.reshape(-1, block)
+    step = m.abs().amax(dim=1, keepdim=True) / 7.5
+    return (((m / step - 0.5).round() + 0.5).clamp(-7.5, 7.5) * step).reshape(M.shape)
+
+update = (alpha / r) * B @ A
+base4 = round_4bit(W)                                      # the base model as QLoRA stores it
+kept_4bit = round_4bit(base4 + update) - base4             # merge, then round to 4 bits again
+kept_bf16 = (base4 + update).to(torch.bfloat16).float() - base4   # merge in 16 bits
+
+for name, kept in [("4-bit", kept_4bit), ("bf16", kept_bf16)]:
+    print(name, "error relative to the update:", round(((kept - update).norm() / update.norm()).item(), 2))
+#> 4-bit error relative to the update: 1.06
+#> bf16 error relative to the update: 0.06</code></pre>
+
+  <p>
+    With 4-bit rounding, the error is as large as the update itself, so the training effect is lost. With 16 bits, about 94% of it is kept.
+    The numbers are illustrative: a real update can be larger than this one.
+  </p>
+
+<pre><code># Merge: load the base in bf16 (NOT 4-bit), apply the adapter, add it into the weights
 import torch
 from peft import PeftModel
 from transformers import AutoModelForCausalLM
 
 base = AutoModelForCausalLM.from_pretrained(BASE, dtype=torch.bfloat16, device_map="auto")
 merged = PeftModel.from_pretrained(base, "adapters/extract-v1").merge_and_unload()
-merged.save_pretrained("models/qwen3-4b-extract-v1", safe_serialization=True)
+merged.save_pretrained("models/qwen3-4b-extract-v1")
 tok.save_pretrained("models/qwen3-4b-extract-v1")      # ship the SAME chat template
 # QLoRA trained against 4-bit weights, so the bf16 merge is a slightly different model. Re-run the gold eval.</code></pre>
 

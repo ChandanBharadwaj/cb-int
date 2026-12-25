@@ -30,6 +30,22 @@
     which explains embeddings, cosine similarity, thresholds and candidate search.
   </p>
 
+  <div class="keyterms" aria-label="Key terms on this page">
+    <div class="keyterms__title">Key terms on this page</div>
+    <dl>
+      <div><dt>Clustering</dt><dd>Grouping texts by similarity, without labels. The groups (clusters) are found, not given.</dd></div>
+      <div><dt>Centroid</dt><dd>The center of a cluster: the average of its vectors.</dd></div>
+      <div><dt>Dimensionality reduction</dt><dd>Turning long vectors into much shorter ones while keeping similar texts close. UMAP and PCA do this.</dd></div>
+      <div><dt>HDBSCAN</dt><dd>A clustering method that finds places where many points lie close together. It labels isolated points −1 (noise).</dd></div>
+      <div><dt>Silhouette</dt><dd>A score from −1 to 1 that says how much closer points are to their own cluster than to the next one.</dd></div>
+      <div><dt>c-TF-IDF</dt><dd>Picks words that are frequent in one cluster and rare in the others. They serve as keywords for the cluster.</dd></div>
+      <div><dt>Record linkage <span class="abbr">(entity resolution)</span></dt><dd>Deciding which records describe the same real thing, such as one company.</dd></div>
+      <div><dt>Blocking</dt><dd>A cheap rule that proposes likely pairs, such as "same postcode". Only those pairs get a precise score.</dd></div>
+      <div><dt>Connected components</dt><dd>Groups in which every record can be reached from every other through a chain of accepted matches.</dd></div>
+      <div><dt>Two-tower model</dt><dd>One encoder per side, for example CVs and jobs. Both write into the same vector space, so one side can search the other.</dd></div>
+    </dl>
+  </div>
+
   <h2>Pipeline at a glance</h2>
 
   <div class="flow-title">Clustering unlabeled text</div>
@@ -111,6 +127,10 @@ print(emb.shape)       # (48210, 768)</code></pre>
     Reduce to 2 dimensions only for plots, never for clustering. In a 2-D UMAP plot, the distance
     between far-apart groups of points means nothing, so two groups may look close by accident.
   </p>
+  <p>
+    In the code, <code>n_neighbors=15</code> tells UMAP how many near points count as the neighborhood of
+    each point. <code>min_dist=0.0</code> lets similar points sit very close together, which helps HDBSCAN.
+  </p>
 
 <pre><code>import umap
 from sklearn.decomposition import PCA
@@ -150,6 +170,8 @@ x2 = umap.UMAP(n_neighbors=15, n_components=2, min_dist=0.1, metric="cosine",
 
   <p>
     The code runs all three. For HDBSCAN, <code>min_cluster_size=40</code> means that a group needs at least 40 texts to count.
+    A higher <code>min_samples</code> makes it stricter, so more texts end up as noise. The setting <code>"eom"</code> (excess of mass)
+    prefers a few stable, larger clusters over many tiny ones.
   </p>
 
 <pre><code>from sklearn.cluster import HDBSCAN, MiniBatchKMeans, AgglomerativeClustering
@@ -202,23 +224,40 @@ for k in (20, 30, 40, 60, 80, 120):
     There are three kinds of evidence, from least to most valuable.
   </p>
   <ul>
-    <li><strong>Internal</strong> metrics (silhouette, Davies-Bouldin) need no labels. They only measure how tight and how well separated the groups are, not whether the topics make sense.</li>
+    <li><strong>Internal</strong> metrics need no labels. Examples are silhouette and Davies-Bouldin, which compares the spread inside clusters with the distance between them. They only measure how tight and how well separated the groups are, not whether the topics make sense.</li>
     <li><strong>External</strong> metrics need a labeled sample. <strong>Purity</strong> is the share of each cluster that belongs to its most common label. If 8 of 10 messages in a cluster are tagged "billing", its purity is 0.8. <strong>NMI</strong> (Normalized Mutual Information) measures how much the clusters tell you about the labels, from 0 (nothing) to 1 (everything). <strong>ARI</strong> (Adjusted Rand Index) checks pairs of items: do the clusters and the labels agree on which pairs belong together? It is corrected for chance, so 0 means no better than random and 1 is perfect.</li>
     <li><strong>Human inspection</strong> makes the final call. Show a reviewer 10 random members per cluster and ask: "Is this one thing, and would we act on it?"</li>
   </ul>
   <p>
-    The code scores the clusters against a few hundred tickets that agents already tagged. It then writes
-    a sheet with 10 random messages per cluster for the human review.
+    Do not trust purity alone. It always rises when you make more clusters. With one text per cluster,
+    every cluster is "pure" and purity is 1.0, but nothing was grouped. The example below has 10 tickets with two true labels.
   </p>
 
-<pre><code>import numpy as np
-import pandas as pd
+<pre data-run><code>import numpy as np
 from sklearn.metrics import adjusted_rand_score, normalized_mutual_info_score
 from sklearn.metrics.cluster import contingency_matrix
 
 def purity(y_true, y_pred) -&gt; float:
-    m = contingency_matrix(y_true, y_pred)
+    m = contingency_matrix(y_true, y_pred)      # rows: true labels, columns: clusters
     return m.max(axis=0).sum() / m.sum()
+
+true = ["billing"] * 5 + ["shipping"] * 5
+two_clusters = [0, 0, 0, 0, 1, 1, 1, 1, 1, 1]   # one billing ticket in the wrong cluster
+one_each = list(range(10))                      # every ticket is its own cluster
+
+for name, pred in [("two clusters", two_clusters), ("one each", one_each)]:
+    print(f"{name}: purity={purity(true, pred):.2f} "
+          f"NMI={normalized_mutual_info_score(true, pred):.2f} ARI={adjusted_rand_score(true, pred):.2f}")
+#> two clusters: purity=0.90 NMI=0.62 ARI=0.60
+#> one each: purity=1.00 NMI=0.46 ARI=0.00</code></pre>
+
+  <p>
+    ARI is 0 for the useless clustering, so report it next to purity.
+    The next code block scores the clusters against a few hundred tickets that agents already tagged. It then writes
+    a sheet with 10 random messages per cluster for the human review.
+  </p>
+
+<pre><code>import pandas as pd
 
 # A few hundred items that agents already tagged with a queue
 gold = pd.read_parquet("tagged_sample.parquet")            # columns: idx, queue
@@ -251,9 +290,9 @@ pd.DataFrame(sheet, columns=["cluster", "text"]).to_csv("review.csv", index=Fals
     <div class="plain"><b>In plain words:</b> a term's weight in cluster c is its share of the words in that cluster (tf) times a log factor. The log factor is large when the term is rare across all clusters. A is the average number of words per cluster, and f<sub>t</sub> is the term's total count over all clusters. So "refund" scores high in a refund cluster. "Please" appears in every cluster and scores low.</div>
   </div>
 
-  <p>The first block computes these keywords. The second block sends them to an LLM with the 8 messages closest to the cluster center, and gets back a name and a definition.</p>
+  <p>The first block computes these keywords for a tiny example with three clusters. The second block runs the same function on the real clusters. It sends the keywords to an LLM, with the 8 messages closest to the cluster center, and gets back a name and a definition.</p>
 
-<pre><code>import numpy as np
+<pre data-run><code>import numpy as np
 from sklearn.feature_extraction.text import CountVectorizer
 
 def ctfidf_keywords(texts: list[str], labels: np.ndarray, top_n: int = 8) -&gt; dict[int, list[str]]:
@@ -269,12 +308,23 @@ def ctfidf_keywords(texts: list[str], labels: np.ndarray, top_n: int = 8) -&gt; 
     vocab = cv.get_feature_names_out()
     return {c: [vocab[j] for j in w[i].argsort()[::-1][:top_n]] for i, c in enumerate(clusters)}
 
-keywords = ctfidf_keywords(texts, labels_hdb)
-print(keywords[7])
-# ['refund', 'charged twice', 'double charge', 'duplicate payment', ...]   illustrative</code></pre>
+toy = ["please refund my order", "refund the double charge please",
+       "please track my parcel", "parcel is late, track it please",
+       "please reset my password", "password reset link please"]
+for c, words in ctfidf_keywords(toy, np.array([0, 0, 1, 1, 2, 2]), top_n=2).items():
+    print(c, sorted(words))
+#> 0 ['refund', 'refund order']
+#> 1 ['parcel', 'track']
+#> 2 ['password', 'reset']</code></pre>
+
+  <p>"Please" appears in all six messages, so its log factor is small and it is not a keyword of any cluster.</p>
 
 <pre><code>from openai import OpenAI
 from pydantic import BaseModel
+
+keywords = ctfidf_keywords(texts, labels_hdb)
+print(keywords[7])
+# ['refund', 'charged twice', 'double charge', 'duplicate payment', ...]   illustrative
 
 llm = OpenAI(base_url="http://llm-gateway:8000/v1", api_key="unused")
 
@@ -325,7 +375,7 @@ def name_cluster(cid: int) -&gt; ClusterName:
     In the code, <code>assign_online</code> handles one new message, and <code>stable_ids</code> maps new cluster ids to the old ones after a batch run.
   </p>
 
-<pre><code>import numpy as np
+<pre data-run><code>import numpy as np
 from scipy.optimize import linear_sum_assignment
 
 def centroids(emb: np.ndarray, labels: np.ndarray) -&gt; tuple[np.ndarray, np.ndarray]:
@@ -348,7 +398,17 @@ def stable_ids(old_ids, old_c, new_ids, new_c, min_sim: float = 0.8) -&gt; dict[
         if int(n) not in mapping:
             mapping[int(n)] = next_id                            # a genuinely new theme
             next_id += 1
-    return mapping</code></pre>
+    return mapping
+
+# Three old clusters. The new run found the same themes in another order, plus a new one (id 3).
+old_ids, old_c = np.array([0, 1, 2]), np.eye(4)[[0, 1, 2]]
+new_ids, new_c = np.array([0, 1, 2, 3]), np.eye(4)[[1, 2, 0, 3]]
+print(stable_ids(old_ids, old_c, new_ids, new_c))
+#> {0: 1, 1: 2, 2: 0, 3: 3}
+
+print(assign_online(np.array([0.1, 0.99, 0.0, 0.0]), old_ids, old_c),    # close to cluster 1
+      assign_online(np.array([0.5, 0.5, 0.5, 0.5]), old_ids, old_c))     # between all of them
+#> 1 -1</code></pre>
 
   <h2>Text matching and record linkage</h2>
 
@@ -430,14 +490,21 @@ a, b = "ACME Holdings Ltd.", "Acme Holdings Limited (UK)"
 na, nb = normalise_company(a), normalise_company(b)
 print(na, "|", nb)                                          # acme holdings | acme holdings uk
 print(Levenshtein.distance(na, nb))                         # 3
-print(round(JaroWinkler.normalized_similarity(na, nb), 3))  # 0.962
+print(round(JaroWinkler.normalized_similarity(na, nb), 3))  # 0.963
 print(fuzz.token_set_ratio(na, nb))                         # 100.0  (one token set contains the other)
 
 # Compare one query against many choices, vectorized and multi-threaded
 choices = ["acme holdings", "acme logistics", "acne holdings", "zenith holdings"]
 print(process.extract("acme holding", choices, scorer=fuzz.WRatio, limit=3,
                       processor=utils.default_process))
-# [('acme holdings', 96.0, 0), ('acne holdings', 88.0, 2), ('acme logistics', 72.0, 1)]  illustrative</code></pre>
+# WRatio is a weighted mix of several ratios. Each result is (text, score 0-100, position in the list).
+# [('acme holdings', 96.0, 0), ('acne holdings', 88.0, 2), ('zenith holdings', 66.7, 3)]</code></pre>
+
+  <p>
+    Look at "acne holdings": it scores 88, although it is a different company. One changed letter in a short name
+    barely lowers the score. A string measure cannot know that this letter matters. That is why the
+    pipeline below adds more evidence, such as the postcode.
+  </p>
 
   <h3>Block</h3>
 
@@ -479,7 +546,8 @@ JOIN company b
  AND a.id &lt; b.id
  AND a.country = b.country;
 
--- Look up one incoming name: nearest by trigram distance (ORDER BY &lt;-&gt; needs a GiST index)
+-- Look up one incoming name: nearest by trigram distance.
+-- ORDER BY &lt;-&gt; needs a GiST index, an index type that can return rows sorted by distance.
 CREATE INDEX company_name_trgm_gist ON company USING gist (name_norm gist_trgm_ops);
 SELECT id, name, similarity(name_norm, 'acme holding') AS sim
 FROM company ORDER BY name_norm &lt;-&gt; 'acme holding' LIMIT 10;</code></pre>
@@ -567,7 +635,7 @@ clf.fit(X, y)</code></pre>
     completeness separately, so you know which stage loses matches.
   </p>
 
-<pre><code>from collections import defaultdict
+<pre data-run><code>from collections import defaultdict
 from itertools import combinations
 import numpy as np
 from scipy.sparse import coo_matrix
@@ -594,8 +662,22 @@ def pairwise_prf(pred_labels, true_labels) -&gt; tuple[float, float, float]:
     r = tp / len(true) if true else 1.0
     return p, r, 2 * p * r / (p + r) if p + r else 0.0
 
-sizes = np.bincount(pred_entities := entities_from_pairs(len(records), accepted))
-print("largest entity:", sizes.max())          # a 500-record "company" means chaining</code></pre>
+# 6 records of 3 real companies: records 0-2, records 3-4 and record 5
+true_entities = [0, 0, 0, 1, 1, 2]
+good = [(0, 1), (1, 2), (3, 4)]
+one_bad_link = good + [(2, 3)]                 # joins two different companies
+
+for accepted in (good, one_bad_link):
+    pred = entities_from_pairs(6, accepted)
+    print("largest entity:", np.bincount(pred).max(), "precision, recall, F1:",
+          [round(v, 2) for v in pairwise_prf(pred, true_entities)])
+#> largest entity: 3 precision, recall, F1: [1.0, 1.0, 1.0]
+#> largest entity: 5 precision, recall, F1: [0.4, 1.0, 0.57]</code></pre>
+
+  <p>
+    One wrong link out of four cut precision from 1.0 to 0.4. It joined a group of 3 with a group of 2, which
+    created 6 false pairs at once. In production, watch the size of the largest entity. A "company" with 500 records usually means chaining.
+  </p>
 
   <h2>Semantic matching for recommendations</h2>
 
@@ -670,7 +752,7 @@ model.save_pretrained("models/cv-job-matcher/final")
     <p><strong>Trusting silhouette over people.</strong> A higher silhouette can come from clusters that split by writing style or language instead of intent. Always read samples before choosing.</p>
     <p><strong>Clustering repeated standard text (boilerplate).</strong> Greetings, signatures, templates and ids dominate similarity. Clean and dedup before embedding. Otherwise the top clusters are "Hi team" and "Sent from my iPhone".</p>
     <p><strong>Treating clusters as final classes.</strong> Clusters are a draft taxonomy. Without definitions and proper labeling (M4.1), a classifier trained on cluster ids learns whatever the embedding model happened to group together.</p>
-    <p><strong>Joining groups through chains without limits.</strong> One weak link can merge two big entities. Cap component sizes and use stricter edges for closure.</p>
+    <p><strong>Joining groups through chains without limits.</strong> One weak link can merge two big entities. Cap component sizes and use a stricter threshold for links that join groups.</p>
     <p><strong>Evaluating matchers on random pairs.</strong> Almost all random pairs are easy non-matches, so every matcher looks accurate. Sample evaluation pairs from the blocking output, with some from every score range (stratified by score).</p>
   </div>
 
@@ -737,7 +819,7 @@ model.save_pretrained("models/cv-job-matcher/final")
     <details>
       <summary>What is a two-tower model and how would you build job-to-CV matching with one?</summary>
       <div>
-        <p>A two-tower model encodes each side, here CVs and job ads, into the same vector space with separate or shared encoders. Job vectors are precomputed and searched with ANN, while the CV is encoded at request time. I would start with a pretrained sentence-embedding model. I would fine-tune it with MultipleNegativesRankingLoss on past positive pairs, such as hires or successful applications, using in-batch negatives and mined hard negatives. At serving time, structured constraints like location, work rights and seniority go into SQL filters. A model that also sees structured features re-ranks the top candidates. Offline recall@k on held-out hires and online A/B tests on applications or interviews decide whether it ships.</p>
+        <p>A two-tower model encodes each side, here CVs and job ads, into the same vector space with separate or shared encoders. Job vectors are precomputed and searched with ANN, while the CV is encoded at request time. I would start with a pretrained sentence-embedding model. I would fine-tune it with MultipleNegativesRankingLoss on past positive pairs, such as hires or successful applications, using in-batch negatives (the other jobs in the batch) and hard negatives (wrong jobs that look similar). At serving time, structured constraints like location, work rights and seniority go into SQL filters. A model that also sees structured features re-ranks the top candidates. Offline recall@k on held-out hires and online A/B tests on applications or interviews decide whether it ships.</p>
       </div>
     </details>
   </div>
