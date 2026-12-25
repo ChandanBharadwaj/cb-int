@@ -1,0 +1,891 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Generation Metrics — AI &amp; Machine Learning</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22>🧠</text></svg>">
+  <link rel="stylesheet" href="../assets/css/site.css">
+  <link rel="stylesheet" href="../assets/css/chrome.css">
+</head>
+<body data-page="n07-evaluation/generation-metrics">
+<main id="content">
+
+  <h1>Generation Metrics</h1>
+
+  <p>
+    In text-to-text tasks the model writes new text. Examples are summarization, translation, rewriting, grammatical
+    error correction, answer generation and text-to-SQL. Many different outputs are correct. The usual way to score is to compare
+    the output with a reference: one good answer written by a person. That covers only one of the many correct answers.
+    So automatic metrics measure <em>something correlated with</em>
+    quality, never quality itself. This page covers the metric families you will meet:
+    n-gram overlap, edit distance, embedding similarity, learned metrics, perplexity, diversity and length,
+    readability, and task-specific checks such as factual consistency and execution accuracy. Each comes with its
+    formula, a worked example, the standard library, and the cases where it misleads. Large language model (LLM)
+    judges and human evaluation are on the next page
+    (<a href="llm-judges-faithfulness-human-eval.html">LLM Judges, Faithfulness &amp; Human Eval, N7.5</a>).
+  </p>
+  <div class="keyterms" aria-label="Key terms on this page">
+    <div class="keyterms__title">Key terms on this page</div>
+    <dl>
+      <div><dt>Hypothesis</dt><dd>The text that the model produced. Other names are candidate and prediction.</dd></div>
+      <div><dt>Reference</dt><dd>A good answer written by a person, to compare the hypothesis with.</dd></div>
+      <div><dt>n-gram</dt><dd>A run of n words in a row. "the cat" is a 2-gram (bigram). One word is a unigram.</dd></div>
+      <div><dt>Precision and recall</dt><dd>Here: the share of the hypothesis found in the reference, and the share of the reference found in the hypothesis. The F-score combines both.</dd></div>
+      <div><dt>Segment and corpus</dt><dd>A segment is one output, often one sentence. The corpus is the whole test set.</dd></div>
+      <div><dt>Edit distance</dt><dd>The smallest number of changes that turn one text into the other.</dd></div>
+      <div><dt>Learned metric</dt><dd>A neural network that scores text, often trained on human ratings.</dd></div>
+      <div><dt>Faithfulness</dt><dd>The output states only what the source supports. Also called factual consistency.</dd></div>
+      <div><dt>Perplexity <span class="abbr">(PPL)</span></dt><dd>How surprised a language model is by a text. Lower means a better fit.</dd></div>
+    </dl>
+  </div>
+
+  <p>
+    <a href="classification-metrics.html">Classification Metrics (N7.2)</a> explains precision, recall and
+    the F-score in general.
+  </p>
+
+  <aside class="depths" aria-label="Where else the course teaches this topic">
+    <p class="depths-title">Metrics and evaluation across the course</p>
+    <ul>
+      <li><span class="lvl">For tables</span><span><span class="what">Which number to report, and how to pick a threshold:</span> <a href="../c1-core-toolkit/metrics-and-evaluation.html">Metrics &amp; Evaluation (C1.5)</a></span></li>
+      <li><span class="lvl">How it works</span><span><span class="what">The same metrics in the Middle, and LLM benchmarks:</span> <a href="../m03-neural-nets/measuring-models.html">Measuring Models: Precision, Recall, F1 (M3.6)</a>, <a href="../m11-llm-era/llm-benchmarks-and-evaluation.html">LLM Benchmarks &amp; Evaluation (M11.4)</a></span></li>
+      <li class="here"><span class="lvl">On a task</span><span><span class="what">Test sets, metrics per text task, LLM judges:</span> <a href="../n07-evaluation/eval-design-and-gold-sets.html">Designing an Evaluation &amp; Gold Sets (N7.1)</a>, <a href="../n07-evaluation/classification-metrics.html">Classification Metrics (N7.2)</a>, <a href="../n07-evaluation/extraction-metrics.html">Sequence-Labeling &amp; Extraction Metrics (N7.3)</a>, <strong>this page</strong>, <a href="../n07-evaluation/llm-judges-faithfulness-human-eval.html">LLM Judges, Faithfulness &amp; Human Eval (N7.5)</a></span></li>
+    </ul>
+  </aside>
+
+  <h2>Pipeline at a glance</h2>
+
+  <div class="flow" role="list" aria-label="Generation evaluation pipeline">
+    <div class="stage in" role="listitem">
+      <span class="st-name">Generate outputs</span>
+      <span class="st-lib">vLLM · transformers · API</span>
+      <span class="st-note">fixed prompt, decoding, seed</span>
+    </div>
+    <div class="stage" role="listitem">
+      <span class="st-name">Normalize</span>
+      <span class="st-lib">detokenize · unicodedata</span>
+      <span class="st-note">same text form as references</span>
+    </div>
+    <div class="stage" role="listitem">
+      <span class="st-name">Overlap &amp; edit metrics</span>
+      <span class="st-lib">sacrebleu · rouge-score · jiwer</span>
+      <span class="st-note">BLEU, chrF, ROUGE, TER, WER</span>
+    </div>
+    <div class="stage" role="listitem">
+      <span class="st-name">Learned metrics</span>
+      <span class="st-lib">bert-score · unbabel-comet · MetricX</span>
+      <span class="st-note">semantic similarity, quality</span>
+    </div>
+    <div class="stage warn" role="listitem">
+      <span class="st-name">Task checks</span>
+      <span class="st-lib">SummaC · AlignScore · ERRANT · sqlite3</span>
+      <span class="st-note">factuality, edits, execution</span>
+    </div>
+    <div class="stage" role="listitem">
+      <span class="st-name">Intrinsic stats</span>
+      <span class="st-lib">torch · textstat · numpy</span>
+      <span class="st-note">perplexity, diversity, length</span>
+    </div>
+    <div class="stage out" role="listitem">
+      <span class="st-name">Report + judge</span>
+      <span class="st-lib">signatures · N7.5</span>
+      <span class="st-note">metric table, then LLM/human check</span>
+    </div>
+  </div>
+
+  <h2>Why generation is hard to score</h2>
+
+  <p>
+    Ask a model to "Summarize this ticket". "Customer was billed twice and wants a refund" and "Duplicate charge on order
+    A-4471; refund requested" are both good answers. They share almost no words. If one is the reference, a metric that compares words will give the other a low score.
+    Three things follow from this:
+  </p>
+  <ul>
+    <li><strong>Reference-based metrics reward similarity to one reference</strong>, not correctness. Several references per input help, but most datasets have only one.</li>
+    <li><strong>System level vs segment level.</strong> A segment is one output, often one sentence. Averaged over thousands of segments, a metric can rank whole systems in the same order as humans. The same metric can be nearly useless for judging one segment. BLEU, a word-overlap metric explained below, is the classic example.</li>
+    <li><strong>Different properties need different metrics.</strong> Adequacy (meaning preserved), fluency (reads like natural language), factual consistency with a source, style, length and safety are separate properties. No single number covers them all.</li>
+  </ul>
+
+  <h2>Generate outputs</h2>
+
+  <p>
+    Fix and log everything that changes outputs: the model and its revision, the prompt template version, decoding
+    parameters, maximum tokens and the seed. Decoding is how the model picks each next token. Greedy decoding (temperature 0) always takes the most likely one, so one run per input is usually enough.
+    It gives almost the same output each time, but not exactly: request batching and floating-point arithmetic on the GPU can still
+    change a few outputs between runs. If production samples at temperature &gt; 0, evaluate several samples per input,
+    so the metric reflects how much real outputs vary.
+  </p>
+  <p>
+    The code generates one summary per ticket with fixed settings. It saves the outputs in a file named after a hash of those settings,
+    so you can always tell which settings produced which outputs.
+  </p>
+
+<pre><code>import json, hashlib
+from openai import OpenAI     # any OpenAI-compatible server: vLLM, TGI, a gateway
+
+client = OpenAI(base_url="http://vllm:8000/v1", api_key="unused")
+GEN = {"model": "Qwen/Qwen2.5-7B-Instruct", "temperature": 0.0, "max_tokens": 200, "seed": 7}
+PROMPT_V = "summ-v4"
+SYSTEM = "Summarise the support ticket in one sentence for an agent. Do not add facts."
+
+def generate(text: str) -&gt; str:
+    r = client.chat.completions.create(
+        messages=[{"role": "system", "content": SYSTEM}, {"role": "user", "content": text}], **GEN)
+    return r.choices[0].message.content.strip()
+
+outputs = [{"id": ex["id"], "hyp": generate(ex["source"]), "ref": ex["reference"]} for ex in gold]
+run_id = hashlib.sha1(json.dumps([GEN, PROMPT_V, SYSTEM]).encode()).hexdigest()[:10]
+json.dump({"config": GEN, "prompt": PROMPT_V, "outputs": outputs},
+          open(f"runs/{run_id}.json", "w"), ensure_ascii=False)</code></pre>
+
+  <h2>Overlap &amp; edit metrics</h2>
+
+  <p>
+    These metrics compare the words or characters of the output with a reference. They need no model, so they are fast and
+    repeatable. Overlap metrics count shared pieces. Edit metrics count the changes needed to turn one text into the other.
+  </p>
+
+  <h3>BLEU</h3>
+  <p><strong>Measures:</strong> how many of the output's n-grams (runs of n = 1 to 4 words) appear in the reference(s). BLEU (Bilingual Evaluation Understudy) computes one precision for each n and combines the four with a geometric mean: multiply them and take the fourth root. One low precision pulls the result down strongly. It then applies a penalty for outputs shorter than the reference. Papineni et al. (2002) designed it to score machine translation (MT) over a whole corpus (the full test set).</p>
+  <div class="formula">
+    <div class="math">BLEU = BP · exp( Σ<sub>n=1..4</sub> ¼ · log p<sub>n</sub> ),&nbsp;&nbsp; BP = 1 if c &gt; r, else e<sup>1 − r/c</sup></div>
+    <div class="plain"><b>p<sub>n</sub></b>: modified n-gram precision. Each hypothesis n-gram counts at most as often as it appears in a reference. This is called clipping, and it stops a model from scoring well by repeating "the". <b>c</b>: hypothesis length; <b>r</b>: reference length, both summed over the corpus. BP is the brevity penalty. The exp and log together are the geometric mean.</div>
+  </div>
+  <p>
+    <strong>By hand:</strong> reference "the cat is on the mat", hypothesis "the cat the cat on the mat" (7 tokens).
+    Unigrams: "the" appears 3 times but only 2 times in the reference, and "cat" twice but once. Clipped matches are 2 + 1 + 1 (on) + 1 (mat) = 5, so p<sub>1</sub> = 5/7.
+    Bigrams "the cat" (clipped to 1), "on the" and "the mat" match, so p<sub>2</sub> = 3/6. Among trigrams only "on the mat" matches, so p<sub>3</sub> = 1/5.
+    No 4-gram matches, so p<sub>4</sub> = 0/4. Since c = 7 &gt; r = 6, BP = 1. Unsmoothed BLEU is 0, because log 0 is −∞.
+    Smoothing replaces such a zero with a small number. The default <em>exp</em> smoothing in the sacreBLEU library uses 1/(2 × 4) = 0.125 here. That gives
+    exp(¼(log 0.714 + log 0.5 + log 0.2 + log 0.125)) = <strong>30.74</strong>.
+    Now an example of the brevity penalty: hypothesis "the cat" has p<sub>1</sub> = p<sub>2</sub> = 100%, but BP = e<sup>1 − 6/2</sup> = 0.135, so BLEU = 13.5.
+    That output has no 3-grams at all, so this score uses only n = 1 and 2 (<em>effective order</em>). sacreBLEU does this in
+    <code>sentence_bleu</code>. In <code>corpus_score</code> it is off by default, and a corpus with only this output scores 0. In a real test set, other segments supply
+    the longer n-grams.
+  </p>
+  <p>
+    <strong>Corpus vs sentence level.</strong> Corpus BLEU sums n-gram counts over all segments, then computes one
+    score. The average of sentence-level BLEU scores is a different, noisier number. Always report corpus BLEU and the
+    <strong>signature</strong>, a string that records tokenization, casing, smoothing and version. BLEU values computed with
+    different tokenizers are not comparable.
+  </p>
+  <p><strong>Misleads when:</strong></p>
+  <ul>
+    <li>paraphrases and synonyms score zero;</li>
+    <li>a task with many valid outputs has only one reference;</li>
+    <li>someone uses sentence-level BLEU to judge individual outputs;</li>
+    <li>scores from different tokenizers or papers are compared;</li>
+    <li>it scores summarization, chat replies or LLM answers, where it correlates poorly with human judgment.</li>
+  </ul>
+
+  <p>
+    BLEU is short enough to write yourself. This version has no smoothing. It scores two outputs against one reference:
+  </p>
+
+<pre data-run><code>import math
+from collections import Counter
+
+def ngrams(tokens, n):
+    return [tuple(tokens[i:i + n]) for i in range(len(tokens) - n + 1)]
+
+def bleu_by_hand(hyp, ref):
+    hyp, ref = hyp.split(), ref.split()
+    log_sum = 0.0
+    for n in range(1, 5):
+        h, r = Counter(ngrams(hyp, n)), Counter(ngrams(ref, n))
+        matches = (h &amp; r).total()                     # &amp; keeps the smaller count: this is clipping
+        if matches == 0:
+            return 0.0                                # log 0 is minus infinity
+        log_sum += math.log(matches / h.total()) / 4
+    bp = 1.0 if len(hyp) &gt; len(ref) else math.exp(1 - len(ref) / len(hyp))
+    return 100 * bp * math.exp(log_sum)
+
+ref = "the customer was billed twice and wants a refund"
+print("one word changed:", round(bleu_by_hand("the customer was billed twice and wants no refund", ref), 1))
+print("good paraphrase: ", round(bleu_by_hand("client got a duplicate charge and asks for money back", ref), 1))
+#> one word changed: 75.1
+#> good paraphrase:  0.0</code></pre>
+
+  <p>
+    The first output says the opposite of the reference and scores 75. The second is correct and scores 0. (With sacreBLEU's
+    smoothing it gets 5.) BLEU sees shared words, not meaning.
+  </p>
+
+  <p>The next code computes corpus BLEU with the library and prints the signature. The last lines score a single sentence, the example from above.</p>
+
+<pre><code>import sacrebleu
+from sacrebleu.metrics import BLEU, CHRF, TER
+
+hyps = [o["hyp"] for o in outputs]
+refs = [o["ref"] for o in outputs]              # one reference per segment
+refs_b = [o.get("ref2", o["ref"]) for o in outputs]   # optional second reference set
+
+bleu = BLEU()                                   # tokenize="13a" default; "zh", "ja-mecab", "flores200" exist
+res = bleu.corpus_score(hyps, [refs, refs_b])   # list of reference *streams*
+print(res, "|", bleu.get_signature())
+# BLEU = 30.74 71.4/50.0/20.0/12.5 (BP = 1.000 ratio = 1.167 hyp_len = 7 ref_len = 6)
+#   | nrefs:1|case:mixed|eff:no|tok:13a|smooth:exp|version:2.6.0     (for the worked example)
+
+# Sentence level: only for debugging individual outputs
+s = sacrebleu.sentence_bleu("the cat the cat on the mat", ["the cat is on the mat"])
+print(round(s.score, 2), s.precisions, round(s.bp, 3))    # 30.74 [71.4, 50.0, 20.0, 12.5] 1.0</code></pre>
+
+  <h3>ROUGE-1, ROUGE-2, ROUGE-L, ROUGE-Lsum</h3>
+  <p><strong>Measures:</strong> ROUGE (Recall-Oriented Understudy for Gisting Evaluation) measures how many words and word sequences a generated summary shares with reference summaries. ROUGE-1 counts single words, ROUGE-2 counts word pairs, and ROUGE-L looks for the longest shared sequence. Lin (2004) designed it around recall. Today people usually report its F-score (F-measure).</p>
+  <div class="formula">
+    <div class="math">ROUGE-N recall = Σ matched n-grams / Σ reference n-grams;&nbsp; ROUGE-L: P = LCS/|hyp|, R = LCS/|ref|, F = 2PR/(P+R)</div>
+    <div class="plain"><b>LCS</b>: longest common subsequence, the longest list of words found in both texts in the same order, with gaps allowed. <b>ROUGE-Lsum</b> does this per reference sentence: it compares each one with every summary sentence and merges the matched words (a union LCS). It needs sentences separated by newlines. Plain ROUGE-L treats the summary as one sequence.</div>
+  </div>
+  <p>
+    <strong>By hand:</strong> reference "the cat sat on the mat", candidate "the cat lay on the mat" (6 tokens each).
+    ROUGE-1: the matching unigrams are the, cat, on, the, mat = 5, so P = R = F = 5/6 = <strong>0.833</strong>.
+    ROUGE-2: the reference bigrams are {the cat, cat sat, sat on, on the, the mat}. "the cat", "on the" and "the mat" match, so 3/5 = <strong>0.60</strong>.
+    ROUGE-L: the LCS "the cat on the mat" has 5 tokens, so <strong>0.833</strong>.
+  </p>
+  <p><strong>Misleads when:</strong></p>
+  <ul>
+    <li>the summary is abstractive, meaning written in new words instead of copied from the source. LLM summaries are like this, and studies show ROUGE correlates poorly with human preferences for them (for example Goyal et al., 2022);</li>
+    <li>a summary copies many source words but states something false, because ROUGE cannot see factual errors;</li>
+    <li>scores from different implementations, sentence splitting or stemming settings are compared (stemming reduces "running" to "run" before matching);</li>
+    <li>longer outputs get a higher recall only because they contain more words.</li>
+  </ul>
+
+  <p>The first part scores the example above. The second part scores the whole test set, after putting each sentence on its own line.</p>
+
+<pre><code>from rouge_score import rouge_scorer
+import evaluate
+import nltk
+
+scorer = rouge_scorer.RougeScorer(["rouge1", "rouge2", "rougeL", "rougeLsum"], use_stemmer=True)
+s = scorer.score("the cat sat on the mat",            # target (reference) FIRST
+                 "the cat lay on the mat")            # prediction
+print({k: round(v.fmeasure, 3) for k, v in s.items()})
+# {'rouge1': 0.833, 'rouge2': 0.6, 'rougeL': 0.833, 'rougeLsum': 0.833}
+
+# rougeLsum needs one sentence per line, otherwise it equals rougeL
+nltk.download("punkt_tab", quiet=True)
+def lines(text): return "\n".join(nltk.sent_tokenize(text))
+
+rouge = evaluate.load("rouge")                        # wraps rouge-score, averages F-measure
+print(rouge.compute(predictions=[lines(h) for h in hyps],
+                    references=[lines(r) for r in refs], use_stemmer=True))</code></pre>
+
+  <h3>METEOR</h3>
+  <p><strong>Measures:</strong> METEOR (Metric for Evaluation of Translation with Explicit ORdering) matches unigrams between hypothesis and reference. It also accepts words with the same stem, and synonyms from WordNet (an English dictionary database). It combines precision and recall, weighting recall more, and applies a penalty when the matched words are scattered (fragmented word order).</p>
+  <div class="formula">
+    <div class="math">F<sub>mean</sub> = 10PR / (R + 9P),&nbsp; penalty = 0.5 · (chunks / matches)³,&nbsp; METEOR = F<sub>mean</sub> · (1 − penalty)</div>
+    <div class="plain"><b>In plain words:</b> F<sub>mean</sub> mixes precision and recall, with recall counting nine times as much. A <b>chunk</b> is a group of matched words that stand next to each other in both texts. Many small chunks mean a different word order, so the penalty grows.</div>
+  </div>
+  <p><strong>By hand:</strong> use the same pair as for ROUGE. 5 unigrams match ("lay" and "sat" are not synonyms), so P = R = 5/6 and F<sub>mean</sub> = 0.833. The matches form 2 chunks ("the cat", "on the mat"), so penalty = 0.5 × (2/5)³ = 0.032. METEOR = 0.833 × 0.968 ≈ <strong>0.81</strong>.</p>
+  <p><strong>Misleads when:</strong> used outside English, because its synonym lists are mostly for English. It also misleads when you compare implementations that use different parameters.</p>
+
+  <h3>chrF and chrF++</h3>
+  <p><strong>Measures:</strong> chrF is an F-score over character n-grams (Popović, 2015), so it compares short runs of letters instead of words. It gives recall more weight (β = 2). chrF++ adds word unigrams and bigrams. Because it works on characters, it works well for languages with many word forms: "refund" and "refunded" still share most letters. It also does not depend on how the text is split into words.</p>
+  <div class="formula">
+    <div class="math">chrF<sub>β</sub> = (1 + β²) · chrP · chrR / (β² · chrP + chrR)</div>
+    <div class="plain"><b>chrP, chrR</b>: character n-gram precision and recall, averaged over n = 1..6, with whitespace removed; β = 2.</div>
+  </div>
+  <p><strong>By hand</strong> (n up to 2, to keep it small): reference "sat", hypothesis "set". Character unigrams {s, e, t} vs {s, a, t} share 2, so P = R = 2/3. Bigrams {se, et} vs {sa, at} share 0. The averages are chrP = chrR = 1/3, so chrF = <strong>33.3</strong>. (sacreBLEU with <code>char_order=2</code> agrees.) On "the cat lay on the mat" vs "the cat sat on the mat", sacreBLEU gives chrF 61.09 and chrF++ 63.73.</p>
+  <p><strong>Misleads when:</strong> surface similarity to one reference is not what you need, as with BLEU. Character overlap also stays high when an output says the opposite, for example when "not" is missing.</p>
+
+  <h3>TER</h3>
+  <p><strong>Measures:</strong> Translation Edit Rate (TER) is the minimum number of word edits that turn the hypothesis into the reference, divided by the reference length. Edits are insertions, deletions, substitutions and shifts (moving a group of words to another place). Lower is better. Teams often use it to estimate the work of a post-editor, a person who corrects machine translations.</p>
+  <div class="formula">
+    <div class="math">TER = (# edits incl. shifts) / (# reference words)</div>
+  </div>
+  <p><strong>By hand:</strong> reference "refund my order today", hypothesis "refund the order". Substitute "the" → "my" and insert "today": 2 edits / 4 words = <strong>50%</strong>. (sacreBLEU TER agrees.)</p>
+  <p><strong>Misleads when:</strong> the target language allows free word order, because valid reorderings count as edits. It also has the single-reference problem: other correct wordings count as errors.</p>
+
+  <p>The code computes chrF, chrF++, TER and METEOR with their libraries. The comments show the results for the examples above.</p>
+
+<pre><code>from sacrebleu.metrics import CHRF, TER
+import evaluate
+
+chrf = CHRF()                      # chrF2
+chrfpp = CHRF(word_order=2)        # chrF++
+ter = TER()
+print(chrf.corpus_score(hyps, [refs]), chrf.get_signature())
+print(chrfpp.corpus_score(hyps, [refs]))
+print(ter.corpus_score(hyps, [refs]), ter.get_signature())
+# chrF2 = 61.09   nrefs:1|case:mixed|eff:yes|nc:6|nw:0|space:no|version:2.6.0   (worked pair)
+# chrF2++ = 63.73
+# TER = 50.00     (refund example)
+
+meteor = evaluate.load("meteor")   # NLTK implementation, downloads WordNet
+print(meteor.compute(predictions=["the cat lay on the mat"],
+                     references=["the cat sat on the mat"]))      # {'meteor': ~0.81}</code></pre>
+
+  <h3>WER, CER and edit distance</h3>
+  <p><strong>Measures:</strong> Word Error Rate (WER) and Character Error Rate (CER). Both use the Levenshtein edit distance: the smallest number of insertions, deletions and substitutions that turn one text into the other. They divide it by the reference length. They are standard for speech transcripts and optical character recognition (OCR) output. They also suit text normalization, transliteration (writing a word in another alphabet) and spelling correction, where there is one right answer.</p>
+  <div class="formula">
+    <div class="math">WER = (S + D + I) / N</div>
+    <div class="plain"><b>S, D, I</b>: substitutions, deletions and insertions in the minimum alignment. <b>N</b>: the number of words in the reference. WER can exceed 1 when the output has many extra words. <b>CER</b> is the same over characters.</div>
+  </div>
+  <p><strong>By hand:</strong> "refund my order today" → "refund the order" has 1 substitution and 1 deletion, with N = 4, so WER = <strong>0.50</strong>. CER on "recieve" vs "receive" is 2 substitutions over 7 characters = 0.286.</p>
+  <p><strong>Misleads when:</strong> normalization differs between runs (case, punctuation, numbers as digits or words). It also misleads on tasks with several valid outputs, because any rewording counts as errors.</p>
+
+  <p>The code checks both examples. It then shows a comparison that ignores case and punctuation.</p>
+
+<pre><code>import jiwer
+from rapidfuzz.distance import Levenshtein
+
+print(jiwer.wer("refund my order today", "refund the order"))       # 0.5
+out = jiwer.process_words("refund my order today", "refund the order")
+print(out.substitutions, out.deletions, out.insertions)            # 1 1 0
+print(round(jiwer.cer("receive", "recieve"), 3))                    # 0.286
+
+norm = jiwer.Compose([jiwer.ToLowerCase(), jiwer.RemovePunctuation(),
+                      jiwer.RemoveMultipleSpaces(), jiwer.Strip(), jiwer.ReduceToListOfListOfWords()])
+print(jiwer.wer("Refund my order, today!", "refund the order",
+                reference_transform=norm, hypothesis_transform=norm))   # 0.5
+
+print(Levenshtein.distance("recieve", "receive"), Levenshtein.normalized_distance("recieve", "receive"))</code></pre>
+
+  <h3>Exact match</h3>
+  <p><strong>Measures:</strong> the share of outputs identical to a reference after normalization. It is right for short closed answers: a number, a yes/no, an entity, or a label generated by an LLM. It is wrong for anything longer than a phrase. Before comparing, normalize numbers, units and casing. The question-answering benchmark SQuAD does this too (<a href="extraction-metrics.html">Sequence-Labeling &amp; Extraction Metrics, N7.3</a>). Or extract only the final answer from a longer output.</p>
+
+  <h2>Learned metrics</h2>
+
+  <p>
+    Overlap metrics give no credit for "refund issued" against "money returned". Learned metrics use a neural network that has
+    seen a lot of text, so they can recognize a similar meaning in different words.
+  </p>
+
+  <h3>BERTScore</h3>
+  <p><strong>Measures:</strong> overlap in meaning (Zhang et al., 2020). A pretrained encoder, such as BERT, turns each token into a vector that depends on its context (an embedding). Each hypothesis token is matched to its most similar reference token, and the other way round. The cosine similarities of those matches are averaged. Cosine similarity is close to 1 when two vectors point in the same direction, which here means similar use.</p>
+  <div class="formula">
+    <div class="math">R = (1/|x|) Σ<sub>x<sub>i</sub>∈x</sub> max<sub>ŷ<sub>j</sub>∈ŷ</sub> x<sub>i</sub>ᵀŷ<sub>j</sub>,&nbsp; P = (1/|ŷ|) Σ<sub>ŷ<sub>j</sub></sub> max<sub>x<sub>i</sub></sub> x<sub>i</sub>ᵀŷ<sub>j</sub>,&nbsp; F = 2PR/(P + R)</div>
+    <div class="plain"><b>x</b>: reference token embeddings. <b>ŷ</b>: hypothesis token embeddings. Both have length 1, so the dot product x<sub>i</sub>ᵀŷ<sub>j</sub> equals the cosine. Recall takes the best match for each reference token and averages; precision does the same for each hypothesis token. Inverse document frequency (IDF) weighting, which gives rare words more weight, is optional. <b>Baseline rescaling</b>: raw scores cluster in a narrow band (often 0.8 to 0.95). Rescaling maps them to (s − b)/(1 − b), with b computed from random sentence pairs. That spreads the range without changing rankings.</div>
+  </div>
+  <p>
+    <strong>By hand</strong> (toy similarities): reference "the cat sat", hypothesis "a cat sat". Suppose cos(the, a) = 0.80 and the
+    other tokens match themselves at 1.0. Recall = (0.80 + 1 + 1)/3 = 0.933. Precision is the same, so F = 0.933. With a
+    baseline b = 0.83, the rescaled F is (0.933 − 0.83)/0.17 ≈ 0.61. The paraphrase gets credit that BLEU would not give.
+  </p>
+  <p>
+    <strong>Model choice</strong> changes the scores. The library's default English model is <code>roberta-large</code>. The authors of BERTScore
+    report better agreement with human judgment for <code>microsoft/deberta-xlarge-mnli</code>. Report the hash string, which records
+    model, layer, IDF, rescaling and version. <strong>MoverScore</strong> is a related metric. Instead of matching each token to its nearest one, it finds the cheapest way to move all
+    tokens of one text onto the other (Earth Mover's Distance). Production teams rarely use it.
+  </p>
+  <p><strong>Misleads when:</strong> a negation or a wrong number changes the meaning but barely changes the embeddings. BERTScore does not check facts. It also misleads when you compare scores from different models, or with and without rescaling. Texts longer than the encoder's maximum length are cut off, so the end is ignored.</p>
+
+  <p>The first part scores all outputs. The second part keeps the model loaded for repeated use and prints the hash.</p>
+
+<pre><code>from bert_score import score, BERTScorer
+
+P, R, F = score(hyps, refs, lang="en",
+                model_type="microsoft/deberta-xlarge-mnli",
+                rescale_with_baseline=True, batch_size=32)
+print(f"BERTScore P={P.mean():.3f} R={R.mean():.3f} F1={F.mean():.3f}")
+
+# Reuse the model across calls, and get the reproducibility hash
+scorer = BERTScorer(model_type="microsoft/deberta-xlarge-mnli", lang="en",
+                    rescale_with_baseline=True)
+P, R, F = scorer.score(["a cat sat"], ["the cat sat"])
+print(scorer.hash)   # e.g. microsoft/deberta-xlarge-mnli_L40_no-idf_version=..._rescaled</code></pre>
+
+  <h3>COMET, COMET-Kiwi and XCOMET</h3>
+  <p>
+    <strong>Measures:</strong> translation quality, predicted by a model trained to reproduce human judgments.
+    <strong>COMET</strong> (Rei et al., 2020) reads the source, hypothesis and reference with a multilingual encoder (XLM-R).
+    It is trained to predict direct-assessment scores, which are quality ratings given by people. They come from WMT, the annual Conference on Machine Translation.
+    <code>Unbabel/wmt22-comet-da</code> is the common default.
+    <strong>COMET-Kiwi</strong> (<code>Unbabel/wmt22-cometkiwi-da</code>, larger <code>wmt23-cometkiwi-da-xl/xxl</code>) does
+    <strong>reference-free quality estimation (QE)</strong>. It scores source + hypothesis only, so it works on production traffic
+    that has no references. <strong>XCOMET</strong> (<code>Unbabel/XCOMET-XL</code>, <code>-XXL</code>) also marks which words are wrong and
+    how serious each error is. For some checkpoints (published model files) you must accept terms on the Hugging Face Hub first, and some have non-commercial licenses. Check the license before production use.
+  </p>
+  <p><strong>By hand:</strong> you cannot compute it by hand, because a neural network produces the number. Two facts help you read it. Scores are comparable only within one model checkpoint. The system score is the mean of the segment scores.</p>
+  <p><strong>Misleads when:</strong></p>
+  <ul>
+    <li>the domain or language is far from its training data;</li>
+    <li>scores from different checkpoints are compared;</li>
+    <li>another model is trained to maximize it, because that model learns to exploit the errors COMET does not see;</li>
+    <li>it is treated as a factuality check: it can miss a wrong number in an otherwise fluent translation.</li>
+  </ul>
+
+  <h3>BLEURT and MetricX</h3>
+  <p>
+    <strong>BLEURT</strong> (Sellam et al., 2020) is a BERT-family model; BLEURT-20 uses RemBERT. It is first trained on artificial
+    sentence pairs, then fine-tuned on human ratings, and scores a hypothesis against a reference. <strong>MetricX</strong> from Google
+    (MetricX-23, MetricX-24) is built on mT5, a multilingual text-to-text model, and also predicts a score. It is trained on direct-assessment ratings and on
+    Multidimensional Quality Metrics (MQM) ratings, where experts mark each error (explained under Translation below). MetricX-24 "hybrid" checkpoints work with or without a reference.
+    MetricX predicts an <em>error score</em> from 0 to 25, so <strong>lower is better</strong>, the opposite of COMET.
+  </p>
+  <p>
+    The Python code scores translations with COMET, then without references with COMET-Kiwi, and collects the 20 worst for human review.
+    It also shows XCOMET error spans and BLEURT. The shell commands after it run MetricX and compare two systems with COMET.
+  </p>
+
+<pre><code>from comet import download_model, load_from_checkpoint
+import evaluate
+
+data = [{"src": s["source"], "mt": o["hyp"], "ref": o["ref"]} for s, o in zip(gold, outputs)]
+
+comet = load_from_checkpoint(download_model("Unbabel/wmt22-comet-da"))
+out = comet.predict(data, batch_size=16, gpus=1)
+print("COMET", round(out.system_score, 4))        # mean of out.scores, roughly 0..1
+
+# Reference-free QE on production traffic (gated model: accept the license, then hf auth login)
+kiwi = load_from_checkpoint(download_model("Unbabel/wmt22-cometkiwi-da"))
+qe = kiwi.predict([{"src": d["src"], "mt": d["mt"]} for d in data], batch_size=16, gpus=1)
+worst = sorted(zip(qe.scores, data), key=lambda t: t[0])[:20]     # send to human review
+
+# XCOMET: score plus error spans
+xcomet = load_from_checkpoint(download_model("Unbabel/XCOMET-XL"))
+xo = xcomet.predict(data[:50], batch_size=8, gpus=1)
+print(xo.metadata.error_spans[0])
+
+bleurt = evaluate.load("bleurt", "BLEURT-20")      # needs the google-research/bleurt package
+print(bleurt.compute(predictions=hyps[:10], references=refs[:10])["scores"][:3])</code></pre>
+
+<pre data-lang="bash"><code># MetricX-24 (google-research/metricx repo); input.jsonl has "source", "hypothesis", "reference"
+python -m metricx24.predict \
+  --tokenizer google/mt5-xl \
+  --model_name_or_path google/metricx-24-hybrid-xl-v2p6 \
+  --max_input_length 1536 \
+  --batch_size 1 \
+  --input_file input.jsonl \
+  --output_file output.jsonl        # adds "prediction": 0 (best) .. 25 (worst)
+
+# COMET from the command line, with built-in significance testing between systems
+comet-score -s src.txt -t sysA.txt -r ref.txt --model Unbabel/wmt22-comet-da
+comet-compare -s src.txt -t sysA.txt sysB.txt -r ref.txt</code></pre>
+
+  <h2>Intrinsic stats</h2>
+
+  <p>These numbers need no reference answer. They describe the text itself, or how well a language model predicts it.</p>
+
+  <h3>Perplexity</h3>
+  <p><strong>Measures:</strong> how well a language model predicts a text it was not trained on (held-out text). For each token, take the probability the model gave to the token that really came next. Perplexity (PPL) combines these into one number: the exponential of the average negative log-probability per token. <a href="../m04-sequences-attention/language-modeling.html">Language Modeling &amp; Perplexity</a> has the derivation.</p>
+  <div class="formula">
+    <div class="math">PPL = exp( −(1/N) Σ<sub>i=1..N</sub> log p(w<sub>i</sub> | w<sub>&lt;i</sub>) )</div>
+    <div class="plain"><b>In plain words:</b> p(w<sub>i</sub> | w<sub>&lt;i</sub>) is the probability of token i given all tokens before it, and <b>N</b> is the number of tokens. Perplexity 1 means the model was always certain and right. Higher means more surprised.</div>
+  </div>
+  <p><strong>By hand:</strong> a model predicts four tokens with probabilities 0.5, 0.25, 0.5 and 0.125. The mean log-probability is (−0.693 − 1.386 − 0.693 − 2.079)/4 = −1.213, so PPL = e<sup>1.213</sup> = <strong>3.36</strong>. The model is as uncertain as a fair choice among about 3.4 tokens.</p>
+  <p>
+    <strong>What it tells you:</strong> how well a model fits a kind of text. It is useful for comparing checkpoints (saved versions) of the same model
+    during pretraining or domain adaptation (<a href="../n06-fine-tuning/debugging-and-domain-adaptation.html">Debugging &amp; Domain Adaptation, N6.4</a>). It can also
+    flag inputs unlike the training data. <strong>What it does not tell you:</strong> whether generated outputs are correct, helpful or
+    faithful. Perplexity is comparable only for the <strong>same tokenizer and the same test text</strong>. A model with a larger
+    vocabulary predicts fewer, longer tokens, so its per-token perplexity is on a different scale.
+  </p>
+  <p><strong>Misleads when:</strong> compared across tokenizers or test sets. It also misleads when used to rank chat models. Their training teaches them to follow instructions, not to predict ordinary text. Text the model saw in training gets an unrealistically low perplexity.</p>
+
+  <p>The first block repeats the example by hand. The second computes perplexity for texts longer than the model's window. It moves the window forward in steps and counts each token only once.</p>
+
+<pre data-run><code>import numpy as np
+
+p_next = np.array([0.5, 0.25, 0.5, 0.125])            # the example by hand
+print("perplexity", round(float(np.exp(-np.log(p_next).mean())), 2))
+#> perplexity 3.36</code></pre>
+
+<pre><code>import math, torch
+from transformers import AutoTokenizer, AutoModelForCausalLM
+
+name = "Qwen/Qwen2.5-0.5B"
+tok = AutoTokenizer.from_pretrained(name)
+lm = AutoModelForCausalLM.from_pretrained(name, dtype=torch.bfloat16).eval()
+
+@torch.inference_mode()
+def perplexity(texts, max_len=1024, stride=512):
+    nll, n_tok = 0.0, 0
+    for t in texts:
+        ids = tok(t, return_tensors="pt").input_ids
+        prev_end = 0
+        for start in range(0, ids.size(1), stride):          # sliding window for long texts
+            end = min(start + max_len, ids.size(1))
+            window = ids[:, start:end]
+            labels = window.clone()
+            labels[:, : max(0, prev_end - start)] = -100       # score each token only once
+            out = lm(window, labels=labels)
+            k = int((labels[:, 1:] != -100).sum())
+            nll += out.loss.item() * k; n_tok += k
+            prev_end = end
+            if end == ids.size(1):
+                break
+    return math.exp(nll / n_tok)
+
+print(round(perplexity(in_domain_texts), 2), round(perplexity(new_domain_texts), 2))</code></pre>
+
+  <h3>Diversity, repetition, length and compression</h3>
+  <p>These checks answer simple questions. Do all replies sound the same? Does the model repeat itself? Did the outputs become longer?</p>
+  <div class="formula">
+    <div class="math">distinct-n = |unique n-grams| / |n-grams|&nbsp;&nbsp; self-BLEU = mean<sub>i</sub> BLEU(y<sub>i</sub>, {y<sub>j</sub> : j ≠ i})</div>
+    <div class="math">length ratio = |hyp| / |ref|&nbsp;&nbsp; compression ratio = |source| / |summary|&nbsp;&nbsp; repetition = 1 − distinct-n within one output</div>
+    <div class="plain">y<sub>i</sub> is one output and {y<sub>j</sub> : j ≠ i} is all the others. |hyp| is the length of the hypothesis in words.</div>
+  </div>
+  <ul>
+    <li><strong>distinct-n</strong> (Li et al., 2016) measures word variety across a set of outputs. Low values mean the model repeats the same phrasing. <strong>By hand:</strong> outputs "thanks for reaching out" and "thanks for your patience" have 8 unigrams, 6 unique, so distinct-1 = 0.75. They have 6 bigrams, 5 unique, so distinct-2 = 0.83.</li>
+    <li><strong>self-BLEU</strong> scores each output against the other outputs as references. High self-BLEU means low diversity.</li>
+    <li><strong>Repetition</strong> within one output (repeated 3- or 4-grams) catches loops, where the model writes the same phrase again and again.</li>
+    <li><strong>Length ratio</strong> and <strong>compression ratio</strong> show when outputs slowly become longer or shorter (length drift). Length drift changes ROUGE without a real change in quality, because recall rewards long outputs. It also changes user satisfaction. Suppose the compression ratio of a summarizer drops from 8× to 3× after a prompt change. Its outputs are now a third as long as the source, so it hardly summarizes any more.</li>
+  </ul>
+  <p><strong>Misleads when:</strong> you treat more diversity as always better. Random text is the most diverse of all, and support replies <em>should</em> be consistent. Always read diversity together with a quality metric.</p>
+
+  <h3>Readability</h3>
+  <p><strong>Measures:</strong> a rough estimate of how hard a text is to read. It uses only sentence length and syllables per word. In Flesch Reading Ease, higher means easier. The Flesch–Kincaid grade is a US school year, so higher means harder.</p>
+  <div class="formula">
+    <div class="math">Flesch Reading Ease = 206.835 − 1.015 · (words/sentences) − 84.6 · (syllables/words)</div>
+    <div class="math">Flesch–Kincaid Grade = 0.39 · (words/sentences) + 11.8 · (syllables/words) − 15.59</div>
+  </div>
+  <p><strong>By hand:</strong> a text has 100 words, 5 sentences and 150 syllables. Flesch Reading Ease = 206.835 − 20.3 − 126.9 = <strong>59.6</strong>; plain English is roughly 60 to 70. The Flesch–Kincaid grade = 7.8 + 17.7 − 15.59 = <strong>9.9</strong>.</p>
+  <p><strong>Misleads when:</strong> used as a quality score, because short words in short sentences can still be wrong or rude. It also misleads on non-English text, and on text full of codes, URLs and lists.</p>
+
+  <p>The first block implements the diversity checks as small functions; <code>ngrams</code> comes from the BLEU code. The second block collects all statistics for one test set.</p>
+
+<pre data-run><code>def distinct_n(texts, n):
+    grams = [g for t in texts for g in ngrams(t.lower().split(), n)]
+    return len(set(grams)) / max(1, len(grams))
+
+def repetition_rate(text, n=3):
+    grams = ngrams(text.lower().split(), n)
+    return 1 - len(set(grams)) / max(1, len(grams))
+
+replies = ["thanks for reaching out", "thanks for your patience"]
+print("distinct-1", distinct_n(replies, 1), " distinct-2", round(distinct_n(replies, 2), 3))
+loop = "please restart the app please restart the app please restart the app"
+print("repetition", round(repetition_rate(loop), 2), "vs", repetition_rate("please restart the app and sign in again"))
+#> distinct-1 0.75  distinct-2 0.833
+#> repetition 0.6 vs 0.0</code></pre>
+
+<pre><code>import numpy as np
+import sacrebleu
+import textstat
+
+def self_bleu(texts, sample=200, seed=0):
+    rng = np.random.default_rng(seed)
+    idx = rng.choice(len(texts), size=min(sample, len(texts)), replace=False)
+    scores = [sacrebleu.sentence_bleu(texts[i], [texts[j] for j in idx if j != i]).score for i in idx]
+    return float(np.mean(scores))
+
+stats = {
+    "distinct_2": distinct_n(hyps, 2),
+    "self_bleu": self_bleu(hyps),
+    "repetition_3": float(np.mean([repetition_rate(h) for h in hyps])),
+    "length_ratio": sum(len(h.split()) for h in hyps) / sum(len(r.split()) for r in refs),
+    "compression": float(np.mean([len(s["source"].split()) / max(1, len(o["hyp"].split()))
+                                  for s, o in zip(gold, outputs)])),
+    "flesch_reading_ease": float(np.mean([textstat.flesch_reading_ease(h) for h in hyps])),
+    "fk_grade": float(np.mean([textstat.flesch_kincaid_grade(h) for h in hyps])),
+}
+print({k: round(v, 3) for k, v in stats.items()})</code></pre>
+
+  <h2>Task checks</h2>
+
+  <p>These metrics test the one property that matters most for a given task: true facts, correct edits, or a query that returns the right rows.</p>
+
+  <h3>Summarization: ROUGE plus factual consistency</h3>
+  <p>
+    ROUGE says how much a summary overlaps a reference. It says nothing about whether the summary invents facts.
+    <strong>Factual consistency</strong> (faithfulness to the source) needs models that compare the summary with the source, not with a reference. They check
+    whether the source <em>entails</em> (logically supports) each part of the summary. There are four kinds:
+  </p>
+  <ul>
+    <li><strong>Natural language inference (NLI)</strong>: an NLI model reads two texts, a premise and a claim. It says whether the premise supports (entails) the claim, contradicts it, or says nothing about it (neutral). Split the summary into sentences and check each one against the source or its chunks. Combine the sentence scores with the minimum or the mean. <strong>SummaC</strong> (Laban et al., 2022) works at sentence level. SummaC-ZS takes the highest entailment score per summary sentence. SummaC-Conv uses a small trained layer to combine the scores instead of the maximum.</li>
+    <li><strong>AlignScore</strong> (Zha et al., 2023): a RoBERTa model trained on many alignment tasks. It scores whether a context supports a claim, and usually beats plain NLI.</li>
+    <li><strong>Hallucination classifiers</strong>, such as Vectara's open HHEM model, score (premise, hypothesis) consistency directly.</li>
+    <li><strong>QA-based</strong> metrics (QAGS, QuestEval) generate questions from the summary, answer them from both the source and the summary, and compare the answers. You can see which question failed, but they are slow, and they depend on the quality of question generation and answering. NLI and LLM judges are now cheaper, so these metrics are rarely used today.</li>
+  </ul>
+  <div class="formula">
+    <div class="math">consistency(summary) = min<sub>s ∈ sentences</sub> max<sub>c ∈ chunks</sub> P<sub>NLI</sub>(entail | c, s)</div>
+    <div class="plain"><b>In plain words:</b> for each summary sentence s, find the source chunk c that supports it best. Then take the worst of these sentence scores. Use min when one unsupported sentence should fail the whole summary; use mean for a softer score. The RAGAS library applies the same idea to single claims, which an LLM extracts from the text (N7.5).</div>
+  </div>
+  <p><strong>By hand:</strong> a 3-sentence summary has best entailment scores 0.97, 0.91 and 0.12; the third sentence invents a refund amount. The mean is 0.67 and the min is <strong>0.12</strong>. The min flags the problem; the mean hides it.</p>
+  <p><strong>Misleads when:</strong> the source is longer than the NLI model's context window and gets cut off, so split it into chunks. It also misleads when a summary generalizes correctly ("several delays") and NLI calls that neutral. The third case is a pass/fail threshold that you never compared with human labels on your own data.</p>
+
+  <p>The function below checks each summary sentence against each source chunk and lists the unsupported sentences. After it, the same check with the SummaC library.</p>
+
+<pre><code>import numpy as np
+import nltk
+from transformers import pipeline
+from summac.model_summac import SummaCZS, SummaCConv
+
+nli = pipeline("text-classification", model="MoritzLaurer/DeBERTa-v3-large-mnli-fever-anli-ling-wanli",
+               top_k=None, truncation=True)
+
+def chunks(text, size=350):
+    words = text.split()
+    return [" ".join(words[i:i + size]) for i in range(0, len(words), size - 50)]
+
+def nli_consistency(source: str, summary: str) -&gt; dict:
+    sents = nltk.sent_tokenize(summary)
+    best = []
+    for s in sents:
+        p = 0.0
+        for c in chunks(source):
+            scores = {d["label"].lower(): d["score"] for d in nli({"text": c, "text_pair": s})}
+            p = max(p, scores.get("entailment", 0.0))
+        best.append(p)
+    return {"min": min(best), "mean": float(np.mean(best)),
+            "unsupported": [s for s, p in zip(sents, best) if p &lt; 0.5]}
+
+print(nli_consistency(ticket_text, generated_summary))
+
+# SummaC (pip install summac): zero-shot and convolutional variants
+zs = SummaCZS(granularity="sentence", model_name="vitc", device="cpu")
+conv = SummaCConv(models=["vitc"], bins="percentile", granularity="sentence",
+                  nli_labels="e", device="cpu", start_file="default", agg="mean")
+print(zs.score([ticket_text], [generated_summary])["scores"][0],
+      conv.score([ticket_text], [generated_summary])["scores"][0])
+
+# AlignScore (github.com/yuh-zha/AlignScore), checkpoint downloaded separately
+# from alignscore import AlignScore
+# scorer = AlignScore(model="roberta-large", batch_size=16, device="cuda:0",
+#                     ckpt_path="AlignScore-large.ckpt", evaluation_mode="nli_sp")
+# scorer.score(contexts=[ticket_text], claims=[generated_summary])</code></pre>
+
+  <h3>Translation: BLEU + chrF + COMET, and MQM</h3>
+  <p>
+    Today, machine translation teams report a neural metric (COMET or MetricX) as the main number. BLEU and chrF stay, so that results can be compared with
+    older ones and as a sanity check, all with signatures. The WMT metrics shared tasks, a yearly competition between metrics, have found again and again that
+    neural metrics agree with expert human judgments much better than BLEU. The WMT22 results paper is titled "Stop Using BLEU".
+    For human evaluation, <strong>MQM</strong> (Multidimensional Quality Metrics) has expert annotators mark error spans.
+    An error span is the exact group of words that is wrong. Each span gets a category (accuracy, fluency, terminology, style, locale) and a severity. In the widely used Google MQM
+    scheme, a major error costs 5 points and a minor error 1. The segment score is the sum of these points, so one major and two minor errors give 7, and lower is better.
+    MQM is expensive, but it is the standard that learned metrics are compared with.
+  </p>
+
+  <h3>Grammatical error correction: ERRANT F0.5 and GLEU</h3>
+  <p>
+    <strong>ERRANT</strong> (Bryant et al., 2017) is a tool that scores grammatical error correction (GEC). An edit is one change, such as "go → went". ERRANT finds the edits between source
+    and hypothesis, and between source and reference. It classifies each edit (noun number, verb tense, spelling, and so on).
+    Then it computes precision, recall and <strong>F0.5</strong> over edits. F0.5 weights precision twice as much as recall,
+    because a wrong correction hurts a learner more than a missed one. <strong>GLEU</strong> (Napoles et al., 2015) is an
+    n-gram metric for GEC that aims at natural-sounding text, not only at minimal fixes. It is used with the JFLEG dataset. It rewards n-grams that match the reference and
+    penalizes n-grams kept from the source that the reference changed. Do not confuse it with Google-BLEU, which some
+    libraries also call GLEU.
+  </p>
+  <p><strong>By hand:</strong> the reference has 4 edits. The system makes 3 edits, and 2 of them match the reference. P = 2/3, R = 2/4, and F0.5 = 1.25 × 0.667 × 0.5 / (0.25 × 0.667 + 0.5) = <strong>0.625</strong>.</p>
+  <p><strong>Misleads when:</strong> the system makes a valid correction that differs from the single reference edit. That correction counts as both a false positive and a false negative.</p>
+
+  <p>The Python code lists the edits in one sentence, each with its error type (R means "replaced"). The shell commands score a whole test set. M2 is a text file format that stores sentences with their edits.</p>
+
+<pre><code>import errant
+
+annotator = errant.load("en")          # needs a spaCy English model
+orig = annotator.parse("She go to school yesterday and buyed two book .")
+hyp = annotator.parse("She went to school yesterday and bought two book .")
+for e in annotator.annotate(orig, hyp):
+    print(e.o_str, "-&gt;", e.c_str, e.type)
+# go -&gt; went R:VERB:TENSE
+# buyed -&gt; bought R:VERB:INFL</code></pre>
+
+<pre data-lang="bash"><code># Corpus scoring: build M2 edit files for hypothesis and reference, then compare
+errant_parallel -orig orig.txt -cor hyp.txt -out hyp.m2
+errant_parallel -orig orig.txt -cor ref.txt -out ref.m2
+errant_compare -hyp hyp.m2 -ref ref.m2          # prints TP FP FN, Prec, Rec, F0.5
+errant_compare -hyp hyp.m2 -ref ref.m2 -cat 2   # per error type</code></pre>
+
+  <h3>Code and SQL: execution accuracy and pass@k</h3>
+  <p>
+    For text-to-SQL and code generation, compare <em>behavior</em>, not text. <strong>Execution accuracy</strong> runs the
+    predicted and gold queries on the same database and compares the result sets. Row order is ignored unless the question
+    asks for an order. It is the main metric of the text-to-SQL benchmarks Spider and BIRD. Top systems now score close to the maximum
+    on the original Spider, so harder sets such as BIRD and Spider 2.0 separate systems better. Exact string match on SQL
+    undercounts correct queries that are written differently. For code, <strong>pass@k</strong> is the probability that at
+    least one of k samples passes the unit tests. Chen et al. (2021) estimate it from n ≥ k samples, of which c pass. Their formula is correct on average (unbiased):
+  </p>
+  <div class="formula">
+    <div class="math">pass@k = 1 − C(n − c, k) / C(n, k)</div>
+    <div class="plain"><b>In plain words:</b> C(n, k) is the number of ways to choose k items from n. The fraction is the chance that all k chosen samples are failures. One minus that is the chance that at least one passes.</div>
+  </div>
+  <p><strong>By hand:</strong> n = 10 samples, c = 3 pass. pass@1 = 0.30. pass@5 = 1 − C(7,5)/C(10,5) = 1 − 21/252 = <strong>0.917</strong>.</p>
+  <p><strong>Misleads when:</strong> the test database is tiny, so a wrong query happens to return the right rows; test with several versions of the data. It also misleads when unit tests are weak, or when you report pass@k with large k for a product that shows users one answer.</p>
+
+  <p>The code runs both queries in read-only mode and compares the rows. It stops queries that run too long. The example shows the trap from above: a wrong query passes on a tiny database and fails when one more row is added. The last function is the pass@k formula.</p>
+
+<pre data-run><code>import os, sqlite3, tempfile
+from collections import Counter
+from math import comb
+
+def run(db_path: str, sql: str):
+    con = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)   # read-only
+    con.set_progress_handler(lambda: 1, 10_000_000)              # abort runaway queries
+    try:
+        return con.execute(sql).fetchall(), None
+    except sqlite3.Error as e:
+        return None, str(e)
+    finally:
+        con.close()
+
+def execution_match(db_path: str, gold_sql: str, pred_sql: str, ordered=False) -&gt; bool:
+    gold_rows, gold_err = run(db_path, gold_sql)
+    if gold_err:
+        raise ValueError(f"the gold query itself fails: {gold_err}")
+    pred_rows, pred_err = run(db_path, pred_sql)
+    if pred_err:
+        return False
+    if ordered:
+        return gold_rows == pred_rows
+    return Counter(gold_rows) == Counter(pred_rows)      # same rows, any order
+
+def make_db(rows):
+    path = os.path.join(tempfile.mkdtemp(), "orders.db")
+    con = sqlite3.connect(path)
+    con.execute("CREATE TABLE orders (id INTEGER, city TEXT, total REAL)")
+    con.executemany("INSERT INTO orders VALUES (?, ?, ?)", rows)
+    con.commit(); con.close()
+    return path
+
+gold_sql = "SELECT id FROM orders WHERE city = 'Leeds' AND total &gt; 50"
+wrong_sql = "SELECT id FROM orders WHERE city = 'Leeds'"           # forgets the amount
+tiny = make_db([(1, "Leeds", 80), (2, "York", 20)])
+larger = make_db([(1, "Leeds", 80), (2, "York", 20), (3, "Leeds", 10)])
+print("tiny database:  ", execution_match(tiny, gold_sql, wrong_sql))
+print("larger database:", execution_match(larger, gold_sql, wrong_sql))
+#> tiny database:   True
+#> larger database: False
+
+def pass_at_k(n: int, c: int, k: int) -&gt; float:
+    return 1 - comb(n - c, k) / comb(n, k)               # comb is 0 when fewer than k samples fail
+
+print("pass@1", round(pass_at_k(10, 3, 1), 3), " pass@5", round(pass_at_k(10, 3, 5), 3))
+#> pass@1 0.3  pass@5 0.917</code></pre>
+
+  <h2>Which metrics track human judgment, for which task</h2>
+
+  <p>
+    A metric is useful only if it agrees with people. This table summarizes, without numbers, what published studies and shared tasks generally report.
+    The agreement varies by dataset, language and system quality. Validate any of these on your own data with a few hundred
+    human ratings before you trust it (N7.5).
+  </p>
+
+  <table class="libs">
+    <tr><th>Task</th><th>Tracks humans reasonably well</th><th>Weak or misleading</th></tr>
+    <tr><td>Machine translation (ranking systems)</td><td>COMET, MetricX, XCOMET; chrF better than BLEU</td><td>BLEU, especially between strong systems and for single segments</td></tr>
+    <tr><td>Machine translation (single segment, no reference)</td><td>COMET-Kiwi, MetricX QE, to pick outputs for review</td><td>Any n-gram metric (it needs a reference)</td></tr>
+    <tr><td>News / abstractive summarization</td><td>Factual consistency via NLI or AlignScore for faithfulness; LLM judges with rubrics (written scoring rules) for overall quality</td><td>ROUGE for LLM-written summaries; BERTScore for factuality</td></tr>
+    <tr><td>Extractive or near-extractive summarization</td><td>ROUGE (its intended use), plus faithfulness checks</td><td>Perplexity</td></tr>
+    <tr><td>Grammatical error correction</td><td>ERRANT F0.5 (minimal edits), GLEU (fluency edits)</td><td>BLEU against the corrected text (copying the input scores high)</td></tr>
+    <tr><td>Open-ended chat / answers</td><td>Pairwise human preference, validated LLM judges</td><td>BLEU, ROUGE, BERTScore against one reference</td></tr>
+    <tr><td>Short factual answers</td><td>Normalized exact match, token F1, answer-equivalence judges</td><td>Embedding similarity (wrong numbers look similar)</td></tr>
+    <tr><td>Text-to-SQL, code</td><td>Execution accuracy, pass@k</td><td>Exact string match, BLEU on code</td></tr>
+    <tr><td>Paraphrase / rewriting</td><td>BERTScore for meaning preservation, plus a style classifier and length</td><td>BLEU (punishes the paraphrasing you asked for)</td></tr>
+    <tr><td>Language model fit</td><td>Perplexity on in-domain held-out text, same tokenizer</td><td>Perplexity across tokenizers, or as a quality score for chat</td></tr>
+  </table>
+
+  <h2>Metric selection</h2>
+
+  <p>Find your task on the left. "Report" lists the numbers to show, and "Watch" names what can still go wrong.</p>
+
+  <table class="libs">
+    <tr><th>If your task is</th><th>Report</th><th>Watch</th></tr>
+    <tr><td>Machine translation</td><td>COMET (or MetricX) + chrF + BLEU with signatures; MQM on a sample for releases</td><td>Checkpoint and license of the learned metric; tokenizer for Chinese, Japanese and Korean</td></tr>
+    <tr><td>Summarization</td><td>ROUGE-1/2/Lsum F + NLI/AlignScore consistency (min over sentences) + compression ratio</td><td>Length drift; hallucinated numbers and names</td></tr>
+    <tr><td>Rewriting / style transfer</td><td>BERTScore vs source (meaning kept), style classifier accuracy, length ratio</td><td>Meaning drift hidden by fluent output</td></tr>
+    <tr><td>Grammatical error correction</td><td>ERRANT P/R/F0.5, per error type</td><td>Over-correction; single-reference penalties</td></tr>
+    <tr><td>Generative QA</td><td>Exact match / token F1 for short answers, faithfulness for grounded answers, a judge for long ones</td><td>Correct but verbose answers scored low</td></tr>
+    <tr><td>Text-to-SQL, code</td><td>Execution accuracy, pass@1 (pass@k only if users see k answers)</td><td>Tiny test databases; weak unit tests</td></tr>
+    <tr><td>Transcript or OCR clean-up, normalization</td><td>WER / CER with documented normalization</td><td>Case and punctuation handling</td></tr>
+    <tr><td>Domain-adapted LM</td><td>Perplexity on held-out in-domain text, same tokenizer</td><td>Comparing across tokenizers</td></tr>
+    <tr><td>Response templates, chat replies</td><td>Judge scores + distinct-n / self-BLEU + repetition</td><td>Diversity rewarded for its own sake</td></tr>
+  </table>
+
+  <h2>Libraries on this page</h2>
+
+  <table class="libs">
+    <tr><th>Library</th><th>What it does here</th><th>Alternative</th></tr>
+    <tr><td>sacrebleu</td><td>BLEU, chrF, chrF++, TER with reproducible signatures</td><td><code>evaluate.load("sacrebleu")</code> (wrapper), NLTK BLEU (not comparable)</td></tr>
+    <tr><td>rouge-score</td><td>Google's reference ROUGE-N/L/Lsum implementation</td><td><code>evaluate.load("rouge")</code> (wraps it), <code>torchmetrics</code></td></tr>
+    <tr><td>evaluate</td><td>One loader interface for METEOR, ROUGE, BLEURT, SQuAD</td><td>Direct library calls</td></tr>
+    <tr><td>jiwer</td><td>WER, CER and edit operation counts, with normalization transforms</td><td><code>rapidfuzz.distance.Levenshtein</code></td></tr>
+    <tr><td>bert-score</td><td>BERTScore P/R/F with baseline rescaling and a reproducibility hash</td><td><code>torchmetrics.text.BERTScore</code></td></tr>
+    <tr><td>unbabel-comet</td><td>COMET, COMET-Kiwi (QE), XCOMET; <code>comet-compare</code> for significance</td><td>MetricX (google-research/metricx), BLEURT</td></tr>
+    <tr><td>summac / AlignScore / transformers NLI</td><td>Reference-free factual consistency of summaries</td><td>LLM judges with claim decomposition (N7.5)</td></tr>
+    <tr><td>errant</td><td>Edit extraction, classification and F0.5 for GEC</td><td>M2 scorer (CoNLL-2014)</td></tr>
+    <tr><td>textstat</td><td>Flesch Reading Ease, Flesch-Kincaid grade and other readability formulas</td><td><code>py-readability-metrics</code></td></tr>
+    <tr><td>transformers / torch</td><td>Perplexity with a sliding window</td><td><code>evaluate.load("perplexity", module_type="metric")</code></td></tr>
+  </table>
+
+  <h2>In production</h2>
+
+  <ul>
+    <li><strong>Cost per metric.</strong> BLEU, chrF, ROUGE and WER score thousands of segments per second on a CPU. BERTScore and NLI checks need a GPU for large sets. COMET-XL/XXL and MetricX-XL are billion-parameter models: budget GPU time, and cache scores by (model, hypothesis hash).</li>
+    <li><strong>Reference-free metrics run on live traffic.</strong> COMET-Kiwi for translations and NLI consistency for summaries can score a sample of production outputs every day. So they work for monitoring as well as for offline tests (<a href="significance-online-and-tooling.html">Significance, Online Tests &amp; Tooling, N7.6</a>).</li>
+    <li><strong>Pin versions.</strong> Metric values shift with library versions, tokenizers and model checkpoints. Pin all three in the eval environment, and store signatures and hashes with every result.</li>
+    <li><strong>Use metrics to choose what to review.</strong> A cheap metric is most useful for sorting outputs. Send the worst 5% to a judge or a human, who then decides.</li>
+    <li><strong>There is no general "good" value.</strong> A BLEU of 30 means different things for different language pairs, domains and reference sets. Compare only within one test set and one configuration.</li>
+  </ul>
+
+  <div class="pitfall callout">
+    <div class="co-head">Pitfalls</div>
+    <p><strong>BLEU or ROUGE as the only metric for LLM outputs.</strong> They reward copying the reference's wording and cannot see factual errors. Add a faithfulness check and a validated judge.</p>
+    <p><strong>Comparing numbers across setups.</strong> Different tokenizers, stemming, smoothing or checkpoints change the values. Report signatures, and compare only scores made with the same setup.</p>
+    <p><strong>Perplexity across tokenizers.</strong> Per-token perplexity depends on what a token is. Use bits per byte, which divides by the text size and not by the number of tokens. Or compare only models that share a tokenizer.</p>
+    <p><strong>Forgetting whether higher or lower is better.</strong> MetricX, TER, WER and perplexity are lower-is-better. COMET, BLEU and ROUGE are higher-is-better. Mark the direction next to each number on a dashboard.</p>
+    <p><strong>Ignoring length.</strong> Metrics that reward recall improve as outputs get longer. Always log the length ratio next to them.</p>
+  </div>
+
+  <div class="xref callout">
+    <div class="co-head">Go deeper</div>
+    <ul>
+      <li><span class="trk">Part 3 · Missing Middle</span> <a href="../m04-sequences-attention/language-modeling.html">Language Modeling &amp; Perplexity</a>: where perplexity comes from, and what it is "per".</li>
+      <li><span class="trk">Part 3 · Missing Middle</span> <a href="../m11-llm-era/llm-benchmarks-and-evaluation.html">LLM Benchmarks &amp; Evaluation</a>: pass@k, HumanEval (now saturated) and how benchmarks are scored.</li>
+      <li><span class="trk">Part 2 · Classical ML</span> <a href="../c1-core-toolkit/metrics-and-evaluation.html">Metrics &amp; Evaluation</a>: evaluating LLMs when there is no single right answer.</li>
+      <li><span class="trk">Part 4 · Text Tasks</span> <a href="../n04-text-to-text/summarisation.html">N4.1 Summarization</a>, <a href="../n04-text-to-text/translation.html">N4.2 Translation</a>, <a href="../n04-text-to-text/text-to-sql-and-decoding-control.html">N4.5 Text-to-SQL</a>: the systems these metrics score.</li>
+    </ul>
+  </div>
+
+  <h2>If you remember one thing</h2>
+
+  <p>
+    No automatic metric measures generation quality; each one measures a single property that often goes together with quality. Pick one metric per
+    property you care about: overlap with a reference, meaning, faithfulness to the source, behavior, length.
+    For modern systems, prefer learned and task-specific metrics over n-gram overlap. Report signatures.
+    Before a metric decides about a release, check that it agrees with human judgment on your own data.
+  </p>
+
+  <div class="interview">
+    <h2>Interview questions</h2>
+
+    <details>
+      <summary>Explain how BLEU is computed and its main weaknesses.</summary>
+      <div>
+        <p>BLEU computes modified n-gram precision for n from 1 to 4, clipping each n-gram's count to its maximum count in any reference. It takes the geometric mean of the four precisions. If the output is shorter than the reference, it multiplies by a brevity penalty, e raised to (1 minus reference length over hypothesis length). It is a corpus-level metric, so counts are summed over the test set before the score is computed. Its weaknesses: no credit for synonyms or paraphrase, dependence on a single reference, unreliable scores for single sentences, and sensitivity to tokenization, which is why sacreBLEU signatures exist. For modern MT, neural metrics such as COMET agree with human judgment considerably better.</p>
+      </div>
+    </details>
+
+    <details>
+      <summary>Why is ROUGE not enough to evaluate an LLM summarizer?</summary>
+      <div>
+        <p>ROUGE measures n-gram overlap with a reference summary. LLM summaries are abstractive: they use their own words. So a good summary with different wording scores low. A summary that copies many source words but states a false fact scores high. ROUGE also rewards longer outputs through recall. I would keep ROUGE to compare with older results and add a factual consistency check against the source. That can be an NLI model that tests whether the source supports each summary sentence, AlignScore, or an LLM that verifies each claim. I would also add a compression ratio, and an LLM judge with a written rubric that I have compared with human labels.</p>
+      </div>
+    </details>
+
+    <details>
+      <summary>What is the difference between COMET and COMET-Kiwi, and when do you use each?</summary>
+      <div>
+        <p>Both are neural models trained to predict human quality ratings from WMT, the yearly machine translation conference. COMET takes the source, the hypothesis and a reference translation. It is the standard offline metric for comparing MT systems on a test set. COMET-Kiwi does quality estimation: it takes only source and hypothesis, so it can score production translations that have no reference. For example, it can route low-scoring outputs to human post-editors or monitor quality over time. Scores depend on the exact model checkpoint, so compare them only within one model. Some checkpoints have non-commercial licenses.</p>
+      </div>
+    </details>
+
+    <details>
+      <summary>Can you compare perplexity between two models?</summary>
+      <div>
+        <p>Only if they use the same tokenizer and are evaluated on the same text. Perplexity is the exponential of the average negative log-likelihood per token, and each tokenizer defines tokens differently. A model with a larger vocabulary predicts fewer tokens, so per-token numbers are on different scales. To compare across tokenizers, divide by the number of bytes or words instead of tokens. Even then, perplexity measures fit to a text distribution, not whether generated answers are useful or correct. Instruction-tuned models are not trained to minimize it.</p>
+      </div>
+    </details>
+
+    <details>
+      <summary>How do you evaluate a text-to-SQL system?</summary>
+      <div>
+        <p>I use execution accuracy: run the predicted and gold SQL on the same database and compare the result sets, ignoring row order unless the question requires it. Exact string match misses equivalent queries, so I avoid it. I run against several versions of the data, so a wrong query is unlikely to match by accident. I execute read-only and with timeouts. I also report the invalid-SQL rate and a breakdown by difficulty. Benchmarks such as Spider and BIRD use this approach, but the real test set should be my users' questions against my schema.</p>
+      </div>
+    </details>
+
+    <details>
+      <summary>BERTScore says two answers are 0.95 similar but one has the wrong refund amount. Why, and what would you use instead?</summary>
+      <div>
+        <p>BERTScore matches each token to the most similar token in the other text, using embeddings, and averages the cosine similarities. A different number is one token among many, and number tokens have similar embeddings, so the score barely moves. It measures semantic overlap, not factual correctness. For facts like amounts, dates and names, I would extract them and compare them exactly. Alternatives are an NLI model checking entailment against the source or reference, or an LLM judge with a yes/no question such as "all amounts match the source".</p>
+      </div>
+    </details>
+  </div>
+
+</main>
+<script src="../assets/js/manifest.js"></script>
+<script src="../assets/js/site.js"></script>
+</body>
+</html>

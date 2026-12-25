@@ -10,7 +10,7 @@
    modules[] : code (S1, M5, N4 ...) is how lessons refer to each other:
                "M5.3" is page 3 of module M5. slug is the folder name.
    pages[]   : slug is the file name without .html, inside that folder.
-   Do not renumber M0-M12 or N0-N9: lesson text refers to those codes.
+   Lesson text refers to these codes. Add a page at the end of its module; never reorder M0-M12.
    ============================================================ */
 window.SITE_MANIFEST = {
   title: "AI & Machine Learning",
@@ -62,43 +62,8 @@ window.SITE_MANIFEST = {
       ]
     },
     {
-      key: "llm", title: "Deep Learning & LLMs: The Working Knowledge", short: "LLMs in Use",
-      desc: "The short version first. You learn what neural networks and language models do and how to build with them, before Part 4 opens them up.",
-      modules: [
-        {
-          code: "U1", slug: "u1-neurons-to-llms", title: "From Neurons to LLMs in Four Pages",
-          desc: "The short tour: how a network learns, how text becomes numbers, what a transformer does, and how a language model writes. Part 4 teaches each step in depth.",
-          pages: [
-            { slug: "neural-networks", title: "Neural Networks & Deep Learning" },
-            { slug: "tokenization-and-embeddings", title: "Tokenization, Embeddings & NLP" },
-            { slug: "transformers", title: "Transformers & Self-Attention" },
-            { slug: "genai-llm-slm", title: "GenAI, LLMs & SLMs" }
-          ]
-        },
-        {
-          code: "U2", slug: "u2-building-with-llms", title: "Building with LLMs",
-          desc: "How LLM products are built from parts you can call: prompts, vector search, retrieval (RAG), agents and the context you give them.",
-          pages: [
-            { slug: "prompt-engineering", title: "Prompt Engineering" },
-            { slug: "vector-databases", title: "Vector DBs & Embeddings" },
-            { slug: "rag", title: "RAG" },
-            { slug: "agents", title: "Agents & Tool Use" },
-            { slug: "context-engineering", title: "Context Engineering for Agents" }
-          ]
-        },
-        {
-          code: "U3", slug: "u3-adapt-and-speed-up", title: "Adapting a Model and Making It Faster",
-          desc: "When to train a model further on your own examples, and how to make it answer faster and cheaper. The decisions first; Part 4 has the internals.",
-          pages: [
-            { slug: "fine-tuning", title: "Fine-tuning & PEFT" },
-            { slug: "inference-optimization", title: "Inference Optimization" }
-          ]
-        }
-      ]
-    },
-    {
       key: "middle", title: "The Missing Middle: How Transformers Work", short: "Missing Middle",
-      desc: "Opens the black boxes from Part 3. Neural networks, attention and transformers from the ground up, then the models you deploy: all-MiniLM, GLiNER and LLMs.",
+      desc: "Opens the black boxes. Neural networks, attention and transformers from the ground up, then the models you deploy: all-MiniLM, GLiNER and LLMs, and the RAG and agent stack built on them.",
       modules: [
         {
           code: "M0", slug: "m00-orientation", title: "Orientation: The Map of the Middle",
@@ -137,7 +102,8 @@ window.SITE_MANIFEST = {
             { slug: "backprop-intuition", title: "Backpropagation: Finding Which Weights to Change" },
             { slug: "optimizers-and-regularization", title: "Optimizers & Regularization" },
             { slug: "measuring-models", title: "Measuring Models: Precision, Recall, F1" },
-            { slug: "build-a-tiny-classifier", title: "Build a Small Text Classifier" }
+            { slug: "build-a-tiny-classifier", title: "Build a Small Text Classifier" },
+            { slug: "recap-neural-networks", title: "Recap: Neural Networks on One Page" }
           ]
         },
         {
@@ -161,18 +127,33 @@ window.SITE_MANIFEST = {
             { slug: "residuals-layernorm-ffn", title: "Residuals, LayerNorm & FFN" },
             { slug: "the-encoder-block-and-stacking", title: "The Encoder Block & Stacking" },
             { slug: "decoder-masking-and-generation", title: "Decoder, Masking & Generation" },
-            { slug: "encoder-vs-decoder-vs-both", title: "Encoder vs Decoder vs Both" }
+            { slug: "encoder-vs-decoder-vs-both", title: "Encoder vs Decoder vs Both" },
+            { slug: "recap-tokens-and-embeddings", title: "Recap: Tokens & Embeddings on One Page" },
+            { slug: "recap-the-transformer", title: "Recap: The Transformer on One Page" }
           ]
         },
         {
           code: "M6", slug: "m06-model-families", title: "Model Families & Pretraining",
-          desc: "BERT, GPT and T5: what each family is for, how each is pretrained, and how to read any model card.",
+          desc: "What pretraining is, how BERT, GPT and T5 differ, and which family to choose for which task and budget.",
           pages: [
             { slug: "pretraining-the-big-idea", title: "Pretraining: Learning From Raw Text" },
             { slug: "bert-and-masked-lm", title: "BERT & Masked Language Modeling" },
             { slug: "gpt-and-causal-lm", title: "GPT & Causal Language Modeling" },
             { slug: "t5-and-seq2seq-revived", title: "T5: Every Task as Text In, Text Out" },
-            { slug: "the-model-zoo-map", title: "Which Model Family Is Which" }
+            { slug: "the-model-zoo-map", title: "Which Model Family Is Which" },
+            { slug: "encoder-only-models", title: "Encoder-Only: BERT to ModernBERT" },
+            { slug: "encoder-decoder-models", title: "Encoder-Decoder: T5, BART, NLLB" },
+            { slug: "decoder-only-llms-and-slms", title: "Decoder-Only: LLMs & SLMs" }
+          ]
+        },
+        {
+          code: "M6L", slug: "m06l-encoder-lab", title: "Lab: Build an Encoder From Scratch",
+          desc: "M5 and M6 as code you can run: a data pipeline, the encoder in PyTorch, the masked-language-model training loop, and task heads.",
+          pages: [
+            { slug: "data-and-tokenizer-pipeline", title: "Data & Tokenizer Pipeline" },
+            { slug: "the-encoder-in-pytorch", title: "The Encoder in PyTorch" },
+            { slug: "mlm-pretraining-loop", title: "The MLM Pretraining Loop" },
+            { slug: "heads-finetuning-and-modern-encoders", title: "Task Heads, Fine-Tuning & Modern Encoders" }
           ]
         },
         {
@@ -207,7 +188,8 @@ window.SITE_MANIFEST = {
             { slug: "contrastive-training-mnr", title: "Contrastive Training & MNR Loss" },
             { slug: "distillation-the-minilm-part", title: "Distillation: A Small Model Learns From a Large One" },
             { slug: "evaluating-and-tuning-embeddings", title: "Evaluating & Tuning Embeddings" },
-            { slug: "embeddings-in-production", title: "Embeddings in Production" }
+            { slug: "embeddings-in-production", title: "Embeddings in Production" },
+            { slug: "embedding-models-and-choosing-a-family", title: "Embedding Models & Choosing a Family" }
           ]
         },
         {
@@ -230,7 +212,8 @@ window.SITE_MANIFEST = {
             { slug: "llm-benchmarks-and-evaluation", title: "LLM Benchmarks & Evaluation" },
             { slug: "reasoning-and-test-time-compute", title: "Reasoning & Test-Time Compute" },
             { slug: "safety-and-guardrails", title: "LLM Safety, Prompt Injection & Guardrails" },
-            { slug: "mixture-of-experts", title: "Mixture of Experts & the Modern Decoder" }
+            { slug: "mixture-of-experts", title: "Mixture of Experts & the Modern Decoder" },
+            { slug: "recap-llms-and-slms", title: "Recap: LLMs & SLMs on One Page" }
           ]
         },
         {
@@ -238,9 +221,10 @@ window.SITE_MANIFEST = {
           desc: "RAG internals, re-ranking, RAG evaluation, tool calling and agents, applied to your own projects. The capstone is an agent you write from scratch on top of a RAG system you write from scratch.",
           pages: [
             { slug: "rag-internals", title: "RAG Internals" },
-            { slug: "reranking-and-retrieval-quality", title: "Reranking & Retrieval Quality" },
+            { slug: "reranking-and-retrieval-quality", title: "Hybrid Search, Re-ranking & Retrieval Quality" },
             { slug: "rag-evaluation", title: "RAG Evaluation" },
             { slug: "tool-calling-and-agents", title: "Tool Calling & Agents" },
+            { slug: "debugging-by-root-cause", title: "Debugging by Root Cause: From Symptom to Lesson" },
             { slug: "what-you-know-now", title: "The Missing Middle: What You Know Now" }
           ]
         }
@@ -269,27 +253,7 @@ window.SITE_MANIFEST = {
           ]
         },
         {
-          code: "N2", slug: "n02-encoder-from-scratch", title: "Build an Encoder From Scratch",
-          desc: "You write, pretrain and fine-tune a small BERT-style encoder in plain PyTorch. You see how every part of it works.",
-          pages: [
-            { slug: "data-and-tokenizer-pipeline", title: "Data & Tokenizer Pipeline" },
-            { slug: "the-encoder-in-pytorch", title: "The Encoder in PyTorch" },
-            { slug: "mlm-pretraining-loop", title: "The MLM Pretraining Loop" },
-            { slug: "heads-finetuning-and-modern-encoders", title: "Task Heads, Fine-Tuning & Modern Encoders" }
-          ]
-        },
-        {
-          code: "N3", slug: "n03-model-families", title: "Model Families: Which for What",
-          desc: "Encoder-only, encoder-decoder, decoder-only and embedding models: what each does well, and which to pick for a task.",
-          pages: [
-            { slug: "encoder-only-models", title: "Encoder-Only: BERT to ModernBERT" },
-            { slug: "encoder-decoder-models", title: "Encoder-Decoder: T5, BART, NLLB" },
-            { slug: "decoder-only-llms-and-slms", title: "Decoder-Only: LLMs & SLMs" },
-            { slug: "embedding-models-and-choosing-a-family", title: "Embedding Models & Choosing a Family" }
-          ]
-        },
-        {
-          code: "N4", slug: "n04-classification", title: "Text → Classification",
+          code: "N2", slug: "n02-classification", title: "Text → Classification",
           desc: "From a TF-IDF baseline to fine-tuned encoders and zero-shot LLMs. Also the thresholds and calibration a classifier needs before it ships.",
           pages: [
             { slug: "framing-and-labelling", title: "Framing the Task & Getting Labels" },
@@ -301,7 +265,7 @@ window.SITE_MANIFEST = {
           ]
         },
         {
-          code: "N5", slug: "n05-extraction", title: "Text → Structure",
+          code: "N3", slug: "n03-extraction", title: "Text → Structure",
           desc: "Pulling entities, fields, relations and topics out of free text. Tools are encoders, GLiNER and LLMs restricted to a schema.",
           pages: [
             { slug: "ner-and-gliner-pipelines", title: "NER & GLiNER Pipelines" },
@@ -311,7 +275,7 @@ window.SITE_MANIFEST = {
           ]
         },
         {
-          code: "N6", slug: "n06-text-to-text", title: "Text → Text",
+          code: "N4", slug: "n04-text-to-text", title: "Text → Text",
           desc: "Summarization, translation, rewriting, question answering and text-to-SQL as production tasks.",
           pages: [
             { slug: "summarisation", title: "Summarization" },
@@ -322,16 +286,15 @@ window.SITE_MANIFEST = {
           ]
         },
         {
-          code: "N7", slug: "n07-similarity-search", title: "Text → Vector & Score",
+          code: "N5", slug: "n05-similarity-search", title: "Text → Vector & Score",
           desc: "Similarity, deduplication, hybrid search with re-ranking, clustering and record matching.",
           pages: [
             { slug: "semantic-similarity-and-dedup", title: "Semantic Similarity & Dedup" },
-            { slug: "hybrid-search-and-reranking", title: "Hybrid Search & Reranking" },
             { slug: "clustering-and-text-matching", title: "Clustering & Text Matching" }
           ]
         },
         {
-          code: "N8", slug: "n08-fine-tuning", title: "Fine-Tuning in Practice",
+          code: "N6", slug: "n06-fine-tuning", title: "Fine-Tuning in Practice",
           desc: "The working recipes: full fine-tuning, Low-Rank Adaptation (LoRA) on an LLM, distilling an LLM into a small model, and debugging a training run.",
           pages: [
             { slug: "full-finetune-with-trainer", title: "Full Fine-Tuning With Hugging Face Trainer" },
@@ -341,7 +304,7 @@ window.SITE_MANIFEST = {
           ]
         },
         {
-          code: "N9", slug: "n09-evaluation", title: "Evaluation",
+          code: "N7", slug: "n07-evaluation", title: "Evaluation",
           desc: "Every major way to measure a text system: evaluation design, metrics for classification, extraction and generation, LLM-as-a-judge, significance and online tests.",
           pages: [
             { slug: "eval-design-and-gold-sets", title: "Designing an Evaluation & Gold Sets" },
@@ -350,6 +313,22 @@ window.SITE_MANIFEST = {
             { slug: "generation-metrics", title: "Generation Metrics" },
             { slug: "llm-judges-faithfulness-human-eval", title: "LLM Judges, Faithfulness & Human Eval" },
             { slug: "significance-online-and-tooling", title: "Significance, Online Tests & Tooling" }
+          ]
+        }
+      ]
+    },
+    {
+      key: "apps", title: "LLM Applications", short: "LLM Apps",
+      desc: "The application end: products assembled from the parts that Part 3 opened. Design decisions first, with links back to the mechanism.",
+      modules: [
+        {
+          code: "A1", slug: "a1-llm-applications", title: "Building LLM Applications",
+          desc: "How LLM products are built from parts you now understand: prompts, vector databases, agents and the context you give them.",
+          pages: [
+            { slug: "prompt-engineering", title: "Prompt Engineering" },
+            { slug: "vector-databases", title: "Vector DBs & Embeddings" },
+            { slug: "agents", title: "Agents & Tool Use" },
+            { slug: "context-engineering", title: "Context Engineering for Agents" }
           ]
         }
       ]
@@ -364,20 +343,19 @@ window.SITE_MANIFEST = {
           pages: [
             { slug: "mlops", title: "MLOps & Production" },
             { slug: "ml-data", title: "ML Data in Production" },
-            { slug: "serving-from-java", title: "Serving Tabular Models from Java & Spring" },
+            { slug: "serving-from-java", title: "Serving Models from Java & Spring" },
             { slug: "experiments", title: "Experiments: A/B Tests, Bandits & Uplift" },
             { slug: "fairness-and-privacy", title: "Fairness & Privacy" }
           ]
         },
         {
           code: "P2", slug: "p2-serving-text-models", title: "Serving and Operating Text Models",
-          desc: "Serving, cost control, versioning, monitoring, and calling NLP models from Java and Spring Boot.",
+          desc: "Serving with a latency target, cost control, versioning, and monitoring for text models.",
           pages: [
             { slug: "serving-encoders", title: "Serving Encoders" },
             { slug: "serving-llms-and-cost-control", title: "Serving LLMs & Cost Control" },
             { slug: "versioning-ci-and-registry", title: "Versioning, CI & Registry" },
-            { slug: "monitoring-drift-and-feedback", title: "Monitoring, Drift & Feedback Loops" },
-            { slug: "nlp-from-java-and-spring", title: "NLP from Java & Spring Boot" }
+            { slug: "monitoring-drift-and-feedback", title: "Monitoring, Drift & Feedback Loops" }
           ]
         },
         {

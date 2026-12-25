@@ -31,6 +31,10 @@
     prompt. It helps to have read
     <a href="tensors-gpus-and-batching.html">tensors, GPUs and batching (M7.1)</a> first.
   </p>
+  <p>
+    The last section, <a href="#cpu-or-gpu">CPU or GPU?</a>, does the same arithmetic for small models. It shows when an embedding
+    model or an entity-extraction model runs well without a GPU, and why a 7-billion-parameter LLM mostly does not.
+  </p>
 
   <div class="keyterms" aria-label="Key terms on this page">
     <div class="keyterms__title">Key terms on this page</div>
@@ -43,15 +47,16 @@
       <div><dt>Throughput</dt><dd>Tokens per second across all users of one GPU. It sets the cost per token.</dd></div>
       <div><dt>KV cache</dt><dd>Saved attention results for every earlier token. Each active request holds its own in GPU memory.</dd></div>
       <div><dt>Continuous batching</dt><dd>Serving many users in one batch and refilling a slot as soon as an answer ends.</dd></div>
+      <div><dt>ONNX Runtime</dt><dd>An engine that runs an exported model file without PyTorch. It is the usual way to serve small models on a CPU.</dd></div>
+      <div><dt>Utilization</dt><dd>The share of an hour in which a machine does useful work. You pay for the idle share too.</dd></div>
     </dl>
   </div>
 
-  <aside class="depths" aria-label="The same topic at three depths">
-    <p class="depths-title">Speed, memory and cost at three depths</p>
+  <aside class="depths" aria-label="Where else the course teaches this topic">
+    <p class="depths-title">Speed, memory and cost across the course</p>
     <ul>
-      <li><span class="lvl">Use it</span><span><span class="what">What makes a model slow or expensive, and the main fixes:</span> <a href="../u3-adapt-and-speed-up/inference-optimization.html">Inference Optimization (U3.2)</a></span></li>
-      <li class="here"><span class="lvl">Open it</span><span><span class="what">The arithmetic: memory, the KV cache, quantization:</span> <a href="../m07-compute-and-scale/model-memory-math.html">Model Memory Math (M7.2)</a>, <strong>this page</strong>, <a href="../m11-llm-era/context-windows-and-kv-cache.html">Context Windows &amp; the KV Cache (M11.2)</a>, <a href="../m11-llm-era/quantization-and-inference-stack.html">Quantization &amp; the Inference Stack (M11.3)</a></span></li>
-      <li><span class="lvl">Run it</span><span><span class="what">Serving with a latency target and a budget:</span> <a href="../p2-serving-text-models/serving-encoders.html">Serving Encoders (P2.1)</a>, <a href="../p2-serving-text-models/serving-llms-and-cost-control.html">Serving LLMs &amp; Cost Control (P2.2)</a></span></li>
+      <li class="here"><span class="lvl">How it works</span><span><span class="what">The arithmetic: memory, the KV cache, quantization:</span> <a href="../m07-compute-and-scale/model-memory-math.html">Model Memory Math (M7.2)</a>, <strong>this page</strong>, <a href="../m11-llm-era/context-windows-and-kv-cache.html">Context Windows &amp; the KV Cache (M11.2)</a>, <a href="../m11-llm-era/quantization-and-inference-stack.html">Quantization &amp; the Inference Stack (M11.3)</a></span></li>
+      <li><span class="lvl">In production</span><span><span class="what">Serving with a latency target and a budget:</span> <a href="../p2-serving-text-models/serving-encoders.html">Serving Encoders (P2.1)</a>, <a href="../p2-serving-text-models/serving-llms-and-cost-control.html">Serving LLMs &amp; Cost Control (P2.2)</a></span></li>
     </ul>
   </aside>
 
@@ -74,9 +79,19 @@
     own memory (Video RAM, VRAM) into the compute units. It then does a comparatively tiny matmul. During
     decode the cores mostly <em>wait for memory</em>. You can calculate the speed limit. An H100, a common data-center GPU, reads
     3.35 TB per second. Reading 16 GB takes 16 ÷ 3,350 ≈ 4.8 ms, so one user gets at most about 210 tokens per second. A chip
-    with twice the FLOPs and the same memory would not be faster. This difference between the phases
+    with twice the compute speed and the same memory would not be faster. This difference between the phases
     explains most of the work that goes into serving LLMs.
   </p>
+  <p>
+    The same division works for any hardware. A consumer RTX 4090 reads about 1,000 GB per second, so its limit for the
+    16 GB model is 1,000 ÷ 16 ≈ 62 tokens per second for one user. Two techniques follow from this limit:
+  </p>
+  <ul>
+    <li><strong>Fewer bytes per weight.</strong> Quantization stores each weight in fewer bits, so there is less to read per token
+      (<a href="../m11-llm-era/quantization-and-inference-stack.html">quantization, M11.3</a>).</li>
+    <li><strong>One read for many users.</strong> Batching computes the next token for many requests from a single read of the weights
+      (<a href="#continuous-batching">continuous batching</a>, below).</li>
+  </ul>
 
   <figure class="anim" id="fig-phase">
     <div class="fig-title">Animation · Prefill in one pass, decode one token at a time</div>
@@ -166,7 +181,7 @@
   <ul>
     <li><strong>Time To First Token (TTFT)</strong> is the wait before the first word appears. It is the time in the queue plus prefill. It grows with
       prompt length and provider load. It largely decides whether a chat interface feels slow or fast.</li>
-    <li><strong>Time Per Output Token (TPOT)</strong> is the time between two tokens during decode. It is roughly
+    <li><strong>Time Per Output Token (TPOT)</strong> is the time between two tokens during decode. Some tools call it Inter-Token Latency (ITL). It is roughly
       model bytes ÷ memory bandwidth (the time to read all the weights once) and nearly constant per token. Users see it as the
       streaming speed.</li>
     <li><strong>Throughput</strong> is total tokens per second across all users on a GPU.
@@ -254,7 +269,7 @@
     });
   </script>
 
-  <h2>Continuous batching: serving many users on one GPU</h2>
+  <h2 id="continuous-batching">Continuous batching: serving many users on one GPU</h2>
 
   <p>
     The simplest server runs one conversation per GPU at a time. Because decode mostly waits
@@ -279,13 +294,185 @@
     The limit is memory. Each active user holds a KV cache, so long conversations reduce how many users fit in one batch.
   </p>
 
+  <h2 id="cpu-or-gpu">CPU or GPU?</h2>
+
+  <p>
+    So far this page assumed a GPU. But many systems run their small models on an ordinary processor (CPU), with no GPU at all.
+    This section compares the two for three models from this course:
+  </p>
+  <ul>
+    <li><strong>all-MiniLM-L6-v2</strong>, an embedding model with 22M parameters. It turns a text into one vector
+      (<a href="../m09-sentence-embeddings/distillation-the-minilm-part.html">how MiniLM was made, M9.4</a>).</li>
+    <li><strong>GLiNER-medium</strong>, a model with about 90M parameters. It finds entities such as names, dates and amounts in a text
+      (<a href="../m10-ner/gliner-architecture.html">how GLiNER works, M10.2</a>).</li>
+    <li><strong>A 7B LLM</strong>, a language model with 7 billion parameters that writes its answer token by token.</li>
+  </ul>
+  <p>
+    The method is the same for all three. Count the work per text. Find a throughput, which here means texts finished per second.
+    Then divide the hourly price of the machine by that throughput.
+    <strong>Nobody measured the three models for this page.</strong> Every throughput below comes from another lesson, where it is marked
+    illustrative, or is marked illustrative here. Each one is given with its hardware, text length and batch size. Replace them with your own measurements.
+  </p>
+
+  <h3>Why a small encoder runs well on a CPU and a 7B LLM mostly does not</h3>
+
+  <p>
+    <strong>Reason 1: the work per text.</strong> MiniLM and GLiNER are encoders. An encoder reads a text in one pass through the model and is done.
+    An LLM runs one pass over the prompt and then one more pass for every token it writes.
+    One pass costs about 2 floating-point operations (FLOPs) per token for every weight in the layers.
+  </p>
+  <ul>
+    <li><strong>MiniLM:</strong> about half of its 22M parameters are the word table, which is a lookup and costs almost nothing. The layers hold about 11M.
+      A sentence of 20 tokens costs 2 × 11M × 20 ≈ 0.44 billion FLOPs.</li>
+    <li><strong>7B LLM:</strong> one token costs 2 × 7 billion = 14 billion FLOPs. Take the RAG query of this page, with 2,000 prompt tokens and 300 answer tokens.
+      It costs 2,300 × 14 ≈ 32,000 billion FLOPs.</li>
+  </ul>
+  <p>
+    Divide the two: 32,000 ÷ 0.44 ≈ 73,000. One LLM answer is as much work as embedding about 73,000 sentences.
+    Take a CPU that embeds 750 such sentences per second (the M9.4 figure in the table below).
+    At the same efficiency it would need about 73,000 ÷ 750 ≈ 100 seconds for one answer. This is a rough estimate, but it shows the size of the gap.
+  </p>
+  <p>
+    <strong>Reason 2: the memory read.</strong> Decode must read all the weights for every token, as shown at the start of this page.
+    A 7B model in 16-bit floats (fp16) is 14 GB. A server CPU reads roughly 100 GB per second from its memory
+    (illustrative, it depends on the number of memory modules). So it writes at most 100 ÷ 14 ≈ 7 tokens per second for one user.
+    The same division for the H100 gives 3,350 ÷ 14 ≈ 240. MiniLM does not have this problem.
+    Its weights take about 0.09 GB as 32-bit floats (fp32), so one read takes about 1 ms.
+  </p>
+  <p>
+    So a 7B LLM on a CPU is possible, but slow. Programs such as llama.cpp and Ollama do it with 4-bit weights
+    (<a href="../m11-llm-era/quantization-and-inference-stack.html">quantization, M11.3</a>). The file is then about 4 GB,
+    and the read limit rises to about 25 tokens per second. The compute is the same as before, so the real speed stays lower.
+    This page assumes 8 tokens per second on 8 cores (illustrative). A 300-token answer then takes 300 ÷ 8 ≈ 38 seconds,
+    and the CPU serves one user at a time. That is enough for a developer laptop, a nightly job or an internal tool with a few requests per hour.
+    It is not enough for a chat product.
+  </p>
+
+  <h3>ONNX Runtime and int8: two ways to get more from a CPU</h3>
+
+  <ul>
+    <li><strong>ONNX Runtime (ORT)</strong> is an engine that runs a model stored in the ONNX format. An ONNX file lists the model's operations and weights
+      in a form that any engine can read. You export the model once from PyTorch, the library it was trained in. ORT merges small operations into larger ones.
+      It runs them with the CPU's vector instructions, which process 8 or 16 numbers in one step. No Python code runs between the layers.
+      For a small encoder this often gives 1.5 to 3× the throughput of PyTorch on the same CPU (illustrative).
+      ORT also has a Java interface, so a Java service can run the model inside its own process
+      (<a href="../p1-ml-in-production/serving-from-java.html">Serving Models from Java &amp; Spring, P1.3</a>).</li>
+    <li><strong>int8 quantization</strong> stores each weight as an 8-bit integer (int8) instead of a 32-bit float. The file gets 4× smaller:
+      MiniLM goes from about 90 MB to about 23 MB. Recent CPUs have instructions for 8-bit math that handle 4× as many numbers per step.
+      On such a CPU, int8 often adds another 2 to 3× (illustrative). The catch: rounding changes some outputs.
+      Compare the int8 model with the original on your own test set before you release it.</li>
+  </ul>
+  <p>
+    On a GPU the usual format is 16-bit floats, because GPUs are built for float math. For an LLM on a CPU it is a 4-bit file (GGUF, M11.3).
+    <a href="../p2-serving-text-models/serving-encoders.html">Serving Encoders (P2.1)</a> shows the export, the int8 step and the accuracy check as code.
+  </p>
+
+  <h3>Batch size and text length change every throughput number</h3>
+
+  <p>
+    A throughput number is only valid for one text length and one batch size. The batch size is the number of texts that go through the model together.
+  </p>
+  <ul>
+    <li><strong>Text length.</strong> The work grows in line with the number of tokens. For long texts it grows a little faster, because attention compares every token with every other token.
+      So convert to tokens per second: 750 sentences of 20 tokens are 15,000 tokens per second.
+      Your document chunks may have 200 tokens. The same CPU then embeds about 15,000 ÷ 200 = 75 chunks per second, not 750.
+      One more detail: all-MiniLM-L6-v2 reads at most 256 tokens and ignores the rest of the text.</li>
+    <li><strong>Batch size on a GPU.</strong> A GPU needs large batches to keep its thousands of cores busy. In the example of
+      <a href="tensors-gpus-and-batching.html">M7.1</a>, MiniLM on a T4 GPU embeds 90 sentences per second at batch 1 and 2,600 at batch 256.</li>
+    <li><strong>Batch size on a CPU.</strong> A CPU has few cores, and one text already keeps them busy. A batch still helps, because the fixed work per call is shared.
+      In the figures used here, batching and 4× the cores together raise MiniLM from about 80 to about 750 sentences per second. Batching gives roughly 2× of that.</li>
+    <li><strong>Live requests.</strong> A search query arrives alone, so it runs at batch 1. Then the latency of one text matters more than the throughput.
+      On a CPU that is about 12 ms for a MiniLM sentence (M7.1) and a few hundred ms for a GLiNER document
+      (<a href="../m10-ner/gliner-vs-llm-extraction.html">GLiNER or an LLM?, M10.4</a>).</li>
+  </ul>
+
+  <h3>Cost per million texts</h3>
+
+  <p>
+    The table collects the throughputs. The CPU is one machine with 8 cores. The GPU is one machine with a single GPU.
+  </p>
+  <table class="wrap">
+    <tr><th>Model and text</th><th>CPU, texts per second</th><th>GPU, texts per second</th><th>Where the numbers come from</th></tr>
+    <tr><th scope="row">MiniLM, sentence of 20 tokens</th><td>750 (batch 32)</td><td>2,600 (T4, batch 256)</td>
+      <td>M9.4 and M7.1, illustrative there</td></tr>
+    <tr><th scope="row">MiniLM, chunk of 200 tokens</th><td>75</td><td>260</td>
+      <td>The row above, divided by 10 for the length</td></tr>
+    <tr><th scope="row">GLiNER-medium, short document of about 300 tokens</th><td>3.3 (300 ms each, batch 1)</td><td>67 (15 ms each, batch 1)</td>
+      <td>M10.4 gives "a few hundred ms" and 15 ms. The 300 ms, the 8 cores and the 300 tokens are assumptions of this page.</td></tr>
+    <tr><th scope="row">7B LLM, answer of 300 tokens</th><td>0.027 (8 tokens per second, 4-bit, one user)</td><td>6.7 (2,000 tokens per second over all users, fp16)</td>
+      <td>CPU: illustrative, from no other page. GPU: the placeholder of P2.2, inside the 1,000 to 5,000 range in the interview questions below.</td></tr>
+  </table>
+  <p>
+    The prices are illustrative too: <strong>$0.40 per hour</strong> for the CPU machine (the figure P2.1 uses) and
+    <strong>$1.50 per hour</strong> for the GPU machine (the figure M10.4 uses). A small GPU such as the T4 often costs less.
+  </p>
+
+  <div class="formula">
+    <div class="math">cost per million texts = price per hour ÷ (texts per second × 3,600 × utilization) × 1,000,000</div>
+    <div class="plain">
+      <b>In plain words:</b> a machine that finishes 750 texts per second finishes 750 × 3,600 = 2.7 million per hour.
+      If that hour costs $0.40, a million texts cost 0.40 ÷ 2.7 ≈ $0.15. Utilization is the share of the hour in which the
+      machine has work. At 10% utilization every text costs 10 times as much.
+    </div>
+  </div>
+
+<pre data-run><code>def cost_per_million(price_per_hour, texts_per_second, utilization=1.0):
+    """Dollars for one million texts. utilization = share of the hour the machine is busy."""
+    texts_per_hour = texts_per_second * 3600 * utilization
+    return price_per_hour / texts_per_hour * 1_000_000
+
+CPU_PRICE, GPU_PRICE = 0.40, 1.50      # $ per hour, illustrative: 8-core machine, one-GPU machine
+
+rows = [                               # texts per second on the CPU, then on the GPU (see the table)
+    ("MiniLM, 20-token sentence", 750, 2600),
+    ("MiniLM, 200-token chunk", 75, 260),
+    ("GLiNER-medium, short doc", 1 / 0.300, 1 / 0.015),    # 300 ms and 15 ms per document
+    ("7B LLM, 300-token answer", 8 / 300, 2000 / 300),     # 8 and 2,000 output tokens per second
+]
+for name, cpu, gpu in rows:                                # both machines busy all the time
+    print(f"{name:26s} CPU ${cost_per_million(CPU_PRICE, cpu):8,.2f}   GPU ${cost_per_million(GPU_PRICE, gpu):5.2f}")
+#> MiniLM, 20-token sentence  CPU $    0.15   GPU $ 0.16
+#> MiniLM, 200-token chunk    CPU $    1.48   GPU $ 1.60
+#> GLiNER-medium, short doc   CPU $   33.33   GPU $ 6.25
+#> 7B LLM, 300-token answer   CPU $4,166.67   GPU $62.50
+
+# A search service with 20 queries per second: both machines are idle most of the time.
+for name, price, capacity in [("CPU", CPU_PRICE, 750), ("GPU", GPU_PRICE, 2600)]:
+    busy = 20 / capacity
+    print(f"{name}: busy {busy:.1%} of the time, ${cost_per_million(price, capacity, busy):.2f} per million queries")
+#> CPU: busy 2.7% of the time, $5.56 per million queries
+#> GPU: busy 0.8% of the time, $20.83 per million queries
+</code></pre>
+
+  <p>
+    Read the output model by model:
+  </p>
+  <ul>
+    <li><strong>MiniLM: stay on the CPU.</strong> With both machines fully busy, a million sentences cost about the same, $0.15 and $0.16.
+      A real service is rarely fully busy. At 20 queries per second the CPU machine costs $5.56 per million and the GPU machine $20.83,
+      because at low traffic you pay for the hour, not for the work. The GPU helps when you embed a whole collection at once.
+      For 10 million chunks of 200 tokens it needs about 11 hours, and the CPU needs about 37.</li>
+    <li><strong>GLiNER-medium: it depends on your traffic.</strong> A busy GPU is about 5× cheaper per document, $6.25 against $33.33.
+      But one GPU machine costs as much as 1.50 ÷ 0.40 ≈ 3.75 CPU machines, which together handle 3.75 × 3.3 ≈ 12 documents per second.
+      Below a steady 12 documents per second the CPU is cheaper. Above it the GPU is. Latency also counts: 300 ms on the CPU against 15 ms on the GPU.</li>
+    <li><strong>7B LLM: use a GPU or an API.</strong> The CPU costs about 67× more per answer, $4,167 against $62.50 per million, and each user waits over half a minute.
+      Check the GPU figure against the formula earlier on this page: $62.50 per million answers of 300 tokens is $0.21 per million output tokens.</li>
+  </ul>
+  <p>
+    Three things change these results: your real text lengths, your real traffic, and a throughput you measured yourself.
+    The operational side is in <a href="../p2-serving-text-models/serving-encoders.html">Serving Encoders (P2.1)</a>:
+    how many threads to give ONNX Runtime, how long to wait for a batch to fill, how to scale the number of machines with traffic, and how to load-test.
+    <a href="../p1-ml-in-production/serving-from-java.html">Serving Models from Java &amp; Spring (P1.3)</a> runs an ONNX model inside a Java service.
+  </p>
+
   <div class="realnum callout">
     <div class="co-head">Real numbers: pricing one of your RAG queries</div>
     <p>
       A typical query has three steps:
     </p>
     <ol>
-      <li>Turn the question into a vector (embed it) with MiniLM, a small model you host yourself: ~<strong>$0.000001</strong>, effectively free.</li>
+      <li>Turn the question into a vector (embed it) with MiniLM, a small model you host yourself: under <strong>$0.000001</strong> of CPU time, effectively free.
+        The check: about 12 ms on 2 of the 8 cores of a machine that costs $0.40 per hour (see <a href="#cpu-or-gpu">CPU or GPU?</a>).</li>
       <li>Search for the document passages with the closest vectors: near zero for a small or medium collection.</li>
       <li>Call the LLM with 2,000 input tokens and 300 output tokens.</li>
     </ol>
@@ -315,6 +502,8 @@
       <li>A shorter answer finishes much sooner. A shorter prompt hardly changes the total time, although it does lower the bill.</li>
       <li>In a RAG system, embedding all your documents is cheap. The LLM calls make up
       most of the bill.</li>
+      <li>Your embedding model can stay on a CPU. A million short sentences cost about $0.15 there (illustrative),
+      and a query takes about 12 ms. One LLM answer is as much work as about 73,000 of those sentences, so the LLM needs a GPU or an API.</li>
     </ul>
     <p>
       This also explains why labs train small models on far more data than the training budget alone
@@ -372,6 +561,10 @@ rag_query_cost(price_in=3.0, price_out=15.0)       # illustrative top-tier price
     Continuous batching lets many users share each read of the weights. Without it, serving would
     cost far more. Training is a one-time cost, but you pay for inference on every request.
     Keep that in mind when you choose prompt length, answer length and model size.
+  </p>
+  <p>
+    For any model, the cost per text is the machine's hourly price divided by the texts it really finishes in that hour.
+    By that sum a small encoder belongs on a CPU and a 7B LLM on a GPU.
   </p>
 
   <div class="interview">
@@ -442,6 +635,16 @@ rag_query_cost(price_in=3.0, price_out=15.0)       # illustrative top-tier price
         <li><strong>Self-host:</strong> GPU cost (for example ~$1–2/hr for a 24–48 GB card) ÷ achievable throughput. With continuous batching that may be 1–5k tokens/s in aggregate. Convert to cost per million tokens and add engineering time.</li>
       </ul>
       <p>The break-even point depends on how busy you keep the GPU over the whole month. Bursty or low volume favors the API. Steady high volume, latency control or data-locality needs favor self-hosting. State your assumptions, such as utilization % and batching efficiency. The way you compare matters more than the exact number.</p></div>
+    </details>
+    <details>
+      <summary>Your team asks for a GPU to serve a small embedding model. How do you check whether it pays off?</summary>
+      <div><p>I ask for three numbers: the text length in tokens, the traffic in texts per second, and a measured throughput on each machine. Then I compute cost per million texts = price per hour ÷ (texts per second × 3,600 × utilization). For a 22M-parameter model such as all-MiniLM, one text is one pass of well under a billion floating-point operations. An 8-core CPU with ONNX Runtime and 8-bit integer (int8) weights embeds hundreds of short sentences per second. At full load, CPU and GPU can then cost about the same per text. But a GPU that is busy 1% of the time costs 100 times its full-load price per text. So for live queries at modest traffic the CPU wins, and latency is fine at around 10 ms per query. A GPU pays off in three cases:</p>
+      <ul>
+        <li>bulk jobs that keep it full, such as embedding a whole document collection again;</li>
+        <li>larger encoders or long texts, where one text costs 10 to 100 times more work;</li>
+        <li>steady traffic above the break-even point: GPU price ÷ CPU price × the throughput of one CPU machine.</li>
+      </ul>
+      <p>For a 7-billion-parameter LLM the answer is the opposite. One answer needs tens of thousands of times more work, and every token needs a read of all the weights. A CPU gives one user a few tokens per second.</p></div>
     </details>
   </div>
 

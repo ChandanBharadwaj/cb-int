@@ -45,10 +45,21 @@
     var done;
     try { done = localStorage.getItem(READ_KEY + "-carried"); } catch (e) { return; }
     if (done) return;
-    var moved = { "10-production": "p2-serving-text-models", "11-pipelines": "p3-end-to-end-systems", "12-interview": "ri-interview" };
+    var moved = {
+      "02-encoder-from-scratch": "m06l-encoder-lab", "03-model-families": "m06-model-families",
+      "04-classification": "n02-classification", "05-extraction": "n03-extraction", "06-text-to-text": "n04-text-to-text",
+      "07-similarity-search": "n05-similarity-search", "08-fine-tuning": "n06-fine-tuning", "09-evaluation": "n07-evaluation",
+      "10-production": "p2-serving-text-models", "11-pipelines": "p3-end-to-end-systems", "12-interview": "ri-interview"
+    };
+    /* pages that went to another module, or were merged into another page */
+    var single = {
+      "03-model-families/embedding-models-and-choosing-a-family": "m09-sentence-embeddings/embedding-models-and-choosing-a-family",
+      "07-similarity-search/hybrid-search-and-reranking": "m12-your-stack/reranking-and-retrieval-quality",
+      "10-production/nlp-from-java-and-spring": "p1-ml-in-production/serving-from-java"
+    };
     var rules = [
       ["cbml-read", function (m, p) { return "m" + m + "/" + p; }],
-      ["cbnlp-read", function (m, p) { return (moved[m] || "n" + m) + "/" + p; }],
+      ["cbnlp-read", function (m, p) { return single[m + "/" + p] || (moved[m] || "n" + m) + "/" + p; }],
       ["cbmath-read", function (m, p) { return "rm-math/" + p; }]
     ];
     rules.forEach(function (r) {

@@ -1,0 +1,970 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Debugging by Root Cause: From Symptom to Lesson — AI &amp; Machine Learning</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22>🧠</text></svg>">
+  <link rel="stylesheet" href="../assets/css/site.css">
+  <link rel="stylesheet" href="../assets/css/chrome.css">
+</head>
+<body data-page="m12-your-stack/debugging-by-root-cause">
+<main id="content">
+
+  <h1>Debugging by Root Cause: From Symptom to Lesson</h1>
+
+  <p>
+    The earlier lessons opened the models you call.
+    You know how the embedding model all-MiniLM-L6-v2 turns text into a vector (a list of numbers).
+    You know how GLiNER finds entities, and how a Large Language Model (LLM) reads a prompt and writes an answer.
+    This page uses that knowledge for one job: finding out <em>why</em> something fails.
+  </p>
+  <p>
+    When search misses a document, or a server runs out of memory, do not guess.
+    Trace the symptom to one mechanism inside the model, and fix that mechanism.
+    The page has eleven cases from one stack: semantic search and Retrieval-Augmented Generation (RAG), entity extraction with GLiNER, and an LLM behind an agent.
+    RAG means: search your documents first, then let an LLM answer from what was found.
+    Every case has the same five parts: the symptom, a check of a few lines, the cause, the fix, and the lesson that explains it.
+  </p>
+  <p>
+    You can read this page without the others, because each case links to its lesson.
+    For the RAG cases, <a href="rag-internals.html">RAG internals (M12.1)</a> and <a href="rag-evaluation.html">RAG evaluation (M12.3)</a> are the base.
+  </p>
+
+  <div class="keyterms" aria-label="Key terms on this page">
+    <div class="keyterms__title">Key terms on this page</div>
+    <dl>
+      <div><dt>Symptom</dt><dd>What you observe, written so that it fails every time: one input, one expected result.</dd></div>
+      <div><dt>Root cause</dt><dd>The mechanism that produces the symptom. If you remove it, the symptom is gone.</dd></div>
+      <div><dt>Splitting check</dt><dd>A cheap test with two possible results. Each result rules out some causes.</dd></div>
+      <div><dt>Chunk</dt><dd>A short piece of a document. The search stores one vector per chunk.</dd></div>
+      <div><dt>Truncation</dt><dd>Cutting off the tokens (word pieces) beyond a model's maximum length.</dd></div>
+      <div><dt>Mean pooling</dt><dd>Averaging all token vectors of a text into one vector.</dd></div>
+      <div><dt>Hybrid search</dt><dd>Vector search and keyword search together, with merged results.</dd></div>
+      <div><dt>Key-Value cache <span class="abbr">(KV cache)</span></dt><dd>Attention results that an LLM stores for every earlier token. It grows with the text.</dd></div>
+      <div><dt>Prefill and decode</dt><dd>The two phases of an LLM call: reading the prompt, then writing the answer token by token.</dd></div>
+      <div><dt>Golden set</dt><dd>A fixed list of test questions with known right answers.</dd></div>
+    </dl>
+  </div>
+
+  <h2>The method: symptom, check, cause, fix, lesson</h2>
+
+  <p>
+    Guessing is expensive.
+    A guess such as "the chunks are too large" costs a full re-index, and it may not help.
+    A check costs a few lines of code. So the method puts checks before changes:
+  </p>
+  <ol>
+    <li>
+      <strong>Write down the symptom.</strong>
+      "Search is bad" is not a symptom.
+      "The query 'error QX-411' does not return the QX-411 runbook in the top 10" is one, because it fails every time and you can test it.
+    </li>
+    <li>
+      <strong>List the possible causes.</strong>
+      Each cause is a mechanism: a step inside the model or the pipeline that produces exactly this symptom.
+      The table below gives you the list.
+    </li>
+    <li>
+      <strong>Run the cheapest check that splits the list.</strong>
+      A good check has two possible results, and each result removes some causes.
+      Cheap means: no retraining, no re-indexing, no new prompt.
+    </li>
+    <li>
+      <strong>Fix the one cause.</strong>
+      Change one thing. If you change two, you do not know which one helped.
+    </li>
+    <li>
+      <strong>Confirm, and note the lesson.</strong>
+      Run the failing example again. Then run your golden set, to see that nothing else got worse (M12.3).
+      Write down which mechanism it was, so the next person recognizes the symptom.
+    </li>
+  </ol>
+
+  <figure class="anim" id="fig-trace">
+    <div class="fig-title">Animation · One symptom, from the first check to the lesson</div>
+    <svg viewBox="0 0 640 430" aria-labelledby="fig-trace-t">
+      <title id="fig-trace-t">A search that misses an error code, traced through three checks to the tokenizer and fixed with hybrid search</title>
+      <g>
+        <rect x="30" y="14" width="580" height="52" rx="12" fill="#fee2e2" stroke="#dc2626" stroke-width="2"/>
+        <text x="320" y="36" text-anchor="middle" font-size="17" fill="#b91c1c" font-weight="700">symptom: query "error QX-411"</text>
+        <text x="320" y="58" text-anchor="middle" font-size="17" fill="#7f1d1d">the QX-411 runbook is not in the top 10</text>
+      </g>
+      <g id="tr-causes" class="sp-hide">
+        <rect x="30" y="78" width="180" height="56" rx="10" fill="#f1f5f9" stroke="#cbd5e1"/>
+        <text x="120" y="100" text-anchor="middle" font-size="17" class="sv-ink" font-weight="700">A: not indexed?</text>
+        <text x="120" y="122" text-anchor="middle" font-size="17" fill="#64748b">chunk is missing</text>
+        <rect x="230" y="78" width="180" height="56" rx="10" fill="#f1f5f9" stroke="#cbd5e1"/>
+        <text x="320" y="100" text-anchor="middle" font-size="17" class="sv-ink" font-weight="700">B: cut off?</text>
+        <text x="320" y="122" text-anchor="middle" font-size="17" fill="#64748b">after 256 tokens</text>
+        <rect x="430" y="78" width="180" height="56" rx="10" fill="#f1f5f9" stroke="#cbd5e1"/>
+        <text x="520" y="100" text-anchor="middle" font-size="17" class="sv-ink" font-weight="700">C: code split up?</text>
+        <text x="520" y="122" text-anchor="middle" font-size="17" fill="#64748b">by the tokenizer</text>
+      </g>
+      <g id="tr-xa" class="sp-hide">
+        <rect x="30" y="78" width="180" height="56" rx="10" fill="#ffffff" opacity="0.6"/>
+        <line x1="40" y1="126" x2="200" y2="86" stroke="#64748b" stroke-width="3"/>
+      </g>
+      <g id="tr-xb" class="sp-hide">
+        <rect x="230" y="78" width="180" height="56" rx="10" fill="#ffffff" opacity="0.6"/>
+        <line x1="240" y1="126" x2="400" y2="86" stroke="#64748b" stroke-width="3"/>
+      </g>
+      <g id="tr-hc" class="sp-hide">
+        <rect x="430" y="78" width="180" height="56" rx="10" fill="none" stroke="#dc2626" stroke-width="3"/>
+      </g>
+      <g id="tr-c1" class="sp-hide">
+        <rect x="30" y="146" width="580" height="42" rx="8" fill="#fef3c7" stroke="#fcd34d"/>
+        <text x="45" y="173" font-size="17" class="mono" fill="#92400e">text search "QX-411": 1 hit, chunk 57</text>
+        <text x="596" y="173" text-anchor="end" font-size="17" fill="#92400e" font-weight="700">not A</text>
+      </g>
+      <g id="tr-c2" class="sp-hide">
+        <rect x="30" y="196" width="580" height="42" rx="8" fill="#fef3c7" stroke="#fcd34d"/>
+        <text x="45" y="223" font-size="17" class="mono" fill="#92400e">chunk 57 has 143 tokens, limit 256</text>
+        <text x="596" y="223" text-anchor="end" font-size="17" fill="#92400e" font-weight="700">not B</text>
+      </g>
+      <g id="tr-c3" class="sp-hide">
+        <rect x="30" y="246" width="580" height="42" rx="8" fill="#fee2e2" stroke="#fca5a5"/>
+        <text x="45" y="273" font-size="17" class="mono" fill="#b91c1c">tokenize("QX-411"): q ##x - 411</text>
+        <text x="596" y="273" text-anchor="end" font-size="17" fill="#b91c1c" font-weight="700">cause: C</text>
+      </g>
+      <g id="tr-fix" class="sp-hide">
+        <rect x="30" y="300" width="580" height="52" rx="12" fill="#d1fae5" stroke="#059669" stroke-width="2"/>
+        <text x="320" y="322" text-anchor="middle" font-size="17" fill="#047857" font-weight="700">fix: add keyword search (BM25), merge with RRF</text>
+        <text x="320" y="344" text-anchor="middle" font-size="17" fill="#047857">the runbook is back in the top results</text>
+      </g>
+      <g id="tr-lesson" class="sp-hide">
+        <rect x="30" y="364" width="580" height="52" rx="12" fill="#dbeafe" stroke="#2563eb" stroke-width="2"/>
+        <text x="320" y="386" text-anchor="middle" font-size="17" fill="#1d4ed8" font-weight="700">lessons: tokenization (M5.1), hybrid search (M12.2)</text>
+        <text x="320" y="408" text-anchor="middle" font-size="17" fill="#1d4ed8">confirm on the golden set, then write it down</text>
+      </g>
+    </svg>
+    <p class="sp-caption" id="fig-trace-cap"></p>
+  </figure>
+
+  <script>
+    window.addEventListener("DOMContentLoaded", function () {
+      new StepPlayer({
+        svg: "#fig-trace svg",
+        caption: "#fig-trace-cap",
+        steps: [
+          { caption: "The symptom, written so that it fails every time: one query, one expected document, and that document is not in the top 10." },
+          { caption: "Three mechanisms can produce this. A: the chunk was never indexed. B: the code stands after the 256-token cut. C: the tokenizer split the code into pieces, so the vector cannot tell it from other codes.", show: ["#tr-causes"], holdMs: 6200 },
+          { caption: "The cheapest check first: a plain text search over the chunks. It finds the code in chunk 57 (the numbers here are example values). So the chunk is in the index, and cause A is out.", show: ["#tr-c1", "#tr-xa"], holdMs: 6000 },
+          { caption: "Second check: count the tokens of chunk 57. It has 143, and the model reads 256. Nothing was cut off, so cause B is out.", show: ["#tr-c2", "#tr-xb"], holdMs: 5600 },
+          { caption: "Third check: tokenize the code. It becomes four pieces, and the same pieces occur in many other codes. The chunk vector says 'an error code', not which one. Cause C explains the symptom.", show: ["#tr-c3", "#tr-hc"], holdMs: 6200 },
+          { caption: "The fix follows from the cause. Keyword search (BM25) matches exact words, so it finds the code. Reciprocal Rank Fusion (RRF) merges its result list with the list from vector search.", show: ["#tr-fix"], holdMs: 6000 },
+          { caption: "Run the query again, then the whole golden set, to see that nothing else got worse. Note the two lessons that explain the mechanism: M5.1 and M12.2.", show: ["#tr-lesson"], holdMs: 6000 }
+        ]
+      });
+    });
+  </script>
+
+  <h2>Symptom table: from what you see to the first check</h2>
+
+  <p>
+    Find your symptom in the second column. The number links to the worked case.
+  </p>
+
+  <table class="libs">
+    <tr><th>Case</th><th>What you see</th><th>Cheapest first check</th><th>Cause, and the lesson that explains it</th></tr>
+    <tr><td><a href="#case-1">1</a></td><td>Search never finds facts at the end of long chunks</td><td>Count the tokens of each chunk</td><td>The model cuts text after 256 tokens (M12.1, M5.2)</td></tr>
+    <tr><td><a href="#case-2">2</a></td><td>The chunk with the answer is indexed but ranks low</td><td>Score the answering sentence alone</td><td>Mean pooling dilutes one sentence in a large chunk (M9.1)</td></tr>
+    <tr><td><a href="#case-3">3</a></td><td>The same text gets different scores in different batches</td><td>Embed it alone and inside a batch</td><td>Padding tokens are part of the average (M9.1)</td></tr>
+    <tr><td><a href="#case-4">4</a></td><td>A new embedding model finds less than expected, with no error</td><td>Read the model card for prefixes</td><td>Missing query or passage prefix (M9.7)</td></tr>
+    <tr><td><a href="#case-5">5</a></td><td>Results look random after a model change, or long texts always win</td><td>Embed a stored chunk again and compare</td><td>Two models or versions, or missing normalization (M9.6, M1.2)</td></tr>
+    <tr><td><a href="#case-6">6</a></td><td>An order number or error code is not found</td><td>Text search for it, then tokenize it</td><td>The tokenizer splits the identifier (M5.1, M12.2)</td></tr>
+    <tr><td><a href="#case-7">7</a></td><td>GLiNER never returns one long entity, at any threshold</td><td>Count the words of the entity</td><td>Longer than the span limit of 12 words (M10.2)</td></tr>
+    <tr><td><a href="#case-8">8</a></td><td>GLiNER returns the wrong spans for one label</td><td>Try three wordings on 20 examples</td><td>The label name is the query (M10.2, M10.3)</td></tr>
+    <tr><td><a href="#case-9">9</a></td><td>Out of memory, but only with long prompts or many users</td><td>Compute the KV cache size</td><td>The KV cache grows with every token (M11.2, M7.2)</td></tr>
+    <tr><td><a href="#case-10">10</a></td><td>"The chatbot is slow"</td><td>Measure time to first token and tokens per second</td><td>Prefill or decode (M7.5, M11.2)</td></tr>
+    <tr><td><a href="#case-11">11</a></td><td>The agent calls the wrong tool, or repeats one call</td><td>Read the transcript</td><td>Tool descriptions and context (M12.4, A1.3, A1.4)</td></tr>
+  </table>
+
+  <h2>Search and RAG: six causes of a chunk that is not found</h2>
+
+  <p>
+    Two splits come before the six cases. Both are cheap, and both are explained in M12.3 and <a href="reranking-and-retrieval-quality.html">hybrid search and re-ranking (M12.2)</a>.
+  </p>
+  <ol>
+    <li>
+      Look at the chunks that the search returned for the failing question.
+      If the answer is in them, the search worked and the LLM made the mistake (a generation failure). Then none of these six cases applies.
+    </li>
+    <li>
+      If the answer is missing, search again and ask for 50 chunks.
+      If the right chunk is in the top 50 but not in the top 5, the search found it and ranked it too low. A re-ranker, a second model that sorts the results again, fixes that (M12.2). Case 2 can also be the reason.
+    </li>
+    <li>
+      If the right chunk is not in the top 50 at all, go through cases 1 to 6.
+    </li>
+  </ol>
+
+  <h3 id="case-1">Case 1: the end of a long chunk is never searched</h3>
+
+  <p>
+    <strong>Symptom.</strong>
+    Questions about the first half of a long section work. Questions about its last paragraphs fail.
+    No error and no warning appear.
+  </p>
+  <p>
+    <strong>Check.</strong> Count the tokens of every chunk and compare with the limit of the model:
+  </p>
+
+<pre><code>from sentence_transformers import SentenceTransformer
+
+model = SentenceTransformer("sentence-transformers/all-MiniLM-L6-v2")
+print(model.max_seq_length)                      # 256: the library cuts text here
+
+n_tok = [len(model.tokenizer(c, truncation=False)["input_ids"]) for c in chunks]
+too_long = sum(n &gt; model.max_seq_length for n in n_tok)
+print(f"{too_long} of {len(chunks)} chunks are longer than the limit")
+</code></pre>
+
+  <p>
+    <strong>Cause.</strong>
+    The library cuts every input at the limit of the model, before the model runs.
+    For all-MiniLM-L6-v2 the limit is 256 tokens.
+    The tokens after the cut never reach the model, so nothing of them is in the vector.
+    With 500-token chunks, about half of every chunk cannot be found.
+  </p>
+  <p>
+    <strong>Fix.</strong>
+    Split by tokens and stay under the limit. M12.1 uses 180 words per chunk, which is roughly 240 tokens.
+    Or choose an embedding model that reads more tokens.
+    You can raise the setting of this model to 512, but no further, because its position table has only 512 rows.
+    After any of these changes, embed all chunks again.
+  </p>
+  <p>
+    <strong>Lesson.</strong>
+    <a href="rag-internals.html">RAG internals (M12.1)</a> explains chunking and this limit.
+    <a href="../m05-transformer/embeddings-and-positional-encoding.html">Embeddings and positional encoding (M5.2)</a> explains where the 256 and the 512 come from.
+  </p>
+
+  <h3 id="case-2">Case 2: the chunk is too large, and the answer is diluted</h3>
+
+  <p>
+    <strong>Symptom.</strong>
+    The chunk with the answer is in the index, and it is short enough.
+    Still it ranks at position 30. A short chunk from another page, which only mentions the topic, ranks above it.
+  </p>
+  <p>
+    <strong>Check.</strong> Embed the one sentence that answers the question, and the whole chunk. Compare both with the query:
+  </p>
+
+<pre><code>q = model.encode(question, normalize_embeddings=True)
+s = model.encode(answer_sentence, normalize_embeddings=True)
+c = model.encode(whole_chunk, normalize_embeddings=True)
+print("sentence alone:", q @ s, " whole chunk:", q @ c)   # a large gap means dilution
+</code></pre>
+
+  <p>
+    <strong>Cause.</strong>
+    all-MiniLM makes one vector per chunk by averaging the vectors of all its tokens (mean pooling).
+    One relevant sentence among nine others gives only about a tenth of that average.
+    You can see the effect with numpy alone.
+    In this small model, every sentence is one vector, and the chunk vector is their mean.
+    Sentences on other topics point in other directions, so their cosine similarity with the query is 0.
+    (Cosine similarity compares the directions of two vectors: 1 means the same direction, 0 means nothing in common.)
+  </p>
+
+<pre data-run><code>import numpy as np
+
+def cos(a, b):
+    return float(a @ b / (np.linalg.norm(a) * np.linalg.norm(b)))
+
+E = np.eye(12)                                  # 12 directions with nothing in common
+query  = E[0]                                   # "how long is the refund window?"
+answer = 0.9 * E[0] + 0.436 * E[1]              # the one sentence that answers it
+others = E[2:11]                                # 9 sentences on other topics
+rival  = 0.5 * E[0] + 0.866 * E[11]             # a short chunk that only mentions refunds
+
+big_chunk = np.vstack([answer, others]).mean(axis=0)    # mean pooling over 10 sentences
+
+print("answer sentence alone     :", round(cos(query, answer), 2))
+print("inside a 10-sentence chunk:", round(cos(query, big_chunk), 2))
+print("rival chunk               :", round(cos(query, rival), 2))
+#&gt; answer sentence alone     : 0.9
+#&gt; inside a 10-sentence chunk: 0.28
+#&gt; rival chunk               : 0.5
+</code></pre>
+
+  <p>
+    Alone, the answer scores 0.90. Inside the large chunk it scores 0.28, below the rival with 0.50.
+    So the search returns the rival, and the answer is lost.
+    A real encoder lets the tokens exchange information before pooling, so real numbers differ.
+    The direction is the same: the more unrelated text a chunk holds, the less its vector points at any one sentence.
+  </p>
+  <p>
+    <strong>Fix.</strong>
+    Make chunks smaller and split where the topic changes.
+    Repeat 10–20% of each chunk in the next one, so a fact at the border is complete in at least one chunk (M12.1).
+    Here the answer shares a chunk with only one other sentence:
+  </p>
+
+<pre data-run><code>small_chunk = np.vstack([answer, others[0]]).mean(axis=0)   # 2 sentences per chunk
+
+scores = {"big chunk (10 sentences)": cos(query, big_chunk),
+          "small chunk (2 sentences)": cos(query, small_chunk),
+          "rival chunk": cos(query, rival)}
+for name, s in sorted(scores.items(), key=lambda kv: -kv[1]):
+    print(f"{s:.2f}  {name}")
+#&gt; 0.64  small chunk (2 sentences)
+#&gt; 0.50  rival chunk
+#&gt; 0.28  big chunk (10 sentences)
+</code></pre>
+
+  <p>
+    <strong>Lesson.</strong>
+    <a href="../m09-sentence-embeddings/from-tokens-to-a-sentence-vector.html">From tokens to a sentence vector (M9.1)</a> explains mean pooling.
+    M12.1 explains how to choose the chunk size.
+  </p>
+
+  <h3 id="case-3">Case 3: padding tokens are part of the average</h3>
+
+  <p>
+    <strong>Symptom.</strong>
+    The score between one query and one document changes from run to run.
+    It depends on which other texts were in the same batch.
+    A test passes with a batch of 1 and fails with a batch of 32.
+  </p>
+  <p>
+    <strong>Check.</strong> Embed the same text alone, and next to a much longer text. The two vectors must be equal:
+  </p>
+
+<pre><code>a = embed([text])[0]                     # embed() is your own function
+b = embed([text, long_text])[0]          # the same text, now in a batch
+print(np.allclose(a, b, atol=1e-4))      # False: the batch changes the vector
+</code></pre>
+
+  <p>
+    <strong>Cause.</strong>
+    All texts in a batch must have the same length, so the tokenizer fills the shorter ones with padding tokens.
+    The model returns a vector for every position, also for the padding.
+    A plain average includes those vectors.
+    How many there are depends on the longest text in the batch, so the result depends on the batch.
+    In this example the same document has 3 real tokens, once alone and once with 3 padding positions:
+  </p>
+
+<pre data-run><code>import numpy as np
+
+def cos(a, b):
+    return float(a @ b / (np.linalg.norm(a) * np.linalg.norm(b)))
+
+def plain_mean(h):                        # the bug: averages every row
+    return h.mean(axis=0)
+
+def masked_mean(h, mask):                 # the fix: averages only the real tokens
+    return (h * mask[:, None]).sum(axis=0) / mask.sum()
+
+tokens = np.array([[0.9, 0.1], [0.7, 0.3], [0.8, 0.2]])   # 3 token vectors of one document
+pad    = np.array([[0.0, 1.0]] * 3)                        # model output at 3 padding positions
+query  = np.array([1.0, 0.0])
+
+padded = np.vstack([tokens, pad])         # the same document next to a 6-token text
+mask   = np.array([1, 1, 1, 0, 0, 0])     # attention mask: 1 = real token, 0 = padding
+
+for name, v in [("plain mean, alone  ", plain_mean(tokens)),
+                ("plain mean, padded ", plain_mean(padded)),
+                ("masked mean, padded", masked_mean(padded, mask))]:
+    print(name, np.round(v, 2), "cosine with query:", round(cos(query, v), 2))
+#&gt; plain mean, alone   [0.8 0.2] cosine with query: 0.97
+#&gt; plain mean, padded  [0.4 0.6] cosine with query: 0.55
+#&gt; masked mean, padded [0.8 0.2] cosine with query: 0.97
+</code></pre>
+
+  <p>
+    <strong>Fix.</strong>
+    Use the attention mask, the list of 1s and 0s that the tokenizer returns.
+    Multiply every token vector by its mask value, sum, and divide by the number of real tokens.
+    The sentence-transformers library does this for you.
+    The bug appears when you write the pooling by hand, for example on the raw output of the transformers library or of an exported model.
+  </p>
+  <p>
+    <strong>Lesson.</strong>
+    M9.1 has the formula of the masked mean and an animation of it.
+  </p>
+
+  <h3 id="case-4">Case 4: the model needs a prefix, and you did not add it</h3>
+
+  <p>
+    <strong>Symptom.</strong>
+    You replace all-MiniLM with a newer model, for example an E5 model, to get better search.
+    The search finds fewer of the right chunks than you expected, and no error appears.
+  </p>
+  <p>
+    <strong>Check.</strong>
+    Read the model card (the documentation page of the model) and look for the words "prefix", "prompt" or "instruction".
+    Then measure recall@5 on your golden set with and without the prefix.
+    Recall@5 is the share of questions for which the right chunk is in the top 5.
+  </p>
+
+<pre><code>model = SentenceTransformer("intfloat/multilingual-e5-large")
+
+q = model.encode("query: " + question, normalize_embeddings=True)
+D = model.encode(["passage: " + c for c in chunks], normalize_embeddings=True)
+</code></pre>
+
+  <p>
+    <strong>Cause.</strong>
+    A question is short and its answer is long, so many search models treat the two differently.
+    In training, every query started with a marker such as <code>"query: "</code> and every document with <code>"passage: "</code>.
+    The model learned to read the marker.
+    Without it, your text does not look like the training text, and recall drops by several points.
+    all-MiniLM-L6-v2 was trained without a prefix, so it needs none.
+  </p>
+  <p>
+    <strong>Fix.</strong>
+    Add the prefix that the model card names, for the queries and for the documents.
+    If the document prefix changes, embed all documents again.
+    In sentence-transformers v5, <code>encode_query</code> and <code>encode_document</code> add the prefixes that are stored in the model's configuration.
+  </p>
+  <p>
+    <strong>Lesson.</strong>
+    <a href="../m09-sentence-embeddings/embedding-models-and-choosing-a-family.html">Embedding models and choosing a family (M9.7)</a> lists the prefix of each common model.
+  </p>
+
+  <h3 id="case-5">Case 5: index and query do not use the same model, version or normalization</h3>
+
+  <p>
+    <strong>Symptom.</strong>
+    There are two forms.
+    After a model upgrade or a new deployment, the results look random, although every result still has a score.
+    Or the same few long documents win for almost every query.
+  </p>
+  <p>
+    <strong>Check.</strong>
+    Take a few stored chunks. Embed their text again with the code that embeds the queries, and compare with the stored vectors:
+  </p>
+
+<pre><code>import numpy as np
+
+sample = [0, 17, 123]                                    # any stored chunks
+fresh  = model.encode([chunks[i] for i in sample], normalize_embeddings=True)
+print((X[sample] * fresh).sum(axis=1))                  # X = stored vectors. Expect 1.0 each
+print(np.linalg.norm(X, axis=1).min(), np.linalg.norm(X, axis=1).max())   # expect 1.0 and 1.0
+</code></pre>
+
+  <p>
+    The first line prints the similarity of each stored vector with its new copy.
+    Values far below 1.0 mean that the index was built with another model, another version or another prefix.
+    The second line prints the shortest and the longest stored vector. Both should have length 1.
+  </p>
+  <p>
+    <strong>Cause, form 1.</strong>
+    Each trained model places meanings in its own coordinate system.
+    A vector from version 1 and a vector from version 2 have no meaningful similarity. A fine-tuned model counts as a new model too.
+    Both models may return 384 numbers, so nothing fails. The scores are noise.
+  </p>
+  <p>
+    <strong>Cause, form 2.</strong>
+    Cosine similarity ignores the length of a vector. The dot product does not: a longer vector gets a higher score.
+    If the index ranks by dot product and the vectors do not have length 1, long vectors win:
+  </p>
+
+<pre data-run><code>import numpy as np
+
+query = np.array([1.0, 0.0])
+docs = {"on topic ": np.array([0.9, 0.1]),
+        "off topic": np.array([2.0, 3.0])}      # a long vector: not scaled to length 1
+
+for name, d in docs.items():
+    dot = float(query @ d)
+    cosine = dot / (np.linalg.norm(query) * np.linalg.norm(d))
+    print(f"{name}: dot product {dot:.2f}, cosine {cosine:.2f}")
+#&gt; on topic : dot product 0.90, cosine 0.99
+#&gt; off topic: dot product 2.00, cosine 0.55
+</code></pre>
+
+  <p>
+    The dot product puts the off-topic document first (2.00 against 0.90). The cosine puts it last.
+    all-MiniLM has the scaling to length 1 built in. Other models, and pooling that you write by hand, may not.
+  </p>
+  <p>
+    <strong>Fix.</strong>
+    Store the model name and version next to every vector.
+    When the model changes, embed everything again, build a second index, and switch to it in one step.
+    Scale the vectors to length 1 on both sides, or set the index to cosine similarity.
+  </p>
+  <p>
+    <strong>Lesson.</strong>
+    <a href="../m09-sentence-embeddings/embeddings-in-production.html">Embeddings in production (M9.6)</a> explains why one index needs one model, and how to upgrade.
+    <a href="../m01-math/dot-product-similarity.html">Dot product (M1.2)</a> explains cosine against dot product.
+  </p>
+
+  <h3 id="case-6">Case 6: an exact identifier is not found</h3>
+
+  <p>
+    <strong>Symptom.</strong>
+    A user searches for an order number, a part number or an error code such as QX-411.
+    The page that contains exactly this code is not in the results. Pages about errors in general are.
+  </p>
+  <p>
+    <strong>Check.</strong> Two lines split the causes. A plain text search shows whether the code is in the index at all. The tokenizer shows what the model sees:
+  </p>
+
+<pre><code>term = "QX-411"
+exact = [i for i, c in enumerate(chunks) if term in c]      # plain text search
+top10 = np.argsort(X @ model.encode(term, normalize_embeddings=True))[::-1][:10]
+print("chunks with the code:", exact, " in the dense top 10:", set(exact) &amp; set(top10))
+
+print(model.tokenizer.tokenize("error QX-411"))
+# example output: ['error', 'q', '##x', '-', '411']   (the pieces depend on the vocabulary)
+</code></pre>
+
+  <p>
+    <strong>Cause.</strong>
+    The tokenizer has a fixed list of text pieces. A rare code is not in it, so the tokenizer splits the code into several pieces.
+    The model has hardly seen this code in training, and it has seen the pieces in many other codes.
+    After mean pooling, the vector says "this text contains an error code". It does not say which one.
+    Vector search (also called dense search) is built to find the same meaning, not the same characters.
+  </p>
+  <p>
+    <strong>Fix.</strong>
+    Add a keyword search such as BM25, a classic formula that scores exact word matches.
+    Merge its result list with the dense list by Reciprocal Rank Fusion (RRF), which uses only the position of each document in each list.
+    This combination is called hybrid search.
+    If the identifier is a field of its own, such as an order ID, a metadata filter is even more direct.
+  </p>
+  <p>
+    <strong>Lesson.</strong>
+    <a href="../m05-transformer/tokenization-bpe-wordpiece.html">Tokenization (M5.1)</a> explains why rare words split into pieces.
+    <a href="reranking-and-retrieval-quality.html">Hybrid search and re-ranking (M12.2)</a> has the RRF code and this same error-code example.
+  </p>
+
+  <h2>GLiNER: two causes of a missing or wrong entity</h2>
+
+  <p>
+    GLiNER is a small model for Named Entity Recognition (NER): finding names, dates, amounts and similar items in text.
+    You give it label names in plain words, such as "person" or "invoice due date".
+    It lists candidate spans (runs of consecutive words) and gives every pair of span and label a score from 0 to 1.
+    It keeps the pairs above a threshold, for example 0.5.
+  </p>
+
+  <h3 id="case-7">Case 7: the entity is longer than the span limit</h3>
+
+  <p>
+    <strong>Symptom.</strong>
+    Short entities are found. One long entity, such as a contract title of 15 words, is never returned.
+  </p>
+  <p>
+    <strong>Check.</strong>
+    Lower the threshold almost to 0.
+    If the entity now appears, its score was too low, and case 8 applies.
+    If it still does not appear, count its words:
+  </p>
+
+<pre><code>from gliner import GLiNER
+
+model = GLiNER.from_pretrained("urchade/gliner_medium-v2.1")
+print(model.config.max_width)                    # 12: the longest candidate span, in words
+
+title = ("Master Services and Data Processing Agreement between "
+         "Northwind Traders Europe and Contoso Cloud Services")
+print(len(title.split()))                        # 15 words: longer than the limit
+
+found = model.predict_entities(text, ["contract title"], threshold=0.01)
+print(title in [e["text"] for e in found])       # False at every threshold
+</code></pre>
+
+  <p>
+    <strong>Cause.</strong>
+    GLiNER lists candidate spans only up to a width of 12 words.
+    A longer entity is not in the list, so it never gets a score. No threshold can bring it back.
+    A second limit works the same way: GLiNER reads about 384 words at a time, so split longer documents before you call it.
+  </p>
+  <p>
+    <strong>Fix.</strong>
+    Ask for shorter parts that fit, such as the two company names and the contract type, and join them in your code.
+    Or send this one field to an LLM, which writes text and has no span limit.
+  </p>
+  <p>
+    <strong>Lesson.</strong>
+    <a href="../m10-ner/gliner-architecture.html">How GLiNER finds entities by similarity (M10.2)</a> explains the span list and its limits.
+    <a href="../m10-ner/gliner-vs-llm-extraction.html">Extracting entities: GLiNER or an LLM? (M10.4)</a> shows how to combine both.
+  </p>
+
+  <h3 id="case-8">Case 8: the label wording is poor</h3>
+
+  <p>
+    <strong>Symptom.</strong>
+    With the label <code>"date"</code>, GLiNER returns every date of an invoice, and you wanted only the due date.
+    Or a label with several meanings, such as "charge", returns spans from the wrong meaning.
+  </p>
+  <p>
+    <strong>Check.</strong> Take 20 examples that you checked by hand, and try three wordings:
+  </p>
+
+<pre><code>gold = [{"text": "...", "due_date": "2024-03-31"}]     # 20 examples you checked by hand
+
+for label in ["date", "due date", "invoice due date"]:
+    hit = extra = 0
+    for ex in gold:
+        found = [e["text"] for e in model.predict_entities(ex["text"], [label], threshold=0.5)]
+        hit += ex["due_date"] in found
+        extra += len([f for f in found if f != ex["due_date"]])
+    print(f"{label!r}: found {hit} of {len(gold)}, extra spans {extra}")
+</code></pre>
+
+  <p>
+    <strong>Cause.</strong>
+    GLiNER turns the label text into a vector and compares it with the vector of each span.
+    So the label name is a search query. Other words give another vector and other results.
+    <code>"date"</code> matches every date, correctly, because each one is a date.
+  </p>
+  <p>
+    <strong>Fix.</strong>
+    Use a specific phrase such as <code>"invoice due date"</code>, and choose a threshold for each label.
+    <a href="../m10-ner/fine-tuning-ner-in-practice.html">Fine-tuning NER and GLiNER in practice (M10.3)</a> reports that this often adds 5–10 F1 points for about an hour of work. (F1 is the usual quality score for NER, from 0 to 100.)
+    Fine-tune only when better labels no longer help.
+  </p>
+  <p>
+    <strong>Lesson.</strong>
+    M10.2 explains why the label is a query.
+    M10.3 shows the label and threshold work step by step.
+  </p>
+
+  <h2>The LLM: out of memory, and two kinds of slow</h2>
+
+  <h3 id="case-9">Case 9: out of memory with long prompts</h3>
+
+  <p>
+    <strong>Symptom.</strong>
+    The model loads, and short prompts work.
+    With long prompts, or with many users at the same time, the server stops with an out-of-memory error from the graphics processing unit (GPU).
+  </p>
+  <p>
+    <strong>Check.</strong>
+    Watch the GPU memory while you send one long prompt. If it rises with the prompt length, compute the KV cache:
+  </p>
+
+<pre data-lang="bash"><code>nvidia-smi --query-gpu=memory.used,memory.total --format=csv -l 1
+</code></pre>
+
+<pre data-run><code>def kv_gb(layers, kv_heads, head_dim, n_tokens, users=1, bytes_per=2):
+    return 2 * layers * kv_heads * head_dim * bytes_per * n_tokens * users / 1e9
+
+weights_gb = 16.0                                   # Llama-3.1-8B in 16-bit format
+per_token = 2 * 32 * 8 * 128 * 2                    # numbers from the model's config.json
+print(per_token, "bytes of KV cache per token")
+#&gt; 131072 bytes of KV cache per token
+
+for n_tokens, users in [(2_000, 1), (8_192, 1), (8_192, 24), (128_000, 1)]:
+    kv = kv_gb(32, 8, 128, n_tokens, users)
+    print(f"{n_tokens:&gt;7} tokens x {users:&gt;2} users: KV cache {kv:4.1f} GB, with weights {weights_gb + kv:4.1f} GB")
+#&gt;    2000 tokens x  1 users: KV cache  0.3 GB, with weights 16.3 GB
+#&gt;    8192 tokens x  1 users: KV cache  1.1 GB, with weights 17.1 GB
+#&gt;    8192 tokens x 24 users: KV cache 25.8 GB, with weights 41.8 GB
+#&gt;  128000 tokens x  1 users: KV cache 16.8 GB, with weights 32.8 GB
+
+print(int((24.0 - weights_gb) * 1e9 / per_token), "tokens fit on a 24 GB card, for all users together")
+#&gt; 61035 tokens fit on a 24 GB card, for all users together
+</code></pre>
+
+  <p>
+    <strong>Cause.</strong>
+    To avoid repeating work, an LLM stores two vectors, a key (K) and a value (V), for every token it has read, in every layer.
+    This store is the KV cache.
+    The formula multiplies 2 vectors, the layers, the KV heads, the numbers per head and 2 bytes per number.
+    For Llama-3.1-8B, an open model with 8 billion weights, that is 131,072 bytes per token.
+    The weights have a fixed size. The cache grows with every token and with every user, because users cannot share it.
+    The real limit is lower than 61,035 tokens, because the runtime needs memory too.
+  </p>
+  <p>
+    <strong>Fix.</strong>
+    Choose by what the arithmetic shows:
+  </p>
+  <ul>
+    <li>limit the context: fewer retrieved chunks, shorter history, a maximum prompt length;</li>
+    <li>limit how many requests run at the same time;</li>
+    <li>store the weights with fewer bits (<a href="../m11-llm-era/quantization-and-inference-stack.html">quantization (M11.3)</a>), which frees memory for the cache;</li>
+    <li>use a serving program that manages the cache in pages, such as vLLM (M11.2).</li>
+  </ul>
+  <p>
+    <strong>Lesson.</strong>
+    <a href="../m11-llm-era/context-windows-and-kv-cache.html">Context windows and the KV cache (M11.2)</a> explains the cache and the formula.
+    <a href="../m07-compute-and-scale/model-memory-math.html">Model memory math (M7.2)</a> adds the weights and the other memory costs.
+  </p>
+
+  <h3 id="case-10">Case 10: slow first token, or slow tokens per second</h3>
+
+  <p>
+    <strong>Symptom.</strong>
+    Users say "the chatbot is slow". That sentence hides two different problems.
+    Either the first word comes late, or the words come slowly once they start.
+  </p>
+  <p>
+    <strong>Check.</strong> Ask for a streamed answer and measure both numbers:
+  </p>
+
+<pre><code>import time
+from openai import OpenAI
+client = OpenAI()
+
+t0 = time.perf_counter()
+first, n = None, 0
+stream = client.chat.completions.create(model=MODEL, messages=messages, stream=True)
+for chunk in stream:
+    if chunk.choices and chunk.choices[0].delta.content:
+        first = first or time.perf_counter()     # the moment the first text arrives
+        n += 1                                   # one piece of text, about one token
+end = time.perf_counter()
+
+print(f"time to first token: {first - t0:.2f} s")
+print(f"speed after that:    {n / (end - first):.0f} tokens per second")
+</code></pre>
+
+  <p>
+    <strong>Cause.</strong>
+    An LLM call has two phases.
+    In <strong>prefill</strong>, the model reads the whole prompt in one pass and fills the KV cache. You see nothing yet.
+    In <strong>decode</strong>, it writes the answer one token per pass.
+    The time to the first token is the waiting time in the queue plus prefill, so it grows with the prompt length.
+    The speed of decode stays nearly constant, because each new token needs one pass through all the weights.
+    This example uses the illustrative speeds from M11.2: 5,000 tokens per second in prefill and 50 tokens per second in decode.
+  </p>
+
+<pre data-run><code>def latency(prompt_tokens, answer_tokens, prefill_tps=5_000, decode_tps=50):
+    first = prompt_tokens / prefill_tps               # prefill: read the prompt
+    return first, first + answer_tokens / decode_tps  # decode: write the answer
+
+for prompt, answer in [(500, 300), (20_000, 300), (500, 1_200)]:
+    first, total = latency(prompt, answer)
+    print(f"prompt {prompt:&gt;6}, answer {answer:&gt;5}: first token {first:4.1f} s, total {total:5.1f} s")
+#&gt; prompt    500, answer   300: first token  0.1 s, total   6.1 s
+#&gt; prompt  20000, answer   300: first token  4.0 s, total  10.0 s
+#&gt; prompt    500, answer  1200: first token  0.1 s, total  24.1 s
+</code></pre>
+
+  <p>
+    A prompt that is 40 times longer adds 3.9 seconds, all of them before the first token.
+    An answer that is 4 times longer adds 18 seconds, and the first token still comes after 0.1 seconds.
+  </p>
+  <p>
+    <strong>Fix.</strong>
+    The fix depends on which number is bad:
+  </p>
+  <ul>
+    <li>slow first token: shorten the prompt, for example with a re-ranker that passes 5 chunks instead of 20 (M12.2). Use prompt caching for the part of the prompt that never changes (M11.2). Check the queue;</li>
+    <li>slow tokens per second: ask for shorter answers, or use a smaller or quantized model (M11.3), or faster hardware.</li>
+  </ul>
+  <p>
+    <strong>Lesson.</strong>
+    <a href="../m07-compute-and-scale/inference-economics.html">Inference costs (M7.5)</a> explains the two phases and what limits each one.
+    M11.2 explains why the prompt must be read before the first word.
+  </p>
+
+  <h2>The agent: wrong tool, or the same call again and again</h2>
+
+  <h3 id="case-11">Case 11: the agent calls the wrong tool or loops</h3>
+
+  <p>
+    <strong>Symptom.</strong>
+    An agent is a program that lets an LLM call tools (functions) in a loop until a task is done.
+    Yours searches the documents when it should look up the order.
+    Or it repeats one call until it reaches the limit on rounds.
+  </p>
+  <p>
+    <strong>Check.</strong>
+    Read the transcript, the full record of messages, tool calls and results.
+    The model knows nothing else, so the reason for its decision is in that text.
+    With the agent from <a href="tool-calling-and-agents.html">tool calling and agents (M12.4)</a>, print every call and count repeats:
+  </p>
+
+<pre><code>from collections import Counter
+
+calls = [(c.function.name, c.function.arguments)
+         for m in messages if getattr(m, "tool_calls", None)
+         for c in m.tool_calls]
+for name, args in calls:
+    print(name, args)
+print(Counter(calls).most_common(1))        # the same call three times is a loop
+</code></pre>
+
+  <p>
+    <strong>Cause.</strong>
+    The transcript shows which of three mechanisms it is:
+  </p>
+  <ul>
+    <li>
+      <strong>The first call already goes to the wrong tool.</strong>
+      The model chooses a tool only from its description, which is part of the prompt.
+      Two descriptions that overlap, a vague one such as "search", or too many tools make wrong choices more likely.
+    </li>
+    <li>
+      <strong>The tool is right, the call fails, and the model repeats it.</strong>
+      The result that your code sent back did not say what to change.
+      An empty result or a bare "error" gives the model no reason to try something else.
+    </li>
+    <li>
+      <strong>The early steps are right, the later ones are not.</strong>
+      The transcript has grown, and the fact the model needs stands in the middle of many old tool results.
+      Models find facts in the middle of a long text less reliably (lost in the middle, M11.2).
+    </li>
+  </ul>
+  <p>
+    <strong>Fix.</strong>
+    Match the fix to the mechanism:
+  </p>
+  <ul>
+    <li>wrong tool: rewrite the descriptions so that each says when to use the tool and when not, and offer fewer tools;</li>
+    <li>repeated call: send errors back as clear text, stop when the same call repeats, and keep a maximum number of rounds;</li>
+    <li>long transcript: keep tool results small, and remove or summarize old ones.</li>
+  </ul>
+  <p>
+    <strong>Lesson.</strong>
+    M12.4 explains the loop and its limits.
+    In Part 5, <a href="../a1-llm-applications/agents.html">Agents and tool use (A1.3)</a> has rules for tool descriptions,
+    and <a href="../a1-llm-applications/context-engineering.html">Context engineering for agents (A1.4)</a> shows how to keep the transcript small.
+  </p>
+
+  <div class="realnum callout">
+    <div class="co-head">Real numbers</div>
+    <p>
+      The limits behind the cases, with the lesson each number comes from:
+    </p>
+    <ul>
+      <li>all-MiniLM-L6-v2 reads <strong>256 tokens</strong> by default. Its position table has 512 rows, so 512 is the highest possible setting (M5.2). With 500-token chunks, about half of each chunk is not in the vector (M12.1).</li>
+      <li>In the small model of case 2, one answering sentence among ten falls from a cosine of <strong>0.90 to 0.28</strong>. The numbers are computed on this page. A real encoder gives other values in the same direction.</li>
+      <li>GLiNER lists spans of up to <strong>12 words</strong>. A text of 100 words then has 1,134 candidate spans (M10.2). It reads about 384 words at a time (M10.4).</li>
+      <li>Better label names and thresholds often add <strong>5–10 F1 points</strong> to GLiNER (M10.3).</li>
+      <li>Llama-3.1-8B needs <strong>131,072 bytes of KV cache per token</strong>. That is 1.1 GB for 8,192 tokens, and 25.8 GB for 24 such conversations. The weights take 16 GB (M11.2).</li>
+      <li>With the illustrative speeds of case 10, a 20,000-token prompt delays the first token by <strong>4 seconds</strong>. A 500-token prompt delays it by 0.1 seconds.</li>
+    </ul>
+  </div>
+
+  <div class="connect callout">
+    <div class="co-head">Connect the dots</div>
+    <p>
+      Every case is one mechanism from an earlier lesson, seen from the outside:
+    </p>
+    <ul>
+      <li>the tokenizer decides what the model can see: it cuts long text (case 1) and splits rare codes (case 6), as explained in M5.1 and M5.2;</li>
+      <li>pooling decides what one vector can hold: an average dilutes (case 2) and must skip padding (case 3), as explained in M9.1;</li>
+      <li>training decides what the vectors mean: the prefix (case 4) and the coordinate system of one model version (case 5), as explained in M9.6 and M9.7;</li>
+      <li>GLiNER is a similarity search over spans, so it has a search's limits: what is not a candidate cannot be found (case 7), and the query wording matters (case 8), as explained in M10.2;</li>
+      <li>an LLM stores and reads every token: the KV cache (case 9) and the two phases (case 10), as explained in M7.5 and M11.2;</li>
+      <li>an agent knows only its transcript (case 11), as explained in M12.4.</li>
+    </ul>
+    <p>
+      Each mechanism ends at a number that you can measure in your own system.
+      Cases 1 to 8 change accuracy: recall@k for search, F1 for extraction.
+      Case 9 changes memory in GB, and with it how many users one GPU can serve.
+      Case 10 changes latency in seconds.
+      Case 11 changes cost, because every extra round of the agent sends the whole transcript again.
+    </p>
+  </div>
+
+  <div class="build callout">
+    <div class="co-head">Build: a check script for your own index</div>
+<pre><code>import numpy as np
+from sentence_transformers import SentenceTransformer
+
+model  = SentenceTransformer("sentence-transformers/all-MiniLM-L6-v2")
+chunks = open("chunks.txt").read().split("\n\n")      # your chunks, one per paragraph
+X      = np.load("index.npy")                          # the vectors you stored for them
+
+# case 1: how many chunks are longer than the model reads?
+n_tok = [len(model.tokenizer(c, truncation=False)["input_ids"]) for c in chunks]
+print("chunks over the limit:", sum(n &gt; model.max_seq_length for n in n_tok), "of", len(chunks))
+
+# case 5: same model and same normalization on both sides?
+norms = np.linalg.norm(X, axis=1)
+print("vector lengths:", norms.min().round(3), "to", norms.max().round(3))        # expect 1.0 to 1.0
+sample = np.random.default_rng(0).choice(len(chunks), 20, replace=False)
+fresh = model.encode([chunks[i] for i in sample], normalize_embeddings=True)
+print("stored against fresh, lowest cosine:", (X[sample] * fresh).sum(axis=1).min().round(3))  # expect 1.0
+
+# case 3: the same text alone and in a batch must give the same vector
+alone = model.encode(chunks[0], normalize_embeddings=True)
+batch = model.encode([chunks[0], max(chunks, key=len)], normalize_embeddings=True)[0]
+print("same vector in a batch:", np.allclose(alone, batch, atol=1e-4))             # expect True
+
+# case 6: does vector search find what a plain text search finds?
+term = "QX-411"                                        # an identifier from your documents
+exact = {i for i, c in enumerate(chunks) if term in c}
+dense = set(np.argsort(X @ model.encode(term, normalize_embeddings=True))[::-1][:10])
+print("chunks with the term:", len(exact), " of them in the dense top 10:", len(exact &amp; dense))
+</code></pre>
+    <p>
+      The script needs your chunks as a text file and their vectors as a numpy file, in the same order.
+      Run it on the index from M12.1. The four checks need no test questions.
+      Then break the index on purpose, one thing at a time: use chunks of 400 words, or store the vectors without normalization.
+      See which line changes. After that you recognize the symptom when it appears by accident.
+    </p>
+  </div>
+
+  <div class="pitfall callout">
+    <div class="co-head">Pitfalls</div>
+    <p><strong>Changing the prompt when the search failed.</strong> A better prompt cannot add a chunk that was never retrieved. Look at the retrieved chunks first (M12.3).</p>
+    <p><strong>Changing two things at once.</strong> If you change the chunk size and the model together, you cannot say which one helped. The next failure then starts from zero.</p>
+    <p><strong>Trusting a score because it is a number.</strong> Vectors from two models still give scores between -1 and 1. Only the check in case 5 shows that they mean nothing.</p>
+    <p><strong>Fixing the index without embedding again.</strong> A new chunk size, model, prefix or normalization applies only to vectors that you compute after the change. Old vectors keep the old error.</p>
+    <p><strong>Confirming on one example.</strong> A fix for one query can make ten others worse. Run the golden set before and after (M12.3).</p>
+  </div>
+
+  <div class="xref callout">
+    <div class="co-head">Go deeper</div>
+    <ul>
+      <li><span class="trk">Part 3 · Missing Middle</span> <a href="rag-evaluation.html">RAG Evaluation (M12.3)</a>: the first split, retrieval or generation, and the golden set.</li>
+      <li><span class="trk">Part 3 · Missing Middle</span> <a href="../m09-sentence-embeddings/evaluating-and-tuning-embeddings.html">Evaluating &amp; Tuning Embeddings (M9.5)</a>: recall@k, the number that confirms a search fix.</li>
+      <li><span class="trk">Part 4 · Text Tasks</span> <a href="../n01-text-foundations/tokenization-in-practice.html">Tokenization in Practice (N1.2)</a>: truncation, padding and attention masks in code.</li>
+      <li><span class="trk">Part 4 · Text Tasks</span> <a href="../n06-fine-tuning/debugging-and-domain-adaptation.html">Debugging Training &amp; Domain Adaptation (N6.4)</a>: the same method for a training run that does not learn.</li>
+      <li><span class="trk">Part 5 · LLM Apps</span> <a href="../a1-llm-applications/agents.html">Agents &amp; Tool Use (A1.3)</a>: tool descriptions, limits, and reading traces of failed runs.</li>
+      <li><span class="trk">Part 5 · LLM Apps</span> <a href="../a1-llm-applications/context-engineering.html">Context Engineering for Agents (A1.4)</a>: what to keep in a long transcript.</li>
+      <li><span class="trk">Part 6 · Production</span> <a href="../p2-serving-text-models/monitoring-drift-and-feedback.html">Monitoring, Drift &amp; Feedback Loops (P2.4)</a>: noticing a symptom before a user reports it.</li>
+    </ul>
+  </div>
+
+  <h2>If you remember one thing</h2>
+  <p>
+    Do not guess.
+    <strong>Write the symptom down, run the cheapest check that rules out some causes, and fix the one mechanism that is left.</strong>
+    A missed chunk has a short list of causes: truncation, dilution, padding, a missing prefix, a model mismatch or a split identifier.
+    A missing entity is too long or badly named.
+    Memory problems come from the KV cache, and slowness comes from prefill or from decode.
+    An agent's mistake is in its transcript.
+    Each cause has a check of a few lines and a lesson that explains it.
+  </p>
+
+  <div class="interview">
+    <h2>Interview questions</h2>
+    <details>
+      <summary>Your RAG system does not find facts that stand at the end of long documents. How do you find the cause?</summary>
+      <div><p>First I make sure it is a retrieval failure: I look at the retrieved chunks for a failing question, and the fact is not in them. Then two mechanisms fit the symptom, and one check separates them.</p><ul><li>Truncation: I count the tokens of the chunk. all-MiniLM-L6-v2 reads 256 tokens and cuts the rest without an error. If the chunk has 500 tokens, the fact was never embedded.</li><li>Dilution: if the chunk is under the limit, I embed the answering sentence alone and the whole chunk, and compare both scores with the query. A large gap means that mean pooling mixed the sentence with too much other text.</li></ul><p>For truncation I split by tokens under the limit, or I choose a model that reads more. For dilution I use smaller chunks that follow the topics, with some overlap. In both cases I embed everything again and measure recall@k on the golden set before and after.</p></div>
+    </details>
+    <details>
+      <summary>A user searches for an order number, and semantic search does not return the document that contains it. Why, and what do you change?</summary>
+      <div><p>An embedding model is built to match meaning, not characters. Its tokenizer has no token for a rare identifier, so it splits the identifier into several pieces. The model hardly saw this identifier in training, and the same pieces occur in many other identifiers. After pooling, the vector says "an order number", not which one.</p><p>I confirm this in two lines: a plain text search finds the chunk, and the dense top 10 does not contain it. The fix is hybrid search. A keyword search such as BM25 runs next to the vector search, and Reciprocal Rank Fusion merges the two lists by position. If the identifier is a structured field, I use a metadata filter. A larger embedding model is not the answer, because the mechanism stays the same.</p></div>
+    </details>
+    <details>
+      <summary>The same sentence gets slightly different embeddings from one run to the next. What is the most likely cause?</summary>
+      <div><p>Padding in the pooling step. Texts in a batch are filled up with padding tokens to the length of the longest text. The encoder returns a vector for every position, also for the padding. If the code averages all positions, the padding vectors are part of the result. Their number depends on the other texts in the batch, so the same sentence gets a different vector in a different batch.</p><p>The check: embed the sentence alone and next to a long text, and compare the two vectors. The fix is the masked mean. Multiply each token vector by its attention mask value, sum, and divide by the number of real tokens. sentence-transformers does this internally. The bug is typical for pooling written by hand on raw model output.</p></div>
+    </details>
+    <details>
+      <summary>After you changed the embedding model, search quality dropped, and there is no error. What do you check, in which order?</summary>
+      <div><p>I order the checks by cost.</p><ol><li>Do the index and the query use the same model? I embed a few stored chunks again with the query code and compare with the stored vectors. The cosine must be 1.0. If it is not, the index still holds vectors from the old model, and they cannot be compared with new ones.</li><li>Normalization. I print the lengths of the stored vectors. If the index ranks by dot product and the new model does not scale to length 1, long vectors win.</li><li>Prefixes. I read the model card. Models such as E5 need "query: " and "passage: ". Without them recall drops by several points.</li><li>The token limit. The new model may read fewer or more tokens, so I count the tokens of the chunks again.</li></ol><p>Then I measure recall@k on the golden set. For the future I store the model name and version with every vector, and I upgrade with a second index that replaces the first in one step.</p></div>
+    </details>
+    <details>
+      <summary>An LLM server runs out of GPU memory, but only with long prompts. Explain the cause with numbers.</summary>
+      <div><p>The weights have a fixed size. The Key-Value (KV) cache does not. For every token the model stores a key and a value vector in every layer, so it does not compute them again. The size is 2 × layers × KV heads × numbers per head × bytes per number × tokens.</p><p>For Llama-3.1-8B in 16-bit format: 2 × 32 × 8 × 128 × 2 = 131,072 bytes per token. 8,192 tokens need about 1.1 GB. Each user has a separate cache, so 24 such conversations need about 26 GB, more than the 16 GB of weights. On a 24 GB card, 8 GB are left after the weights. That is room for about 61,000 tokens for all users together, and less in practice.</p><p>So I limit the context length and the number of parallel requests, or I quantize the weights to free memory. A serving program with paged KV memory, such as vLLM, also wastes less.</p></div>
+    </details>
+    <details>
+      <summary>Users say the chatbot is slow. What do you measure, and what do you change?</summary>
+      <div><p>I measure two numbers with a streamed request: the time to the first token, and the tokens per second after that. They belong to two phases with different limits.</p><ul><li>Prefill: the model reads the whole prompt once and fills the KV cache. The time to the first token is queue time plus prefill, so it grows with the prompt length.</li><li>Decode: the model writes one token per pass. This speed is nearly constant for a given model and hardware.</li></ul><p>If the first token is slow, I shorten the prompt: fewer retrieved chunks after re-ranking, a shorter history, and prompt caching for the stable part. I also check the queue. If the tokens per second are low, I ask for shorter answers, or I use a smaller or quantized model or faster hardware. A shorter prompt hardly changes the decode speed, so the measurement must come first.</p></div>
+    </details>
+    <details>
+      <summary>GLiNER misses an entity. How do you tell a threshold problem from a label problem from a span-limit problem?</summary>
+      <div><p>GLiNER lists candidate spans, scores each span against each label, and keeps the scores above a threshold. So an entity can be lost at three places, and one experiment separates them.</p><ol><li>I lower the threshold almost to 0. If the entity appears with a score a little below the old threshold, I choose a better threshold for this label.</li><li>If it appears with a very low score, or other spans score higher, the label wording is the problem. The label text is the query. I try more specific phrases on about 20 hand-checked examples.</li><li>If it never appears, I count its words. GLiNER lists spans only up to 12 words, so a longer entity has no candidate and no score. I also check that the text is not longer than the roughly 384 words the model reads at a time.</li></ol><p>For the last case I extract shorter parts and join them in code, or I send that field to an LLM.</p></div>
+    </details>
+    <details>
+      <summary>Your agent repeats the same tool call until it reaches the step limit. How do you debug it?</summary>
+      <div><p>I read the transcript first, because it is everything the model knows. I print each tool call with its arguments and look at the result that came back before the repeat.</p><ul><li>If the result was empty or a bare error, the model had no information about what to change. I send errors back as clear text, for example which argument was invalid and what is allowed.</li><li>If the very first call went to the wrong tool, the descriptions are the cause. The model chooses only from the description text. I make each one say when to use the tool and when not, and I remove tools that overlap.</li><li>If the early steps were right and the later ones were not, the transcript has become too long. The needed fact stands in the middle of old tool results. I keep results small and remove or summarize old ones.</li></ul><p>In the code I keep a limit on rounds, and I stop when the same call repeats. These limits do not fix the cause, but they limit the cost, because every round sends the whole transcript again.</p></div>
+    </details>
+  </div>
+
+</main>
+<script src="../assets/js/manifest.js"></script>
+<script src="../assets/js/site.js"></script>
+<script src="../assets/js/stepplayer.js"></script>
+</body>
+</html>

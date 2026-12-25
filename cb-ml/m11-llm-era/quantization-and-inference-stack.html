@@ -40,12 +40,11 @@
     </dl>
   </div>
 
-  <aside class="depths" aria-label="The same topic at three depths">
-    <p class="depths-title">Speed, memory and cost at three depths</p>
+  <aside class="depths" aria-label="Where else the course teaches this topic">
+    <p class="depths-title">Speed, memory and cost across the course</p>
     <ul>
-      <li><span class="lvl">Use it</span><span><span class="what">What makes a model slow or expensive, and the main fixes:</span> <a href="../u3-adapt-and-speed-up/inference-optimization.html">Inference Optimization (U3.2)</a></span></li>
-      <li class="here"><span class="lvl">Open it</span><span><span class="what">The arithmetic: memory, the KV cache, quantization:</span> <a href="../m07-compute-and-scale/model-memory-math.html">Model Memory Math (M7.2)</a>, <a href="../m07-compute-and-scale/inference-economics.html">Inference Costs: Speed, Memory &amp; Price (M7.5)</a>, <a href="../m11-llm-era/context-windows-and-kv-cache.html">Context Windows &amp; the KV Cache (M11.2)</a>, <strong>this page</strong></span></li>
-      <li><span class="lvl">Run it</span><span><span class="what">Serving with a latency target and a budget:</span> <a href="../p2-serving-text-models/serving-encoders.html">Serving Encoders (P2.1)</a>, <a href="../p2-serving-text-models/serving-llms-and-cost-control.html">Serving LLMs &amp; Cost Control (P2.2)</a></span></li>
+      <li class="here"><span class="lvl">How it works</span><span><span class="what">The arithmetic: memory, the KV cache, quantization:</span> <a href="../m07-compute-and-scale/model-memory-math.html">Model Memory Math (M7.2)</a>, <a href="../m07-compute-and-scale/inference-economics.html">Inference Costs: Speed, Memory &amp; Price (M7.5)</a>, <a href="../m11-llm-era/context-windows-and-kv-cache.html">Context Windows &amp; the KV Cache (M11.2)</a>, <strong>this page</strong></span></li>
+      <li><span class="lvl">In production</span><span><span class="what">Serving with a latency target and a budget:</span> <a href="../p2-serving-text-models/serving-encoders.html">Serving Encoders (P2.1)</a>, <a href="../p2-serving-text-models/serving-llms-and-cost-control.html">Serving LLMs &amp; Cost Control (P2.2)</a></span></li>
     </ul>
   </aside>
 
@@ -69,23 +68,25 @@
   <p>
     The code below does this for four weights. The largest one, 1.0, sets the distance between the notches:
     1/127 for 8 bits and 1/7 for 4 bits. (It uses 7 steps on each side of zero.)
-    With 8 bits, 0.2734 comes back as 0.276. With 4 bits, it comes back as 0.286, and the small weight 0.05 becomes 0:
+    With 8 bits, 0.2734 comes back as 0.276. With 4 bits, it comes back as 0.286, and the small weight 0.05 becomes 0.
+    With 2 bits only three values are left (−1, 0 and 1), and 0.2734 becomes 0 as well:
   </p>
 
 <pre data-run><code>import numpy as np
 
 def quantize(w, bits):
-    steps = 2 ** (bits - 1) - 1              # 127 for 8 bits, 7 for 4 bits
+    steps = 2 ** (bits - 1) - 1              # 127 for 8 bits, 7 for 4 bits, 1 for 2 bits
     scale = np.abs(w).max() / steps          # distance between two notches
     q = np.round(w / scale).astype(int)      # the small integers that are stored
     return q, q * scale                      # stored integers, and the values they stand for
 
 w = np.array([0.2734, -0.61, 0.05, 1.0])
-for bits in (8, 4):
+for bits in (8, 4, 2):
     q, back = quantize(w, bits)
     print(bits, "bits:", q, "-&gt;", back.round(3))
 #&gt; 8 bits: [ 35 -77   6 127] -&gt; [ 0.276 -0.606  0.047  1.   ]
 #&gt; 4 bits: [ 2 -4  0  7] -&gt; [ 0.286 -0.571  0.     1.   ]
+#&gt; 2 bits: [ 0 -1  0  1] -&gt; [ 0. -1.  0.  1.]
 </code></pre>
 
   <figure class="anim" id="fig-notch">
@@ -316,6 +317,15 @@ print("32 weights:", error(per_block))
     GPU serving → AWQ, GPTQ or FP8.
     Training → bitsandbytes.
   </p>
+  <p>
+    Three more rules help you choose the number of bits:
+  </p>
+  <ul>
+    <li>8 bits cost almost no quality, so they are usually worth it for serving. Use 4 bits when memory or cost is tight, and test the quality on your own task first.</li>
+    <li>Small models lose more than large ones. A model with 1 billion parameters has less spare precision than one with 70 billion.</li>
+    <li>Some servers can also store the KV cache with 8 bits per number. The cache then takes half the memory, so longer texts or more users fit.
+      vLLM has the option <code>--kv-cache-dtype fp8</code> for this.</li>
+  </ul>
 
   <h2>Two ways to run models faster: FlashAttention and speculative decoding</h2>
 
@@ -330,8 +340,16 @@ print("32 weights:", error(per_block))
     The big model then checks all of these guesses in one pass.
     Normally it needs one pass per token. So if four guesses are right, one pass of the big model gives five tokens (the four guesses plus its own next one) instead of one.
     Wrong guesses are thrown away and replaced.
+    Checking four tokens takes about as long as writing one, because the big model's weights are read from memory once.
+    Say the big model accepts each guess with a probability of 70%. Checking stops at the first wrong guess, so four guesses give
+    1 + 0.7 + 0.7² + 0.7³ + 0.7⁴ ≈ 2.8 tokens per pass on average.
     Typical speedups are 2–3×.
     The quality does not change: the text is drawn with exactly the same probabilities as from the big model alone.
+  </p>
+  <p>
+    There are two catches. The draft model also takes time, so a draft that is often wrong makes generation slower.
+    And the gain is largest for a single user. A server that already runs large batches has little idle compute left for the checks
+    (<a href="../m07-compute-and-scale/inference-economics.html">continuous batching, M7.5</a>).
   </p>
 
   <div class="realnum callout">
@@ -349,6 +367,9 @@ print("32 weights:", error(per_block))
       In return you get 3.3× less memory.
       Writing text also gets faster by roughly the same factor. For each new token, the computer must read all the weights from memory, and that is the slowest part (M11.2).
       Fewer bytes to read means more tokens per second.
+      You can estimate the limit with one division. A consumer RTX 4090 GPU reads about 1,000 GB per second from its memory.
+      With the 16.1 GB file that allows at most 1,000 ÷ 16.1 ≈ 62 tokens per second for one user. With the 4.9 GB file it allows about 200
+      (<a href="../m07-compute-and-scale/inference-economics.html">inference costs, M7.5</a>).
       Below ~3 bits per weight, quality drops steeply.
       That is why 4-bit is the most common choice.
     </p>
@@ -378,11 +399,20 @@ ollama run llama3.1:8b-instruct-q8_0   --verbose "Explain what a KV cache is in 
       With an NVIDIA GPU you can also load a model in 4 bits from Python:
     </p>
 <pre><code># 4-bit loading in transformers, with bitsandbytes
+import torch
 from transformers import AutoModelForCausalLM, BitsAndBytesConfig
+
+bnb = BitsAndBytesConfig(
+    load_in_4bit=True,
+    bnb_4bit_quant_type="nf4",                # the NF4 notches from above
+    bnb_4bit_compute_dtype=torch.bfloat16,    # convert weights back to 16 bits for the math
+    bnb_4bit_use_double_quant=True,           # also quantize the scales, which saves a little more
+)
 model = AutoModelForCausalLM.from_pretrained(
     "meta-llama/Llama-3.1-8B-Instruct",
-    quantization_config=BitsAndBytesConfig(load_in_4bit=True,
-                                           bnb_4bit_quant_type="nf4"))
+    quantization_config=bnb,
+    device_map="auto",                        # put the layers on the available GPU
+)
 print(model.get_memory_footprint() / 1e9, "GB")   # ~5.7 vs ~16 in fp16
 </code></pre>
     <p>
@@ -424,6 +454,10 @@ print(model.get_memory_footprint() / 1e9, "GB")   # ~5.7 vs ~16 in fp16
     <details>
       <summary>What problem does FlashAttention solve if it computes exactly the same attention?</summary>
       <div><p>It reduces the data that is moved, not the math. Simple attention writes the full n×n score matrix to the GPU's main memory (HBM, High Bandwidth Memory). It then reads and writes that matrix several times: for the scores, the softmax and the weighted sum. For long texts, these transfers take most of the time, not the calculations. FlashAttention splits the inputs (Q, K and V) into blocks that fit in the small memory on the chip (SRAM), which has roughly 10× the bandwidth of HBM. It computes the softmax step by step, block by block, and keeps only a running maximum and a running sum. So it never writes the full matrix. The output is the same, attention runs several times faster, and memory use is O(n) instead of O(n²). The lower memory use also made it affordable to train on longer texts. <a href="../m07-compute-and-scale/tensors-gpus-and-batching.html">GPUs and batching (M7.1)</a> explains the different kinds of GPU memory.</p></div>
+    </details>
+    <details>
+      <summary>When is quantization worth it for serving, and what is the risk?</summary>
+      <div><p>It is usually worth it. 8-bit weights halve the memory of a 16-bit model with almost no quality loss. Writing text is limited by how fast the weights can be read from memory, so fewer bytes per weight also mean more tokens per second. 4-bit weights save more, about 3.3× against fp16, but lose 1–3% on benchmarks, and small models lose more than large ones. The risk is a quality loss that nobody notices. It shows up on rare inputs, on arithmetic with several steps and on rare facts, not in a quick chat. "It still sounds fine" is not a test. So run the same evaluation set before and after quantizing, and compare the scores per task type (<a href="llm-benchmarks-and-evaluation.html">LLM evaluation (M11.4)</a>).</p></div>
     </details>
   </div>
 

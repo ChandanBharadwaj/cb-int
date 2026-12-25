@@ -44,12 +44,11 @@
     </dl>
   </div>
 
-  <aside class="depths" aria-label="The same topic at three depths">
-    <p class="depths-title">Speed, memory and cost at three depths</p>
+  <aside class="depths" aria-label="Where else the course teaches this topic">
+    <p class="depths-title">Speed, memory and cost across the course</p>
     <ul>
-      <li><span class="lvl">Use it</span><span><span class="what">What makes a model slow or expensive, and the main fixes:</span> <a href="../u3-adapt-and-speed-up/inference-optimization.html">Inference Optimization (U3.2)</a></span></li>
-      <li><span class="lvl">Open it</span><span><span class="what">The arithmetic: memory, the KV cache, quantization:</span> <a href="../m07-compute-and-scale/model-memory-math.html">Model Memory Math (M7.2)</a>, <a href="../m07-compute-and-scale/inference-economics.html">Inference Costs: Speed, Memory &amp; Price (M7.5)</a>, <a href="../m11-llm-era/context-windows-and-kv-cache.html">Context Windows &amp; the KV Cache (M11.2)</a>, <a href="../m11-llm-era/quantization-and-inference-stack.html">Quantization &amp; the Inference Stack (M11.3)</a></span></li>
-      <li class="here"><span class="lvl">Run it</span><span><span class="what">Serving with a latency target and a budget:</span> <a href="../p2-serving-text-models/serving-encoders.html">Serving Encoders (P2.1)</a>, <strong>this page</strong></span></li>
+      <li><span class="lvl">How it works</span><span><span class="what">The arithmetic: memory, the KV cache, quantization:</span> <a href="../m07-compute-and-scale/model-memory-math.html">Model Memory Math (M7.2)</a>, <a href="../m07-compute-and-scale/inference-economics.html">Inference Costs: Speed, Memory &amp; Price (M7.5)</a>, <a href="../m11-llm-era/context-windows-and-kv-cache.html">Context Windows &amp; the KV Cache (M11.2)</a>, <a href="../m11-llm-era/quantization-and-inference-stack.html">Quantization &amp; the Inference Stack (M11.3)</a></span></li>
+      <li class="here"><span class="lvl">In production</span><span><span class="what">Serving with a latency target and a budget:</span> <a href="../p2-serving-text-models/serving-encoders.html">Serving Encoders (P2.1)</a>, <strong>this page</strong></span></li>
     </ul>
   </aside>
 
@@ -189,6 +188,10 @@ for m_out in (50, 500, 5_000):                          # million output tokens 
     Output tokens cost more than input tokens because the model reads the whole input in one pass but writes the output one token at a time.
     <a href="../m07-compute-and-scale/inference-economics.html">Inference Costs: Speed, Memory &amp; Price</a> explains this in detail.
   </p>
+  <p>
+    With a hosted API, the provider runs the GPUs, the batching and the caches. Three choices stay with you, and they decide most of the bill:
+    which model you call, how long the answers are, and whether your prompts start with the same text so that prompt caching can work.
+  </p>
 
   <h2>Self-hosting with vLLM</h2>
 
@@ -257,7 +260,7 @@ print(triage, resp.usage.prompt_tokens, resp.usage.completion_tokens)
     <code>response_format={"type": "json_schema", ...}</code>, which vLLM also accepts. Both use
     constrained decoding: at each step, the server only allows tokens that fit the schema. That guarantees JSON that
     parses, unless the answer is cut off by <code>max_tokens</code>. It does not guarantee that the values are right (see
-    <a href="../n05-extraction/structured-extraction-with-llms.html">Structured Extraction with LLMs, N5.2</a>).
+    <a href="../n03-extraction/structured-extraction-with-llms.html">Structured Extraction with LLMs, N3.2</a>).
   </p>
 
   <h3>Other servers and formats</h3>
@@ -326,6 +329,56 @@ total = time.perf_counter() - t0
 print(f"TTFT {first - t0:.2f}s  TPOT {(total - (first - t0)) / max(n - 1, 1) * 1000:.0f}ms  total {total:.2f}s")
 # TTFT 0.31s  TPOT 24ms  total 6.12s      (illustrative)</code></pre>
 
+  <p>
+    One catch for this measurement: a reasoning model first writes hidden "thinking" tokens. They come before the first visible token,
+    so the code counts their time as TTFT. To compare servers fairly, turn reasoning off or set it to its lowest level
+    (<a href="../m11-llm-era/reasoning-and-test-time-compute.html">Reasoning &amp; Test-Time Compute, M11.5</a>).
+  </p>
+
+  <h3 id="percentiles">Set the latency target as a percentile, not as an average</h3>
+
+  <p>
+    A percentile is the time that a given share of requests stays under. p95 is the time that 95% of requests stay under, so the slowest 5% take longer.
+    Write the target this way, for example "95% of answers start within 1 second". An average hides the slow requests.
+    The code below simulates 10,000 requests. About 94% take around 0.8 s. The other 6% wait in a queue and take around 9 s.
+  </p>
+
+<pre data-run><code># Average against percentiles for 10,000 simulated requests
+import numpy as np
+rng = np.random.default_rng(1)
+latency = np.where(rng.random(10_000) &lt; 0.94,
+                   rng.lognormal(np.log(0.8), 0.25, 10_000),     # normal requests, about 0.8 s
+                   rng.lognormal(np.log(9.0), 0.30, 10_000))     # requests that waited in a queue, about 9 s
+print(f"average {latency.mean():.2f} s")
+for p in (50, 95, 99):
+    print(f"p{p} {np.percentile(latency, p):.2f} s")
+#&gt; average 1.38 s
+#&gt; p50 0.81 s
+#&gt; p95 7.23 s
+#&gt; p99 12.30 s</code></pre>
+
+  <p>
+    The average of 1.38 s looks acceptable. But one user in 20 waits more than 7 seconds.
+    Latency, throughput and cost pull against each other. A bigger batch on the GPU lowers the cost per token and slows each request a little.
+    A smaller or quantized model helps both, at some cost in quality. So choose the settings that meet the p95 target at a cost you accept.
+  </p>
+
+  <h3 id="which-fix">Measure first, then choose the fix</h3>
+
+  <p>
+    Each technique solves a different problem. On a self-hosted server, look at four numbers before you change anything:
+    TTFT, TPOT, GPU memory in use, and the number of requests waiting in the queue.
+  </p>
+
+  <table class="libs">
+    <tr><th>What you see</th><th>What it means</th><th>What to try</th></tr>
+    <tr><td>Out of GPU memory</td><td>The model does not fit. Or it fits, but leaves no room for the KV cache.</td><td>Quantized weights, or a smaller model</td></tr>
+    <tr><td>Requests wait in a queue</td><td>The GPU works on too few requests at a time.</td><td>Continuous batching (vLLM), then more replicas</td></tr>
+    <tr><td>High TTFT</td><td>The first token comes late, and many prompts start with the same long text.</td><td>Prefix caching, shorter prompts</td></tr>
+    <tr><td>High TPOT with few users</td><td>The text appears slowly although the GPU is not full.</td><td>Quantized weights, or speculative decoding (a small model proposes tokens and the large one checks them)</td></tr>
+    <tr><td>The bill is too high</td><td>Many requests are easy, or the answers are long.</td><td>A smaller model for easy requests, shorter answers (next section)</td></tr>
+  </table>
+
   <h2>Ways to cut cost, largest saving first</h2>
 
   <p>
@@ -337,7 +390,7 @@ print(f"TTFT {first - t0:.2f}s  TPOT {(total - (first - t0)) / max(n - 1, 1) * 1
     <tr><th>#</th><th>Method</th><th>How</th><th>Risk</th></tr>
     <tr><td>1</td><td>Do not call the LLM</td><td>Rules, an exact cache, or a classifier for the common cases (<a href="../p3-end-to-end-systems/intent-router-with-llm-fallback.html">Intent Router with LLM Fallback, P3.7</a>)</td><td>They cover fewer cases than you expect. Measure how often requests still reach the LLM.</td></tr>
     <tr><td>2</td><td>Cascade / route by difficulty</td><td>Try a small model first. Pass the request to a larger one if confidence is low, the output is invalid, or a classifier marks the request as hard.</td><td>If the confidence score is unreliable, hard cases stay on the small model</td></tr>
-    <tr><td>3</td><td>Smaller or distilled model</td><td>Train a small model on answers written by a large LLM (distillation, <a href="../n08-fine-tuning/distilling-llm-to-small-model.html">N8.3</a>)</td><td>Needs an eval set and a retraining pipeline</td></tr>
+    <tr><td>3</td><td>Smaller or distilled model</td><td>Train a small model on answers written by a large LLM (distillation, <a href="../n06-fine-tuning/distilling-llm-to-small-model.html">N6.3</a>)</td><td>Needs an eval set and a retraining pipeline</td></tr>
     <tr><td>4</td><td>Shorter prompts</td><td>Trim instructions. Use fewer worked examples in the prompt (few-shot examples). Add fewer and shorter pieces of retrieved documents.</td><td>Quality can drop. Re-test after every prompt change.</td></tr>
     <tr><td>5</td><td>Prompt (prefix) caching</td><td>Put the static system prompt and examples first. The server then reuses its work on that repeated beginning (the prefix). Providers charge less for cached input.</td><td>Any change at the start of the prompt breaks the cache</td></tr>
     <tr><td>6</td><td>Semantic cache</td><td>Turn the question into a vector (an embedding). Reuse a stored answer if an earlier question's vector is close enough.</td><td>Wrong answers for "similar but different" questions. Keep a separate cache per tenant.</td></tr>
@@ -358,7 +411,7 @@ from openai import AsyncOpenAI
 from pydantic import ValidationError
 
 llm = AsyncOpenAI(base_url="http://llm-gateway:4000/v1", api_key="sk-tenant-key", timeout=20.0, max_retries=0)
-CLS_THRESHOLD = 0.90           # tuned on the gold set for precision &gt;= 0.97 (N4.6)
+CLS_THRESHOLD = 0.90           # tuned on the gold set for precision &gt;= 0.97 (N2.6)
 
 async def triage(text: str) -&gt; dict:
     label, score = await encoder_classify(text)            # P2.1 service, ~10 ms
@@ -398,6 +451,7 @@ async def triage(text: str) -&gt; dict:
     same tenant and the same prompt version. If the similarity is at least 0.95, it returns the stored answer.
     In pgvector, <code>&lt;=&gt;</code> is the cosine distance, so 1 minus it is the similarity. The catch: "How do I cancel my order?" and
     "Can I cancel my order after shipping?" can score very high, although they need different answers.
+    So use the cache for general questions only. Do not store an answer that contains one user's personal data, because the next user with a similar question would receive it.
   </p>
 
 <pre><code># Semantic cache: reuse answers for near-duplicate questions (per tenant and prompt version)
@@ -444,7 +498,7 @@ async def answer_with_cache(question: str, tenant: str, prompt_version: str) -&g
     <li><strong>Retries.</strong> Retry only on 429, 5xx, 529 "overloaded" and timeouts. Never retry a 400, because the same bad request fails again. Double the wait limit after each attempt (exponential backoff) and pick a random wait below it (full jitter), so clients do not all retry at the same moment. Respect the <code>Retry-After</code> header. Cap both the attempts and the total time.</li>
     <li><strong>Client-side throttling.</strong> A token bucket is a counter that refills at your allowed rate. Each call takes out the tokens it needs and waits if there are too few. This keeps you under the quota, so you rarely see 429 errors.</li>
     <li><strong>Fallbacks.</strong> First try another region or deployment of the same model. Then try another provider or model whose prompt you have tested. Untested fallbacks fail exactly when you need them, for example by returning invalid JSON.</li>
-    <li><strong>Circuit breaker.</strong> After N failures in a window, stop calling for a cool-down period and go straight to the fallback. In Java, the Resilience4j library does this (<a href="nlp-from-java-and-spring.html">NLP from Java &amp; Spring Boot, P2.5</a>).</li>
+    <li><strong>Circuit breaker.</strong> After N failures in a window, stop calling for a cool-down period and go straight to the fallback. In Java, the Resilience4j library does this (<a href="../p1-ml-in-production/serving-from-java.html">Serving Models from Java &amp; Spring, P1.3</a>).</li>
     <li><strong>Idempotency.</strong> LLM output is not fully deterministic, even at temperature 0. So a retry can produce a different answer. Give each request an idempotency key: an id that stays the same across retries. Store the first accepted result under that key. Then actions such as sending an email or updating a ticket happen only once.</li>
   </ul>
 
@@ -670,7 +724,7 @@ GROUP BY 1, 2 ORDER BY usd DESC NULLS LAST;</code></pre>
   <div class="xref callout">
     <div class="co-head">Go deeper</div>
     <ul>
-      <li><span class="trk">Part 4 · Missing Middle</span> <a href="../m07-compute-and-scale/inference-economics.html">Inference Costs: Speed, Memory &amp; Price</a>: prefill vs decode, TTFT/TPOT and why continuous batching made serving profitable.</li>
+      <li><span class="trk">Part 3 · Missing Middle</span> <a href="../m07-compute-and-scale/inference-economics.html">Inference Costs: Speed, Memory &amp; Price</a>: prefill vs decode, TTFT/TPOT and why continuous batching made serving profitable.</li>
       <li><span class="trk">Design Atlas</span> <a href="../../cb-sys-design/system-design/systems/llm-inference.html">LLM Inference Engine</a>: scheduling, KV-cache management and scaling a self-hosted fleet.</li>
       <li><span class="trk">Design Atlas</span> <a href="../../cb-sys-design/system-design/systems/llm-gateway.html">LLM Gateway</a>: routing, budgets, caching and failover as a system design.</li>
       <li><span class="trk">Interview Atlas</span> <a href="../../atlas/azure/azure-openai.html">Azure OpenAI &amp; AI Foundry</a>: deployments, TPM quotas, 429 handling and content filters on a managed provider.</li>
@@ -700,6 +754,13 @@ GROUP BY 1, 2 ORDER BY usd DESC NULLS LAST;</code></pre>
       <summary>What are TTFT and TPOT, and how would you improve each?</summary>
       <div>
         <p>TTFT is time to first token: waiting in the queue plus prefill, the phase that reads the prompt. It grows with prompt length. TPOT is time per output token during decode, the phase that writes the answer. Every decode step reads all the model's weights from GPU memory. So TPOT depends on model size and on how many requests share the batch. To cut TTFT, shorten prompts and use prefix caching, which reuses the work on a system prompt that all requests share. Also reduce queueing with more replicas, or give interactive traffic priority. To cut TPOT, use a smaller model, a quantized one (fewer bits per weight), fewer requests at once per GPU, or speculative decoding. In speculative decoding, a small draft model proposes tokens and the large model checks them in one pass. Output length dominates total latency, so capping max_tokens and asking for terse formats often helps most.</p>
+      </div>
+    </details>
+
+    <details>
+      <summary>Which numbers define a latency target for an LLM service, and why not the average?</summary>
+      <div>
+        <p>Three numbers. Time to first token (TTFT) says how fast the service feels. Time per output token (TPOT) is the streaming speed. Throughput, in tokens per second over all users, sets capacity and cost. I write the target on percentiles, for example p95 TTFT under 1 second, because users notice the slow requests and an average hides them. In a simulation with 6% queued requests, the average was 1.4 s while p95 was over 7 s. When the average is fine but users complain, I look at p95 and p99 and at TTFT separately from total time. The usual causes are very long prompts, queueing under load, a prefix cache that no longer matches, and new replicas that are still loading the model. Then I balance the three: a bigger batch improves throughput and cost but slows each request.</p>
       </div>
     </details>
 

@@ -31,6 +31,8 @@
       <div><dt>Generation failure</dt><dd>The needed text was in the prompt, but the LLM still answered wrongly.</dd></div>
       <div><dt>Context recall</dt><dd>How much of the needed information is in the retrieved chunks.</dd></div>
       <div><dt>Context precision</dt><dd>How many of the retrieved chunks are relevant.</dd></div>
+      <div><dt>Hit rate</dt><dd>The share of questions with at least one needed chunk in the top k results.</dd></div>
+      <div><dt>Mean Reciprocal Rank <span class="abbr">(MRR)</span></dt><dd>How near the top the first needed chunk stands, averaged over all questions.</dd></div>
       <div><dt>Faithfulness</dt><dd>The share of claims in the answer that the retrieved chunks support. Also called groundedness.</dd></div>
       <div><dt>Answer relevance</dt><dd>Whether the answer addresses the question.</dd></div>
       <div><dt>LLM-as-a-judge</dt><dd>A language model that scores the answers of another one.</dd></div>
@@ -38,12 +40,11 @@
     </dl>
   </div>
 
-  <aside class="depths" aria-label="The same topic at three depths">
-    <p class="depths-title">RAG and retrieval quality at three depths</p>
+  <aside class="depths" aria-label="Where else the course teaches this topic">
+    <p class="depths-title">RAG and retrieval quality across the course</p>
     <ul>
-      <li><span class="lvl">Use it</span><span><span class="what">The pattern and when to choose it:</span> <a href="../u2-building-with-llms/rag.html">RAG (U2.3)</a></span></li>
-      <li class="here"><span class="lvl">Open it</span><span><span class="what">Each stage rebuilt from scratch and measured:</span> <a href="../m12-your-stack/rag-internals.html">RAG Internals (M12.1)</a>, <a href="../m12-your-stack/reranking-and-retrieval-quality.html">Reranking &amp; Retrieval Quality (M12.2)</a>, <strong>this page</strong></span></li>
-      <li><span class="lvl">Run it</span><span><span class="what">Hybrid search, re-ranking and answering in production:</span> <a href="../n07-similarity-search/hybrid-search-and-reranking.html">Hybrid Search &amp; Reranking (N7.2)</a>, <a href="../n06-text-to-text/question-answering.html">Question Answering (N6.4)</a></span></li>
+      <li class="here"><span class="lvl">How it works</span><span><span class="what">Each stage built from scratch and measured:</span> <a href="../m12-your-stack/rag-internals.html">RAG Internals (M12.1)</a>, <a href="../m12-your-stack/reranking-and-retrieval-quality.html">Hybrid Search, Re-ranking &amp; Retrieval Quality (M12.2)</a>, <strong>this page</strong></span></li>
+      <li><span class="lvl">On a task</span><span><span class="what">Answering questions from retrieved text:</span> <a href="../n04-text-to-text/question-answering.html">Question Answering (N4.4)</a></span></li>
     </ul>
   </aside>
 
@@ -137,6 +138,23 @@
     });
   </script>
 
+  <p>
+    For a retrieval failure you can look one step closer.
+    Take one wrong answer and follow the right chunk through the pipeline. The place where it disappears is the place to fix.
+    The table uses the pipeline of M12.2. The search returns 50 candidates, and a re-ranker, a second model that sorts them again, puts the best 5 into the prompt.
+    Recall@50 is the share of questions whose right chunk is among those 50.
+  </p>
+
+  <table class="wrap">
+    <thead><tr><th>Where the right chunk got lost</th><th>How you see it</th><th>What to fix</th></tr></thead>
+    <tbody>
+      <tr><th scope="row">No chunk contains the full answer</th><td>Search the raw text of the index by hand. The answer is missing, or it is cut in two.</td><td>The chunking, or add the missing document</td></tr>
+      <tr><th scope="row">A chunk has the answer, but it is not among the 50 candidates</th><td>Low recall@50</td><td>Add hybrid search, and check the metadata filters</td></tr>
+      <tr><th scope="row">It is among the 50 candidates, but not in the prompt</th><td>Good recall@50, low recall@5</td><td>Add or change the re-ranker</td></tr>
+      <tr><th scope="row">It is in the prompt, but the answer is wrong</th><td>The model ignored it or misread it. This is the generation failure from above.</td><td>The prompt or the model</td></tr>
+    </tbody>
+  </table>
+
   <h2>Retrieval metrics: does the right text reach the LLM?</h2>
 
   <p>
@@ -174,7 +192,45 @@ print("context precision:", context_precision(retrieved, relevant))
 #&gt; context precision: 0.2
 </code></pre>
   <p>
-    You can compute them in two ways.
+    A test set has many questions, so you report averages, and you cut the result list at a fixed number k.
+    The two metrics are then called recall@k and precision@k. Two more numbers are common in reports:
+  </p>
+  <ul>
+    <li><strong>Hit rate</strong>: for how many questions is at least one needed chunk in the top k?</li>
+    <li>
+      <strong>Mean Reciprocal Rank (MRR)</strong>: how near the top does the first needed chunk stand?
+      Place 1 gives 1, place 2 gives 1/2, place 3 gives 1/3, and a question with no needed chunk in the top k gives 0. Then take the average over all questions.
+    </li>
+  </ul>
+  <p>
+    This example has three questions and k = 3. It reuses the two functions from above:
+  </p>
+
+<pre data-run><code># What the search returned (best first), and which chunks a person marked as needed.
+results = {"q1": [1, 2, 3, 4, 5], "q2": [6, 7, 8, 9, 10], "q3": [11, 12, 13, 14, 15]}
+needed  = {"q1": [1, 4],          "q2": [8],              "q3": [99]}
+
+k = 3
+recall = precision = hits = rr = 0
+for q, found in results.items():
+    top = found[:k]
+    recall    += context_recall(top, needed[q])
+    precision += context_precision(top, needed[q])
+    good = [chunk_id in needed[q] for chunk_id in top]       # True where a result is needed
+    hits += any(good)
+    rr   += 1 / (good.index(True) + 1) if any(good) else 0   # 1 / place of the first needed chunk
+
+n = len(results)
+print(f"recall@3={recall/n:.2f}  precision@3={precision/n:.2f}  hit rate={hits/n:.2f}  MRR={rr/n:.2f}")
+#&gt; recall@3=0.50  precision@3=0.22  hit rate=0.67  MRR=0.44
+</code></pre>
+  <p>
+    Question q1 has two needed chunks, 1 and 4, and only chunk 1 is in the top 3. So its recall is 0.5.
+    For q2 the needed chunk stands at place 3, which gives a reciprocal rank of 1/3. For q3 the search found nothing.
+    Of these four numbers, recall@k matters most for RAG: a chunk that is not retrieved cannot be used in the answer.
+  </p>
+  <p>
+    You can get these retrieval metrics in two ways.
     The best way is a labeled test set: for each question, a person notes the IDs of the relevant chunks.
     If you do not have such labels, an LLM can judge whether each retrieved chunk was useful.
     The RAGAS library, described below, works this way.
@@ -388,7 +444,7 @@ print(f"faithfulness:     {sum(faith)/len(faith):.2f}")  # the answer step
     <h2>Interview questions</h2>
     <details>
       <summary>How do you debug a RAG system that gives a wrong answer?</summary>
-      <div><p>First find out which step failed. Look at the chunks that were retrieved for that question.</p><ul><li>The needed information is missing: a retrieval failure. A better prompt cannot help. Work on chunking, the embedding model, re-ranking (M12.2), hybrid search or the number of chunks (k).</li><li>The information IS there, but the answer is wrong: a generation failure. The LLM misread it, ignored it or added invented facts. Work on the prompt ("answer only from the sources"), the order of the chunks, the temperature or the choice of model. Or add a check that blocks unsupported answers.</li></ul><p>This check is the most important step in RAG debugging. Without it, teams change prompts again and again while the real bug is in the search, or the other way round. Afterwards, measure both steps again to confirm that the fix worked.</p></div>
+      <div><p>First find out which step failed. Look at the chunks that were retrieved for that question.</p><ul><li>The needed information is missing: a retrieval failure. A better prompt cannot help. Work on chunking, the embedding model, re-ranking (M12.2), hybrid search or the number of chunks (k).</li><li>The information IS there, but the answer is wrong: a generation failure. The LLM misread it, ignored it or added invented facts. Work on the prompt ("answer only from the sources"), the order of the chunks, the temperature or the choice of model. Or add a check that blocks unsupported answers.</li></ul><p>For a retrieval failure, also find the stage. Is the text in the index at all? Is it among the first 50 candidates? Is it in the final 5? Each case has a different fix: chunking, hybrid search or the re-ranker.</p><p>This check is the most important step in RAG debugging. Without it, teams change prompts again and again while the real bug is in the search, or the other way round. Afterwards, measure both steps again to confirm that the fix worked.</p></div>
     </details>
     <details>
       <summary>Define context recall, context precision, faithfulness, and answer relevance.</summary>

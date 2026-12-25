@@ -3,8 +3,8 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Serving Tabular Models from Java &amp; Spring — AI &amp; Machine Learning</title>
-  <meta name="description" content="Run a Python-trained XGBoost model in a Spring Boot service: ONNX export, the contract between Python and Java, golden-row tests, metrics, fallback, shadow mode and native memory. Built and measured.">
+  <title>Serving Models from Java &amp; Spring — AI &amp; Machine Learning</title>
+  <meta name="description" content="Use a Python-trained model from a Spring Boot service. Decide between the JVM, a model service and a hosted LLM. Run boosted trees and a small text model with ONNX Runtime, call a model service with timeouts and a circuit breaker, call LLMs with Spring AI. With contract, golden-row and parity tests, fallback, shadow mode and native memory.">
   <link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22>🧠</text></svg>">
   <link rel="stylesheet" href="../assets/styles.css">
   <link rel="stylesheet" href="../assets/css/chrome.css">
@@ -18,82 +18,93 @@
 </head>
 <body data-page="p1-ml-in-production/serving-from-java">
   <main id="main">
-    <h1>Serving Tabular Models from Java &amp; Spring</h1>
+    <h1>Serving Models from Java &amp; Spring</h1>
     <p class="lede">
-      The data scientist hands you a model trained in Python. Your product is a Spring Boot service. Do you call a second service, or run the model inside the JVM?
-      How do you know that Java returns the same score as Python? And what happens to the customer when the model fails?
-      This page builds one complete path, from training to a tested endpoint, and compares it with the alternatives.
+      The data scientist hands you a model trained in Python. Your product is a Spring Boot service.
+      Do you run the model inside the Java Virtual Machine (JVM), call a second service, or call a hosted Large Language Model (LLM)?
+      How do you know that Java returns the same result as Python? And what happens to the customer when the model fails?
+      This page starts with the decision. Then it builds each route, for a tabular model and for a text model, and ends with tests, releases and monitoring from the Java side.
     </p>
     <div class="prereq"><b>Read first</b> <a href="../c1-core-toolkit/boosted-trees.html">Boosted Trees</a> <span>·</span> <a href="ml-data.html">ML Data in Production</a></div>
 
     <div class="callout ladder">
       <div class="callout__title">Where this sits on the ladder</div>
-      <strong>Rung 2: classical ML, inside your existing service.</strong> A model of 40 small trees is a file of 19 KB. One prediction takes some millionths of a second on a normal CPU.
-      The work is in the data around it, not in the model call.
-      <div class="chips"><span class="chip cpu">CPU</span><span class="chip cost">cheap</span><span class="chip">Java 21 · Spring Boot 4.2</span></div>
+      <strong>Rungs 2 to 4, behind one Java service.</strong> A model of 40 small trees (rung 2) is a file of 19 KB. One prediction takes some millionths of a second on a normal CPU.
+      A small text model (rung 3) still runs on a CPU inside your service. An LLM (rung 4) needs GPU servers, so Java calls it over the network.
+      The work is in the data around the model, not in the model call.
+      <div class="chips"><span class="chip cpu">CPU</span><span class="chip cost">cheap</span><span class="chip gpu">GPU only for LLMs</span><span class="chip">Java 21 · Spring Boot 4.2</span></div>
     </div>
 
     <div class="keyterms" aria-label="Key terms on this page">
       <div class="keyterms__title">Key terms on this page</div>
       <dl>
-        <div><dt>Serving</dt><dd>Running a trained model to answer live requests.</dd></div>
-        <div><dt>Tabular model</dt><dd>A model for rows and columns, such as boosted trees. Not for text or images.</dd></div>
-        <div><dt>Open Neural Network Exchange <span class="abbr">(ONNX)</span></dt><dd>An open file format for trained models. The name says “neural”, but it also stores trees and preprocessing steps.</dd></div>
-        <div><dt>ONNX Runtime</dt><dd>The library that loads an ONNX file and runs it. It has a Java API.</dd></div>
-        <div><dt>Tensor</dt><dd>A table of numbers of one type, here one row with six values.</dd></div>
+        <div><dt>Open Neural Network Exchange <span class="abbr">(ONNX)</span></dt><dd>An open file format for trained models. The name says “neural”, but it also stores trees and preprocessing steps. ONNX Runtime is the library that loads such a file and runs it. It has a Java API.</dd></div>
+        <div><dt>Model service</dt><dd>A separate process that runs the model and answers over HTTP or gRPC.</dd></div>
         <div><dt>NaN</dt><dd>“Not a number”. The float value that tree models read as “this value is missing”.</dd></div>
-        <div><dt>float32</dt><dd>The 4-byte number type that the model uses. It is <code>float</code> in Java. Python and Java use 8-byte <code>double</code> values by default.</dd></div>
-        <div><dt>Golden rows</dt><dd>A few inputs stored with the score of the original model. Every other version must give the same scores.</dd></div>
-        <div><dt>Shadow mode</dt><dd>A new model scores live requests, but its answer is only recorded.</dd></div>
+        <div><dt>Tokenizer</dt><dd>Splits a text into pieces and turns each piece into a number. Java and Python must use the same file for it.</dd></div>
+        <div><dt>Golden rows</dt><dd>A few inputs stored with the result of the original model. Every other version must give the same results. For text models this is also called a parity test.</dd></div>
         <div><dt>Native memory</dt><dd>Memory outside the Java heap. The garbage collector does not manage it.</dd></div>
+        <div><dt>Fallback</dt><dd>What the code returns when the model cannot answer, for example a simple rule or “send to a person”.</dd></div>
+        <div><dt>Bulkhead</dt><dd>A limit on how many calls to one service may run at the same time.</dd></div>
+        <div><dt>Circuit breaker</dt><dd>A guard that stops calling a failing service for a while, so callers do not wait for nothing.</dd></div>
+        <div><dt>Shadow mode</dt><dd>A new model scores live requests, but its answer is only recorded.</dd></div>
       </dl>
     </div>
 
     <nav class="toc" aria-label="On this page">
       <div class="toc__title">On this page</div>
       <ol>
-        <li><a href="#options">Five ways to use a Python model from Java</a></li>
+        <li><a href="#options">Where the model can run</a></li>
         <li><a href="#choose">How to choose</a></li>
-        <li><a href="#train">Train a pipeline in Python</a></li>
+        <li><a href="#when">When the JVM fits, and when not</a></li>
+        <li><a href="#train">A tabular model in the JVM: train a pipeline in Python</a></li>
         <li><a href="#export">Export to ONNX and compare</a></li>
         <li><a href="#contract">The contract between Python and Java</a></li>
         <li><a href="#load">Java: load the model once</a></li>
         <li><a href="#features">Get the features from Postgres</a></li>
         <li><a href="#service">Score, measure and fall back</a></li>
-        <li><a href="#tests">Test with golden rows</a></li>
+        <li><a href="#text">A text model in the JVM: the tokenizer problem</a></li>
+        <li><a href="#native">Native memory, CPU and native libraries</a></li>
+        <li><a href="#client">Call a model service from Spring</a></li>
+        <li><a href="#kafka">Batches and back-pressure with Kafka</a></li>
+        <li><a href="#pgvector">Store embeddings in Postgres with pgvector</a></li>
+        <li><a href="#llm">LLM calls from Spring</a></li>
+        <li><a href="#stream">A plain client, and streaming</a></li>
+        <li><a href="#tests">Test from the Java side</a></li>
         <li><a href="#release">Release a new version safely</a></li>
-        <li><a href="#native">Native memory and native libraries</a></li>
+        <li><a href="#monitor">Monitor from the Java side</a></li>
         <li><a href="#mistakes">Common mistakes</a></li>
-        <li><a href="#when">When this approach fits, and when not</a></li>
+        <li><a href="#libs">Libraries and their alternatives</a></li>
         <li><a href="#qa">Interview Q&amp;A</a></li>
       </ol>
     </nav>
-    <aside class="depths" aria-label="The same topic at three depths">
-      <p class="depths-title">Models behind a Java service at three depths</p>
-      <ul>
-        <li class="here"><span class="lvl">Use it</span><span><span class="what">A tabular model inside Spring Boot:</span> <strong>this page</strong></span></li>
-        <li><span class="lvl">Run it</span><span><span class="what">Text models called from Java and Spring:</span> <a href="../p2-serving-text-models/nlp-from-java-and-spring.html">NLP from Java &amp; Spring Boot (P2.5)</a></span></li>
-      </ul>
-    </aside>
-
-    <h2 id="options">Five ways to use a Python model from Java</h2>
+    <h2 id="options">Where the model can run</h2>
     <p>
-      The example is a model that scores card payments. If the score is above a limit, a person reviews the payment. There are five common ways to connect it to a Java system:
+      A model can run in three places: inside the JVM, in a separate model service, or behind a hosted API. A fourth choice has no live model at all.
+      Two examples run through this page. The first scores card payments. If the score is above a limit, a person reviews the payment.
+      It is a <strong>tabular model</strong>: a model for rows and columns, such as boosted trees. The second is a text model that sorts support tickets into queues such as billing or shipping.
     </p>
     <div class="tablewrap">
       <table>
         <thead><tr><th>Option</th><th>How it works</th><th>Good</th><th>The catch</th></tr></thead>
         <tbody>
-          <tr><td><strong>ONNX Runtime in the JVM</strong></td><td>Export the model to one file. Java loads and runs it.</td><td>Fast, no second service. Preprocessing can be part of the file. Works for many model types.</td><td>Export can go wrong, so you must compare outputs. Brings native libraries.</td></tr>
+          <tr><td><strong>ONNX Runtime in the JVM</strong></td><td>Export the model to one file. Java loads and runs it.</td><td>Fast: no network call and no second service. Preprocessing can be part of the file. Works for trees, linear models and small text models.</td><td>Export can go wrong, so you must compare outputs. Brings native libraries. Every replica (running copy of the service) holds the model in memory. A new model needs an application release.</td></tr>
+          <tr><td><strong>DJL in the JVM</strong></td><td>The Deep Java Library (DJL) loads a model, runs it with an engine such as ONNX Runtime, and prepares the text for it.</td><td>Much less code for text models from Hugging Face, a public hub for models.</td><td>The same native libraries and memory as ONNX Runtime. Its <code>Predictor</code> is not thread-safe.</td></tr>
           <tr><td><strong>XGBoost4J</strong></td><td>The official Java library of XGBoost reads the saved model.</td><td>No conversion step.</td><td>Trees only: you write the preprocessing again in Java. Version 3.5.0 also pulls in Scala libraries, and it needs you to add Jackson 2.</td></tr>
           <tr><td><strong>PMML with JPMML</strong></td><td>PMML (Predictive Model Markup Language) is an older XML format for models.</td><td>Pure Java, no native code. Readable file.</td><td>Fewer model types. The JPMML evaluator has an AGPL license, or a paid one. Check with your company first.</td></tr>
-          <tr><td><strong>Python service</strong></td><td>Java calls it over HTTP, or over gRPC, a compact binary protocol.</td><td>Runs the original model and any Python library.</td><td>One more service to deploy and watch. Adds a network call that can fail.</td></tr>
+          <tr><td><strong>Model service</strong></td><td>A separate process runs the model. Java calls it over HTTP, or over gRPC, a compact binary protocol. It is your own Python service, or a ready-made server: TEI (Text Embeddings Inference) for text encoders, vLLM for LLMs.</td><td>Runs the original model and any Python library. Can use a GPU. Many services share one copy. It scales and releases on its own, and the ML team can own it.</td><td>One more service to deploy and watch. Adds a network call that can fail: about 1 ms inside one cluster for small payloads (illustrative), plus the JSON encoding. Too slow for a time budget below a millisecond.</td></tr>
+          <tr><td><strong>Hosted API</strong></td><td>An LLM provider, or a gateway (a shared proxy) in front of your own LLM servers. Java calls it with Spring AI, LangChain4j or a plain HTTP client.</td><td>No model to run. The Java team owns the feature end to end.</td><td>API keys, budgets, rate limits and quotas. You pay for every call. To pick one of a fixed list of labels, an encoder is cheaper.</td></tr>
           <tr><td><strong>Batch scoring</strong></td><td>A nightly Python job writes scores into a Postgres table. Java reads them.</td><td>No model in the live path at all.</td><td>Scores are hours old, and only known customers have one.</td></tr>
         </tbody>
       </table>
     </div>
     <p>
-      We measured the in-process options with this page’s model, one row at a time. These numbers are from <strong>one shared, busy machine</strong>, so read them as sizes, not as promises:
+      The ticket model is an <strong>encoder</strong>: a model that reads a text once and outputs labels or vectors. Classifiers, embedding models (a text becomes a vector for its meaning) and
+      Named Entity Recognition (NER, finding names in a text) are encoders. Small ones run well on a CPU, so they can live inside the JVM.
+      LLMs write text, need GPUs, and almost always run as a separate service.
+    </p>
+    <p>
+      We measured the in-process options with the fraud model of this page, one row at a time. These numbers are from <strong>one shared, busy machine</strong>, so read them as sizes, not as promises:
     </p>
     <div class="ig" role="group" aria-label="Measured time for one prediction on this machine">
       <p class="ig-title">Time for one prediction on this machine</p>
@@ -107,21 +118,40 @@
     </div>
 
     <h2 id="choose">How to choose</h2>
-    <p>Speed rarely decides. Better questions are: must the score be fresh, who maintains it, and how complicated is the preprocessing?</p>
+    <p>Speed rarely decides. Better questions are: must the result be fresh, who maintains the model, and how complicated is the preprocessing?</p>
     <div class="ig" role="group" aria-label="Which serving option to choose">
       <ul class="ig-decide">
         <li><div><div class="ig-h">Can the score be a few hours old?</div><div class="ig-d">Customer churn or credit limits, for customers you already know.</div></div><span class="ig-pick t-good"><i class="ig-i i-data" aria-hidden="true"></i>Batch scoring into Postgres</span></li>
         <li><div><div class="ig-h">Fresh score, tabular model, Java team runs it</div><div class="ig-d">The features come from your own database.</div></div><span class="ig-pick t-1"><i class="ig-i i-gear" aria-hidden="true"></i>ONNX Runtime in the JVM</span></li>
-        <li><div><div class="ig-h">Preprocessing needs Python libraries</div><div class="ig-d">Or the model changes several times a week, and the data science team releases it alone.</div></div><span class="ig-pick t-2"><i class="ig-i i-split" aria-hidden="true"></i>Python service</span></li>
+        <li><div><div class="ig-h">Small text encoder, a few milliseconds per call</div><div class="ig-d">Or so many calls that a network call matters, or no second deployment is allowed.</div></div><span class="ig-pick t-1"><i class="ig-i i-gear" aria-hidden="true"></i>ONNX Runtime in the JVM, with the exported tokenizer</span></li>
+        <li><div><div class="ig-h">Preprocessing needs Python libraries</div><div class="ig-d">Or the model is large, needs a GPU, or changes several times a week and the data science team releases it alone.</div></div><span class="ig-pick t-2"><i class="ig-i i-split" aria-hidden="true"></i>Model service</span></li>
+        <li><div><div class="ig-h">The answer is written text</div><div class="ig-d">A summary, an answer from documents, or fields pulled out of free text.</div></div><span class="ig-pick t-2"><i class="ig-i i-layers" aria-hidden="true"></i>LLM behind a gateway, called with Spring AI</span></li>
         <li><div><div class="ig-h">Native libraries are forbidden</div><div class="ig-d">Some locked-down platforms allow Java code only.</div></div><span class="ig-pick t-3"><i class="ig-i i-doc" aria-hidden="true"></i>PMML, after a license check</span></li>
       </ul>
     </div>
     <p>
-      The rest of this page builds the ONNX option. For text models from Java, see <a href="../p2-serving-text-models/nlp-from-java-and-spring.html">NLP from Java and Spring</a>.
+      The default differs by model type. A tabular model with simple preprocessing fits into one exported file, so start in the JVM.
+      For a text model, start with a model service, and move a small encoder into the JVM only when the network call is too slow.
     </p>
 
-    <h2 id="train">Train a pipeline in Python</h2>
+    <h2 id="when">When the JVM fits, and when not</h2>
+    <div class="tablewrap">
+      <table>
+        <thead><tr><th>Situation</th><th>In the JVM with ONNX?</th><th>Why</th></tr></thead>
+        <tbody>
+          <tr><td>Boosted trees or linear models with simple preprocessing, such as turning a category into 0/1 columns</td><td>Yes</td><td>Export is well supported and easy to check.</td></tr>
+                    <tr><td>The model has custom Python functions</td><td>Rather not</td><td>Each one must be rebuilt as ONNX steps or in Java. Use a Python service.</td></tr>
+          <tr><td>Several systems in different languages need the score</td><td>Rather not</td><td>One scoring service with a clear API is easier than several copies.</td></tr>
+          <tr><td>Scoring all customers once a night</td><td>No</td><td>Run the original model in a Python batch job, close to the data.</td></tr>
+          <tr><td>Large language models</td><td>No</td><td>They need GPU servers built for them. See <a href="../m11-llm-era/quantization-and-inference-stack.html">Quantization &amp; the Inference Stack (M11.3)</a>.</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>The page now builds the routes in this order: a tabular model in the JVM, a text model in the JVM, a model service, LLM calls.</p>
+
+    <h2 id="train">A tabular model in the JVM: train a pipeline in Python</h2>
     <p>
+      The first route runs the fraud model inside the Spring Boot service. The work starts in Python.
       The data is simulated: 40,000 payments with six features. Two of them can be missing. A customer without a payment in the last 30 days has no average amount and no “hours since the last payment”.
       XGBoost, a boosted-tree library, handles missing values itself. The channel is a category, so a one-hot encoder turns it into three 0/1 columns.
       The script prints the AUC, a ranking score where 0.5 is guessing and 1 is perfect.
@@ -231,7 +261,7 @@ print(f"rows: {len(gap)}, largest difference: {gap.max():.1e}")
         <thead><tr><th>Part of the contract</th><th>Our rule</th><th>What happens without it</th></tr></thead>
         <tbody>
           <tr><td>Feature order</td><td>A list of names. Java builds the row from this list.</td><td>Wrong scores, no error</td></tr>
-          <tr><td>Number type</td><td>float32</td><td>Sending <code>double</code> gives a clear error: “Unexpected input data type”</td></tr>
+          <tr><td>Number type</td><td>float32, the 4-byte number type. It is <code>float</code> in Java. Python and Java use 8-byte <code>double</code> values by default.</td><td>Sending <code>double</code> gives a clear error: “Unexpected input data type”</td></tr>
           <tr><td>Missing values</td><td>NaN, never 0 or −1</td><td>Wrong scores, no error</td></tr>
           <tr><td>Categories</td><td>A list of names, the position is the code. Unknown is −1.</td><td>Wrong scores, no error</td></tr>
           <tr><td>Threshold</td><td>Belongs to the model version</td><td>A new model with an old limit reviews too many or too few payments</td></tr>
@@ -412,7 +442,7 @@ public class FraudModel implements AutoCloseable {
     </div>
     <ul>
       <li><strong>One session for the whole application.</strong> An <code>OrtSession</code> is the loaded model. Loading is slow, and running it from many threads at once is safe. In our test, 8 threads made 400,000 calls on one session, and all scores were correct.</li>
-      <li><strong>Close every tensor and every result.</strong> They hold native memory. The section on <a href="#native">memory</a> shows what happens otherwise.</li>
+      <li><strong>Close every tensor and every result.</strong> A tensor is a table of numbers of one type, here one row with six values. Tensors and results hold native memory. The section on <a href="#native">memory</a> shows what happens otherwise.</li>
       <li><strong>One thread per prediction.</strong> The web server already works on many requests in parallel. Without the setting, ONNX Runtime can use several cores for one tiny prediction, and the requests compete.</li>
     </ul>
     <p>
@@ -585,9 +615,672 @@ public class FraudService {
 <pre data-lang="json"><code class="language-json">{"review":true,"score":0.90537196,"decidedBy":"fraud-2026-12-01"}</code></pre>
     </div>
 
-    <h2 id="tests">Test with golden rows</h2>
+    <h2 id="text">A text model in the JVM: the tokenizer problem</h2>
     <p>
-      This test needs no Spring and no database. It loads the exported files and sends every golden row through the same Java code as a live request:
+      The same route works for a small text model, here an encoder that sorts support tickets into queues. You export it to ONNX in Python, as
+      <a href="../p2-serving-text-models/serving-encoders.html">Serving Encoders (P2.1)</a> shows. The contract, the shared session and the closed tensors stay as they are.
+      One problem is new. A text model reads numbers, not text, and the <strong>tokenizer</strong> produces them. It splits a text into pieces (tokens) and turns each piece into a number (a token id).
+      If Java produces other ids than Python did in training, the model still answers, but its accuracy drops without any error. This is the text version of “missing sent as 0”.
+    </p>
+    <div class="ig" role="group" aria-label="Steps of one text prediction inside the JVM">
+      <p class="ig-title">One text prediction inside the JVM</p>
+      <ol class="ig-flow">
+        <li><div><div class="ig-h">Text</div><div class="ig-d">A <code>String</code>, cleaned in the same way as in training.</div></div></li>
+        <li class="t-warn"><div><div class="ig-h">Tokenize</div><div class="ig-d">DJL reads <code>tokenizer.json</code> and returns ids and a mask.</div></div></li>
+        <li><div><div class="ig-h">Tensors</div><div class="ig-d"><code>long[][]</code> arrays are copied into native memory.</div></div></li>
+        <li><div><div class="ig-h">Run</div><div class="ig-d">One shared session returns raw scores (logits).</div></div></li>
+        <li class="t-good"><div><div class="ig-h">Softmax and label</div><div class="ig-d">Plain Java turns scores into probabilities and a label name.</div></div></li>
+      </ol>
+    </div>
+    <p>So the contract of a text model is three files from one export. Copy them into the service together:</p>
+    <ul>
+      <li><code>model.onnx</code>: the model itself.</li>
+      <li><code>tokenizer.json</code>: every step of the tokenizer. It holds the text cleanup, the splitting rules, the vocabulary and the special tokens to add.</li>
+      <li><code>config.json</code>: the model settings and the name of each label (<code>id2label</code>).</li>
+    </ul>
+    <p>
+      Tokenize with <code>ai.djl.huggingface:tokenizers</code> from DJL. It calls the same Rust library that wrote <code>tokenizer.json</code>, so the token ids match Python exactly.
+      Never write the tokenizer yourself in Java. The splitting algorithms, such as WordPiece or Byte-Pair Encoding (BPE), have many special cases for lowercasing, accents and word pieces.
+      <a href="../m05-transformer/tokenization-bpe-wordpiece.html">Tokenization: BPE &amp; WordPiece (M5.1)</a> explains them.
+    </p>
+    <div class="codewrap">
+      <div class="codewrap__bar"><span class="codewrap__lang">xml</span><span>added to pom.xml</span><button class="copybtn" type="button">Copy</button></div>
+<pre data-lang="xml"><code class="language-xml">&lt;!-- next to onnxruntime 1.32.0 from above; both current in December 2026, check Maven Central for newer ones --&gt;
+&lt;dependency&gt;
+  &lt;groupId&gt;ai.djl.huggingface&lt;/groupId&gt;
+  &lt;artifactId&gt;tokenizers&lt;/artifactId&gt;
+  &lt;version&gt;0.41.0&lt;/version&gt;
+&lt;/dependency&gt;</code></pre>
+    </div>
+    <p>The class below does all the steps of the diagram for a batch of texts. Softmax is the formula that turns raw scores into probabilities that sum to 1.</p>
+    <div class="codewrap">
+      <div class="codewrap__bar"><span class="codewrap__lang">java</span><span>OnnxTextClassifier.java</span><button class="copybtn" type="button">Copy</button></div>
+<pre data-lang="java"><code class="language-java">// Tokenize -&gt; Tensors -&gt; Run -&gt; Softmax and label, with one shared session
+import ai.djl.huggingface.tokenizers.Encoding;
+import ai.djl.huggingface.tokenizers.HuggingFaceTokenizer;
+import ai.onnxruntime.*;
+
+public final class OnnxTextClassifier implements AutoCloseable {
+    public record Prediction(String label, float score) {}
+
+    private final OrtEnvironment env = OrtEnvironment.getEnvironment();
+    private final OrtSession session;                 // safe for run() calls from many threads
+    private final HuggingFaceTokenizer tokenizer;     // same tokenizer.json as training
+    private final List&lt;String&gt; id2label;
+    private final boolean needsTokenTypes;
+
+    public OnnxTextClassifier(Path dir, List&lt;String&gt; id2label, int threads) throws Exception {
+        try (var options = new OrtSession.SessionOptions()) {
+            options.setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT);
+            options.setIntraOpNumThreads(threads);    // the cores you give to ONE call, not all cores
+            this.session = env.createSession(dir.resolve("model.onnx").toString(), options);
+        }
+        this.tokenizer = HuggingFaceTokenizer.builder()
+                .optTokenizerPath(dir.resolve("tokenizer.json"))
+                .optMaxLength(256)                    // the max_length used in training
+                .optTruncation(true)
+                .optPadding(true)                     // pad to the longest text in the batch
+                .build();
+        this.id2label = id2label;
+        this.needsTokenTypes = session.getInputNames().contains("token_type_ids");
+    }
+
+    public List&lt;Prediction&gt; classify(List&lt;String&gt; texts) throws OrtException {
+        Encoding[] enc = tokenizer.batchEncode(texts);
+        long[][] ids = new long[enc.length][], mask = new long[enc.length][], types = new long[enc.length][];
+        for (int i = 0; i &lt; enc.length; i++) {
+            ids[i] = enc[i].getIds();
+            mask[i] = enc[i].getAttentionMask();
+            types[i] = enc[i].getTypeIds();
+        }
+        try (OnnxTensor tIds = OnnxTensor.createTensor(env, ids);
+             OnnxTensor tMask = OnnxTensor.createTensor(env, mask);
+             OnnxTensor tTypes = OnnxTensor.createTensor(env, types)) {
+            Map&lt;String, OnnxTensor&gt; in = new HashMap&lt;&gt;();
+            in.put("input_ids", tIds);
+            in.put("attention_mask", tMask);
+            if (needsTokenTypes) in.put("token_type_ids", tTypes);
+            try (OrtSession.Result out = session.run(in)) {          // frees the native output memory
+                float[][] logits = (float[][]) out.get(0).getValue();
+                List&lt;Prediction&gt; result = new ArrayList&lt;&gt;(logits.length);
+                for (float[] row : logits) result.add(softmaxArgmax(row));
+                return result;
+            }
+        }
+    }
+
+    private Prediction softmaxArgmax(float[] z) {
+        float max = Float.NEGATIVE_INFINITY;
+        for (float v : z) max = Math.max(max, v);
+        double sum = 0; int best = 0;
+        double[] p = new double[z.length];
+        for (int k = 0; k &lt; z.length; k++) { p[k] = Math.exp(z[k] - max); sum += p[k]; }
+        for (int k = 1; k &lt; z.length; k++) if (p[k] &gt; p[best]) best = k;
+        return new Prediction(id2label.get(best), (float) (p[best] / sum));
+    }
+
+    @Override public void close() throws OrtException {
+        session.close();
+        tokenizer.close();
+    }
+}</code></pre>
+    </div>
+    <p>A Spring bean creates the classifier once at startup and reads the label names from <code>config.json</code>:</p>
+    <div class="codewrap">
+      <div class="codewrap__bar"><span class="codewrap__lang">java</span><span>InProcessModelConfig.java</span><button class="copybtn" type="button">Copy</button></div>
+<pre data-lang="java"><code class="language-java">@Configuration
+class InProcessModelConfig {
+    // One instance per JVM; Spring calls close() on shutdown
+    @Bean(destroyMethod = "close")
+    OnnxTextClassifier ticketIntent(@Value("${nlp.model.dir}") Path dir, ObjectMapper json) throws Exception {
+        JsonNode id2label = json.readTree(dir.resolve("config.json").toFile()).path("id2label");
+        List&lt;String&gt; labels = new ArrayList&lt;&gt;();
+        for (int i = 0; i &lt; id2label.size(); i++) labels.add(id2label.path(String.valueOf(i)).asString());
+        int threads = Math.max(1, Runtime.getRuntime().availableProcessors() / 2);  // leave cores for the app
+        return new OnnxTextClassifier(dir, labels, threads);
+    }
+}
+// ticketIntent.classify(List.of("I was charged twice for order A-4471"))
+// -&gt; [Prediction[label=billing, score=0.97]]       (illustrative)</code></pre>
+    </div>
+    <p>
+      Spring Boot 4 uses Jackson 3 for JSON. Its classes are in the package <code>tools.jackson.databind</code>, and <code>asText()</code> is now called <code>asString()</code>.
+      On Spring Boot 3, use <code>com.fasterxml.jackson.databind</code> and <code>asText()</code>.
+    </p>
+    <p>
+      Two points differ from the fraud model. An encoder computes far more than 40 trees, so several threads inside one call help. The number of calls at the same time then needs a limit, which the
+      <a href="#native">section on native memory and CPU</a> sizes. And the tokenizer is shared like the session. If your DJL version documents that the tokenizer is not thread-safe, keep one per thread.
+    </p>
+
+    <h3 id="same-text">Keep the text preparation identical</h3>
+    <p>The tokenizer file covers most of the preparation, but not all of it. Two more things must match the Python training code:</p>
+    <ul>
+      <li><strong>The maximum length and the end to cut.</strong> Long texts must be cut at the same length and on the same side (start or end) as in training. Read both settings from configuration. Do not hard-code them. The same holds for thresholds.</li>
+      <li><strong>Custom cleaning.</strong> Examples are removing HTML, masking Personally Identifiable Information (PII) and Unicode normalization. It must exist in one place, so put it into a model service. Or write it in both languages and keep one shared file of example inputs and expected outputs (test vectors) that both versions must pass. Java’s <code>Normalizer.normalize(s, Form.NFC)</code> equals Python’s <code>unicodedata.normalize("NFC", s)</code>. Regex flavors and the locale rules of <code>toLowerCase</code> differ between the two languages, so test them.</li>
+    </ul>
+
+    <h3 id="djl">DJL as the shorter route</h3>
+    <p>
+      DJL can also do the whole job. Its <code>Criteria</code> API describes which model to load and which engine runs it, such as ONNX Runtime or PyTorch. A <code>Translator</code> turns text into model input and model output into labels.
+      DJL has ready-made translators for Hugging Face models, so the code is much shorter. The engine is one more dependency, <code>ai.djl.onnxruntime:onnxruntime-engine</code>.
+    </p>
+    <div class="codewrap">
+      <div class="codewrap__bar"><span class="codewrap__lang">java</span><span>the same classifier with DJL</span><button class="copybtn" type="button">Copy</button></div>
+<pre data-lang="java"><code class="language-java">Criteria&lt;String, Classifications&gt; criteria = Criteria.builder()
+        .setTypes(String.class, Classifications.class)
+        .optModelPath(Paths.get("models/ticket-intent"))        // model.onnx + tokenizer.json + config
+        .optEngine("OnnxRuntime")
+        .optTranslatorFactory(new TextClassificationTranslatorFactory())
+        .build();
+try (ZooModel&lt;String, Classifications&gt; model = criteria.loadModel();
+     Predictor&lt;String, Classifications&gt; predictor = model.newPredictor()) {   // Predictor: not thread-safe
+    System.out.println(predictor.predict("Parcel never arrived").best());
+}</code></pre>
+    </div>
+
+    <h2 id="native">Native memory, CPU and native libraries</h2>
+    <p>
+      This section holds for both models. ONNX Runtime is written in C++. Its Java API calls that library, and the library allocates memory outside the Java heap.
+      We ran two million predictions of the fraud model in one JVM, first with <code>close()</code> and then without:
+    </p>
+    <div class="ig" role="group" aria-label="Process memory with and without closing tensors">
+      <p class="ig-title">Memory of the whole process, measured on this machine</p>
+      <div class="ig-bars">
+        <div class="ig-bar" style="--v:15"><span>Before</span><b>245 MB</b></div>
+        <div class="ig-bar t-good" style="--v:15"><span>After 1 million calls, everything closed</span><b>247 MB</b></div>
+        <div class="ig-bar t-bad" style="--v:100"><span>After 1 million more calls, nothing closed</span><b>1,621 MB</b></div>
+      </div>
+      <p class="ig-note">The Java heap used only 98 MB at the end. Heap graphs do not show this leak. Watch the memory of the process.</p>
+    </div>
+    <ul>
+      <li><strong>The weights are native memory too.</strong> The model, the tensors and the working memory of ONNX Runtime all live outside the heap, so <code>-Xmx</code> does not cover them. For a text model, plan the size of the weights, plus the working memory for your largest batch and longest text, plus a margin. A base-size encoder adds hundreds of MB per replica, so ten replicas hold ten copies. A model service holds one copy per model replica.</li>
+      <li><strong>Container limits.</strong> The container needs room for the heap <em>plus</em> native memory. If the heap may take all of it, the system kills the container without an <code>OutOfMemoryError</code>. Watch the memory of the whole process (resident set size, RSS), not the heap.</li>
+      <li><strong>Inference is CPU work, not waiting.</strong> Virtual threads, the lightweight threads of Java 21, do not make it faster. Limit the calls that run at the same time with a semaphore. Size it to the cores divided by the threads inside one call. Example: 8 cores and 4 threads per call allow 2 calls at once. Without a limit, the threads compete for the CPU and every request in the JVM gets slower.</li>
+      <li><strong>Base image.</strong> The Linux library in this version needs glibc, the standard C library, in version 2.28 or newer. Alpine images use another one (musl), so choose a Debian, Ubuntu or Red Hat based image.</li>
+      <li><strong>Size.</strong> The jar has 56 MB, because it contains libraries for Linux (x64 and ARM), Windows and Apple Silicon. There is none for older Intel Macs in 1.32.0.</li>
+      <li><strong>GPU.</strong> The artifact <code>onnxruntime_gpu</code> replaces <code>onnxruntime</code>. It needs matching CUDA libraries, the GPU software from NVIDIA, in the image.</li>
+      <li><strong>Read-only file systems.</strong> At startup the library is copied to the temp directory. Give the container a writable one, or set <code>onnxruntime.native.path</code> to a folder that already holds the files.</li>
+      <li><strong>Newer Java versions.</strong> From Java 24 on, the JVM prints a warning when a library loads native code. <code>--enable-native-access=ALL-UNNAMED</code> allows it.</li>
+    </ul>
+
+    <h2 id="client">Call a model service from Spring</h2>
+    <p>
+      The second route leaves the model in its own process. Treat that model service like any remote dependency: it will be slow or down at some point. The client needs four protections:
+    </p>
+    <ul>
+      <li><strong>Timeouts</strong> for connecting and for reading, in a client that only this service uses.</li>
+      <li><strong>A bulkhead</strong>, a limit on calls that run at the same time. A slow model then cannot hold every request thread.</li>
+      <li><strong>A circuit breaker with a fallback.</strong> It stops calling a failing service for a while and answers with the fallback at once.</li>
+      <li><strong>Retries only for calls that are safe to repeat</strong> (idempotent calls). Classifying or embedding a text twice changes nothing. Sending an email twice does.</li>
+    </ul>
+    <p>
+      The code below calls TEI, the ready-made server from Hugging Face for encoder models. It sends up to 64 texts in one call (batching), which spreads the cost of the network call over the batch.
+      One TEI server runs one model, so there are two clients: one for the embedding model and one for the ticket classifier. If classification fails, the fallback sends the tickets to a person.
+      All Java from here on was compiled against Spring Boot 4.2, Spring AI 2.1 and Resilience4j 2.4. The same pattern works for a Python service that serves the fraud model.
+    </p>
+    <p>
+      Look at the shape of the <code>/predict</code> request. Each text sits in its own small list: <code>[["first text"], ["second text"]]</code>.
+      TEI reads a flat list of two strings as <em>one</em> input that has two parts. It would then return one answer instead of two.
+    </p>
+    <div class="codewrap">
+      <div class="codewrap__bar"><span class="codewrap__lang">java</span><span>ModelClientsConfig.java and TeiClient.java</span><button class="copybtn" type="button">Copy</button></div>
+<pre data-lang="java"><code class="language-java">// HTTP client: one RestClient per model service, each with timeouts
+@Configuration
+class ModelClientsConfig {
+
+    @Bean
+    RestClient teiEmbed(RestClient.Builder builder, @Value("${nlp.tei.embed-url}") String url) {
+        return client(builder, url);
+    }
+
+    @Bean
+    RestClient teiClassify(RestClient.Builder builder, @Value("${nlp.tei.classify-url}") String url) {
+        return client(builder, url);
+    }
+
+    private static RestClient client(RestClient.Builder builder, String url) {
+        HttpClient http = HttpClient.newBuilder()
+                .connectTimeout(Duration.ofMillis(500))
+                .executor(Executors.newVirtualThreadPerTaskExecutor())
+                .build();
+        JdkClientHttpRequestFactory factory = new JdkClientHttpRequestFactory(http);
+        factory.setReadTimeout(Duration.ofSeconds(2));          // a bit above the slowest normal call
+        return builder.baseUrl(url).requestFactory(factory).build();
+    }
+}
+
+record EmbedRequest(List&lt;String&gt; inputs, boolean normalize, boolean truncate) {}
+record PredictRequest(List&lt;List&lt;String&gt;&gt; inputs, boolean truncate) {}   // one inner list per text
+record LabelScore(String label, double score) {}
+
+@Service
+class TeiClient {
+    private static final ParameterizedTypeReference&lt;List&lt;float[]&gt;&gt; VECTORS = new ParameterizedTypeReference&lt;&gt;() {};
+    private static final ParameterizedTypeReference&lt;List&lt;List&lt;LabelScore&gt;&gt;&gt; SCORES = new ParameterizedTypeReference&lt;&gt;() {};
+
+    private final RestClient teiEmbed;
+    private final RestClient teiClassify;
+
+    TeiClient(RestClient teiEmbed, RestClient teiClassify) {      // Spring matches the beans by name
+        this.teiEmbed = teiEmbed;
+        this.teiClassify = teiClassify;
+    }
+
+    // Batching: one HTTP call for up to 64 texts (TEI's --max-client-batch-size)
+    @Bulkhead(name = "tei")
+    @CircuitBreaker(name = "tei")
+    @Retry(name = "tei")
+    public List&lt;float[]&gt; embed(List&lt;String&gt; texts) {
+        return teiEmbed.post().uri("/embed")
+                .body(new EmbedRequest(texts, true, true)).retrieve().body(VECTORS);
+    }
+
+    // For requests where a user waits: always give an answer
+    @Bulkhead(name = "tei")
+    @CircuitBreaker(name = "tei", fallbackMethod = "classifyFallback")
+    public List&lt;List&lt;LabelScore&gt;&gt; classify(List&lt;String&gt; texts) {
+        return predict(texts);
+    }
+
+    // For Kafka: no fallback, so an error reaches the listener and the event is retried
+    @Bulkhead(name = "tei")
+    @CircuitBreaker(name = "tei")
+    @Retry(name = "tei")
+    public List&lt;List&lt;LabelScore&gt;&gt; classifyOrThrow(List&lt;String&gt; texts) {
+        return predict(texts);
+    }
+
+    private List&lt;List&lt;LabelScore&gt;&gt; predict(List&lt;String&gt; texts) {
+        var inputs = texts.stream().map(List::of).toList();        // ["a","b"] -&gt; [["a"],["b"]]
+        return teiClassify.post().uri("/predict")
+                .body(new PredictRequest(inputs, true)).retrieve().body(SCORES);
+    }
+
+    // When the model is down, send the ticket to a person
+    List&lt;List&lt;LabelScore&gt;&gt; classifyFallback(List&lt;String&gt; texts, Throwable t) {
+        return texts.stream().map(x -&gt; List.of(new LabelScore("human_review", 0.0))).toList();
+    }
+}</code></pre>
+    </div>
+    <div class="codewrap">
+      <div class="codewrap__bar"><span class="codewrap__lang">yaml</span><span>added to application.yaml</span><button class="copybtn" type="button">Copy</button></div>
+<pre data-lang="yaml"><code class="language-yaml">spring:
+  threads:
+    virtual:
+      enabled: true              # Java 21+: Tomcat and @Async use virtual threads
+nlp:
+  tei:
+    embed-url: http://tei-embed.nlp.svc:8080
+    classify-url: http://tei-classify.nlp.svc:8080
+resilience4j:
+  bulkhead:
+    instances:
+      tei: { maxConcurrentCalls: 64, maxWaitDuration: 50ms }   # matches the model's capacity
+  circuitbreaker:
+    instances:
+      tei:
+        slidingWindowType: TIME_BASED
+        slidingWindowSize: 30
+        failureRateThreshold: 50
+        slowCallDurationThreshold: 1s
+        slowCallRateThreshold: 50
+        waitDurationInOpenState: 20s
+        permittedNumberOfCallsInHalfOpenState: 5
+        ignoreExceptions: [ io.github.resilience4j.bulkhead.BulkheadFullException ]
+  retry:
+    instances:
+      tei:
+        maxAttempts: 2
+        waitDuration: 100ms
+        enableExponentialBackoff: true
+        enableRandomizedWait: true
+        retryExceptions: [ org.springframework.web.client.ResourceAccessException ]</code></pre>
+    </div>
+    <p>Three details here cause most of the mistakes:</p>
+    <ul>
+      <li><strong>Order.</strong> By default, Resilience4j puts the retry outside, then the circuit breaker, then the bulkhead, then your method. A fallback on the circuit breaker returns a normal answer. The retry outside it then sees no error and never repeats the call. So never combine a fallback on <code>@CircuitBreaker</code> with <code>@Retry</code> on the same method. If you need both, put the fallback on <code>@Retry</code>.</li>
+      <li><strong>A full bulkhead is not a sick service.</strong> The bulkhead throws an exception when too many calls are running. Without the <code>ignoreExceptions</code> line, the circuit breaker counts it as a failure and may stop all calls to a healthy model.</li>
+      <li><strong>The annotations need two dependencies.</strong> For Spring Boot 4 these are <code>resilience4j-spring-boot4</code> and <code>spring-boot-starter-aspectj</code>. They work only when another bean calls the method. A call from inside the same class skips them.</li>
+    </ul>
+    <div class="callout warn">
+      <div class="callout__title">With virtual threads you need the bulkhead</div>
+      Virtual threads (Java 21+) are lightweight threads that make blocking calls cheap. With a normal pool of 200 threads, at most 200 requests can call the model at once. With virtual threads, 10,000 can.
+      The model service cannot process that many, so its queue grows and every request becomes slow. The bulkhead now sets the limit.
+      Spring Framework 7 has <code>@ConcurrencyLimit</code> for the same job, and a built-in <code>@Retryable</code>. Both need <code>@EnableResilientMethods</code> on a configuration class.
+      Resilience4j is still the tool for circuit breakers. <a href="../../atlas/spring/resilience.html">Resilience patterns</a> covers them in general.
+    </div>
+
+    <h2 id="kafka">Batches and back-pressure with Kafka</h2>
+    <p>
+      Often no user is waiting for the model. Examples: classify every ticket, or embed every document. Adding model results to existing data in this way is called enrichment.
+      For it, read text events from Kafka and call the model in batches. Store each result once, even if an event arrives twice, then publish it to a results topic.
+      Events that still fail after all retries go to a separate topic, the dead-letter topic.
+      Kafka also protects the model from overload. The consumer only pulls what it can process, and the rest waits in the topic. This is called <strong>back-pressure</strong>.
+    </p>
+    <div class="codewrap">
+      <div class="codewrap__bar"><span class="codewrap__lang">java</span><span>TicketEnrichmentListener.java and its error handler</span><button class="copybtn" type="button">Copy</button></div>
+<pre data-lang="java"><code class="language-java">record TicketEvent(String eventId, String ticketId, String tenant, String text) {}
+record TicketEnriched(String ticketId, String queue, double score, String modelVersion) {}
+
+@Component
+class TicketEnrichmentListener {
+    private static final String MODEL_VERSION = "ticket-intent@14";
+    private final TeiClient models;
+    private final JdbcTemplate jdbc;
+    private final KafkaTemplate&lt;String, TicketEnriched&gt; out;
+
+    TicketEnrichmentListener(TeiClient models, JdbcTemplate jdbc,
+                             KafkaTemplate&lt;String, TicketEnriched&gt; out) {
+        this.models = models; this.jdbc = jdbc; this.out = out;
+    }
+
+    @KafkaListener(id = "ticket-enrichment", topics = "ticket-events", batch = "true", concurrency = "3")
+    void onBatch(List&lt;TicketEvent&gt; events) {
+        // Skip events this model version already processed: Kafka may deliver an event twice
+        List&lt;TicketEvent&gt; todo = events.stream().filter(e -&gt; !alreadyDone(e.eventId())).toList();
+        if (todo.isEmpty()) return;
+
+        List&lt;List&lt;LabelScore&gt;&gt; preds = models.classifyOrThrow(todo.stream().map(TicketEvent::text).toList());
+        for (int i = 0; i &lt; todo.size(); i++) {
+            TicketEvent e = todo.get(i);
+            LabelScore top = preds.get(i).get(0);
+            int inserted = jdbc.update("""
+                    INSERT INTO ticket_enrichment (event_id, ticket_id, model_version, queue, score)
+                    VALUES (?, ?, ?, ?, ?)
+                    ON CONFLICT (event_id, model_version) DO NOTHING""",
+                    e.eventId(), e.ticketId(), MODEL_VERSION, top.label(), top.score());
+            if (inserted == 1) {
+                out.send("ticket-enriched", e.ticketId(),
+                         new TicketEnriched(e.ticketId(), top.label(), top.score(), MODEL_VERSION));
+            }
+        }
+    }
+
+    private boolean alreadyDone(String eventId) {
+        return Boolean.TRUE.equals(jdbc.queryForObject(
+                "SELECT EXISTS (SELECT 1 FROM ticket_enrichment WHERE event_id = ? AND model_version = ?)",
+                Boolean.class, eventId, MODEL_VERSION));
+    }
+}
+
+@Configuration
+class KafkaErrorHandlingConfig {
+    @Bean
+    DefaultErrorHandler errorHandler(KafkaTemplate&lt;Object, Object&gt; template) {
+        // 3 retries, 2 s apart, then publish to ticket-events-dlt with the error in the headers
+        return new DefaultErrorHandler(new DeadLetterPublishingRecoverer(template), new FixedBackOff(2000L, 3));
+    }
+}</code></pre>
+    </div>
+    <p>
+      The listener calls <code>classifyOrThrow</code>, the version without a fallback. With the fallback, a model outage would store “human_review” for every
+      ticket. The unique key would then keep that wrong result for good, and no event would be retried.
+    </p>
+    <ul>
+      <li><strong>Back-pressure.</strong> <code>max.poll.records</code> sets the batch size. Match it to the model’s batch limit, for example 64. Keep the processing time of a batch well below <code>max.poll.interval.ms</code>. Otherwise Kafka removes the consumer from the group and delivers the batch again. When the circuit breaker opens, the model is down, so retries only fail. Pause the listener instead: <code>KafkaListenerEndpointRegistry.getListenerContainer("ticket-enrichment").pause()</code>.</li>
+      <li><strong>Duplicates.</strong> Kafka delivers each message at least once, so some arrive twice, for example after a rebalance. A consumer that is not idempotent then publishes results twice or pays for LLM tokens twice. A unique key on <code>(event_id, model_version)</code> plus <code>ON CONFLICT DO NOTHING</code> makes reprocessing safe. The model version in the key also lets you enrich everything again after a model upgrade: replay the topic.</li>
+      <li><strong>A result can still get lost.</strong> The code writes to Postgres first and then sends to Kafka. If the process stops between the two, the row exists, so the next delivery skips the event, and the result is never published. The usual fix is a transactional outbox: write the outgoing message to a second table in the same database transaction. A separate job then sends it.</li>
+      <li><strong>One bad event can block its batch.</strong> When a batch listener throws, Kafka retries the whole batch, and after the last retry the whole batch goes to the dead-letter topic. If you know which event failed, throw <code>BatchListenerFailedException</code> with its position. Then only that event goes there.</li>
+      <li><strong>Ordering and partitions.</strong> Key messages by ticket id so updates to one ticket stay in order. Kafka gives each partition to one consumer in a group. So consumers beyond the number of partitions do nothing.</li>
+    </ul>
+
+    <h2 id="pgvector">Store embeddings in Postgres with pgvector</h2>
+    <p>
+      The same pipeline can embed every document. pgvector is a Postgres extension that adds a <code>vector</code> column type and a search for the closest vectors.
+      <a href="../a1-llm-applications/vector-databases.html#pgvector">Vector DBs &amp; Embeddings (A1.2)</a> builds the table and its HNSW index, the index that makes this search fast. This page adds the Java side.
+      The table <code>kb_chunk</code> has one row per piece of a document, with a <code>vector(768)</code> column and an HNSW index for cosine distance.
+      It also stores a <code>model_version</code>, because a new embedding model means new vectors.
+    </p>
+    <div class="codewrap">
+      <div class="codewrap__bar"><span class="codewrap__lang">java</span><span>KbChunk.java and KbChunkRepository.java</span><button class="copybtn" type="button">Copy</button></div>
+<pre data-lang="java"><code class="language-java">// JPA entity with Hibernate's vector module (org.hibernate.orm:hibernate-vector)
+@Entity
+@Table(name = "kb_chunk")
+class KbChunk {
+    @Id @GeneratedValue(strategy = GenerationType.IDENTITY) Long id;
+    String tenant;
+    String docId;
+    String content;
+    String modelVersion;
+
+    @JdbcTypeCode(SqlTypes.VECTOR)
+    @Array(length = 768)
+    float[] embedding;
+}
+
+interface KbChunkRepository extends JpaRepository&lt;KbChunk, Long&gt; {
+    // native query: &lt;=&gt; is cosine distance; ORDER BY + LIMIT uses the HNSW index
+    @Query(value = """
+            SELECT * FROM kb_chunk
+            WHERE tenant = :tenant AND model_version = :modelVersion
+            ORDER BY embedding &lt;=&gt; cast(:q AS vector)
+            LIMIT :k""", nativeQuery = true)
+    List&lt;KbChunk&gt; nearest(@Param("tenant") String tenant, @Param("modelVersion") String modelVersion,
+                          @Param("q") String queryVector, @Param("k") int k);
+}
+// queryVector is the float[] rendered as "[0.012,-0.034,...]"; with JdbcTemplate you can bind
+// com.pgvector.PGvector directly (pgvector-java), so you do not have to build that string.</code></pre>
+    </div>
+    <p>
+      A <code>WHERE</code> filter next to a vector search can return fewer than <code>k</code> rows: the index finds a fixed number of similar rows, and the filter then removes those of other tenants.
+      The fixes are iterative index scans (<code>SET hnsw.iterative_scan = relaxed_order</code>, since pgvector 0.8), a partial index, or a table per small tenant. A1.2 measures the effect.
+    </p>
+
+    <h2 id="llm">LLM calls from Spring</h2>
+    <p>
+      The third route is an LLM. From the Java side it is one more remote service, so the timeouts and limits from above still apply.
+      Send LLM calls through a <strong>gateway</strong>, a shared proxy with a key and a budget per service
+      (<a href="../p2-serving-text-models/serving-llms-and-cost-control.html">Serving LLMs &amp; Cost Control, P2.2</a>). Never copy provider keys into every service.
+    </p>
+    <p>
+      <strong>Spring AI</strong> is a Spring library with common interfaces for chat models, embedding models and vector stores. You can change the provider in configuration, much as you change a database driver.
+      The current line is Spring AI 2.x. Version 2.0 became generally available in June 2026, and 2.1.0 followed in November 2026. It builds on Spring Boot 4 and Spring Framework 7. Its main parts:
+    </p>
+    <ul>
+      <li><code>ChatClient</code> is the main API for chat calls.</li>
+      <li><code>.entity(Class)</code> maps the reply to a Java record through a structured output converter.</li>
+      <li><code>EmbeddingModel</code> turns text into vectors.</li>
+      <li><code>VectorStore</code> stores and searches documents. <code>PgVectorStore</code> is the Postgres implementation.</li>
+      <li><em>Advisors</em> add behavior around a call, like servlet filters: Retrieval-Augmented Generation (RAG, the LLM answers from documents that a search found), chat memory, logging, letting the model call your methods (tool calls), and output validation.</li>
+      <li>Every call emits Micrometer observations (metrics and traces).</li>
+    </ul>
+    <p>
+      vLLM and most gateways offer the same HTTP API as OpenAI. So set the base URL of Spring AI’s OpenAI starter to your own server or gateway, and the same code works with
+      self-hosted models. Include the <code>/v1</code> at the end of the URL. Spring AI 1.x added it for you, and version 2 does not.
+    </p>
+    <div class="codewrap">
+      <div class="codewrap__bar"><span class="codewrap__lang">xml</span><span>added to pom.xml</span><button class="copybtn" type="button">Copy</button></div>
+<pre data-lang="xml"><code class="language-xml">&lt;dependencyManagement&gt;
+  &lt;dependencies&gt;
+    &lt;dependency&gt;
+      &lt;groupId&gt;org.springframework.ai&lt;/groupId&gt;
+      &lt;artifactId&gt;spring-ai-bom&lt;/artifactId&gt;
+      &lt;version&gt;2.1.1&lt;/version&gt;              &lt;!-- current in December 2026 --&gt;
+      &lt;type&gt;pom&lt;/type&gt;&lt;scope&gt;import&lt;/scope&gt;
+    &lt;/dependency&gt;
+  &lt;/dependencies&gt;
+&lt;/dependencyManagement&gt;
+&lt;dependencies&gt;
+  &lt;dependency&gt;&lt;groupId&gt;org.springframework.ai&lt;/groupId&gt;&lt;artifactId&gt;spring-ai-starter-model-openai&lt;/artifactId&gt;&lt;/dependency&gt;
+  &lt;dependency&gt;&lt;groupId&gt;org.springframework.ai&lt;/groupId&gt;&lt;artifactId&gt;spring-ai-starter-vector-store-pgvector&lt;/artifactId&gt;&lt;/dependency&gt;
+  &lt;dependency&gt;&lt;groupId&gt;org.springframework.ai&lt;/groupId&gt;&lt;artifactId&gt;spring-ai-vector-store-advisor&lt;/artifactId&gt;&lt;/dependency&gt;  &lt;!-- 1.x: spring-ai-advisors-vector-store --&gt;
+&lt;/dependencies&gt;</code></pre>
+    </div>
+    <div class="codewrap">
+      <div class="codewrap__bar"><span class="codewrap__lang">yaml</span><span>added to application.yaml</span><button class="copybtn" type="button">Copy</button></div>
+<pre data-lang="yaml"><code class="language-yaml">spring:
+  ai:
+    openai:
+      base-url: http://llm-gateway.llm.svc:4000/v1   # LiteLLM or vLLM, same API as OpenAI
+      api-key: ${LLM_GATEWAY_KEY}
+      timeout: 10s
+      max-retries: 0                                 # default 3; retry in one place only, here the gateway
+      chat:
+        model: triage-small                          # Spring AI 1.x used chat.options.model
+        temperature: 0
+      embedding:
+        model: bge-base-en                           # served by TEI behind the gateway
+    vectorstore:
+      pgvector:
+        index-type: HNSW
+        distance-type: COSINE_DISTANCE
+        dimensions: 768
+        initialize-schema: false                     # create the table with Flyway instead</code></pre>
+    </div>
+    <p>
+      The service below shows three uses. <code>triage</code> gets the answer as a Java record. <code>answerFromPolicies</code> finds the 4 most similar documents of the tenant and lets the LLM answer from them (RAG).
+      <code>index</code> stores a document with its vector. The tenant filter is built with <code>FilterExpressionBuilder</code>. Putting the tenant into a filter
+      string yourself would allow the same kind of attack as SQL injection.
+    </p>
+    <div class="codewrap">
+      <div class="codewrap__bar"><span class="codewrap__lang">java</span><span>TicketAi.java</span><button class="copybtn" type="button">Copy</button></div>
+<pre data-lang="java"><code class="language-java">// ChatClient + structured output + RAG advisor + EmbeddingModel + VectorStore
+enum Queue { BILLING, SHIPPING, TECHNICAL, ACCOUNT, UNSURE }
+record Triage(Queue queue, String orderId, String reason) {}
+
+@Service
+class TicketAi {
+    private final ChatClient chat;
+    private final VectorStore store;
+    private final EmbeddingModel embeddings;
+
+    TicketAi(ChatClient.Builder builder, VectorStore store, EmbeddingModel embeddings) {
+        this.store = store;
+        this.embeddings = embeddings;
+        this.chat = builder
+                .defaultSystem("You triage customer support tickets. Use UNSURE when unclear.")
+                .defaultAdvisors(new SimpleLoggerAdvisor())            // debug logging of requests
+                .build();
+    }
+
+    Triage triage(String ticket) {
+        return chat.prompt()
+                .user(u -&gt; u.text("Ticket:\n{ticket}").param("ticket", ticket))
+                .call()
+                .entity(Triage.class);         // builds a JSON schema from the record, parses the reply
+    }
+
+    String answerFromPolicies(String question, String tenant) {
+        var retrieval = QuestionAnswerAdvisor.builder(store)
+                .searchRequest(SearchRequest.builder().topK(4).similarityThreshold(0.75)
+                        .filterExpression(new FilterExpressionBuilder().eq("tenant", tenant).build())
+                        .build())
+                .build();
+        return chat.prompt()
+                .system("Answer only from the given policies. If they do not cover it, say so.")
+                .advisors(retrieval).user(question).call().content();
+    }
+
+    // id must be a UUID string: PgVectorStore uses a uuid column by default
+    void index(String id, String text, String tenant) {
+        store.add(List.of(new Document(id, text, Map.of("tenant", tenant))));   // calls the EmbeddingModel
+    }
+
+    float[] embed(String text) { return embeddings.embed(text); }
+}</code></pre>
+    </div>
+    <p>
+      Spring AI 2.0 also adds a <code>StructuredOutputValidationAdvisor</code>. It retries when the reply fails validation. The <code>ToolCallingAdvisor</code> now runs the loop in which the model asks for a tool,
+      your code runs it, and the model continues. Metrics follow the standard names for LLM calls of OpenTelemetry, an open standard for metrics and traces (the GenAI conventions). Examples are operation duration and token usage.
+      So token counts per model appear in Prometheus, a common metrics database, or any other OpenTelemetry Protocol (OTLP) system with no extra code. Spring AI does not log prompt and completion content by default.
+      Keep it that way unless you redact the content first.
+    </p>
+    <p>
+      <strong>LangChain4j</strong> is the main alternative. It works with any framework: Spring Boot, Quarkus or plain Java. Its “AI Services” feature lets you declare a Java interface, and the library
+      implements it with LLM calls.
+    </p>
+    <div class="codewrap">
+      <div class="codewrap__bar"><span class="codewrap__lang">java</span><span>the same triage with LangChain4j</span><button class="copybtn" type="button">Copy</button></div>
+<pre data-lang="java"><code class="language-java">interface TicketTriager {
+    @SystemMessage("You triage customer support tickets. Use UNSURE when unclear.")
+    Triage triage(@UserMessage String ticket);
+}
+
+ChatModel model = OpenAiChatModel.builder()
+        .baseUrl("http://llm-gateway.llm.svc:4000/v1")
+        .apiKey(System.getenv("LLM_GATEWAY_KEY"))
+        .modelName("triage-small")
+        .temperature(0.0)
+        .timeout(Duration.ofSeconds(20))
+        .build();
+TicketTriager triager = AiServices.create(TicketTriager.class, model);
+Triage t = triager.triage("I was charged twice for order A-4471");
+
+EmbeddingStore&lt;TextSegment&gt; pg = PgVectorEmbeddingStore.builder()
+        .host("postgres").port(5432).database("app").user("app").password(System.getenv("PG_PASSWORD"))
+        .table("kb_embeddings").dimension(768).build();</code></pre>
+    </div>
+    <div class="tablewrap">
+      <table>
+        <thead><tr><th></th><th>Spring AI</th><th>LangChain4j</th></tr></thead>
+        <tbody>
+          <tr><td><strong>Style</strong></td><td>Spring Boot auto-configuration, properties, fluent <code>ChatClient</code>, advisors</td><td>Builders and declarative AI Services. Integrations for Spring Boot and Quarkus.</td></tr>
+          <tr><td><strong>Fits</strong></td><td>Teams already standardized on Spring Boot 4</td><td>Mixed frameworks, or teams that want explicit wiring</td></tr>
+          <tr><td><strong>Both have</strong></td><td colspan="2">Chat, embeddings, structured output, tool calls, Model Context Protocol (MCP, a standard way to offer tools to a model), many vector stores including pgvector, hooks for metrics and traces</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2 id="stream">A plain client, and streaming</h2>
+    <p>
+      One call needs no library. The chat API is JSON over HTTP, so <code>RestClient</code> or <code>WebClient</code> is enough. The example below uses <code>WebClient</code> for <strong>streaming</strong>.
+      An LLM can take many seconds to finish an answer, and streaming shows the words as they are written. LLM servers send them as server-sent events (SSE): one HTTP response that
+      stays open and delivers small pieces of text (chunks). <code>WebClient</code> reads the stream as a <code>Flux</code>, a reactive stream of items. A Spring MVC or WebFlux endpoint can relay it to the browser.
+    </p>
+    <ul>
+      <li><strong>Set an idle timeout</strong> between chunks, so a stream that stops does not keep the request open.</li>
+      <li><strong>Check proxies and load balancers.</strong> They must not buffer <code>text/event-stream</code> responses. If they buffer, the user sees nothing until the whole answer is done.</li>
+      <li><strong>Send each piece as a small JSON object, not as bare text.</strong> The reason is a rule in the SSE format: the browser removes one space at the start of each message. LLM pieces often start with a space, as in <code>" refund"</code>. Sent as bare text, “a refund” would arrive as “arefund”.</li>
+    </ul>
+    <div class="codewrap">
+      <div class="codewrap__bar"><span class="codewrap__lang">java</span><span>SummaryStreamController.java</span><button class="copybtn" type="button">Copy</button></div>
+<pre data-lang="java"><code class="language-java">record Delta(String text) {}
+
+@RestController
+class SummaryStreamController {
+    private final WebClient llm;
+    private final ObjectMapper json;
+
+    SummaryStreamController(WebClient.Builder b, ObjectMapper json,
+                            @Value("${nlp.llm.base-url}") String baseUrl,
+                            @Value("${nlp.llm.api-key}") String key) {
+        this.llm = b.baseUrl(baseUrl).defaultHeader("Authorization", "Bearer " + key).build();
+        this.json = json;
+    }
+
+    @PostMapping(path = "/summaries/stream", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
+    Flux&lt;Delta&gt; stream(@RequestBody String transcript) {
+        Map&lt;String, Object&gt; req = Map.of(
+                "model", "summary-small", "stream", true, "max_tokens", 300, "temperature", 0,
+                "messages", List.of(Map.of("role", "system", "content", "Summarize the call in 5 bullets."),
+                                    Map.of("role", "user", "content", transcript)));
+        return llm.post().uri("/v1/chat/completions").bodyValue(req)
+                .retrieve()
+                .bodyToFlux(new ParameterizedTypeReference&lt;ServerSentEvent&lt;String&gt;&gt;() {})
+                .timeout(Duration.ofSeconds(10))                 // longest wait for the next chunk
+                .mapNotNull(ServerSentEvent::data)               // keep-alive events have no data
+                .takeWhile(d -&gt; !"[DONE]".equals(d))
+                .mapNotNull(this::deltaText)
+                .map(Delta::new);
+    }
+
+    private String deltaText(String chunk) {
+        try {
+            JsonNode delta = json.readTree(chunk).path("choices").path(0).path("delta").path("content");
+            return delta.isMissingNode() || delta.isNull() ? null : delta.asString();
+        } catch (Exception e) { return null; }
+    }
+}</code></pre>
+    </div>
+    <p>
+      Spring AI can stream as well: <code>chat.prompt().user(question).stream().content()</code> returns a <code>Flux&lt;String&gt;</code> that you wrap in the same way.
+      <a href="../../atlas/python/serving-agents.html">Serving agents in production</a> shows streaming, background jobs and budgets on the Python side of such a call.
+    </p>
+
+    <h2 id="tests">Test from the Java side</h2>
+    <p>
+      Every route needs a test that compares Java with Python. For the fraud model these are the golden rows.
+      The test needs no Spring and no database. It loads the exported files and sends every golden row through the same Java code as a live request:
     </p>
     <div class="codewrap">
       <div class="codewrap__bar"><span class="codewrap__lang">java</span><span>GoldenRowsTest.java</span><button class="copybtn" type="button">Copy</button></div>
@@ -630,6 +1323,96 @@ Tests run: 4, Failures: 0, Errors: 0, Skipped: 0 -- in com.example.fraud.FraudAp
       The second test class starts the whole application with a real Postgres. It checks an unusual payment, a customer without history, a broken model (the rule must answer) and a negative amount (status 400).
       Golden rows start <em>after</em> the SQL query, so they cannot find a wrong window in it. The customer without history covers one such case. The daily <a href="ml-data.html#log">skew check</a> covers the rest.
     </p>
+
+    <h3 id="parity">Text models: a parity test</h3>
+    <p>
+      A parity test is the same idea for texts. Python writes the expected label and score for each text, from the <em>same</em> exported files. Use a few hundred real examples.
+      Include emoji, accents, very long inputs and empty strings, because the tokenizer treats these in special ways. Run the test in Continuous Integration (CI), the automatic build, on every change.
+    </p>
+    <div class="codewrap">
+      <div class="codewrap__bar"><span class="codewrap__lang">python</span><span>Python side: write the reference outputs</span><button class="copybtn" type="button">Copy</button></div>
+<pre><code class="language-python">import json
+import numpy as np
+import onnxruntime as ort
+from tokenizers import Tokenizer
+
+tok = Tokenizer.from_file("export/tokenizer.json")
+tok.enable_truncation(max_length=256)
+sess = ort.InferenceSession("export/model.onnx", providers=["CPUExecutionProvider"])
+id2label = json.load(open("export/config.json"))["id2label"]
+names = {i.name for i in sess.get_inputs()}
+
+with open("parity.jsonl", "w", encoding="utf-8") as f:
+    for text in json.load(open("parity_texts.json", encoding="utf-8")):   # include edge cases
+        e = tok.encode(text)
+        feed = {"input_ids": np.array([e.ids], np.int64),
+                "attention_mask": np.array([e.attention_mask], np.int64)}
+        if "token_type_ids" in names:
+            feed["token_type_ids"] = np.array([e.type_ids], np.int64)
+        z = sess.run(None, feed)[0][0]
+        p = np.exp(z - z.max()); p /= p.sum()
+        f.write(json.dumps({"text": text, "label": id2label[str(int(p.argmax()))],
+                            "score": float(p.max())}, ensure_ascii=False) + "\n")</code></pre>
+    </div>
+    <div class="codewrap">
+      <div class="codewrap__bar"><span class="codewrap__lang">java</span><span>ParityTest.java</span><button class="copybtn" type="button">Copy</button></div>
+<pre data-lang="java"><code class="language-java">// Python wrote one {"text", "label", "score"} per line
+class ParityTest {
+    static final List&lt;String&gt; LABELS = List.of("billing", "shipping", "technical", "account");   // order of id2label
+
+    @Test
+    void javaMatchesPython() throws Exception {
+        try (var classifier = new OnnxTextClassifier(Path.of("src/test/resources/model"), LABELS, 1)) {
+            for (String line : Files.readAllLines(Path.of("src/test/resources/parity.jsonl"))) {
+                JsonNode row = new ObjectMapper().readTree(line);
+                var p = classifier.classify(List.of(row.get("text").asString())).get(0);
+                assertThat(p.label()).isEqualTo(row.get("label").asString());
+                assertThat((double) p.score()).isCloseTo(row.get("score").asDouble(), within(1e-4));
+            }
+        }
+    }
+}</code></pre>
+    </div>
+
+    <h3 id="contract-tests">Model services: contract tests and Testcontainers</h3>
+    <p>When the model runs in a service, two more kinds of test protect the integration:</p>
+    <ul>
+      <li><strong>Contract tests</strong> check that the model service still accepts and returns the JSON fields that the Java client expects. Use Spring Cloud Contract, Pact, or a WireMock stub generated from the OpenAPI document of the FastAPI service. A field that is renamed in Python then fails a build, not production.</li>
+      <li><strong>Testcontainers</strong> is a Java library that starts Docker containers for a test. The integration test below runs against a real Postgres with pgvector and a real TEI server with a small model.</li>
+    </ul>
+    <div class="codewrap">
+      <div class="codewrap__bar"><span class="codewrap__lang">java</span><span>EnrichmentIntegrationTest.java</span><button class="copybtn" type="button">Copy</button></div>
+<pre data-lang="java"><code class="language-java">@SpringBootTest
+@Testcontainers
+class EnrichmentIntegrationTest {
+
+    @Container @ServiceConnection
+    static PostgreSQLContainer postgres = new PostgreSQLContainer(
+            DockerImageName.parse("pgvector/pgvector:pg17").asCompatibleSubstituteFor("postgres"));
+
+    @Container
+    static GenericContainer&lt;?&gt; tei = new GenericContainer&lt;&gt;(
+            DockerImageName.parse("ghcr.io/huggingface/text-embeddings-inference:cpu-1.10"))
+            .withCommand("--model-id", "BAAI/bge-small-en-v1.5")     // small model; cache the download in CI
+            .withExposedPorts(80)
+            .waitingFor(Wait.forHttp("/health").forStatusCode(200))
+            .withStartupTimeout(Duration.ofMinutes(3));
+
+    @DynamicPropertySource
+    static void props(DynamicPropertyRegistry r) {
+        r.add("nlp.tei.embed-url", () -&gt; "http://" + tei.getHost() + ":" + tei.getMappedPort(80));
+    }
+
+    @Autowired TeiClient client;
+
+    @Test
+    void returnsOneVectorPerText() {
+        List&lt;float[]&gt; v = client.embed(List.of("refund for duplicate charge", "parcel not delivered"));
+        assertThat(v).hasSize(2);
+        assertThat(v.get(0)).hasSize(384);
+    }
+}</code></pre>
+    </div>
 
     <h2 id="release">Release a new version safely</h2>
     <div class="ig" role="group" aria-label="Steps to release a new model version">
@@ -707,50 +1490,87 @@ class ShadowScorer implements AutoCloseable {
       Look at those rows: which model is right?
       When the labels arrive, the logged shadow scores give a fair comparison. A better business result still needs an <a href="experiments.html">A/B test</a>.
     </p>
-
-    <h2 id="native">Native memory and native libraries</h2>
     <p>
-      ONNX Runtime is written in C++. Its Java API calls that library, and the library allocates memory outside the Java heap. We ran two million predictions in one JVM, first with <code>close()</code> and then without:
+      A model inside the JVM ships with the application, so every model update is an application release with full regression testing.
+      A model service is released on its own, first to a small share of the traffic (a canary). <a href="../p2-serving-text-models/versioning-ci-and-registry.html">Versioning, CI &amp; Registry (P2.3)</a> shows the gates for that.
+      On both routes the Java side records the model version with every result, as <code>decidedBy</code> and <code>MODEL_VERSION</code> do above.
     </p>
-    <div class="ig" role="group" aria-label="Process memory with and without closing tensors">
-      <p class="ig-title">Memory of the whole process, measured on this machine</p>
-      <div class="ig-bars">
-        <div class="ig-bar" style="--v:15"><span>Before</span><b>245 MB</b></div>
-        <div class="ig-bar t-good" style="--v:15"><span>After 1 million calls, everything closed</span><b>247 MB</b></div>
-        <div class="ig-bar t-bad" style="--v:100"><span>After 1 million more calls, nothing closed</span><b>1,621 MB</b></div>
-      </div>
-      <p class="ig-note">The Java heap used only 98 MB at the end. Heap graphs do not show this leak. Watch the memory of the process.</p>
+
+    <h2 id="monitor">Monitor from the Java side</h2>
+    <p>
+      The fraud service already times the model and counts its decisions. A text model adds two signals that show a change in the data: how often each label is predicted, and how confident the model is.
+      The class below wraps the classifier and records them with Micrometer.
+    </p>
+    <div class="codewrap">
+      <div class="codewrap__bar"><span class="codewrap__lang">java</span><span>ObservedClassifier.java</span><button class="copybtn" type="button">Copy</button></div>
+<pre data-lang="java"><code class="language-java">@Component
+class ObservedClassifier {
+    private final OnnxTextClassifier model;
+    private final Timer latency;
+    private final MeterRegistry registry;
+
+    ObservedClassifier(OnnxTextClassifier model, MeterRegistry registry) {
+        this.model = model;
+        this.registry = registry;
+        this.latency = Timer.builder("nlp.inference")
+                .tag("model", "ticket-intent@14")
+                .publishPercentileHistogram()            // lets Prometheus compute p95 and p99
+                .register(registry);
+    }
+
+    List&lt;OnnxTextClassifier.Prediction&gt; classify(List&lt;String&gt; texts) throws Exception {
+        List&lt;OnnxTextClassifier.Prediction&gt; preds = latency.recordCallable(() -&gt; model.classify(texts));
+        for (var p : preds) {
+            registry.counter("nlp.predictions", "model", "ticket-intent@14", "label", p.label()).increment();
+            DistributionSummary.builder("nlp.confidence").tag("model", "ticket-intent@14")
+                    .serviceLevelObjectives(0.5, 0.7, 0.9).register(registry).record(p.score());
+        }
+        return preds;
+    }
+}</code></pre>
     </div>
-    <ul>
-      <li><strong>Container limits.</strong> The container needs room for the heap <em>plus</em> native memory. If the heap may take all of it, the system kills the container without an <code>OutOfMemoryError</code>.</li>
-      <li><strong>Base image.</strong> The Linux library in this version needs glibc, the standard C library, in version 2.28 or newer. Alpine images use another one (musl), so choose a Debian, Ubuntu or Red Hat based image.</li>
-      <li><strong>Size.</strong> The jar has 56 MB, because it contains libraries for Linux (x64 and ARM), Windows and Apple Silicon. There is none for older Intel Macs in 1.32.0.</li>
-      <li><strong>Read-only file systems.</strong> At startup the library is copied to the temp directory. Give the container a writable one, or set <code>onnxruntime.native.path</code> to a folder that already holds the files.</li>
-      <li><strong>Newer Java versions.</strong> From Java 24 on, the JVM prints a warning when a library loads native code. <code>--enable-native-access=ALL-UNNAMED</code> allows it.</li>
-    </ul>
+    <p>
+      Use only tags with few possible values (low cardinality): model, label, outcome. Never tag by ticket id, or by tenant if there are thousands of tenants.
+      Each distinct tag value creates a new time series, and thousands of them overload Prometheus.
+      These are the same signals as a Python service reports in <a href="../p2-serving-text-models/monitoring-drift-and-feedback.html">Monitoring, Drift &amp; Feedback Loops (P2.4)</a>, so one Grafana dashboard covers both.
+      Put the share of fallback answers, the shadow gap and the memory of the process on the same dashboard. When the label shares move, <a href="mlops.html">MLOps &amp; Production (P1.1)</a> explains how to tell drift from a bug.
+    </p>
 
     <h2 id="mistakes">Common mistakes</h2>
     <div class="ig" role="group" aria-label="Common mistakes when serving a model from Java">
       <div class="ig-cards">
         <div class="ig-card t-bad"><div class="ig-h"><i class="ig-i i-x" aria-hidden="true"></i>Preprocessing written twice</div><div class="ig-d">Scaling and encoding in Python and again in Java. Put them into the exported pipeline.</div></div>
-        <div class="ig-card t-bad"><div class="ig-h"><i class="ig-i i-x" aria-hidden="true"></i>A session per request</div><div class="ig-d">Every request loads the model again. Use one shared bean.</div></div>
+        <div class="ig-card t-bad"><div class="ig-h"><i class="ig-i i-x" aria-hidden="true"></i>A tokenizer written in Java</div><div class="ig-d">Lowercasing, accents and word pieces differ in rare cases. Quality drops without an error. Load <code>tokenizer.json</code> with DJL.</div></div>
+        <div class="ig-card t-bad"><div class="ig-h"><i class="ig-i i-x" aria-hidden="true"></i>A session per request</div><div class="ig-d">Every request loads the model again. That can cost seconds, and native memory grows. Use one shared bean.</div></div>
         <div class="ig-card t-bad"><div class="ig-h"><i class="ig-i i-x" aria-hidden="true"></i>Golden rows from ONNX</div><div class="ig-d">If the expected scores come from the exported file, the test cannot find an export error.</div></div>
         <div class="ig-card t-bad"><div class="ig-h"><i class="ig-i i-x" aria-hidden="true"></i>A silent fallback</div><div class="ig-d">The rule answers for weeks and nobody notices. Count it and set an alert.</div></div>
       </div>
     </div>
 
-    <h2 id="when">When this approach fits, and when not</h2>
+    <h2 id="libs">Libraries and their alternatives</h2>
     <div class="tablewrap">
       <table>
-        <thead><tr><th>Situation</th><th>In the JVM with ONNX?</th><th>Why</th></tr></thead>
+        <thead><tr><th>Job</th><th>Used here</th><th>Alternative</th></tr></thead>
         <tbody>
-          <tr><td>Boosted trees or linear models with simple encoders</td><td>Yes</td><td>Export is well supported and easy to check.</td></tr>
-          <tr><td>The model has custom Python functions</td><td>Rather not</td><td>Each one must be rebuilt as ONNX steps or in Java. Use a Python service.</td></tr>
-          <tr><td>Several systems in different languages need the score</td><td>Rather not</td><td>One scoring service with a clear API is easier than several copies.</td></tr>
-          <tr><td>Scoring all customers once a night</td><td>No</td><td>Run the original model in a Python batch job, close to the data.</td></tr>
-          <tr><td>Large language models</td><td>No</td><td>They need GPU servers built for them. See <a href="../u3-adapt-and-speed-up/inference-optimization.html">Inference Optimization</a>.</td></tr>
+          <tr><td>Run a model in the JVM</td><td>ONNX Runtime Java (<code>com.microsoft.onnxruntime</code>)</td><td>DJL with the OnnxRuntime engine; XGBoost4J; JPMML; OpenVINO Java</td></tr>
+          <tr><td>Tokenize</td><td>DJL tokenizers (<code>ai.djl.huggingface:tokenizers</code>)</td><td>None worth using: do not port tokenizers</td></tr>
+          <tr><td>Call a model service, stream SSE</td><td>Spring <code>RestClient</code> (blocking) and <code>WebClient</code> (reactive)</td><td>gRPC Java stubs; OpenFeign</td></tr>
+          <tr><td>Bulkhead, circuit breaker, retry</td><td>Resilience4j</td><td><code>@Retryable</code> and <code>@ConcurrencyLimit</code> in Spring Framework 7; Spring Cloud Circuit Breaker</td></tr>
+          <tr><td>LLM calls, embeddings, RAG</td><td>Spring AI 2.x</td><td>LangChain4j; the OpenAI Java SDK directly</td></tr>
+          <tr><td>Batch listeners, dead-letter topics</td><td>Spring for Apache Kafka</td><td>Kafka Streams; Spring Cloud Stream</td></tr>
+          <tr><td>Vector columns and nearest-neighbor SQL</td><td>pgvector with hibernate-vector or pgvector-java</td><td>Spring AI <code>PgVectorStore</code>; vector search in Spring Data JPA</td></tr>
+          <tr><td>Metrics</td><td>Micrometer</td><td>OpenTelemetry Java agent</td></tr>
+          <tr><td>Integration tests against real services</td><td>Testcontainers</td><td>WireMock stubs for fast contract tests</td></tr>
         </tbody>
       </table>
+    </div>
+    <div class="callout deeper">
+      <div class="callout__title">Go deeper</div>
+      <ul>
+        <li><a href="../p2-serving-text-models/serving-encoders.html">Serving Encoders (P2.1)</a>: exporting the ONNX file of a text model, and running the model services that this page calls.</li>
+        <li><a href="../../atlas/azure/azure-openai.html">Azure OpenAI &amp; AI Foundry</a> (Interview Atlas): includes a Spring AI example against a managed provider.</li>
+        <li><a href="../../cb-sys-design/system-design/systems/llm-gateway.html">LLM Gateway</a> (Design Atlas): the component that every Spring service should call, not the providers directly.</li>
+      </ul>
     </div>
 
     <h2 id="qa">Interview Q&amp;A</h2>
@@ -804,12 +1624,54 @@ class ShadowScorer implements AutoCloseable {
         <p>I compare the running cost for the teams, not the microseconds. In the JVM there is one deployment, one set of alerts and no network failure. The price is an export step, a contract, and a Java release or restart for each new model.</p>
         <p>A Python service runs exactly what was trained, and the data science team can release alone. The price is a service with its own on-call duty, timeouts and versions. Its latency is higher but often fine. In both cases I need the feature contract, golden rows, a timeout and a fallback, because the
           risk is mostly in the inputs.</p>
+        <p>For a text model the JVM costs more, so there my default is the service. Every replica holds its own copy of the weights outside the heap. Inference competes with the application for the CPU, so I limit the threads per call and the calls at once.
+          And Java must prepare the text exactly as Python did, which needs the exported tokenizer and a parity test.</p>
+      </div>
+    </details>
+    <details class="qa">
+      <summary class="qa__q"><span class="badge core">core</span>Your Spring Boot service needs text classification from a model trained in Python. How do you integrate it?</summary>
+      <div class="qa__a">
+        <p>My default is a separate model service that Spring calls over HTTP, for a standard classifier the ready-made TEI server. The <code>RestClient</code> has connect and read timeouts and sends texts in batches.
+          A bulkhead limits the calls at the same time to what the model can handle. If the service fails, a circuit breaker stops the calls and a fallback sends the ticket to a person.</p>
+        <p>For a small encoder with a tight latency budget, I run the ONNX export inside the JVM. Then Java must prepare the text exactly as Python did. So I load the files of one export: the model, <code>tokenizer.json</code> through DJL,
+          and <code>config.json</code> for labels, maximum length and thresholds. A parity test in CI compares labels and scores with Python on a few hundred real and unusual texts.
+          In production I compare the share of each predicted label with the share in the Python evaluation.</p>
+      </div>
+    </details>
+    <details class="qa">
+      <summary class="qa__q"><span class="badge trap">trap</span>How do virtual threads change the way you call a model service?</summary>
+      <div class="qa__a">
+        <p>Blocking calls become cheap, so plain <code>RestClient</code> code can keep thousands of requests waiting. But the old thread pool also limited the load: 200 threads meant at most 200 calls at once.
+          Without it, every incoming request can reach the model service at the same moment, which overloads it and opens the circuit breakers.
+          So I add an explicit limit sized to what the model can serve: a Resilience4j bulkhead or the concurrency limit of Spring Framework 7.
+          If the model runs inside the JVM, virtual threads give no speedup, because the work is computation, not waiting. There I limit the calls to the available cores.</p>
+      </div>
+    </details>
+    <details class="qa">
+      <summary class="qa__q"><span class="badge senior">senior</span>Design a Kafka pipeline that classifies and embeds every new support ticket.</summary>
+      <div class="qa__a">
+        <p>Producers publish tickets to a topic keyed by ticket id. A Spring Kafka batch listener pulls batches sized to the model’s batch limit and skips events that the current model version already processed.
+          It calls the classifier and the embedding service once per batch. It writes the results to Postgres with a unique key on event id and model version, so an event that arrives twice is stored once.
+          Embeddings go into a pgvector column with an HNSW index. Then it publishes an enriched event.</p>
+        <p>Failed events are retried after a wait and then moved to a dead-letter topic, so they do not block the rest. When the circuit breaker of the model service opens, the listener pauses and does not retry.
+          For a model upgrade, I replay the topic with the new version.</p>
+      </div>
+    </details>
+    <details class="qa">
+      <summary class="qa__q"><span class="badge core">core</span>Spring AI or LangChain4j: how do you choose, and what does Spring AI give you?</summary>
+      <div class="qa__a">
+        <p>Both are Java libraries for calling LLMs, and both support pgvector, tool calls and MCP. On Spring Boot 4, Spring AI fits naturally. It gives ready-configured <code>ChatClient</code> and <code>EmbeddingModel</code> beans, <code>entity()</code> turns a reply into a Java record,
+          and advisors add RAG, chat memory, tool calls and output validation around a call. It also reports standard metrics such as token counts.
+          LangChain4j suits mixed frameworks such as Quarkus, or teams that prefer explicit builders and declarative AI Services.
+          In both cases I point the client at a gateway with the same API as OpenAI. Then we can change models and enforce budgets in one place.</p>
       </div>
     </details>
 
     <div class="callout">
       <div class="callout__title">Remember</div>
-      Ship the model together with its contract and golden rows. Send missing values as NaN, load one session, close every tensor, and count every fallback. Next,
+      Decide first where the model runs. A tabular model with simple preprocessing fits into the JVM. For a text model, start with a model service behind timeouts, a bulkhead and a circuit breaker.
+      Move a small encoder into the JVM only when the network call is too slow, and then load the exported <code>tokenizer.json</code>. Send LLM calls through a gateway.
+      On every route: ship the model with its contract and reference outputs from Python, send missing values as NaN, load one session, close every tensor, and count every fallback. Next,
       <a href="experiments.html">Experiments: A/B Tests, Bandits &amp; Uplift</a> shows how to find out whether the new model improves the business.
     </div>
 

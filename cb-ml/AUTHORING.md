@@ -10,31 +10,40 @@ There are two page skeletons. Use the one of the module you are writing in, and 
 
 | Modules | Stylesheet | Reference page |
 |---|---|---|
-| S1, C1, C2, U1 to U3, P1, X1 and P3.8 | `assets/styles.css`, `<main id="main">`, `assets/js/page.js` | `c1-core-toolkit/regression.html` |
+| S1, C1, C2, A1, X1, most of P1, P3.8 and the recap pages (`recap-*.html`) | `assets/styles.css`, `<main id="main">`, `assets/js/page.js` | `c1-core-toolkit/regression.html` |
 | M0 to M12 (the Missing Middle), RM | `assets/css/site.css`, `<main id="content">`, `assets/js/stepplayer.js` for animations | `m05-transformer/self-attention-qkv.html` |
-| N0 to N9, P2, P3.1 to P3.7, RI | `assets/css/site.css`, `<main id="content">` | `n00-orientation/the-nlp-task-map.html` |
+| N0 to N7, M6L, M6.6 to M6.8, M9.7, P2, P3.1 to P3.7, RI | `assets/css/site.css`, `<main id="content">` | `n00-orientation/the-nlp-task-map.html` |
 
 All pages also load `assets/css/chrome.css` (header, contents, breadcrumb, previous/next) and `manifest.js` + `site.js`.
 
-## The Missing Middle (M0 to M12) has fixed rules
+## The Missing Middle (Part 3, M0 to M12) has fixed rules
 
-Part 4 is the core of the course, and other parts point into it by code. Keep these rules when you edit it:
+Part 3 is the core of the course, and other parts point into it by code. Keep these rules when you edit it:
 
-- Do not renumber or reorder M0 to M12. Add a page at the end of a module, never in the middle.
+- Do not renumber or reorder M0 to M12. Add a page at the end of a module. The one exception is the closing page
+  of M12, which stays last.
+- Only material that opens a black box belongs here. How to use a model on a task goes to Part 4, product design to Part 5,
+  operations to Part 6.
 - Teach only the math the next page needs, and show it with numbers the reader can check by hand.
 - Every lesson has a step-through animation, a "Real numbers" box, a "Build" box and a "Connect the dots" box.
-  "Connect the dots" must end at latency, memory, cost or accuracy in a real system (search, a chatbot, an extraction job).
-- M4 covers RNNs and seq2seq only as far as needed to show why attention was invented.
+  "Connect the dots" must name an effect on latency, memory, cost or accuracy in a real system (search, a chatbot,
+  an extraction job). `python3 ../tools/ml/check_connect.py` lists the boxes that do not.
+  The lab M6L and the lessons that came from the text-task track keep their own skeleton but carry a "Connect the dots" box too.
+- M4 covers RNNs and seq2seq only as far as needed to show why attention was invented. Further detail goes into
+  `<details class="optional"><summary>Optional: …</summary>…</details>`.
 - M9 (all-MiniLM), M10 (GLiNER) and M12 (RAG and agents rebuilt) close the loop: they take a tool the reader calls and open it completely.
+  M12.5 turns that knowledge into debugging: from a symptom to the mechanism behind it.
+- A module may end with one-page recaps (`recap-*.html`). A recap adds nothing new; it names the lessons that hold the detail.
 
-## A topic that appears in more than one part
+## A topic is explained once
 
-Some topics are taught at three depths: "Use it" (Parts 2 and 3), "Open it" (Part 4), "Run it" (Parts 5 and 6).
-Do not re-teach across depths. Give a two or three sentence recap and link to the page that owns the explanation.
-When you add a page on a shared topic, add it to `TOPICS` in `../tools/ml/build_depth_boxes.py` and run that script.
-It writes the "at three depths" box in front of the first section of every page of the topic.
+Every topic has one page that owns its explanation (the table in `README.md` lists the ones that used to be taught twice).
+A later page that needs the topic gives a two or three sentence recap and links to the owner. It then adds only its own job:
+the topic on a text task (Part 4), as a design decision (Part 5), or in production (Part 6).
+When a topic is visited in more than one part, add its pages to `TOPICS` in `../tools/ml/build_depth_boxes.py` and run that script.
+It writes the "across the course" box in front of the first section of every page of the topic.
 
-## Scope of the text-task modules (N0 to N9, P2, P3, RI)
+## Scope of the text-task modules (N0 to N7, P2, P3, RI)
 
 Text only: no image, audio, video or OCR content. Applied, production-minded, basics to advanced.
 The rest of this guide describes the skeleton of those modules.
@@ -50,7 +59,7 @@ The rest of this guide describes the skeleton of those modules.
 5. `<h2>In production</h2>`: concrete numbers (latency, cost, data sizes, typical scores), failure modes, operations.
 6. `<div class="pitfall callout">` with `<div class="co-head">Pitfalls</div>` and 3 to 5 pitfalls.
 7. `<div class="xref callout">` with `<div class="co-head">Go deeper</div>` and a `<ul>` of links to other parts and other tracks.
-   Each `<li>` starts with `<span class="trk">Part 4 · Missing Middle</span>` (part number and short name from the manifest),
+   Each `<li>` starts with `<span class="trk">Part 3 · Missing Middle</span>` (part number and short name from the manifest),
    or with the name of another track such as `Interview Atlas` or `Design Atlas`.
 8. `<h2>If you remember one thing</h2>` and one short paragraph.
 9. `<div class="interview"><h2>Interview questions</h2>` with 5 or 6 `<details><summary>Q</summary><div><p>A</p></div></details>`.
