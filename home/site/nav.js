@@ -42,7 +42,7 @@
 .top input{all:unset;flex:1;font-size:17px;color:var(--ink);min-width:0}\
 .top input::placeholder{color:var(--mute)}\
 .top button{all:unset;cursor:pointer;color:var(--mute);font-size:13px;padding:4px 8px;border:1px solid var(--line);border-radius:6px}\
-.chips{display:flex;gap:6px;flex-wrap:nowrap;overflow-x:auto;scrollbar-width:thin;padding:10px 14px;border-bottom:1px solid var(--line)}\
+.chips{display:flex;flex:none;gap:6px;flex-wrap:nowrap;overflow-x:auto;scrollbar-width:thin;padding:10px 14px;border-bottom:1px solid var(--line)}\
 .chip{all:unset;flex:none;cursor:pointer;font-size:12px;padding:3px 10px;border-radius:999px;border:1px solid var(--line);color:var(--mute)}\
 .chip.on{background:var(--accent);border-color:var(--accent);color:var(--onacc)}\
 .res{overflow:auto;padding:6px}\
