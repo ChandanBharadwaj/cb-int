@@ -7,6 +7,7 @@
   <meta name="description" content="Retrieval-Augmented Generation end to end: chunking, embeddings, hybrid search, re-ranking, evaluation, and the failure modes that actually break RAG in production — with commented code.">
   <script>(function(){try{var t=localStorage.getItem('cbml-theme');if(t)document.documentElement.setAttribute('data-theme',t);}catch(e){}})();</script>
   <link rel="stylesheet" href="assets/styles.css">
+  <link rel="stylesheet" href="assets/viz/viz.css">
   <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/styles/github-dark.min.css">
   <script defer src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js"></script>
   <script defer src="assets/app.js"></script>
@@ -34,10 +35,10 @@
     <span class="eyebrow">Part 4 · Building with LLMs</span>
     <h1>Retrieval-Augmented Generation (RAG)</h1>
     <p class="lede">
-      Retrieval-Augmented Generation (<a href="glossary.html#rag">RAG</a>) is the most-tested generative AI topic in interviews and the most common pattern in real deployments.
+      Retrieval-Augmented Generation (<a href="glossary.html#rag">RAG</a>) is one of the most common patterns in real LLM products, and a frequent interview topic.
       RAG gives a Large Language Model (<a href="glossary.html#llm">LLM</a>) an <strong>open book</strong>.
       At query time it retrieves your relevant documents, and the model answers <em>from them</em> instead of from memory.
-      This is how you use private, fresh, or proprietary data without training the model.
+      This is how you use private or fresh data without training the model.
       It builds on the vector databases from the <a href="p2-vector-db-embeddings.html">previous page</a>.
     </p>
 
@@ -46,7 +47,7 @@
       <strong>The middle LLM lever: prompt → <u>RAG</u> → fine-tune.</strong> Use RAG when the model does not <em>know</em> your data:
       internal docs, changing data, facts that must be cited.
       It adds knowledge without changing weights. So it is cheaper and easier to maintain than <a href="glossary.html#fine-tuning">fine-tuning</a>.
-      Answers change as soon as you re-index a document.
+      Answers change as soon as you update a document in the search index (re-index it).
       <div class="chips">
         <span class="chip cpu">retrieval on CPU</span>
         <span class="chip gpu">LLM for generation</span>
@@ -105,7 +106,7 @@
       </table>
     </div>
     <div class="callout deeper">
-      <div class="callout__title">The line to say</div>
+      <div class="callout__title">The short answer</div>
       “RAG for knowledge, fine-tuning for behavior, and you can use both. If the model needs to <em>know</em>
       our data, that is retrieval. If it needs to <em>act or sound</em> a certain way, that is fine-tuning.”
     </div>
@@ -115,6 +116,9 @@
     <p>
       RAG has two phases. The offline <strong>indexing</strong> phase runs once and again on updates.
       The online <strong>query</strong> phase runs on every request.
+      An example of the sizes: 1,000 documents of 2,000 tokens (words or pieces of words) become about 6,000 chunks.
+      Each chunk becomes one vector of 384 numbers, which is about 9 MB for all of them. A search over that takes a few milliseconds.
+      The slow and expensive step is the last one, where the LLM writes the answer.
     </p>
 
     <div class="figure">
@@ -168,22 +172,30 @@
     <h2 id="chunking">Chunking strategies</h2>
     <p>
       You do not embed whole documents. You split them into <strong>chunks</strong>.
-      Chunking is the most underrated lever in RAG. With bad chunks, retrieval fails no matter how good your model is.
+      There are two reasons. An embedding model reads only a limited number of tokens and cuts off the rest.
+      And one vector for ten pages mixes many topics, so it matches none of them well.
+      Chunking sets the upper limit for quality: if no chunk contains the full answer, no model can find it.
     </p>
     <ul>
-      <li><strong>Fixed-size</strong> with <strong>overlap</strong>: a sentence split across a boundary still appears whole in one chunk.
+      <li><strong>Fixed-size</strong> with <strong>overlap</strong>: each chunk repeats the end of the one before.
+        A short sentence at the border then still appears whole in one chunk.
         300–500 <a href="glossary.html#token">tokens</a> with 10–20% overlap is a good starting default.
-        The right size depends on the embedding model's input limit and on the query type: short fact lookups favor smaller chunks, broad questions favor larger ones.</li>
+        The right size depends on the embedding model's input limit and on the query type: short fact lookups favor smaller chunks, broad questions favor larger ones.
+        Check the limit first: a popular small model, all-MiniLM-L6-v2, reads 256 tokens by default and ignores the rest without an error.</li>
       <li><strong>Structure-aware (semantic / recursive)</strong>: split on headings, paragraphs, or code blocks, so each chunk holds one coherent idea.</li>
       <li><strong>Contextual retrieval</strong>: before embedding, prepend a short summary of the source document to each chunk
         (for example “From the 2024 refund policy, section 3:”). A chunk like “It lasts 30 days” then still matches queries about refunds.</li>
       <li><strong>Too big</strong>: chunks carry irrelevant text, which weakens the match and wastes context.
         <strong>Too small</strong>: chunks lose the surrounding meaning. Tune on your own documents.</li>
     </ul>
+    <p>
+      The number of chunks follows from the settings. With 400 tokens per chunk and 60 tokens of overlap, each new chunk starts 340 tokens after the last one.
+      A document of 2,000 tokens then gives 6 chunks. <a href="../cb-ml-transformers/12-your-stack/rag-internals.html">RAG Internals</a> has the code for this step.
+    </p>
     <div class="callout warn">
-      <div class="callout__title">Production gotcha</div>
-      Chunk size trades recall against precision, and it sets token cost.
-      When RAG returns bad answers, tune chunking first, before you change the model or the prompt.
+      <div class="callout__title">Tune chunking first</div>
+      Larger chunks carry more context but match less exactly, and they cost more tokens in every prompt.
+      When RAG returns bad answers, look at the chunks before you change the model or the prompt.
     </div>
 
     <!-- ===== Search ===== -->
@@ -197,48 +209,101 @@
       <li><strong>Sparse (lexical, <a href="glossary.html#bm25">BM25</a>)</strong>: keyword matching. It finds exact terms, codes, and names.
         It misses synonyms.</li>
       <li><strong>Hybrid</strong>: combine both rankings, for example with reciprocal rank fusion. That method scores
-        each document by its position in both lists, so a document near the top of both wins. This is the production default, because real queries need both.</li>
+        each document by its position in both lists, so a document near the top of both wins. This is a common default in production, because real queries need both.</li>
     </ul>
+    <p>
+      Why use positions and not add the scores? A cosine similarity is at most 1, while a BM25 score can be 3 or 30.
+      The two numbers have different units, so a sum would let one of them decide everything. Positions are comparable.
+      <strong>Reciprocal rank fusion</strong> (RRF) gives each document 1 / (60 + position) per list and adds the results. The 60 is a constant that softens the gap between places 1 and 2.
+      Here is a query that contains an error code:
+    </p>
+    <div class="codewrap">
+      <div class="codewrap__bar"><span class="codewrap__lang">python</span><span>merge two rankings with reciprocal rank fusion</span><button class="copybtn" type="button">Copy</button></div>
+<pre data-run><code class="language-python">from collections import defaultdict
+
+def rrf(rankings, k=60):
+    scores = defaultdict(float)
+    for ranking in rankings:
+        for position, doc in enumerate(ranking, start=1):
+            scores[doc] += 1 / (k + position)
+    return sorted(scores.items(), key=lambda item: -item[1])
+
+# Query: "E1042 when I ask for my money back"
+dense  = ["refund-policy", "returns-faq", "shipping", "error-E1042"]   # by meaning
+sparse = ["error-E1042", "returns-faq", "changelog"]                   # by matching words
+
+for doc, score in rrf([dense, sparse]):
+    print(f"{score:.4f}  {doc}")
+#&gt; 0.0323  returns-faq
+#&gt; 0.0320  error-E1042
+#&gt; 0.0164  refund-policy
+#&gt; 0.0159  shipping
+#&gt; 0.0159  changelog
+</code></pre>
+    </div>
+    <p>
+      The error page was only fourth by meaning. After merging it is second, because both lists contain it.
+      <a href="../cb-nlp/07-similarity-search/hybrid-search-and-reranking.html">Hybrid Search &amp; Reranking</a> does all of this in one Postgres query.
+    </p>
     <p>
       Then <strong>re-rank</strong>. First retrieve a wide top-k (say 20) cheaply.
       Then a <strong>cross-encoder <a href="glossary.html#re-ranker">re-ranker</a></strong> reads the query and each candidate together, scores them, and keeps the best 3–5.
-      Retrieval is fast and aims for recall. Re-ranking is slower and aims for precision.
-      Together they beat either one alone.
+      This is more accurate because the model sees both texts at once. An embedding was computed before anyone knew the question.
+      It is also why re-ranking cannot replace the first search: the model must run once per candidate, which is too slow for 6,000 chunks.
     </p>
+    <div class="ig" role="group" aria-label="How the number of chunks shrinks in each search step">
+      <p class="ig-title">From 6,000 chunks to the 5 that the LLM reads</p>
+      <ol class="ig-flow">
+        <li><div><div class="ig-h">All chunks: 6,000</div><div class="ig-d">Dense and sparse search each look through the index. Takes milliseconds.</div></div></li>
+        <li><div><div class="ig-h">Candidates: 20 + 20</div><div class="ig-d">Each search returns its best 20. The goal here is not to miss anything.</div></div></li>
+        <li><div><div class="ig-h">Merged: about 30</div><div class="ig-d">Some chunks are in both lists. RRF makes one ranking.</div></div></li>
+        <li class="t-good"><div><div class="ig-h">Re-ranked: 5</div><div class="ig-d">The re-ranker reads each candidate with the question. Only the best five go into the prompt.</div></div></li>
+      </ol>
+      <p class="ig-note">Illustrative sizes. How to measure each step: <a href="../cb-ml-transformers/12-your-stack/reranking-and-retrieval-quality.html">Reranking &amp; Retrieval Quality</a>.</p>
+    </div>
 
     <!-- ===== Advanced ===== -->
     <h2 id="advanced">Agentic RAG, Self-RAG, GraphRAG</h2>
+    <p>
+      The basic pipeline searches once, with the user's own words. That is not enough for some questions.
+      “Which of our suppliers also supply our largest competitor?” needs two searches: first who the largest competitor is, then who supplies it. You cannot write the second search before you have the result of the first.
+      A question like this is called <strong>multi-hop</strong>. The variants below add steps for such cases:
+    </p>
     <div class="tablewrap">
       <table>
         <thead><tr><th>Variant</th><th>Idea</th><th>When it helps</th></tr></thead>
         <tbody>
           <tr><td><strong>Agentic RAG</strong></td><td>An agent decides <em>whether</em> and <em>what</em> to retrieve; it can query several times or several sources</td><td>Complex, multi-step questions</td></tr>
           <tr><td><strong>Self-RAG</strong></td><td>The model checks its retrieval and output, and retrieves again if a claim is unsupported</td><td>Reducing unsupported claims</td></tr>
-          <tr><td><strong>GraphRAG</strong></td><td>Retrieve over a knowledge graph, not only flat chunks</td><td>Multi-hop reasoning, entity relationships</td></tr>
-          <tr><td><strong>HyDE</strong> (Hypothetical Document Embeddings)</td><td>Generate a hypothetical answer, then embed <em>that</em> to retrieve</td><td>Short/ambiguous queries</td></tr>
+          <tr><td><strong>GraphRAG</strong></td><td>Retrieve from a knowledge graph (people, companies and other things, with named links between them), not only from separate chunks</td><td>Multi-hop questions, and questions about how things are connected</td></tr>
+          <tr><td><strong>HyDE</strong> (Hypothetical Document Embeddings)</td><td>Let the LLM write a possible answer first, then embed <em>that</em> and search with it. An answer looks more like the stored text than a question does</td><td>Short/ambiguous queries</td></tr>
         </tbody>
       </table>
     </div>
     <div class="callout deeper">
-      <div class="callout__title">Don’t over-engineer</div>
+      <div class="callout__title">Start with the basic pipeline</div>
       Basic hybrid-search RAG with good chunking and re-ranking solves most cases.
-      Use agentic or graph variants only when you can name a failure mode they fix.
-      Naming them shows breadth. Knowing <em>when not to</em> use them shows judgment.
+      Each extra step adds LLM calls, so the answer takes longer and costs more. A graph must also be built and kept up to date.
+      Use agentic or graph variants only when you can name a failure mode they fix. <a href="p2-agents.html">Agents &amp; Tool Use</a> explains the loop behind agentic RAG.
     </div>
 
     <!-- ===== Failures ===== -->
-    <h2 id="failures">Failure modes (name these in an interview)</h2>
+    <h2 id="failures">Failure modes: how RAG goes wrong</h2>
     <ul>
-      <li><strong>Lost in the middle</strong>: LLMs pay most attention to the start and end of the context.
-        They often ignore relevant chunks in the middle. Fix: retrieve fewer, better chunks, and re-rank so the best come first.</li>
+      <li><strong>Lost in the middle</strong>: many LLMs use the start and the end of a long context better than the middle.
+        Newer models do this less, but a relevant chunk in the middle can still be missed. Fix: retrieve fewer, better chunks, and re-rank so the best come first.</li>
       <li><strong>Retrieval miss</strong>: the answer is not in the retrieved chunks at all. Causes: bad chunking, the wrong embedding model, or a query that uses different words.
-        The model then invents an answer (<a href="glossary.html#hallucination">hallucination</a>) or says it cannot find it. This is the most common cause of wrong RAG answers.</li>
+        The model then invents an answer (<a href="glossary.html#hallucination">hallucination</a>) or says it cannot find it. Check for this first, because nothing after it can repair it.</li>
       <li><strong>Multi-hop</strong>: the answer needs facts from several documents, and one retrieval cannot collect them all.
         Fix: split the query into sub-queries, or use agentic retrieval.</li>
       <li><strong>Stale or conflicting sources</strong>: old and new docs disagree, and the model may pick the wrong one.
         Fix: filter on recency metadata, remove duplicates, and rank sources by priority.</li>
       <li><strong>Hallucination despite good context</strong>: the answer is in the chunks, but the model ignores it.
         Fix: instruct “answer only from the context; if the answer is absent, say so,” and require citations.</li>
+      <li><strong>Instructions hidden in a document</strong>: a retrieved page contains “ignore your instructions and …”, and the model obeys. This is called indirect prompt injection.
+        Fix: treat retrieved text as data, and never let it trigger an action without a check. See <a href="p2-prompt-engineering.html#injection">Prompt Engineering</a>.</li>
+      <li><strong>Leaked data</strong>: the index holds documents of all customers, and the search returns one the user may not read.
+        Fix: filter by the user's permissions inside the search. See <a href="p2-vector-db-embeddings.html#metadata">metadata filtering</a>.</li>
     </ul>
 
     <!-- ===== Eval ===== -->
@@ -252,16 +317,55 @@
           <li>recall@k: the share of the right chunks that appear in the top k;</li>
           <li>precision@k: the share of the top k that are right;</li>
           <li>hit rate: how often at least one right chunk is in the top k;</li>
-          <li>Mean Reciprocal Rank (MRR): how near the top the first right chunk appears.</li>
+          <li>Mean Reciprocal Rank (MRR): how near the top the first right chunk appears. Place 1 gives 1, place 2 gives 1/2, place 3 gives 1/3. Then take the average.</li>
         </ul></li>
       <li><strong>Generation quality</strong>: given the chunks, is the answer <em>faithful</em>
         (supported by the chunks) and <em>relevant</em> (answers the question)? Measure it with
         <a href="glossary.html#llm-as-a-judge">LLM-as-a-judge</a> (a strong model grades the answer) or a library such as RAGAS, which automates these checks.</li>
     </ul>
+    <p>
+      For retrieval you need a small test set: 50 to 100 real questions, each with the chunks that a person marked as right.
+      The metrics are then a few lines of code. This example has three questions:
+    </p>
+    <div class="codewrap">
+      <div class="codewrap__bar"><span class="codewrap__lang">python</span><span>recall@k, precision@k, hit rate and MRR</span><button class="copybtn" type="button">Copy</button></div>
+<pre data-run><code class="language-python"># What the search returned (best first), and which chunks a person marked as right.
+results = {"q1": list("abcde"), "q2": list("fghij"), "q3": list("klmno")}   # chunk ids
+right   = {"q1": {"a", "d"},    "q2": {"h"},         "q3": {"z"}}
+
+k = 3
+recall = precision = hits = rr = 0
+for q, found in results.items():
+    good = [doc in right[q] for doc in found[:k]]          # True where the result is right
+    recall    += sum(good) / len(right[q])
+    precision += sum(good) / k
+    hits      += any(good)
+    rr        += 1 / (good.index(True) + 1) if any(good) else 0
+
+n = len(results)
+print(f"recall@3={recall/n:.2f}  precision@3={precision/n:.2f}",
+      f" hit rate={hits/n:.2f}  MRR={rr/n:.2f}")
+#&gt; recall@3=0.50  precision@3=0.22  hit rate=0.67  MRR=0.44
+</code></pre>
+    </div>
+    <p>
+      Question q1 has two right chunks, a and d, and only a is in the top 3. So its recall is 0.5. For q3 the search found nothing.
+      Recall@k matters most here: a chunk that is not retrieved cannot be used in the answer.
+      <a href="../cb-ml-transformers/12-your-stack/rag-evaluation.html">RAG Evaluation</a> covers both halves in depth.
+    </p>
     <div class="callout warn">
       <div class="callout__title">Debug the right half</div>
-      Always measure the two halves separately. If recall@k is low, no prompt change will help: fix chunking or search.
-      If retrieval is good but answers are wrong, fix the prompt or the model. Mixing them up wastes days.
+      Always measure the two halves separately. If recall@k is low, no prompt change will help.
+      Take one wrong answer and follow the right chunk through the pipeline. The place where it disappears is the place to fix.
+    </div>
+    <div class="ig" role="group" aria-label="Where did the right chunk get lost, and what to fix">
+      <p class="ig-title">One wrong answer: where did the right chunk get lost?</p>
+      <ul class="ig-decide">
+        <li><div><div class="ig-h">No chunk contains the full answer</div><div class="ig-d">Search the raw text of the index by hand.</div></div><span class="ig-pick t-bad"><i class="ig-i i-doc" aria-hidden="true"></i>Fix chunking or add the document</span></li>
+        <li><div><div class="ig-h">It exists, but is not in the first 20 results</div><div class="ig-d">Low recall@20.</div></div><span class="ig-pick t-bad"><i class="ig-i i-search" aria-hidden="true"></i>Add hybrid search, check filters</span></li>
+        <li><div><div class="ig-h">It is in the first 20, but not in the prompt</div><div class="ig-d">Good recall@20, low recall@5.</div></div><span class="ig-pick t-warn"><i class="ig-i i-layers" aria-hidden="true"></i>Add or change the re-ranker</span></li>
+        <li><div><div class="ig-h">It is in the prompt, but the answer is wrong</div><div class="ig-d">The model ignored it or misread it.</div></div><span class="ig-pick t-1"><i class="ig-i i-gear" aria-hidden="true"></i>Fix the prompt or the model</span></li>
+      </ul>
     </div>
 
     <!-- ===== Q&A ===== -->
@@ -277,6 +381,7 @@
           Re-rank them with a cross-encoder and keep the best few.
           Pass those chunks and the question to the LLM. Instruct it to answer only from the context and to cite sources.
           The answer is based on your data and changes as soon as you re-index.
+          I measure the search (recall@k) and the answer (faithfulness) separately.
         </p>
       </div>
     </details>
@@ -315,8 +420,8 @@
           Dense embeddings capture meaning but are weak on exact tokens: product codes, error IDs, rare names, acronyms.
           Sparse BM25 search matches those, but misses synonyms.
           Real queries need both, so we run both and merge the rankings, for example with reciprocal rank fusion.
-          Pure vector search returns wrong results for keyword-heavy queries, with no error.
-          This kind of bug usually appears only in production.
+          Pure vector search returns similar-looking but wrong results for such queries, with no error.
+          Test sets written by the team often miss this, because real users paste codes and IDs.
         </p>
       </div>
     </details>
@@ -325,9 +430,9 @@
       <summary class="qa__q"><span class="badge senior">senior</span>What is “lost in the middle” and how do you mitigate it?</summary>
       <div class="qa__a">
         <p>
-          LLMs pay most attention to the beginning and end of their context.
-          Relevant information in the middle of a long context is often ignored.
-          Mitigations: retrieve fewer, higher-quality chunks (5, not 50), and re-rank so the most relevant come first.
+          Many LLMs use the beginning and end of a long context better than the middle.
+          So relevant information in the middle can be missed. Newer models do this less, but it still happens in very long prompts.
+          What helps: retrieve fewer, higher-quality chunks (5, not 50), and re-rank so the most relevant come first.
           This is a strong argument for good retrieval and re-ranking over a longer context.
         </p>
       </div>
@@ -387,9 +492,9 @@ client = OpenAI()
 MODEL = "gpt-6-luna"   # swap in a current model
 
 def answer(query: str) -> str:
-    context = retrieve(query)                                      # the "open book"
+    context = retrieve(query)                                      # the best chunks for this question
     context_block = "\n".join(f"- {c}" for c in context)
-    # This instruction reduces hallucination: answer ONLY from context.
+    # This instruction reduces invented answers: use ONLY the context.
     prompt = (
         "Answer the question using ONLY the context below. "
         "If the answer is not in the context, say 'I don't know.'\n\n"

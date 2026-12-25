@@ -35,6 +35,22 @@
     The big tables are for reference. On a first read, you can go from the diagram to "Size tiers" and "Choosing a decoder".
   </p>
 
+  <div class="keyterms" aria-label="Key terms on this page">
+    <div class="keyterms__title">Key terms on this page</div>
+    <dl>
+      <div><dt>Causal attention</dt><dd>Each token can look only at the tokens before it.</dd></div>
+      <div><dt>Large language model <span class="abbr">(LLM)</span></dt><dd>A very large text generator, trained further to follow instructions.</dd></div>
+      <div><dt>Small language model <span class="abbr">(SLM)</span></dt><dd>The same kind of model with roughly 4B parameters or fewer.</dd></div>
+      <div><dt>Open weights</dt><dd>You can download the model and run it yourself. The license still limits what you may do.</dd></div>
+      <div><dt>Chat template</dt><dd>The exact format, with special tokens, in which a model expects its messages.</dd></div>
+      <div><dt>Prefill and decode</dt><dd>The two phases of generation: read the whole prompt at once, then write the answer token by token.</dd></div>
+      <div><dt>Key-value cache <span class="abbr">(KV cache)</span></dt><dd>Stored results for all earlier tokens, so each new step does not compute them again.</dd></div>
+      <div><dt>Mixture-of-experts <span class="abbr">(MoE)</span></dt><dd>A model with many sub-networks that uses only a few of them for each token.</dd></div>
+      <div><dt>Quantization</dt><dd>Storing the weights in fewer bits, for example 4 instead of 16.</dd></div>
+      <div><dt>Constrained decoding</dt><dd>Blocking every token that would break a given format, such as a JSON schema.</dd></div>
+    </dl>
+  </div>
+
   <h2>Pipeline at a glance</h2>
 
   <div class="flow" role="list" aria-label="Decoder-only chat inference pipeline">
@@ -127,7 +143,7 @@
       announcements in late 2026. New versions appear every few months, so re-check the model card before
       you commit. The row order is not a ranking. Benchmarks move faster than this page and rarely measure
       your task. Older benchmarks such as MMLU (Massive Multitask Language Understanding) and GSM8K
-      (grade-school math) no longer help, because all top models score close to 100%. Current comparisons use
+      (grade-school math) no longer help, because all top models score close to the highest possible value. Current comparisons use
       harder sets: MMLU-Pro, GPQA (graduate-level science questions), SWE-bench and LiveCodeBench (programming), and
       tau-bench (using tools in a dialog). First drop the models that do not fit your limits. Then test the rest on your own gold set, meaning
       examples with hand-checked answers (eval design, <a href="../09-evaluation/eval-design-and-gold-sets.html">M9.1</a>).
@@ -184,6 +200,28 @@
     formats. For example, an 8B model in bf16 needs about 8B × 2 = 16 GB for weights. Add the KV cache on
     top. It grows with the length of the text and the number of requests at the same time. With long texts it can need more memory than the weights
     (<a href="../../cb-ml-transformers/07-compute-and-scale/model-memory-math.html">Model memory math</a>).
+    The code works this out for a model with the layout of Llama 3.1 8B:
+  </p>
+
+<pre data-run><code>GB = 1e9
+params = 8.0e9
+print("weights, bf16: ", params * 2 / GB, "GB")
+#> weights, bf16:  16.0 GB
+print("weights, 4-bit:", params * 0.55 / GB, "GB")
+#> weights, 4-bit: 4.4 GB
+
+layers, kv_heads, head_dim = 32, 8, 128                # from the config file of the model
+per_token = 2 * layers * kv_heads * head_dim * 2       # key and value, 2 bytes per number
+print("cache per token:", per_token, "bytes")
+#> cache per token: 131072 bytes
+for requests in (1, 20):
+    print(requests, "requests x 8,000 tokens:", round(requests * 8000 * per_token / GB, 1), "GB")
+#> 1 requests x 8,000 tokens: 1.0 GB
+#> 20 requests x 8,000 tokens: 21.0 GB</code></pre>
+
+  <p>
+    One long request adds only 1 GB. Twenty at the same time need 21 GB, which is more than the weights.
+    So the number of parallel users often decides which GPU you need.
   </p>
 
   <h2>Reasoning vs non-reasoning, instruct vs base</h2>
@@ -324,8 +362,13 @@ print(fast[-80:])
   <h3>transformers with the chat template</h3>
 
   <p>
-    This is the simplest way to try a model. The code loads it, wraps the messages in the chat template and
+    This is the easiest way to try a model. The code loads it, wraps the messages in the chat template and
     prints only the newly written tokens.
+  </p>
+  <p>
+    Two settings matter here. <code>max_new_tokens</code> limits the length of the answer. If the answer needs more tokens, it stops in the middle of a sentence.
+    <code>do_sample=False</code> means greedy decoding: always take the most likely next token. That suits summaries and labels, where you want the same answer each time.
+    For creative text, set it to True. The output of <code>generate</code> contains the prompt too, so the last line cuts it off.
   </p>
 
 <pre><code>import torch
@@ -402,8 +445,32 @@ ollama serve          # OpenAI-compatible endpoint at http://localhost:11434/v1<
     Constrained decoding means the server blocks any token that would break the schema, at every step. If the schema
     expects a number, letters are not allowed. The model can then
     only produce valid JSON (JavaScript Object Notation), unless the output is cut off by the token limit. You still validate the result, because valid JSON
-    can hold wrong values. The code sets temperature 0, which makes output near-deterministic. It is not
-    fully deterministic: batching and floating-point rounding can still change a token.
+    can hold wrong values.
+  </p>
+  <p>
+    The next block shows one step of it with five possible tokens. The schema allows only the two labels.
+    The server sets the scores of all other tokens to minus infinity before it picks:
+  </p>
+
+<pre data-run><code>import math
+
+scores = {"Sure": 3.1, "The": 2.4, '"billing"': 2.0, '"shipping"': 0.3, "{": -1.0}   # from the model
+allowed = {'"billing"', '"shipping"'}                                               # from the schema
+
+print("free:       ", max(scores, key=scores.get))
+#> free:        Sure
+masked = {t: (s if t in allowed else -math.inf) for t, s in scores.items()}
+print("constrained:", max(masked, key=masked.get))
+#> constrained: "billing"</code></pre>
+
+  <p>
+    Without the limit, the model would start a sentence: "Sure, ...". With it, the best allowed token wins.
+    The catch: the model must pick an allowed token even if none fits. So give it a way out, such as an "other" label.
+  </p>
+  <p>
+    The next code asks a server for JSON in this way. It sets temperature 0, which makes output near-deterministic. It is not
+    fully deterministic: batching and floating-point rounding can still change a token. Some hosted reasoning models do not accept
+    a temperature setting. Leave it out for those.
   </p>
 
 <pre><code>from typing import Literal

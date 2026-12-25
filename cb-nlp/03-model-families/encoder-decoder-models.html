@@ -26,6 +26,22 @@
     models and says when to pick them over an LLM. It also shows code for generation, fine-tuning and serving.
   </p>
 
+  <div class="keyterms" aria-label="Key terms on this page">
+    <div class="keyterms__title">Key terms on this page</div>
+    <dl>
+      <div><dt>Sequence-to-sequence <span class="abbr">(seq2seq)</span></dt><dd>A model or task that turns one text into another text.</dd></div>
+      <div><dt>Encoder</dt><dd>The part that reads the input once, in both directions.</dd></div>
+      <div><dt>Decoder</dt><dd>The part that writes the output, one token at a time.</dd></div>
+      <div><dt>Cross-attention</dt><dd>The step in which the decoder looks at the vectors of the encoder.</dd></div>
+      <div><dt>Beam search</dt><dd>Keeping several partial outputs at each step and returning the one with the best total score.</dd></div>
+      <div><dt>Teacher forcing</dt><dd>During training, the decoder gets the correct earlier words, not its own guesses.</dd></div>
+      <div><dt>Span corruption</dt><dd>The pretraining task of T5: remove short pieces of text and let the model write them back.</dd></div>
+      <div><dt>Instruction-tuned</dt><dd>Trained further to follow written instructions.</dd></div>
+      <div><dt>Zero-shot</dt><dd>Doing a task without any training examples for it.</dd></div>
+      <div><dt>Key-value cache <span class="abbr">(KV cache)</span></dt><dd>Stored results of earlier steps, so the model does not compute them again.</dd></div>
+    </dl>
+  </div>
+
   <h2>Pipeline at a glance</h2>
 
   <div class="flow" role="list" aria-label="Encoder-decoder inference pipeline">
@@ -59,7 +75,7 @@
   <p>
     <strong>Cross-attention in brief.</strong> Cross-attention is how the decoder reads the input while it writes.
     Think of a translator who looks back at the source sentence before writing each word. Each decoder block
-    does two things. First, the new token looks at the output tokens written so far (causal self-attention).
+    has two attention steps, followed by a feed-forward layer. First, the new token looks at the output tokens written so far (causal self-attention).
     Then it looks at the encoder's vectors, one per input token, and takes information from those that matter
     for the next word (cross-attention). In attention terms, the queries come from the decoder, and the keys and
     values come from the encoder output.
@@ -84,8 +100,8 @@
   <h2>The family</h2>
 
   <p>
-    Use this table as a reference. Two terms appear often. Zero-shot means the model does a task without any training
-    examples for it. Instruction-tuned means the model was also trained to follow written instructions.
+    Use this table as a reference. "Max input" is the longest text in tokens. "512 trained" means that the model accepts longer
+    texts, but it saw only texts up to 512 tokens in training.
   </p>
 
   <table class="libs">
@@ -191,7 +207,12 @@
 
   <p>
     NLLB needs two language codes. You set the source language on the tokenizer. You then force the first
-    output token to be the target language code.
+    output token to be the target language code. A code names the language and the script: <code>eng_Latn</code> is English in Latin letters,
+    and <code>srp_Cyrl</code> is Serbian in Cyrillic letters.
+  </p>
+  <p>
+    The two settings do different jobs. The source code only tells the encoder what it is reading. The forced first token decides what the decoder writes.
+    To translate the same text into German, change only that token to <code>deu_Latn</code>. Most MarianMT models need neither, because each one knows only one language pair.
   </p>
 
 <pre><code>import torch
@@ -244,15 +265,38 @@ ids = tok(prompt, return_tensors="pt", truncation=True, max_length=512)
 out = model.generate(**ids,
                      num_beams=4,                # beam search: keeps the 4 best partial outputs
                      max_new_tokens=48,
-                     no_repeat_ngram_size=3,     # blocks repeated 3-grams such as "the the the"
+                     no_repeat_ngram_size=3,     # no sequence of 3 tokens may appear twice
                      length_penalty=1.0,         # &gt; 1 favors longer beams, &lt; 1 shorter beams
                      early_stopping=True)
 print(tok.decode(out[0], skip_special_tokens=True))
 # Tom received the wrong color kettle for order B-1182 and wants an exchange.</code></pre>
 
   <p>
-    Beam search keeps several candidate outputs at each step and returns the best-scoring one. It is the
-    default for seq2seq tasks with one roughly right answer, such as translation and correction. Sampling
+    Beam search keeps several candidate outputs at each step and returns the best-scoring one. It is the usual choice
+    for seq2seq tasks with one roughly right answer, such as translation and correction. The alternative is greedy search: always
+    take the most likely next word. The example shows how greedy search can miss the best output:
+  </p>
+
+<pre data-run><code>first = {"The": 0.6, "A": 0.4}                                  # probability of word 1
+second = {"The": {"parcel": 0.4, "package": 0.35, "box": 0.25},  # probability of word 2, given word 1
+          "A": {"parcel": 0.9, "package": 0.1}}
+
+word1 = max(first, key=first.get)                               # greedy: best word at each step
+word2 = max(second[word1], key=second[word1].get)
+print("greedy:", word1, word2, round(first[word1] * second[word1][word2], 2))
+#> greedy: The parcel 0.24
+
+beams = [(first[a] * p, a, b) for a in first for b, p in second[a].items()]   # keep both first words
+score, a, b = max(beams)
+print("beam 2:", a, b, round(score, 2))
+#> beam 2: A parcel 0.36</code></pre>
+
+  <p>
+    Greedy search starts with "The", because it is the more likely first word. Beam search with two beams also keeps "A" for one more step.
+    Then it sees that "A parcel" has the higher total probability. The catch: 4 beams cost about 4 times the decoder work.
+  </p>
+  <p>
+    Sampling
     (<code>do_sample=True</code>, <code>top_p</code>) picks each token at random from the likely ones. Use it
     for variety, which you rarely want here. The lesson on decoding control
     (<a href="../06-text-to-text/text-to-sql-and-decoding-control.html">M6.5</a>) covers more options.
@@ -296,7 +340,8 @@ print(tok.decode(out[0], skip_special_tokens=True))
   <p>
     The decoder trains with <em>teacher forcing</em>. For each position it gets the correct words before it, not its
     own guesses, and predicts the next word. One early mistake then does not spoil the rest, and all positions train at
-    the same time. In code, the decoder input is the target text shifted one position to the right. You pass only <code>labels</code>;
+    the same time. In code, the decoder input is the target text shifted one position to the right. For the target "Wrong color sent",
+    the decoder gets [start], "Wrong", "color", "sent". It must predict "Wrong", "color", "sent", [end]. You pass only <code>labels</code>;
     the model builds <code>decoder_input_ids</code> from them. Padding positions in the labels are set to
     -100, so the loss ignores them. ROUGE in the code measures how many words the output shares with the target.
   </p>
@@ -425,7 +470,7 @@ print(translate(["Your parcel is on its way."]))
     <div class="co-head">Pitfalls</div>
     <p><strong>Ignoring the license.</strong> NLLB-200 is CC-BY-NC, so commercial use is not allowed. Gemma-derived models use the Gemma Terms of Use. Check both before shipping.</p>
     <p><strong>Forgetting the language code.</strong> Without <code>forced_bos_token_id</code>, NLLB and mBART may write in the wrong language, with no error.</p>
-    <p><strong>Not masking label padding.</strong> If padded label positions are not -100, the model learns to predict padding. The loss looks good, but the outputs come out truncated.</p>
+    <p><strong>Not masking label padding.</strong> If padded label positions are not -100, the model also trains on padding. Padding is easy to guess, so the loss looks better than the model is.</p>
     <p><strong>Exceeding the trained length.</strong> T5 uses relative positions, so it does not crash past 512 tokens. Output quality drops instead. Truncate or chunk on purpose.</p>
     <p><strong>Evaluating with loss only.</strong> Seq2seq loss can improve while the generated output gets worse, for example through repetition. Evaluate generated text with <code>predict_with_generate</code>.</p>
   </div>
@@ -481,7 +526,7 @@ print(translate(["Your parcel is on its way."]))
     </details>
 
     <details>
-      <summary>Why did decoder-only models win the general LLM race if encoder-decoders are efficient?</summary>
+      <summary>Why are most general LLMs decoder-only, if encoder-decoders are efficient?</summary>
       <div>
         <p>A single decoder stack is simpler to scale and parallelize. In causal language modeling, every token of raw text is a training target. The same model handles prompts of any shape, without deciding what counts as input and what counts as output. Scale plus instruction tuning made one decoder good at nearly every task. Serving software was then built around decoders. It stores past work (KV caching) in small memory blocks (paged attention). It also lets a small model guess ahead for the big one (speculative decoding). Encoder-decoders remain efficient for well-defined transforms. Models like T5Gemma show the architecture is still being developed.</p>
       </div>

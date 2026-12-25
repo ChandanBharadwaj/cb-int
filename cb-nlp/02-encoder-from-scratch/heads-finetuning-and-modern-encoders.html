@@ -35,6 +35,22 @@
     In the shapes, B is the batch size, L the length in tokens, d the vector size and C the number of classes.
   </p>
 
+  <div class="keyterms" aria-label="Key terms on this page">
+    <div class="keyterms__title">Key terms on this page</div>
+    <dl>
+      <div><dt>Head</dt><dd>A small layer on top of the encoder that turns its vectors into an answer.</dd></div>
+      <div><dt>Fine-tuning</dt><dd>A short training run of a pretrained model on labeled examples of one task.</dd></div>
+      <div><dt>[CLS]</dt><dd>The special token at the start of every input. Its output vector can stand for the whole text.</dd></div>
+      <div><dt>Mean pooling</dt><dd>Averaging the token vectors of a text into one vector, without the padding.</dd></div>
+      <div><dt>Layer-wise learning-rate decay <span class="abbr">(LLRD)</span></dt><dd>Giving lower layers a smaller learning rate than upper ones.</dd></div>
+      <div><dt>Linear probe</dt><dd>Training only the head while the encoder stays frozen.</dd></div>
+      <div><dt>Checkpoint</dt><dd>A saved set of model weights.</dd></div>
+      <div><dt>ONNX</dt><dd>A file format for models that many programs can run, not only PyTorch.</dd></div>
+      <div><dt>Rotary position embeddings <span class="abbr">(RoPE)</span></dt><dd>Marking the position of a token by rotating its vectors in the attention step.</dd></div>
+      <div><dt>Unpadding</dt><dd>Removing the filler tokens and computing only on real ones.</dd></div>
+    </dl>
+  </div>
+
   <h2>Pipeline at a glance</h2>
 
   <div class="flow" role="list" aria-label="Fine-tuning and packaging pipeline">
@@ -92,6 +108,25 @@
     trained, and mean pooling uses those. That makes mean pooling the safer default here. With enough
     labeled data both give similar results, so try both.
   </p>
+  <p>
+    The average must skip padding. This example has two real tokens and two padding tokens, with vectors of size 2:
+  </p>
+
+<pre data-run><code>import torch
+import torch.nn.functional as F
+
+h = torch.tensor([[1.0, 1.0], [3.0, 1.0], [9.0, 9.0], [9.0, 9.0]])   # 4 tokens, d = 2
+mask = torch.tensor([1, 1, 0, 0])                                    # the last two are [PAD]
+print("plain mean: ", h.mean(dim=0).tolist())
+#> plain mean:  [5.5, 5.0]
+m = mask.unsqueeze(-1).to(h.dtype)                                   # (4, 1)
+print("masked mean:", ((h * m).sum(dim=0) / m.sum()).tolist())
+#> masked mean: [2.0, 1.0]</code></pre>
+
+  <p>
+    The plain mean is pulled toward the meaningless padding vectors. The function <code>masked_mean</code> below does
+    the same as the second calculation, for a whole batch.
+  </p>
 
 <pre><code># finetune.py: Heads
 import torch
@@ -134,7 +169,8 @@ class EncoderForSequenceClassification(nn.Module):
     <code>(B, L, C)</code>. Typical tasks are Named Entity Recognition (NER), detection of personally
     identifiable information (PII) and part-of-speech tagging. The datasets have one label per word, but
     the tokenizer may split a word into several pieces (subwords). So only the first piece carries
-    the label. The rest get <code>-100</code>, which tells the loss to skip them.
+    the label. The rest get <code>-100</code>, which tells the loss to skip them. For example, if "Heathrow" has the label
+    LOC (location) and splits into <code>heath</code>, <code>##row</code>, the labels are LOC and -100.
     The NER lesson (<a href="../05-extraction/ner-and-gliner-pipelines.html">M5.1</a>) covers the full workflow.
   </p>
   <p>
@@ -194,9 +230,14 @@ def in_batch_contrastive_loss(q: torch.Tensor, p: torch.Tensor, scale: float = 2
 
   <p>
     The pretraining checkpoint stores <code>EncoderForMLM</code> weights under two prefixes:
-    <code>encoder.*</code> and head.*. Keep the encoder weights and drop the head weights: the old head guessed hidden words, and we now need another output. Load
+    <code>encoder.*</code> and <code>head.*</code>. Keep the encoder weights and drop the head weights: the old head guessed hidden words, and we now need another output. Load
     with <code>strict=True</code>. A renamed layer then raises an error. Without it, that layer would keep its random
     starting weights and nobody would notice.
+  </p>
+  <p>
+    For example, the checkpoint has the key <code>encoder.layers.0.attn.qkv.weight</code>. The code removes the prefix
+    <code>encoder.</code> and loads the rest into <code>model.encoder</code>. The keys that start with <code>head.</code> are skipped.
+    The new classifier layer is not in the checkpoint. It starts with random weights and learns during fine-tuning.
   </p>
 
 <pre><code># finetune.py: Load the pretrained body into any head model
@@ -223,6 +264,11 @@ def build_classifier(num_labels: int, pretrained: bool, pooling: str = "mean"):
     validation split. SST-2 is small enough to fine-tune in minutes. It is also well known, so you
     can compare your numbers with published ones. AG News (<code>fancyzhx/ag_news</code>, four topics, 120k
     training examples) is a drop-in alternative.
+  </p>
+  <p>
+    A typical row has a <code>sentence</code> such as "a gripping, beautifully acted film" and the <code>label</code> 1 for positive.
+    About 56% of the training rows are positive. So a model that always says "positive" is already right more than half of the time. Compare every score with that level, not with zero.
+    Many training rows are single phrases cut from longer sentences, while the validation rows are full sentences.
   </p>
 
 <pre><code># finetune.py: SST-2 data
@@ -253,7 +299,8 @@ def sst2_loaders(tokenizer, batch_size: int = 32, max_length: int = 128):
     <em>Layer-wise learning-rate decay</em> (LLRD) does that. The head gets the
     full learning rate, which is the size of each weight change. Each layer further down gets the rate
     of the layer above times a factor between 0.8 and 0.95. For example,
-    with a base rate of 1e-4 and a factor of 0.85, the embeddings get 1e-4 × 0.85⁷ ≈ 3.2e-5.
+    take a base rate of 1e-4 and a factor of 0.85. The head gets 1e-4 and the top layer 1e-4 × 0.85 = 8.5e-5.
+    The bottom layer gets 1e-4 × 0.85⁶ ≈ 3.8e-5 and the embeddings 1e-4 × 0.85⁷ ≈ 3.2e-5.
   </p>
   <p>
     <em>Freezing</em> goes further: the embeddings or the first k layers get no updates at
@@ -451,6 +498,7 @@ for k, v in results.items():
 <pre><code># hf_wrap.py: config and model classes for the Auto API
 from dataclasses import fields
 
+import torch
 import torch.nn as nn
 import torch.nn.functional as F
 from transformers import AutoConfig, AutoModel, AutoModelForSequenceClassification, PreTrainedModel
@@ -492,6 +540,8 @@ class ScratchBertPreTrainedModel(PreTrainedModel):
 
     def _init_weights(self, module):
         init_weights(module, self.config.to_encoder_config(), scale_residual=False)
+        if hasattr(module, "position_ids"):                      # not in the checkpoint: fill it again
+            module.position_ids.copy_(torch.arange(len(module.position_ids)))
 
 
 class ScratchBertModel(ScratchBertPreTrainedModel):
@@ -523,6 +573,13 @@ class ScratchBertForSequenceClassification(ScratchBertPreTrainedModel):
 AutoConfig.register("scratchbert", ScratchBertConfig)
 AutoModel.register(ScratchBertConfig, ScratchBertModel)
 AutoModelForSequenceClassification.register(ScratchBertConfig, ScratchBertForSequenceClassification)</code></pre>
+
+  <p>
+    The last two lines of <code>_init_weights</code> are easy to forget. Our embedding layer keeps a list of positions
+    (0, 1, 2, ...) in a buffer, a tensor that is not trained. We created it with <code>persistent=False</code>, so it is not saved in the
+    checkpoint. Transformers 5 creates the model empty and then loads the saved weights into it. The buffer would then hold random memory content,
+    and the first forward pass fails with "index out of range". So the code writes the positions again.
+  </p>
 
   <p>Convert the fine-tuned weights, save them in the standard layout, and load them back through the Auto classes:</p>
 
@@ -565,7 +622,7 @@ if __name__ == "__main__":
     You may want to run the model outside Python, or faster on a CPU (central processing unit). Then
     export it to ONNX and run it with ONNX Runtime. Mark the batch size and text length as dynamic, so
     the exported model accepts any size and not only that of the example input. Then check that
-    its outputs match PyTorch (a parity check). The serving lesson
+    its outputs match PyTorch (a parity check). The exporter also needs the package <code>onnxscript</code>. The serving lesson
     (<a href="../10-production/serving-encoders.html">M10.1</a>) covers serving, and quantization, which stores
     weights with fewer bits.
   </p>
@@ -674,7 +731,32 @@ print(np.abs(onnx_logits - torch_logits).max())       # expect ~1e-5 or smaller<
   </table>
 
   <p>
-    The code shows one such block. <code>apply_rope</code> turns the vectors, <code>GeGLU</code> is the gated layer,
+    RoPE is the hardest of these ideas, so here it is on vectors with two numbers. Attention scores a query and a key
+    by their dot product. RoPE first turns both, by an angle that grows with the position:
+  </p>
+
+<pre data-run><code>import math
+
+def rotate(v, position, angle=0.5):                 # turn v by position x 0.5 radians
+    a = position * angle
+    return torch.stack([v[0] * math.cos(a) - v[1] * math.sin(a),
+                        v[0] * math.sin(a) + v[1] * math.cos(a)])
+
+q, k = torch.tensor([1.0, 0.2]), torch.tensor([0.5, 1.0])
+for i, j in [(0, 2), (10, 12), (10, 15)]:
+    score = (rotate(q, i) @ rotate(k, j)).item()
+    print(f"query at {i}, key at {j}: score {score:.3f}")
+#> query at 0, key at 2: score -0.379
+#> query at 10, key at 12: score -0.379
+#> query at 10, key at 15: score -1.099</code></pre>
+
+  <p>
+    The first two scores are equal, because the distance is 2 in both cases. Only the third one differs, with a distance of 5.
+    So the score depends on the distance between two tokens, not on where they are in the text.
+    A real model splits each vector into many such pairs and turns every pair at a different speed.
+  </p>
+  <p>
+    The next code shows a full block. <code>apply_rope</code> turns the vectors, <code>GeGLU</code> is the gated layer,
     and <code>is_global</code> decides if a layer sees the whole text or only a window.
   </p>
 
@@ -745,12 +827,19 @@ class ModernBlock(nn.Module):
     each text ends:
   </p>
 
-<pre><code># modern.py: unpadding: one flat stream of real tokens plus document boundaries
+<pre data-run><code># modern.py: unpadding: one flat stream of real tokens plus document boundaries
 def unpad(input_ids: torch.Tensor, attention_mask: torch.Tensor):
     seqlens = attention_mask.sum(dim=1, dtype=torch.int32)                 # (B,)
     cu_seqlens = F.pad(seqlens.cumsum(0, dtype=torch.int32), (1, 0))       # (B+1,): 0, l1, l1+l2, ...
     flat_ids = input_ids[attention_mask.bool()]                            # (T,), T = real tokens only
     return flat_ids, cu_seqlens, int(seqlens.max())
+
+ids = torch.tensor([[2, 11, 12, 3, 0, 0], [2, 21, 22, 23, 24, 3]])         # text 1 has two pads (0)
+flat, ends, longest = unpad(ids, (ids != 0).long())
+print(flat.tolist())
+#> [2, 11, 12, 3, 2, 21, 22, 23, 24, 3]
+print(ends.tolist(), longest)
+#> [0, 4, 10] 6
 
 # Every layer then works on (T, d); attention runs per document without padding:
 # from flash_attn import flash_attn_varlen_func
@@ -822,7 +911,7 @@ def greedy_generate(model_body, lm_head, ids, max_new_tokens: int = 20):
     <tr><td>datasets</td><td>Loads and tokenizes SST-2 (<code>nyu-mll/glue</code>)</td><td>pandas plus a custom <code>Dataset</code></td></tr>
     <tr><td>transformers</td><td>The <code>PreTrainedModel</code> wrapper, config and Auto registration. Also <code>pipeline</code>, DataCollatorWithPadding and Hub checkpoints.</td><td>Plain PyTorch modules and your own loader code</td></tr>
     <tr><td>scikit-learn</td><td>Accuracy and macro-F1 (the unweighted mean of the per-class F1 scores)</td><td><code>evaluate</code>, <code>torchmetrics</code></td></tr>
-    <tr><td>onnxruntime</td><td>Runs the exported graph on CPU for the parity check</td><td><code>optimum</code> (for registered architectures). TorchScript. <code>torch.export</code> plus ExecuTorch.</td></tr>
+    <tr><td>onnxruntime</td><td>Runs the exported model on CPU for the parity check. The export itself needs <code>onnxscript</code>.</td><td><code>optimum</code> (for registered architectures). TorchScript. <code>torch.export</code> plus ExecuTorch.</td></tr>
     <tr><td>sentence-transformers</td><td>Production version of the embedding head and contrastive loss</td><td>Our <code>EncoderForSentenceEmbedding</code></td></tr>
     <tr><td>flash-attn</td><td>Variable-length and sliding-window attention kernels used by modern encoders</td><td>PyTorch SDPA, FlexAttention</td></tr>
   </table>

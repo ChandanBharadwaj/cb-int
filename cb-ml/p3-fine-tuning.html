@@ -7,6 +7,7 @@
   <meta name="description" content="Full fine-tuning vs PEFT, LoRA/QLoRA explained, instruction tuning and alignment (RLHF/DPO/GRPO), catastrophic forgetting, and the decision that matters most: fine-tune vs RAG vs prompt.">
   <script>(function(){try{var t=localStorage.getItem('cbml-theme');if(t)document.documentElement.setAttribute('data-theme',t);}catch(e){}})();</script>
   <link rel="stylesheet" href="assets/styles.css">
+  <link rel="stylesheet" href="assets/viz/viz.css">
   <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/styles/github-dark.min.css">
   <script defer src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js"></script>
   <script defer src="assets/app.js"></script>
@@ -31,14 +32,13 @@
   <div id="scrim" class="scrim"></div>
 
   <main id="main">
-<main id="main">
     <span class="eyebrow">Part 5 · Train · Tune · Optimize · Evaluate</span>
     <h1>Fine-tuning &amp; PEFT</h1>
     <p class="lede">
       <a href="glossary.html#fine-tuning">Fine-tuning</a> changes the model’s <em>weights</em>.
       It is the most expensive way to change what a Large Language Model (<a href="glossary.html#llm">LLM</a>) does.
       Use it to build a behavior or style into a smaller, cheaper model.
-      Do not use it to add facts: that is slow, costly, and usually fails.
+      Do not use it to add facts: that is slow, costly and unreliable.
       The key skill is knowing <strong>when</strong> to fine-tune instead of using retrieval or a better prompt.
     </p>
 
@@ -47,7 +47,7 @@
       <strong>The last LLM lever: prompt → RAG → <u>fine-tune</u>.</strong>
       Use it only when a good prompt and retrieval are not enough.
       Typical reasons: you need consistent <em>behavior, format or style</em> at scale, or you want to shrink a big model into a cheap specialized one.
-      It needs training data and a training run, so it costs the most to build and to maintain.
+      It needs training data and a training run on a graphics processor (<a href="glossary.html#gpu">GPU</a>), so it costs the most to build and to maintain.
       <div class="chips">
         <span class="chip gpu">GPU training</span>
         <span class="chip cost">data + train cost</span>
@@ -78,6 +78,7 @@
         <li><a href="#full-vs-peft">Full fine-tuning vs PEFT</a></li>
         <li><a href="#lora">LoRA &amp; QLoRA</a></li>
         <li><a href="#instruction">Instruction tuning</a></li>
+        <li><a href="#project">How a fine-tuning project runs</a></li>
         <li><a href="#alignment">Alignment: RLHF, DPO, GRPO</a></li>
         <li><a href="#forgetting">Catastrophic forgetting</a></li>
         <li><a href="#qa">Interview Q&amp;A</a></li>
@@ -88,7 +89,7 @@
     <!-- ===== Decision ===== -->
     <h2 id="decision">Fine-tune vs RAG vs prompt — the decision</h2>
     <p>
-      Interviewers ask this question, and it matters on the job. Use this mental model:
+      There are three ways to change what an LLM answers. Each one changes a different thing:
     </p>
     <ul>
       <li>A <strong>prompt</strong> changes the instructions.</li>
@@ -99,55 +100,93 @@
       <table>
         <thead><tr><th>Need</th><th>Reach for</th><th>Why</th></tr></thead>
         <tbody>
-          <tr><td>Different instructions or format; fast iteration</td><td><strong>Prompt</strong></td><td>Free, instant, no infrastructure</td></tr>
+          <tr><td>Different instructions or format; fast iteration</td><td><strong>Prompt</strong></td><td>No training, takes effect at once, easy to undo</td></tr>
           <tr><td>The model must <em>know</em> our data (facts, fresh, private)</td><td><strong>RAG</strong></td><td>Adds knowledge at query time; you can cite sources and update instantly</td></tr>
           <tr><td>Consistent behavior, tone or format at scale; a narrow skill; a smaller model</td><td><strong>Fine-tune</strong></td><td>Stores the behavior in the weights; shorter prompts, lower cost per call</td></tr>
         </tbody>
       </table>
     </div>
+    <p>
+      An example where fine-tuning pays off. A service sorts 1 million support tickets per month into 40 categories.
+      The prompt needs 1,500 tokens (words or pieces of words) of rules and examples to do this well.
+      At an illustrative price of $1 per million input tokens, these instructions alone cost $1,500 per month.
+      A fine-tuned small model has learned the categories, so 100 tokens of instructions are enough: $100 per month.
+      At 1,000 tickets per month the saving would be $1.40, and the training would never pay for itself.
+    </p>
     <div class="callout warn">
-      <div class="callout__title">The classic trap</div>
-      “The model doesn’t know our docs, so let’s fine-tune.” This is almost always wrong.
+      <div class="callout__title">A common mistake</div>
+      “The model doesn’t know our docs, so let’s fine-tune.” This is usually the wrong fix.
       A missing-knowledge problem calls for <strong>RAG</strong>.
       Fine-tuning teaches <em>how to respond</em>, not <em>which facts to know</em>.
+      Even when training does store a fact, you cannot see where, update it, or cite it.
       The two combine well: fine-tune the behavior, and use RAG for the knowledge.
+      <a href="../cb-ml-transformers/08-fine-tuning/finetune-vs-rag-vs-prompt.html">Fine-Tune vs RAG vs Prompt</a> goes through more cases.
     </div>
 
     <!-- ===== Full vs PEFT ===== -->
     <h2 id="full-vs-peft">Full fine-tuning vs PEFT</h2>
     <p>
       <strong>Full fine-tuning</strong> updates every weight. It is the most flexible option.
-      The catch: GPU memory must hold two extra things for every weight: its gradient (which way to change it) and the optimizer state (running averages the training method keeps). For the whole model that is often 3–4× the model’s own size.
-      You also get a full new model copy per task.
-      Parameter-Efficient Fine-Tuning (<strong><a href="glossary.html#peft">PEFT</a></strong>) freezes the base model and trains a small set of new parameters, usually &lt;1%.
-      It recovers most of the quality at a fraction of the cost.
+      The catch is GPU memory. To run a model you store 2 bytes per weight. To train it you store about 16:
+    </p>
+    <ul>
+      <li>the weight itself, plus a more exact copy for the updates: 2 + 4 bytes;</li>
+      <li>its gradient, which says in which direction to change the weight: 2 bytes;</li>
+      <li>the optimizer state, two running averages that the training method keeps for each weight: 8 bytes.</li>
+    </ul>
+    <p>
+      A model with 8 billion weights (“8B”) needs 16 GB to run and 128 GB to train. One GPU usually has 16 to 80 GB.
+      You also get a full new copy of the model for every task.
+    </p>
+    <p>
+      Parameter-Efficient Fine-Tuning (<strong><a href="glossary.html#peft">PEFT</a></strong>) freezes the base model and trains a small set of new weights, usually &lt;1%.
+      Frozen weights need no gradient, no optimizer state and no second copy. So almost all of the extra memory disappears.
+      The quality is usually close to full fine-tuning. The gap grows when the new task is very different from what the model knows.
       PEFT is the default in practice, and <strong>LoRA</strong> is the PEFT method most people mean.
     </p>
+    <div class="ig" role="group" aria-label="GPU memory to fine-tune an 8B model with three methods">
+      <p class="ig-title">GPU memory to train an 8B model</p>
+      <div class="ig-bars">
+        <div class="ig-bar" style="--v:100;--c:var(--vz-2)"><span>Full fine-tuning: 8B × 16 bytes</span><b>128 GB</b></div>
+        <div class="ig-bar" style="--v:13"><span>LoRA: 16 GB frozen base + 0.7 GB for the added weights</span><b>~17 GB</b></div>
+        <div class="ig-bar" style="--v:4.5;--c:var(--vz-3)"><span>QLoRA: the same with a base stored in 4 bits (~5 GB)</span><b>~6 GB</b></div>
+      </div>
+      <p class="ig-note">Add a few GB or more for the values computed during training. That part grows with batch size and text length. The full calculation is in <a href="../cb-ml-transformers/07-compute-and-scale/model-memory-math.html">Model Memory Math</a>.</p>
+    </div>
 
     <!-- ===== LoRA ===== -->
     <h2 id="lora">LoRA &amp; QLoRA</h2>
     <p>
-      Low-Rank Adaptation (<strong><a href="glossary.html#lora">LoRA</a></strong>) is the idea you should be able to draw.
-      Take a large weight matrix <code>W</code> (say 4096×4096) and freeze it.
-      Then learn a small update <code>ΔW = B·A</code> from two thin matrices (low-rank).
-      <code>B</code> is d×r and <code>A</code> is r×d, where the rank r is small (e.g. 8–64).
-      You train only <code>A</code> and <code>B</code>: a few million parameters instead of billions.
-      For one 4096×4096 matrix, <code>W</code> has about 16.8 million numbers. With r = 8, <code>A</code> and <code>B</code> together have
-      65,536, about 0.4% of that.
+      Most of a model's weights sit in large tables of numbers, called weight matrices.
+      A layer multiplies its input, a list of numbers <code>x</code>, by such a matrix <code>W</code>.
+      Fine-tuning would change every number in <code>W</code>. Call that change <code>ΔW</code> (“delta W”).
+    </p>
+    <p>
+      Low-Rank Adaptation (<strong><a href="glossary.html#lora">LoRA</a></strong>) freezes <code>W</code> and learns <code>ΔW</code> in a compressed form.
+      The compressed form is a product of two thin matrices: <code>ΔW = B·A</code>.
+      Here is why two thin matrices can describe a large one. Multiply the column (1, 2, 3) by the row (4, 0, 5).
+      You get a full 3 × 3 table: (4, 0, 5), (8, 0, 10), (12, 0, 15). Six numbers describe nine.
+      That is a table of <em>rank</em> 1. With r such pairs added together, the rank is at most r.
+    </p>
+    <p>
+      The saving grows with size. A 4096×4096 matrix <code>W</code> has about 16.8 million numbers.
+      With r = 8, <code>A</code> (8 rows of 4096) and <code>B</code> (4096 rows of 8) together have 65,536, about 0.4% of that.
+      You train only <code>A</code> and <code>B</code>: a few million numbers for a whole model instead of billions.
+      The method works because a typical fine-tune needs only a simple change. The model already knows the language.
     </p>
     <ul>
-      <li><strong>Scaling:</strong> the update is multiplied by <code>alpha / r</code>, so the output is <code>W·x + (alpha/r)·B·A·x</code>.</li>
+      <li><strong>Scaling:</strong> the update is multiplied by <code>alpha / r</code>, so the output is <code>W·x + (alpha/r)·B·A·x</code>. <code>alpha</code> is a number you choose. It sets how strongly the update counts.</li>
+      <li><strong>Start:</strong> <code>B</code> begins as all zeros. So the update is zero at first, and training starts from the original model.</li>
       <li><strong>Merging:</strong> after training you can add the update into <code>W</code>. The merged model has zero extra serving latency.</li>
-      <li><strong>Targets:</strong> adapters on all linear layers (in both the attention part and the feed-forward part of each block) often beat adapters on the query/value projections only.</li>
+      <li><strong>Targets:</strong> you choose which matrices get an update. Adding one to every matrix in a block often beats adding it only to two matrices of the attention part, the query and value projections.</li>
     </ul>
-
     <div class="figure">
       <svg viewBox="0 0 420 200" role="img" aria-label="LoRA decomposes a large weight update into the product of two small low-rank matrices">
         <g font-family="monospace" font-size="11" text-anchor="middle">
           <!-- frozen W -->
           <rect x="20" y="45" width="90" height="90" rx="6" fill="var(--surface-2,#1c2333)" stroke="var(--border-strong,#3a4457)"/>
           <text x="65" y="90" fill="var(--text-muted,#9aa7b8)">W (frozen)</text>
-          <text x="65" y="106" fill="var(--text-faint,#6b7688)" font-size="9">d × d — large</text>
+          <text x="65" y="106" fill="var(--text-faint,#6b7688)" font-size="9">d × d, large</text>
           <text x="128" y="95" font-size="20" fill="var(--text-muted,#9aa7b8)">+</text>
 
           <!-- B (d x r) -->
@@ -168,22 +207,62 @@
           <text x="373" y="86" fill="#3fb950">adapted</text>
           <text x="373" y="101" fill="#3fb950">W</text>
         </g>
-        <text x="210" y="180" text-anchor="middle" font-size="10" fill="var(--text-muted,#9aa7b8)">train only the small blue B and A (rank r) — millions of params, not billions</text>
+        <text x="210" y="180" text-anchor="middle" font-size="10" fill="var(--text-muted,#9aa7b8)">train only the small blue B and A (rank r): millions of numbers, not billions</text>
       </svg>
-      <div class="figure__cap">LoRA freezes W and learns a low-rank update ΔW = B·A. Two thin matrices (d×r and r×d) capture most of the task adaptation, with a small fraction of the parameters.</div>
+      <div class="figure__cap">LoRA freezes W and learns a low-rank update ΔW = B·A. Two thin matrices (d×r and r×d) hold the whole change, with a small fraction of the parameters. The letter d is the size of W, for example 4096.</div>
     </div>
+
+    <p>How many numbers do you train in a real model? This counts them for Llama-3-8B, which has 32 blocks:</p>
+    <div class="codewrap">
+      <div class="codewrap__bar"><span class="codewrap__lang">python</span><span>count the trained weights and the size of the adapter file</span><button class="copybtn" type="button">Copy</button></div>
+<pre data-run><code class="language-python">def lora_params(shapes, r):
+    # A has r x d_in numbers, B has d_out x r
+    return sum(r * (d_in + d_out) for d_in, d_out in shapes)
+
+# Llama-3-8B: each pair is (input size, output size) of one weight matrix in a block.
+# Order in the attention part: query, key, value, output.
+attention    = [(4096, 4096), (4096, 1024), (4096, 1024), (4096, 4096)]
+feed_forward = [(4096, 14336), (4096, 14336), (14336, 4096)]
+total = 8.03e9             # all weights of the model
+
+for name, shapes, r in [("query + value, r=8 ", [attention[0], attention[2]], 8),
+                        ("all matrices, r=16 ", attention + feed_forward, 16)]:
+    n = 32 * lora_params(shapes, r)
+    # The file stores 2 bytes per number.
+    print(f"{name}: {n:&gt;10,} trained ({n / total:.2%}), file {n * 2 / 1e6:.0f} MB")
+#&gt; query + value, r=8 :  3,407,872 trained (0.04%), file 7 MB
+#&gt; all matrices, r=16 : 41,943,040 trained (0.52%), file 84 MB
+</code></pre>
+    </div>
+    <p>These are common starting values. Change one at a time, and compare on held-out examples:</p>
+    <div class="tablewrap">
+      <table>
+        <thead><tr><th>Setting</th><th>Start with</th><th>If the value is wrong</th></tr></thead>
+        <tbody>
+          <tr><td>Rank <code>r</code></td><td>8 or 16</td><td>Too high: more memory, and it learns the examples by heart. Too low: it cannot learn the task.</td></tr>
+          <tr><td><code>lora_alpha</code></td><td>2 × r</td><td>Too high: training becomes unstable. Too low: the model barely changes.</td></tr>
+          <tr><td>Learning rate (step size)</td><td>0.0001 to 0.0002</td><td>Too high: the output turns into nonsense. Too low: nothing happens.</td></tr>
+          <tr><td>Epochs (passes over the data)</td><td>1 to 3</td><td>Too many: overfitting. See <a href="p3-fitting-generalization.html">Overfitting &amp; Generalization</a>.</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>
+      <a href="../cb-ml-transformers/08-fine-tuning/lora-and-peft.html">LoRA, QLoRA &amp; PEFT</a> builds a LoRA layer by hand and shows that merging gives the same output.
+    </p>
 
     <p>
       <strong><a href="glossary.html#qlora">QLoRA</a></strong> goes one step further.
-      It stores the frozen base model in 4-bit (<a href="glossary.html#quantization">quantization</a>), which is ~4× smaller than FP16 (16-bit floating point).
+      It stores the frozen base model in 4 bits per weight (<a href="glossary.html#quantization">quantization</a>), which is ~4× smaller than FP16 (16-bit floating point, the usual format).
+      This works because the base never changes, so it does not need exact numbers for tiny updates.
       The LoRA adapters still train in higher precision on top.
       It also uses paged optimizers, which move optimizer state to CPU memory during memory spikes instead of crashing.
       Together, these let you fine-tune a large model on a single consumer GPU.
       That cuts hardware cost and lets you keep data on your own servers.
+      The catch: training is slower, because the 4-bit weights are converted back for every calculation.
     </p>
     <div class="callout deeper">
       <div class="callout__title">Why LoRA matters in production</div>
-      Adapter files are small (megabytes).
+      Adapter files are small: 7 to 84 MB in the example above, next to 16 GB for the model.
       You can keep one frozen base model and swap in a <strong>per-customer LoRA adapter</strong> per request.
       Each adapter is cheap to train, store and serve.
       Each customer’s data trains only their own adapter, never the shared base.
@@ -192,40 +271,113 @@
     <!-- ===== Instruction tuning ===== -->
     <h2 id="instruction">Instruction tuning</h2>
     <p>
-      A raw pretrained model continues text. It does not answer questions helpfully out of the box.
+      A pretrained model has learned one thing: to continue text. Ask it “What is the capital of France?” and it may continue with
+      “What is the capital of Spain?”, because lists of questions exist in its training data.
       <strong>Instruction tuning</strong> is supervised fine-tuning (SFT) on many <em>(instruction → good response)</em> pairs.
       It teaches the model to <em>follow instructions</em> and to write like a helpful assistant.
-      This is the first step that turns a base model into a chat model, before any alignment.
+      This is the first step that turns a base model into a chat model, before any alignment (next section).
+      Your own fine-tuning data has the same form. One line per example, usually in a JSONL file:
+    </p>
+    <div class="codewrap">
+      <div class="codewrap__bar"><span class="codewrap__lang">json</span><span>train.jsonl: one JSON object per line</span><button class="copybtn" type="button">Copy</button></div>
+<pre data-lang="json"><code class="language-json">{"instruction": "Ticket category: I was charged twice in May.", "response": "billing/charge"}
+{"instruction": "Ticket category: The app closes on start.", "response": "app/crash"}
+</code></pre>
+    </div>
+    <p>
+      During training the model reads the whole text and predicts each next token.
+      You want it to learn only the <em>answer</em>. The instruction is given by the user, and padding (filler that makes all rows equally long) means nothing.
+      The training library skips every position whose label is <code>-100</code>. So you set that value for the instruction and the padding:
+    </p>
+    <div class="codewrap">
+      <div class="codewrap__bar"><span class="codewrap__lang">python</span><span>labels for one training example</span><button class="copybtn" type="button">Copy</button></div>
+<pre data-run><code class="language-python">def build_example(prompt_ids, answer_ids, eos, pad, max_len):
+    ids    = (prompt_ids + answer_ids + [eos])[:max_len]               # eos = end of text
+    labels = ([-100] * len(prompt_ids) + answer_ids + [eos])[:max_len] # learn only the answer
+    gap = max_len - len(ids)
+    return {"input_ids":      ids + [pad] * gap,
+            "attention_mask": [1] * len(ids) + [0] * gap,              # 0 = ignore
+            "labels":         labels + [-100] * gap}
+
+# Toy token ids: prompt 11 12 13, answer 21 22. Id 0 is both end-of-text and padding.
+for name, row in build_example([11, 12, 13], [21, 22], eos=0, pad=0, max_len=8).items():
+    print(f"{name:&lt;14}", row)
+#&gt; input_ids      [11, 12, 13, 21, 22, 0, 0, 0]
+#&gt; attention_mask [1, 1, 1, 1, 1, 1, 0, 0]
+#&gt; labels         [-100, -100, -100, 21, 22, 0, -100, -100]
+</code></pre>
+    </div>
+    <p>
+      Two mistakes are common here. Without the end-of-text token in the labels, the model never learns to stop and keeps writing.
+      And if padding stays in the labels, short examples train the model mostly on filler.
+      <a href="../cb-ml-transformers/08-fine-tuning/instruction-tuning-sft.html">Instruction Tuning (SFT)</a> covers chat formats and data quality.
+    </p>
+
+    <!-- ===== Project ===== -->
+    <h2 id="project">How a fine-tuning project runs</h2>
+    <p>
+      The training run is the short part, often under an hour for a small model. Most of the work is the data and the comparison before and after:
+    </p>
+    <div class="ig" role="group" aria-label="Five steps of a fine-tuning project">
+      <ol class="ig-flow ig-col">
+        <li><div><div class="ig-h">Build a test set first</div><div class="ig-d">100 or more real inputs with the answer you want. Never train on them.</div></div></li>
+        <li><div><div class="ig-h">Score the best prompt</div><div class="ig-d">This is the number to beat. Example: 81% of tickets in the right category.</div></div></li>
+        <li><div><div class="ig-h">Collect training examples</div><div class="ig-d">A narrow task often needs 500 to a few thousand. Have a person check them: the model copies every mistake.</div></div></li>
+        <li><div><div class="ig-h">Train a LoRA adapter</div><div class="ig-d">Watch the loss on held-out examples. Stop when it no longer falls.</div></div></li>
+        <li class="t-good"><div><div class="ig-h">Compare on the test set</div><div class="ig-d">Example: 92% instead of 81%. Also check tasks you did not train, to see if anything got worse.</div></div></li>
+      </ol>
+      <p class="ig-note">The percentages are illustrative. If step 2 is already good enough, stop there.</p>
+    </div>
+    <p>
+      The cost does not end with the training. When a better base model appears, you must train and test again. A prompt moves to a new model in an afternoon.
+      The settings for a real run are in <a href="../cb-ml-transformers/08-fine-tuning/the-finetune-recipe.html">The Fine-Tuning Recipe</a>.
     </p>
 
     <!-- ===== Alignment ===== -->
     <h2 id="alignment">Alignment: RLHF, DPO, GRPO</h2>
     <p>
       After SFT, <strong>alignment</strong> tunes the model toward answers people prefer: helpful, honest and harmless.
+      SFT needs a perfect answer for every question, and such answers are expensive to write. Comparing two answers is much easier. So alignment uses <strong>preference pairs</strong>:
+    </p>
+    <div class="codewrap">
+      <div class="codewrap__bar"><span class="codewrap__lang">json</span><span>one preference pair</span><button class="copybtn" type="button">Copy</button></div>
+<pre data-lang="json"><code class="language-json">{"prompt":   "My parcel is two weeks late. What now?",
+ "chosen":   "I am sorry about the delay. Please send me the order number.",
+ "rejected": "Delays happen. Please wait."}
+</code></pre>
+    </div>
+    <p>
+      RLHF and DPO use such pairs. GRPO needs only a score for each answer. Reinforcement learning (RL) means learning from a score instead of from a correct answer
+      (see <a href="dl-reinforcement-learning.html">Reinforcement Learning Basics</a>).
     </p>
     <div class="tablewrap">
       <table>
         <thead><tr><th>Method</th><th>How</th><th>Note</th></tr></thead>
         <tbody>
-          <tr><td><strong>Reinforcement Learning from Human Feedback (<a href="glossary.html#rlhf">RLHF</a>)</strong></td><td>Train a reward model on human preference pairs. Then use RL (PPO) to make the LLM maximize that reward.</td><td>Effective, but complex and unstable: 3 models are in play</td></tr>
-          <tr><td><strong>Direct Preference Optimization (<a href="glossary.html#dpo">DPO</a>)</strong></td><td>Train directly on preference pairs, with no separate reward model or RL loop</td><td>Simpler and stable; now a common default</td></tr>
-          <tr><td><strong>Group Relative Policy Optimization (GRPO)</strong></td><td>A Reinforcement Learning (RL) method. Unlike PPO, it needs no value model (an extra network that predicts future reward). It samples a group of answers and scores each against the group average.</td><td>Popular for reasoning models (e.g. DeepSeek-R1)</td></tr>
+          <tr><td><strong>Reinforcement Learning from Human Feedback (<a href="glossary.html#rlhf">RLHF</a>)</strong></td><td>Train a reward model on human preference pairs. Then use RL (PPO) to make the LLM maximize that reward.</td><td>Effective, but complex and unstable. Up to four models are in memory: the LLM, a frozen copy of it that limits the change, the reward model, and a value model that predicts the coming reward</td></tr>
+          <tr><td><strong>Direct Preference Optimization (<a href="glossary.html#dpo">DPO</a>)</strong></td><td>Train directly on preference pairs: make the chosen answer more likely and the rejected one less likely, compared with a frozen copy. No reward model and no RL loop</td><td>Simpler and stable; now a common default</td></tr>
+          <tr><td><strong>Group Relative Policy Optimization (GRPO)</strong></td><td>A Reinforcement Learning (RL) method. Unlike PPO, it needs no value model (an extra network that predicts future reward). It samples a group of answers and scores each against the group average.</td><td>Popular for reasoning models (e.g. DeepSeek-R1), where a program can check if the answer is right</td></tr>
         </tbody>
       </table>
     </div>
     <div class="callout deeper">
-      <div class="callout__title">One-liner</div>
+      <div class="callout__title">Short summary</div>
       “RLHF aligns the model with a learned reward model plus RL.
       DPO gets similar results by training on preference pairs directly, which is simpler and more stable.
       GRPO is an RL variant popular for reasoning training.
-      Most teams try DPO first now.”
+      Teams that need preference training usually try DPO first.”
+      Most application teams need none of these: they start from a model that is already aligned and use only SFT.
+      Details and the formulas: <a href="../cb-ml-transformers/08-fine-tuning/rlhf-and-dpo.html">RLHF &amp; DPO</a>.
     </div>
 
     <!-- ===== Forgetting ===== -->
     <h2 id="forgetting">Catastrophic forgetting</h2>
     <p>
       Fine-tuning on a narrow dataset can <strong>overwrite general capabilities</strong>.
-      The model gets better at your task and worse at everything else. Mitigations:
+      The model gets better at your task and worse at everything else.
+      It happens because all skills share the same weights. A change that helps your task can damage another skill, and your training loss does not show it.
+      Example (illustrative): after training on ticket categories, category accuracy rises from 81% to 92%, but the model now answers a request for a summary with a category name.
+      To reduce this:
     </p>
     <ul>
       <li>Use PEFT/LoRA. The base stays frozen, so the model forgets less (but it can still forget).</li>
@@ -233,7 +385,8 @@
       <li>Keep the learning rate low and do not over-train.</li>
     </ul>
     <p>
-      This is a strong reason to prefer LoRA over full fine-tuning when you only have task-specific data.
+      To notice it, run a second test set with other tasks before and after training.
+      This is a strong reason to prefer LoRA over full fine-tuning when you only have task-specific data. If the result is bad, you remove the adapter and have the original model back.
     </p>
 
     <!-- ===== Q&A ===== -->
@@ -246,7 +399,7 @@
           LoRA freezes the pretrained weights. It learns a low-rank update <code>ΔW = B·A</code> for selected matrices, scaled by alpha/r.
           A and B are small (rank r), so you train a few million parameters instead of billions.
           That needs far less GPU memory and produces small, swappable adapter files.
-          It recovers most of the quality of full fine-tuning.
+          The quality is usually close to full fine-tuning.
           You can merge the adapter into W after training, so serving adds no latency.
           Because the base stays frozen, it forgets less than full fine-tuning, though forgetting is still possible.
         </p>
@@ -285,8 +438,8 @@
       <div class="qa__a">
         <p>
           RLHF trains a separate reward model on human preference pairs.
-          It then uses RL (PPO) to optimize the LLM against that reward model.
-          This works, but it is complex and unstable because it juggles three models.
+          It then uses RL (PPO) to train the LLM for a high score from that reward model.
+          This works, but it is complex and unstable because it keeps up to four models in memory: the LLM, a frozen copy, the reward model and a value model.
           DPO uses a loss that trains the model <em>directly</em> on the preference pairs.
           Under common assumptions it optimizes the same objective as RLHF, with no reward model or RL loop.
           It is simpler, more stable and cheaper, so many teams now default to it.
@@ -315,7 +468,7 @@
       <div class="qa__a">
         <p>
           Train one LoRA adapter per customer on top of one shared, frozen base model.
-          Each adapter is a few megabytes, so storing 50 is cheap.
+          For an 8B model each adapter is about 10–100 MB, so 50 take at most 5 GB. Fifty full copies would take 800 GB.
           At request time, load the right adapter, or batch requests for many adapters together (adapter-aware batching).
           The GPU holds a single base model instead of 50 full models.
           Each customer’s data trains only their adapter, and updates are cheap.
@@ -327,8 +480,8 @@
     <!-- ===== Code ===== -->
     <h2 id="code">Code: LoRA fine-tuning with Hugging Face</h2>
     <p>
-      The real workflow has three steps: load a base model, wrap it with a LoRA config (PEFT), and train only the adapters.
-      Note how few lines it takes, and how few parameters actually change.
+      The workflow has three steps: load a base model, add LoRA matrices to it, and train only those.
+      This uses the Hugging Face libraries: <code>transformers</code> loads and trains the model, <code>peft</code> adds LoRA. A small model like this one also trains on a laptop, slowly.
     </p>
 
     <div class="codewrap">
@@ -341,14 +494,15 @@ from datasets import load_dataset
 
 base = "Qwen/Qwen2.5-0.5B"                       # small base so this runs on modest hardware
 tok = AutoTokenizer.from_pretrained(base)
-tok.pad_token = tok.eos_token
+if tok.pad_token is None:                        # some models have no padding token
+    tok.pad_token = tok.eos_token
 model = AutoModelForCausalLM.from_pretrained(base)
 
 # 1) LoRA config: WHERE to add adapters and how big they are (rank r).
 lora = LoraConfig(
     r=8,                      # rank of the update: bigger = more capacity, more params
     lora_alpha=16,            # scaling = alpha / r applied to the LoRA update
-    target_modules=["q_proj", "v_proj"],   # attention query/value projections; all linear layers often works better
+    target_modules=["q_proj", "v_proj"],   # query and value; "all-linear" often works better
     lora_dropout=0.05,
     task_type="CAUSAL_LM",
 )
@@ -356,40 +510,43 @@ lora = LoraConfig(
 # 2) Wrap the frozen base with LoRA adapters.
 model = get_peft_model(model, lora)
 model.print_trainable_parameters()
-# -> trainable params: ~0.5M || all params: ~500M || trainable%: ~0.1%
-#    Only ~0.1% of the weights receive gradients.
+# prints: trainable params: 540,672 || all params: 494,573,440 || trainable%: 0.1093
 
-# 3) Small instruction-style dataset (in practice: your task-specific pairs).
+# 3) Your pairs of instruction and response, in the format shown above.
 data = load_dataset("json", data_files="train.jsonl")["train"]
+MAX_LEN = 256
 def fmt(ex):
-    text = f"### Instruction:\n{ex['instruction']}\n### Response:\n{ex['response']}"
-    out = tok(text, truncation=True, max_length=256, padding="max_length")
-    out["labels"] = out["input_ids"].copy()      # causal LM: predict the same tokens
-    return out
+    prompt = tok(f"### Instruction:\n{ex['instruction']}\n### Response:\n")["input_ids"]
+    answer = tok(ex["response"], add_special_tokens=False)["input_ids"] + [tok.eos_token_id]
+    ids    = (prompt + answer)[:MAX_LEN]
+    labels = ([-100] * len(prompt) + answer)[:MAX_LEN]   # do not learn the instruction
+    gap = MAX_LEN - len(ids)
+    return {"input_ids": ids + [tok.pad_token_id] * gap,
+            "attention_mask": [1] * len(ids) + [0] * gap,
+            "labels": labels + [-100] * gap}             # do not learn the padding
 data = data.map(fmt, remove_columns=data.column_names)
 
-# 4) Train with the standard Trainer loop. Only the LoRA params receive gradients.
+# 4) Train with the standard Trainer. Only the LoRA matrices change.
 args = TrainingArguments(output_dir="out", per_device_train_batch_size=4,
                          num_train_epochs=3, learning_rate=2e-4, logging_steps=10)
 Trainer(model=model, args=args, train_dataset=data).train()
 
-# 5) Save only the ADAPTER (a few MB), not the whole model.
+# 5) Save only the adapter (a few MB for this small model), not the whole model.
 model.save_pretrained("my-lora-adapter")
 # Serve: load the base once plus this adapter (one adapter per task or customer),
-# or call model.merge_and_unload() to fold it into W for zero extra latency.
+# or call model.merge_and_unload() to add it into W, so that serving costs nothing extra.
 </code></pre>
     </div>
 
     <div class="callout">
       <div class="callout__title">The pattern to remember</div>
       <strong>Prompt → RAG → fine-tune.</strong> When you do fine-tune, start with <strong>LoRA/QLoRA</strong>.
-      It is small, cheap and swappable; it forgets less than full fine-tuning, but it can still forget.
-      Full fine-tuning is the exception, not the rule.
+      The adapter is small, cheap to train and easy to remove. It forgets less than full fine-tuning, but it can still forget.
+      Always compare with the best prompt on a test set, so you know that the training was worth it.
     </div>
 
     <nav class="pagenav" id="pageNav" aria-label="Page navigation"></nav>
     <div class="sitefoot">cb-ml · Part 5 · Train · Tune · Optimize · Evaluate</div>
-  </main>
   </main>
 </body>
 </html>

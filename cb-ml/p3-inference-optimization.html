@@ -7,9 +7,11 @@
   <meta name="description" content="Making LLMs fast and cheap enough to ship: KV cache, quantization, continuous batching, speculative decoding, vLLM/PagedAttention, and the real-time latency SLAs (TTFT, p95, throughput, cost) you must hit.">
   <script>(function(){try{var t=localStorage.getItem('cbml-theme');if(t)document.documentElement.setAttribute('data-theme',t);}catch(e){}})();</script>
   <link rel="stylesheet" href="assets/styles.css">
+  <link rel="stylesheet" href="assets/viz/viz.css">
   <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/styles/github-dark.min.css">
   <script defer src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js"></script>
   <script defer src="assets/app.js"></script>
+  <script src="assets/viz/viz.js"></script>
 </head>
 <body>
   <a class="skip" href="#main">Skip to content</a>
@@ -31,11 +33,10 @@
   <div id="scrim" class="scrim"></div>
 
   <main id="main">
-<main id="main">
     <span class="eyebrow">Part 5 · Train · Tune · Optimize · Evaluate</span>
     <h1>Inference Optimization</h1>
     <p class="lede">
-      An accurate model that is too slow or too expensive does not ship.
+      An accurate model that is too slow or too expensive cannot go into production.
       This page covers the gap between “it works in a notebook” and “it serves 1,000 users under a 2-second limit.”
       It explains the tools that make Large Language Models (<a href="glossary.html#llm">LLMs</a>) fast and cheap: the KV cache, quantization, batching and serving engines.
       It also covers the <strong>latency metrics</strong> your service is measured against.
@@ -47,10 +48,11 @@
       Nothing here changes what the model <em>knows</em>. It changes what the model <em>costs</em> to run.
       It is also a strong argument for staying on a lower rung.
       A gradient-boosted tree model (GBM) answers in microseconds on a <a href="glossary.html#cpu">CPU</a>.
-      An LLM needs every trick on this page to reach acceptable latency.
-      Optimization makes rung 4 affordable when you truly need it.
+      An LLM reads billions of numbers for every word it writes, so it needs the techniques on this page.
+      If you call a hosted model through an API, the provider does most of this for you.
+      You still control prompt caching, the length of the output and the choice of model.
       <div class="chips">
-        <span class="chip gpu">GPU memory-bound</span>
+        <span class="chip gpu">GPU memory is the limit</span>
         <span class="chip cost">$/token · latency target</span>
         <span class="chip">serving, not training</span>
       </div>
@@ -81,6 +83,7 @@
         <li><a href="#quant">Quantization</a></li>
         <li><a href="#serving">Batching, vLLM &amp; speculative decoding</a></li>
         <li><a href="#caching">Caching</a></li>
+        <li><a href="#choose">Which technique fixes which problem</a></li>
         <li><a href="#qa">Interview Q&amp;A</a></li>
         <li><a href="#code">Code: measuring latency</a></li>
       </ol>
@@ -89,7 +92,7 @@
     <!-- ===== SLAs ===== -->
     <h2 id="slas">The metrics: TTFT, TPOT, throughput</h2>
     <p>
-      You cannot optimize what you do not measure. LLM serving has its own latency metrics:
+      A normal web request has one response time. An LLM answer arrives as a stream, so one number is not enough:
     </p>
     <div class="tablewrap">
       <table>
@@ -98,17 +101,43 @@
           <tr><td><strong><a href="glossary.html#ttft">TTFT</a></strong><br>(Time To First Token)</td><td>Time until the first token appears</td><td>How responsive a chat UI feels</td></tr>
           <tr><td><strong><a href="glossary.html#tpot">TPOT</a> / ITL</strong><br>(Time Per Output Token / Inter-Token Latency)</td><td>Gap between consecutive tokens</td><td>How fast the stream “types”</td></tr>
           <tr><td><strong>Throughput</strong></td><td>Total tokens/sec across all requests</td><td>Capacity and cost efficiency (tokens per $)</td></tr>
-          <tr><td><strong>p50 / p95 / p99</strong></td><td>Latency percentiles, not averages</td><td>Service-level agreements (SLAs) are about the slow tail; p95 is what users feel</td></tr>
+          <tr><td><strong>p50 / p95 / p99</strong></td><td>Latency percentiles, not averages</td><td>Service-level agreements (SLAs) limit the slowest requests, not the typical one. An average hides them</td></tr>
         </tbody>
       </table>
     </div>
+    <p>
+      The total time follows from the first two: TTFT + (number of output tokens − 1) × TPOT.
+      Take a TTFT of 0.4 s, a TPOT of 20 ms and an answer of 300 tokens: 0.4 + 299 × 0.02 = 6.4 s.
+      The user starts reading after 0.4 s, which is why streaming feels fast. A program that waits for the whole answer waits 6.4 s.
+      An answer of 100 tokens takes 2.4 s. So asking for shorter answers is the cheapest optimization.
+    </p>
+    <p>This is why you look at percentiles. A few slow requests barely show in the average:</p>
+    <div class="codewrap">
+      <div class="codewrap__bar"><span class="codewrap__lang">python</span><span>average against percentiles</span><button class="copybtn" type="button">Copy</button></div>
+<pre data-run><code class="language-python">import numpy as np
+
+rng = np.random.default_rng(1)
+# 10,000 simulated requests: 94% take about 0.8 s, 6% wait in a queue and take about 9 s.
+latency = np.where(rng.random(10_000) &lt; 0.94,
+                   rng.lognormal(np.log(0.8), 0.25, 10_000),
+                   rng.lognormal(np.log(9.0), 0.30, 10_000))
+
+print(f"average {latency.mean():.2f} s")
+for p in (50, 95, 99):
+    print(f"p{p} {np.percentile(latency, p):.2f} s")
+#&gt; average 1.38 s
+#&gt; p50 0.81 s
+#&gt; p95 7.23 s
+#&gt; p99 12.30 s
+</code></pre>
+    </div>
+    <p>The average of 1.38 s looks acceptable. But one user in 20 waits more than 7 seconds.</p>
     <div class="callout warn">
       <div class="callout__title">Engineer’s judgment</div>
       Latency, throughput and cost trade off against each other.
       Bigger batches raise throughput (cheaper per token) but slow each request.
       Smaller models and quantization help both, at some quality cost.
-      You do not “make it fast.” You pick an operating point that meets the <strong>p95 SLA</strong> at an acceptable cost.
-      Always design to percentiles, never averages.
+      So you choose settings that meet the <strong>p95 SLA</strong> at an acceptable cost, for example “95% of answers start within 1 second”.
     </div>
 
     <!-- ===== Prefill ===== -->
@@ -122,20 +151,37 @@
       <li><strong>Decode</strong> generates the rest, one token at a time.
         It is limited by memory bandwidth (how fast the GPU can read data from its memory), because each
         token needs a read of the model’s weights. The steps cannot run in parallel, because each token depends on the one before.
-        Most of the latency is here.</li>
+        For long answers, most of the time is spent here.</li>
     </ul>
     <p>
+      You can estimate the decode speed with one division. An 8B model (8 billion weights) at 2 bytes per weight is 16 GB.
+      A GPU that reads 1,000 GB per second, about an RTX 4090, can read those 16 GB at most 62 times per second.
+      So one user gets at most 62 tokens per second, however fast the GPU calculates.
+      Two ideas on this page follow directly. Fewer bytes per weight raise the limit (quantization). And one read of the weights can serve many users at once (batching).
+    </p>
+    <p>
       The <strong><a href="glossary.html#kv-cache">KV cache</a></strong> is the key optimization.
-      Attention needs keys (K) and values (V) for every earlier token.
-      The model stores them once and reuses them.
-      Each decode step attends over cached K/V instead of recomputing the whole prefix.
+      In every layer, attention compares the new token with all earlier tokens.
+      For that it needs two short lists of numbers per earlier token: a key (K) and a value (V).
+      They do not change once a token is written. So the model stores them and reuses them, instead of computing them again for the whole text at each step.
       The catch: the cache grows with sequence length and batch size, and it can fill GPU memory on long contexts.
     </p>
     <p>
       KV-cache size in bytes = 2 (K and V) × layers × kv_heads × head_dim × seq_len × batch × bytes_per_value.
+      Here kv_heads is the number of separate K/V sets per layer, head_dim the length of each K or V list,
+      seq_len the number of tokens in the prompt and answer, and batch the number of requests served at the same time.
       Worked example: an 8B Llama-style model has 32 layers, 8 KV heads and head_dim 128.
       In FP16 (2 bytes) with 8k (8,192) tokens and batch 1: 2 × 32 × 8 × 128 × 8,192 × 1 × 2 = 1,073,741,824 bytes ≈ 1 GiB.
       At batch 32 the cache needs ~32 GiB, which is more than the ~16 GB of FP16 weights.
+    </p>
+    <p>
+      The calculator uses this formula. It starts with a common surprise: the 8B model fits on a 24 GB card, but the model with 8 users does not.
+      Try to make it fit in three different ways.
+    </p>
+    <div class="viz" id="memory" data-viz="memory"></div>
+    <p>
+      The same sums for training, and more model sizes, are in <a href="../cb-ml-transformers/07-compute-and-scale/model-memory-math.html">Model Memory Math</a>.
+      <a href="../cb-ml-transformers/11-llm-era/context-windows-and-kv-cache.html">Context Windows &amp; the KV Cache</a> explains the cache step by step.
     </p>
 
     <div class="figure">
@@ -156,71 +202,161 @@
         <text x="222" y="152" font-size="9" fill="var(--text-muted,#9aa7b8)">token n</text>
         <text x="300" y="60" font-size="10" fill="#f0b429">↑ memory</text>
       </svg>
-      <div class="figure__cap">Each generated token adds one key/value entry per layer. Longer sequences and more concurrent requests mean a bigger cache. The cache, not the model weights, is often the real memory limit.</div>
+      <div class="figure__cap">Each generated token adds one key/value entry per layer. Longer sequences and more concurrent requests mean a bigger cache. With long texts or many users, the cache needs more memory than the weights.</div>
     </div>
 
     <!-- ===== Attention ===== -->
     <h2 id="attention">GQA &amp; MoE — cheaper by design</h2>
+    <p>
+      The techniques in the next sections work on a finished model. The ones here are decided by the people who design and train it.
+      You meet them when you choose a model, so it helps to know what they save.
+      Attention runs several times side by side in each layer. Each copy is called a <strong>head</strong>. A head uses a query (Q) for the new token, and the keys and values of the earlier ones.
+    </p>
     <ul>
       <li><strong>Grouped-Query Attention (<a href="glossary.html#gqa">GQA</a>):</strong> several query heads <em>share</em> one set of key/value heads.
-        This shrinks the KV cache by 4–8× with little quality loss, so nearly every modern model uses it.
+        This shrinks the KV cache by 4–8× with little quality loss, so most modern open models use it.
         Multi-Query Attention (MQA) is the extreme case: all query heads share one KV head.</li>
       <li><strong>Mixture of Experts (<a href="glossary.html#moe">MoE</a>):</strong> the feed-forward layer is split into many “expert” sub-networks.
         A router activates only a few experts per token.
         A model can hold hundreds of billions of parameters but <em>use</em> only a fraction per token.
-        You get high quality at lower compute per token. The catch: all experts must sit in memory.</li>
-      <li><strong>FlashAttention:</strong> an attention kernel that gives the exact same result but avoids writing the large attention matrix to slow GPU memory.
-        It is faster and uses less memory, with no quality cost.</li>
+        Example: Mixtral 8x7B has 46.7 billion weights and uses 12.9 billion per token. So the work per token is that of a 13B model.
+        The catch: all experts must sit in memory, so it needs the memory of a 47B model.</li>
+      <li><strong>FlashAttention:</strong> a better program for the same calculation. The normal version writes a table of all token pairs to the main GPU memory. For 8,192 tokens that is 67 million numbers per head.
+        FlashAttention works through it in small blocks that fit in the fast memory on the chip. The result is the same, and serving engines use it by default.</li>
     </ul>
+    <div class="ig" role="group" aria-label="KV cache size for three attention designs">
+      <p class="ig-title">KV cache of one request with 8,192 tokens</p>
+      <p class="ig-sub">A model with 32 layers and 32 query heads, 16-bit numbers</p>
+      <div class="ig-bars">
+        <div class="ig-bar" style="--v:100;--c:var(--vz-2)"><span>32 key/value heads: one per query head</span><b>4.3 GB</b></div>
+        <div class="ig-bar" style="--v:25"><span>GQA, 8 key/value heads: 4 query heads share one</span><b>1.1 GB</b></div>
+        <div class="ig-bar" style="--v:3.1;--c:var(--vz-3)"><span>MQA, 1 key/value head for all</span><b>0.13 GB</b></div>
+      </div>
+    </div>
+    <p>
+      <a href="../cb-ml-transformers/11-llm-era/mixture-of-experts.html">Mixture of Experts</a> explains how the router learns to choose.
+    </p>
 
     <!-- ===== Quantization ===== -->
     <h2 id="quant">Quantization</h2>
     <p>
-      <a href="glossary.html#quantization">Quantization</a> stores weights (and sometimes the KV cache) in lower precision.
-      This cuts memory and often speeds up inference. The common steps:
+      <a href="glossary.html#quantization">Quantization</a> stores weights (and sometimes the KV cache) with fewer bits per number.
+      The idea: put a grid of evenly spaced values over the range of the weights, and store only the number of the nearest grid point.
+      With 8 bits there are 256 numbers to choose from. With 4 bits there are 16.
+    </p>
+    <div class="codewrap">
+      <div class="codewrap__bar"><span class="codewrap__lang">python</span><span>round five weights to 8, 4 and 2 bits</span><button class="copybtn" type="button">Copy</button></div>
+<pre data-run><code class="language-python">import numpy as np
+
+w = np.array([0.423, -1.308, 0.057, 0.884, -0.316], dtype="float32")   # 4 bytes each
+
+scale = np.abs(w).max() / 127               # distance between two grid points for int8
+q = np.round(w / scale).astype("int8")      # this is stored: 1 byte per weight
+back = q * scale                            # this is used in the calculation
+
+print("scale :", round(float(scale), 4))
+print("stored:", q.tolist())
+print("back  :", [round(float(b), 3) for b in back])
+#&gt; scale : 0.0103
+#&gt; stored: [41, -127, 6, 86, -31]
+#&gt; back  : [0.422, -1.308, 0.062, 0.886, -0.319]
+
+for bits in (8, 4, 2):
+    steps = 2 ** (bits - 1) - 1             # grid points on each side of zero
+    s = np.abs(w).max() / steps
+    print(f"{bits} bits: largest error {np.abs(np.round(w / s) * s - w).max():.3f}")
+#&gt; 8 bits: largest error 0.005
+#&gt; 4 bits: largest error 0.058
+#&gt; 2 bits: largest error 0.424
+</code></pre>
+    </div>
+    <p>
+      With 8 bits every weight is almost unchanged. With 2 bits only three values are left, and 0.423 becomes 0.
+      One very large weight stretches the grid for all others. So real methods use a separate scale for each small group of weights. The common formats:
     </p>
     <ul>
-      <li><strong>FP16/BF16</strong> (16-bit floats): the standard.</li>
-      <li><strong>INT8</strong>: ~2× smaller than FP16, very small quality loss.</li>
-      <li><strong>INT4</strong>: ~4× smaller than FP16, more quality loss.</li>
+      <li><strong>FP16/BF16</strong> (16-bit floats): the standard. An 8B model needs 16 GB.</li>
+      <li><strong>INT8</strong>: ~2× smaller than FP16 (8 GB), very small quality loss.</li>
+      <li><strong>INT4</strong>: ~4× smaller than FP16 (4 GB, in practice about 5 with the scales), more quality loss.</li>
     </ul>
     <p>
       Decoding is limited by memory bandwidth.
-      So moving fewer bytes per token often makes inference faster, not only smaller.
+      So moving fewer bytes per token often makes inference faster, not only smaller. In the estimate above, 5 GB instead of 16 GB raises the limit from 62 to 200 tokens per second.
       Names you will meet: GPTQ and AWQ are methods that compress a trained model to 4-bit or so. bitsandbytes is a library that
       compresses while loading, often in the NF4 format (a 4-bit number format made for model weights).
+      <a href="../cb-ml-transformers/11-llm-era/quantization-and-inference-stack.html">Quantization &amp; the Inference Stack</a> compares the formats.
     </p>
     <div class="callout deeper">
       <div class="callout__title">Rule of thumb</div>
       INT8 costs almost no quality and is usually worth it for serving.
-      INT4 is the aggressive option when memory or cost is tight; test quality on your task first.
-      Quantizing the <em>KV cache</em>, not only the weights, is a growing way to fit longer contexts.
+      Use INT4 when memory or cost is tight, and test quality on your task first. Small models lose more than large ones.
+      You can also quantize the <em>KV cache</em>, not only the weights, to fit longer texts.
     </div>
 
     <!-- ===== Serving ===== -->
     <h2 id="serving">Batching, vLLM &amp; speculative decoding</h2>
+    <p>
+      <strong>Batching</strong> means computing the next token for several requests in one step.
+      The GPU reads the weights once and uses them for all requests in the batch. So one step for 8 requests takes only a little longer than one step for a single request.
+    </p>
+    <p>
+      The problem is that answers have different lengths. With <strong>static batching</strong>, the server fills a batch, and the next batch starts when the longest answer is done.
+      A request that needed 5 tokens leaves its place empty while another writes 60.
+      With <strong>continuous (in-flight) batching</strong>, the server checks after every token step. A finished request leaves, and a waiting one takes its place at once.
+    </p>
+    <div class="viz" id="batching" data-viz="batching"></div>
+    <p>
+      The catch: more requests in a batch need more KV cache, and each request gets its tokens a little more slowly.
+      The size of the KV cache usually decides how many places there are.
+    </p>
+    <p>Two more techniques build on this:</p>
     <ul>
-      <li><strong>Continuous (in-flight) batching:</strong> the server does not wait to form a fixed batch.
-        It adds new requests as soon as others finish, at every token step.
-        This raises GPU utilization and throughput, often several-fold. It is usually the largest serving gain.</li>
       <li><strong><a href="glossary.html#vllm">vLLM</a> and PagedAttention:</strong> vLLM stores the KV cache in non-contiguous blocks (“pages”), like operating-system virtual memory.
-        This removes the memory fragmentation that wasted capacity.
-        It is the de-facto high-throughput serving engine; SGLang and TensorRT-LLM are alternatives.</li>
+        Before, a server reserved one block for the longest possible answer of each request, and most of it stayed empty.
+        With pages, a request takes memory only as it grows, so more requests fit.
+        vLLM is a widely used open-source serving engine with continuous batching built in; SGLang and TensorRT-LLM are alternatives.</li>
       <li><strong><a href="glossary.html#speculative-decoding">Speculative decoding</a>:</strong> a small “draft” model proposes several tokens.
-        The large model checks them all in one parallel pass and keeps the correct prefix.
-        The output distribution is unchanged, but the large model runs fewer steps, so latency drops.</li>
+        The large model checks them all in one parallel pass. It keeps them up to the first one it does not accept.
+        Checking 4 tokens takes about as long as writing one, because the weights are read once.
+        If each proposed token is accepted 70% of the time, 4 proposals give about 2.8 tokens per pass of the large model instead of 1.
+        The quality of the output does not change.
+        The catch: the draft model also costs time, and on a server that is already full with large batches there is little to gain.</li>
     </ul>
+    <p>
+      <a href="../cb-ml-transformers/07-compute-and-scale/inference-economics.html">Inference Costs</a> turns throughput into a price per million tokens.
+    </p>
 
     <!-- ===== Caching ===== -->
     <h2 id="caching">Caching</h2>
+    <p>
+      The KV cache works inside one request. Two other caches work across requests. They differ in what they skip:
+    </p>
     <ul>
       <li><strong>Prompt / prefix caching:</strong> reuse the KV cache for a shared prefix across requests.
         Examples: a long system prompt or a fixed RAG context.
-        You skip re-running prefill, which cuts TTFT and cost for repeated prompts.</li>
+        You skip prefill for that part, which cuts TTFT and cost.
+        Example: a system prompt of 3,000 tokens and a question of 200. At 5,000 prompt tokens per second (illustrative), prefill takes 0.64 s without the cache and 0.04 s with it.
+        The catch: the text must be identical from the first token on. A date or a user name at the top of the prompt makes every request different. Put fixed text first and changing text last.</li>
       <li><strong>Semantic caching:</strong> if a new query’s <a href="glossary.html#embedding">embedding</a> is close to a past query’s, return the cached answer without calling the model.
         This cuts cost and latency for common questions.
-        The catch: set the similarity threshold carefully, or users get answers to a different question.</li>
+        The catch: “cancel my order” and “do not cancel my order” have very similar embeddings. With a low similarity threshold, users get the answer to a different question.
+        Use it for general questions, and never share a cached answer that contains personal data between users.</li>
     </ul>
+
+    <!-- ===== Choose ===== -->
+    <h2 id="choose">Which technique fixes which problem</h2>
+    <p>
+      The techniques solve different problems, so measure first. Look at TTFT, TPOT, GPU memory and the number of waiting requests. Then pick:
+    </p>
+    <div class="ig" role="group" aria-label="Which inference technique fixes which problem">
+      <ul class="ig-decide">
+        <li><div><div class="ig-h">The model does not fit in GPU memory</div><div class="ig-d">Or it fits, but leaves no room for the KV cache.</div></div><span class="ig-pick t-1"><i class="ig-i i-layers" aria-hidden="true"></i>Quantization, or a smaller model</span></li>
+        <li><div><div class="ig-h">Requests wait in a queue</div><div class="ig-d">The GPU works on few requests at a time.</div></div><span class="ig-pick t-2"><i class="ig-i i-user" aria-hidden="true"></i>Continuous batching (vLLM)</span></li>
+        <li><div><div class="ig-h">The first token comes late</div><div class="ig-d">High TTFT, and many requests start with the same long text.</div></div><span class="ig-pick t-3"><i class="ig-i i-repeat" aria-hidden="true"></i>Prefix caching</span></li>
+        <li><div><div class="ig-h">The text appears slowly</div><div class="ig-d">High TPOT although few users are active.</div></div><span class="ig-pick t-1"><i class="ig-i i-clock" aria-hidden="true"></i>Quantization or speculative decoding</span></li>
+        <li><div><div class="ig-h">The bill is too high</div><div class="ig-d">Many requests are easy, or answers are long.</div></div><span class="ig-pick t-good"><i class="ig-i i-money" aria-hidden="true"></i>Smaller model, shorter answers</span></li>
+      </ul>
+    </div>
 
     <!-- ===== Q&A ===== -->
     <h2 id="qa">Interview Q&amp;A</h2>
@@ -275,11 +411,11 @@
       <div class="qa__a">
         <p>
           A small, cheap draft model proposes the next few tokens.
-          The large target model checks all of them in one parallel forward pass.
-          It accepts the longest correct prefix and rejects from the first mismatch.
+          The large target model checks all of them in one parallel pass.
+          It keeps the proposed tokens up to the first one it rejects, and writes that one itself.
           One parallel check is cheaper than generating each token one by one with the large model.
-          With a proper acceptance rule, the output distribution is identical to plain decoding.
-          It reduces latency without a quality tradeoff.
+          With the right acceptance rule, every possible output keeps the same probability as in plain decoding. So quality does not change.
+          The gain is largest for a single user and shrinks when the server already runs large batches.
         </p>
       </div>
     </details>
@@ -290,9 +426,9 @@
         <p>
           Averages hide the tail, so look at p95/p99.
           A good mean with a bad p99 means some requests are far too slow.
-          Common causes: long inputs, cache misses, queueing under load, cold starts, and memory-allocator pauses.
+          Common causes: very long prompts, waiting in the queue under load, a missed prefix cache, and a model that is still loading on a new server.
           Also measure TTFT separately from total time: a high TTFT makes the UI look frozen.
-          Fixes: cap context length, add prefix caching, tune batch size, autoscale, and queue or reject excess load.
+          Fixes: limit the prompt length, add prefix caching, tune the batch size, start more servers under load, and reject requests early when the queue is too long.
         </p>
       </div>
     </details>
@@ -305,8 +441,8 @@
           INT8 roughly halves memory with negligible quality loss.
           Because decode is limited by memory bandwidth, moving fewer bytes can also speed it up.
           INT4 saves more memory but loses more quality, so validate it on your task.
-          The risk is quality loss on edge cases that nobody notices.
-          So quantize <em>and</em> re-run your evals; do not trust that “it still sounds fine.”
+          The risk is quality loss on rare inputs that nobody notices.
+          So run your evaluation set before and after. “It still sounds fine” is not a test.
         </p>
       </div>
     </details>
@@ -314,14 +450,13 @@
     <!-- ===== Code ===== -->
     <h2 id="code">Code: measuring latency &amp; loading quantized</h2>
     <p>
-      You cannot meet an SLA you do not measure.
       The first example measures TTFT and total time with streaming.
       The second loads a model in 4-bit to cut memory.
     </p>
 
     <div class="codewrap">
       <div class="codewrap__bar"><span class="codewrap__lang">python</span><span>measure TTFT + tokens/sec by streaming</span><button class="copybtn" type="button">Copy</button></div>
-<pre><code class="language-python"># Measure the metrics in your SLA: TTFT and output tokens/sec.
+<pre><code class="language-python"># Measure TTFT and output tokens per second for one request.
 # pip install openai
 from openai import OpenAI
 import time
@@ -343,16 +478,16 @@ for chunk in stream:
     delta = chunk.choices[0].delta.content
     if delta:
         if first_token_at is None:
-            first_token_at = time.perf_counter()      # <- TTFT boundary
+            first_token_at = time.perf_counter()      # the first token has arrived
         n_tokens += 1   # counts chunks; each chunk is usually ~1 token
 
 end = time.perf_counter()
-ttft = first_token_at - start                          # time to first token (perceived latency)
+ttft = first_token_at - start                          # the wait that the user notices
 gen_time = end - first_token_at                        # time spent streaming the rest
 print(f"TTFT:        {ttft*1000:.0f} ms")
-print(f"output tok/s: {n_tokens / gen_time:.1f}")      # streaming speed (TPOT ~ 1/this)
+print(f"output tok/s: {(n_tokens - 1) / gen_time:.1f}")    # the first token is not in gen_time
 # In load tests, collect these across many requests and report p50/p95/p99.
-# Do NOT report the average: the SLA is about the slow tail.
+# Do not report only the average: it hides the slow requests.
 </code></pre>
     </div>
 
@@ -367,7 +502,7 @@ import torch
 bnb = BitsAndBytesConfig(
     load_in_4bit=True,
     bnb_4bit_quant_type="nf4",              # NormalFloat 4: a good default
-    bnb_4bit_compute_dtype=torch.bfloat16,  # compute in bf16 for stability
+    bnb_4bit_compute_dtype=torch.bfloat16,  # calculate with 16-bit numbers
     bnb_4bit_use_double_quant=True,         # also compress the quantization constants
 )
 
@@ -377,26 +512,110 @@ model = AutoModelForCausalLM.from_pretrained(
     quantization_config=bnb,                # a 7B model fits in ~5-6 GB instead of ~14 GB
     device_map="auto",
 )
-# Same API as full precision: you traded a little quality for a lot of memory.
-# Always re-run your evals after quantizing; don't trust "it still sounds fine".
+# You use it like the full model: much less memory, slightly lower quality.
+# Run your evaluation set again after quantizing.
 </code></pre>
     </div>
 
     <div class="callout">
       <div class="callout__title">The pattern to remember</div>
-      Optimization order for serving:
-      <ol>
-        <li><strong>Quantize</strong> to fit the model.</li>
-        <li><strong>Continuous batching + vLLM</strong> to keep the GPU busy.</li>
-        <li><strong>Prefix/semantic caching</strong> to skip repeated work.</li>
-        <li><strong>Speculative decoding</strong> to cut latency further.</li>
-      </ol>
-      Measure every step against <strong>p95</strong>, not averages.
+      Two numbers limit an LLM server: how much memory the GPU has, and how fast it reads that memory.
+      Quantization helps with both. Batching shares each read between users. Caching avoids the work completely.
+      Measure every change against <strong>p95</strong>, not the average, and run your evaluation set again after each one.
+      How to build that set is on the next page, <a href="p3-metrics-evaluation.html">Metrics &amp; Evaluation</a>.
     </div>
 
     <nav class="pagenav" id="pageNav" aria-label="Page navigation"></nav>
     <div class="sitefoot">cb-ml · Part 5 · Train · Tune · Optimize · Evaluate</div>
   </main>
-  </main>
+  <script>
+  /* Chart 1: memory = weights + KV cache + runtime, compared with the GPU. All values come from the formula in the text. */
+  (function () {
+    var M = { s: ['3B model', 3.2, 28, 8], m: ['8B model', 8, 32, 8], l: ['14B model', 14.8, 48, 8], x: ['70B model', 70.6, 80, 8] };   // billions of weights, layers, KV heads (head_dim is 128)
+    function parts(v, batch) {
+      var m = M[v.model], w = m[1] * v.bits / 8, kv = 2 * m[2] * m[3] * 128 * Math.pow(2, v.ctx) * batch * 2 / 1e9;
+      return { w: w, kv: kv, o: w * 0.1, all: w * 1.1 + kv };
+    }
+    var gb = function (x) { return (x >= 100 ? x.toFixed(0) : x.toFixed(1)) + ' GB'; };
+    CBViz.define('memory', {
+      title: 'Does it fit on the GPU?',
+      sub: 'Weights + KV cache (16-bit) + about 10% of the weights for the runtime.',
+      controls: [
+        { id: 'model', type: 'select', label: 'Model', value: 'm', options: [{ value: 's', text: '3B (28 layers)' }, { value: 'm', text: '8B (32 layers)' }, { value: 'l', text: '14B (48 layers)' }, { value: 'x', text: '70B (80 layers)' }] },
+        { id: 'gpu', type: 'select', label: 'GPU memory', value: '24', options: [{ value: '16', text: '16 GB' }, { value: '24', text: '24 GB' }, { value: '48', text: '48 GB' }, { value: '80', text: '80 GB' }, { value: '160', text: '2 × 80 GB' }] },
+        { id: 'bits', type: 'buttons', label: 'Bits per weight', value: 16, items: [{ text: '16-bit weights', value: 16 }, { text: '8-bit', value: 8 }, { text: '4-bit', value: 4 }] },
+        { id: 'ctx', type: 'range', label: 'Tokens per request', min: 10, max: 17, value: 13, fmt: function (e) { return Math.pow(2, e).toLocaleString('en-US'); } },
+        { id: 'batch', type: 'range', label: 'Requests at the same time', min: 1, max: 64, value: 8 }
+      ],
+      legend: [{ color: 1, name: 'Weights' }, { color: 2, name: 'KV cache' }, { color: 3, name: 'Runtime' }],
+      plots: [
+        { id: 'bar', h: 118, label: 'Memory needed, split into weights, KV cache and runtime, next to the memory of the GPU', x: function (v) { return { min: 0, max: Math.max(parts(v, v.batch).all, +v.gpu) * 1.08, label: 'GB' }; }, y: { min: 0, max: 1, hide: true } },
+        { id: 'req', h: 220, label: 'Memory needed for 1 to 64 requests at the same time', x: { min: 1, max: 64, label: 'Requests at the same time', ticks: [1, 16, 32, 48, 64] }, y: function (v) { return { min: 0, max: Math.max(parts(v, 64).all, +v.gpu) * 1.1, label: 'Memory needed (GB)' }; } }
+      ],
+      draw: function (v, ui) {
+        var a = parts(v, v.batch), g = +v.gpu, b = ui.plot('bar'), ok = a.all <= g, x = 0;
+        [[a.w, 1, 'weights'], [a.kv, 2, 'KV cache'], [a.o, 3, 'runtime']].forEach(function (s) {
+          var wide = Math.abs(b.X(s[0]) - b.X(0)) > 66;
+          b.rect(x, 0.12, x + s[0], 0.68, { color: s[1], opacity: 0.9, rx: 3, text: wide ? s[0].toFixed(1) : null, textColor: '#fff', tip: s[2] + ': ' + gb(s[0]) }); x += s[0];
+        });
+        b.vline(g, 'GPU: ' + g + ' GB', { color: ok ? 'good' : 'bad' });
+        var q = ui.plot('req'), line = []; for (var i = 1; i <= 64; i++) line.push([i, parts(v, i).all]);
+        q.hline(g, 'GPU memory'); q.line(line, { color: 2, name: 'Memory needed', width: 2.5 }); q.dots([[v.batch, a.all]], { color: ok ? 'good' : 'bad', r: 6.5 });
+        var one = parts(v, 1).kv, max = Math.floor((g - a.w - a.o) / one);
+        ui.read({ 'Weights': gb(a.w), 'KV cache': gb(a.kv), 'Total needed': gb(a.all), 'Requests that fit': max < 1 ? 'none' : max });
+        ui.say(a.w + a.o > g ? 'The weights and the runtime alone need ' + gb(a.w + a.o) + '. No request fits, whatever the length. Use fewer bits per weight, a smaller model or a larger GPU.' :
+          !ok ? 'The weights fit, but the KV cache of ' + v.batch + ' requests needs ' + gb(a.kv) + ' more. ' + (max < 1 ? 'Even one request of this length is too long.' : 'Only ' + max + ' of these requests fit at the same time.') + ' You can use fewer bits, shorter texts or fewer requests.' :
+          a.kv > a.w ? 'It fits. The KV cache now needs more memory than the model itself. Twice the text length would need twice the cache.' :
+          'It fits, with ' + gb(g - a.all) + ' free. The weights need the same memory for one user or many. Only the KV cache grows with users and text length.');
+      }
+    });
+  })();
+
+  /* Chart 2: static against continuous batching, simulated token step by token step. */
+  (function () {
+    function requests(seed, spread) { var r = CBViz.rng(seed), a = []; for (var i = 0; i < 16; i++) a.push(Math.max(2, Math.min(90, Math.round(20 * Math.exp(spread * r.normal(0, 1)))))); return a; }
+    function run(len, slots, cont) {
+      var out = [], free = [], t = 0, i, s;
+      if (cont) { for (s = 0; s < slots; s++) free.push(0); len.forEach(function (n, k) { var b = 0; free.forEach(function (f, j) { if (f < free[b]) b = j; }); out.push([b, free[b], free[b] + n, k]); free[b] += n; }); }
+      else for (i = 0; i < len.length; i += slots) { var g = len.slice(i, i + slots); g.forEach(function (n, j) { out.push([j, t, t + n, i + j]); }); t += Math.max.apply(null, g); }
+      var end = Math.max.apply(null, out.map(function (o) { return o[2]; }));
+      return { jobs: out, end: end, use: len.reduce(function (a, b) { return a + b; }, 0) / (end * slots), wait: out.reduce(function (a, o) { return a + o[2]; }, 0) / len.length };
+    }
+    var end = function (v) { return run(requests(v.seed || 4, v.spread), v.slots, false).end; };
+    var xa = function (v) { return { min: 0, max: Math.max(end(v), run(requests(v.seed || 4, v.spread), v.slots, true).end) * 1.02, label: 'Token steps' }; }, ya = function (v) { return { min: 0, max: v.slots, hide: true }; };
+    CBViz.define('batching', {
+      title: '16 requests, two ways to schedule them',
+      sub: 'Simulated. Each row is one place in the batch, each block one request. All requests arrive at the start.',
+      init: function (ui) { ui.values.seed = 4; },
+      controls: [
+        { id: 'slots', type: 'range', label: 'Places in the batch', min: 2, max: 8, value: 4 },
+        { id: 'spread', type: 'range', label: 'Answer lengths differ', min: 0, max: 1, step: 0.1, value: 0.7, fmt: function (x) { return x === 0 ? 'not at all' : x < 0.4 ? 'a little' : x < 0.8 ? 'a lot' : 'very much'; } },
+        { type: 'buttons', items: [{ text: 'Other requests', run: function (ui) { ui.values.seed++; } }] }
+      ],
+      legend: [{ color: 1, name: 'GPU place in use' }, { color: 'bad', name: 'Place empty' }],
+      plots: [
+        { id: 'st', h: function (w, v) { return 70 + v.slots * 20; }, top: 26, label: 'Static batching: requests over time', x: xa, y: ya },
+        { id: 'co', h: function (w, v) { return 70 + v.slots * 20; }, top: 26, label: 'Continuous batching: requests over time', x: xa, y: ya }
+      ],
+      draw: function (v, ui) {
+        var len = requests(v.seed, v.spread), a = run(len, v.slots, false), b = run(len, v.slots, true);
+        [['st', a, 'Static: wait for the longest answer'], ['co', b, 'Continuous: a free place is filled at once']].forEach(function (d) {
+          var p = ui.plot(d[0]);
+          p.rect(0, 0, d[1].end, v.slots, { color: 'bad', opacity: 0.2 });
+          d[1].jobs.forEach(function (o) {
+            var y = v.slots - 1 - o[0], wide = p.X(o[2]) - p.X(o[1]) > 20;
+            p.rect(o[1], y + 0.06, o[2], y + 0.94, { color: 'none', opacity: 1 });
+            p.rect(o[1], y + 0.06, o[2], y + 0.94, { color: 1, opacity: 0.95, rx: 3, stroke: 'var(--vz-card)', text: wide ? String(o[3] + 1) : null, size: 11, textColor: '#fff', tip: 'Request ' + (o[3] + 1) + ': ' + (o[2] - o[1]) + ' tokens' });
+          });
+          p.text(0, v.slots, d[2], { dy: -8, bold: true });
+        });
+        var f = a.end / b.end;
+        ui.read({ 'Static batching': a.end + ' steps', 'Continuous batching': b.end + ' steps', 'Places in use': Math.round(a.use * 100) + '% → ' + Math.round(b.use * 100) + '%', 'Average steps until an answer is complete': Math.round(a.wait) + ' → ' + Math.round(b.wait) });
+        ui.say(f < 1.03 ? (v.spread === 0 ? 'All answers have the same length, so no place is ever empty. Both methods take the same time. Now make the lengths different.' : 'The lengths are almost equal, so there is little empty time to fill.') :
+          'Continuous batching finishes the same work in ' + b.end + ' steps instead of ' + a.end + ', ' + f.toFixed(1) + ' times as fast. ' + (v.spread > 0.8 ? 'One very long answer still runs alone at the end. With a steady stream of new requests, those places would be filled too.' : 'The empty places are GPU time that you pay for and do not use.'));
+      }
+    });
+  })();
+  </script>
 </body>
 </html>

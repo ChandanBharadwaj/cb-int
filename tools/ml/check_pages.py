@@ -37,7 +37,7 @@ for a in args:
     if fresh: old='<h1></h1>'
     for nm,pat in(('h1',r'<h1[^>]*>.*?</h1>'),('title',r'<title>.*?</title>'),('pre',r'<pre\b.*?</pre>')):
         if not fresh and F(pat,old)!=F(pat,new): W.append('REVIEW '+nm+' changed')
-    lost=Counter(F(r'\bid="([^"]+)"',old))-Counter(F(r'\bid="([^"]+)"',new)); 
+    lost=set(F(r'\bid="([^"]+)"',old))-set(F(r'\bid="([^"]+)"',new))
     if lost:E.append(f'ids lost {list(lost)}')
     dup=[k for k,v in Counter(F(r'\bid="([^"]+)"',new)).items() if v>1 and Counter(F(r'\bid="([^"]+)"',old))[k]<2]
     if dup:E.append(f'duplicate ids {dup}')

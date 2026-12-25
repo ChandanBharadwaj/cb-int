@@ -36,6 +36,22 @@
     table that names a model family for every task in this track, and a set of questions to ask for a new task.
   </p>
 
+  <div class="keyterms" aria-label="Key terms on this page">
+    <div class="keyterms__title">Key terms on this page</div>
+    <dl>
+      <div><dt>Embedding</dt><dd>A list of numbers of fixed length that stands for the meaning of a text.</dd></div>
+      <div><dt>Bi-encoder</dt><dd>A model that encodes each text on its own into one vector.</dd></div>
+      <div><dt>Cross-encoder</dt><dd>A model that reads two texts together and outputs one score. It is used for re-ranking.</dd></div>
+      <div><dt>Cosine similarity</dt><dd>A score for how much two vectors point in the same direction. 1 means the same direction.</dd></div>
+      <div><dt>Approximate nearest neighbor <span class="abbr">(ANN)</span></dt><dd>An index that finds the closest vectors fast, without comparing all of them.</dd></div>
+      <div><dt>Sparse vector</dt><dd>A vector with mostly zeros, here one weight per word of a vocabulary.</dd></div>
+      <div><dt>Late interaction</dt><dd>Keeping one vector per token and comparing query and document only at the end.</dd></div>
+      <div><dt>Matryoshka representation learning <span class="abbr">(MRL)</span></dt><dd>Training a model so that the first part of each vector already works as a shorter embedding.</dd></div>
+      <div><dt>Recall@k</dt><dd>The share of all relevant documents that appear in the first k results.</dd></div>
+      <div><dt>Re-ranking</dt><dd>Sorting the best results of a first search again with a more accurate model.</dd></div>
+    </dl>
+  </div>
+
   <h2>Pipeline at a glance</h2>
 
   <div class="flow" role="list" aria-label="Embedding retrieval pipeline">
@@ -146,7 +162,27 @@
   <p>
     <strong>Matryoshka representation learning</strong> (MRL) is named after the Russian dolls that fit inside each
     other. The model is trained so that the first <em>k</em> numbers of the vector already work as a smaller
-    embedding. So you can cut a 1024-d vector to 256 dimensions and keep most of the quality. The code uses both ideas.
+    embedding. So you can cut a 1024-d vector to 256 dimensions and keep most of the quality.
+    After the cut, scale the vector back to length 1. Otherwise the dot product is no longer the cosine similarity. A small example:
+  </p>
+
+<pre data-run><code>import numpy as np
+
+q = np.array([0.7, 0.5, 0.4, 0.3])                 # query, 4 dims, length close to 1
+d = np.array([0.6, 0.6, 0.3, 0.4])                 # document
+
+def unit(v):
+    return v / np.linalg.norm(v)                   # scale to length 1
+
+print("4 dims:           ", round(float(unit(q) @ unit(d)), 3))
+#> 4 dims:            0.980
+print("2 dims, not fixed:", round(float(unit(q)[:2] @ unit(d)[:2]), 3))
+#> 2 dims, not fixed: 0.735
+print("2 dims, rescaled: ", round(float(unit(q[:2]) @ unit(d[:2])), 3))
+#> 2 dims, rescaled:  0.986</code></pre>
+
+  <p>
+    The next code uses both ideas, prefixes and shorter vectors, with a real model:
   </p>
 
 <pre><code>from sentence_transformers import SentenceTransformer
@@ -212,14 +248,15 @@ for token, weight in splade.decode(q[0], top_k=6):
   <p>
     One vector for a whole text loses details. ColBERT (Contextualized Late Interaction over BERT) keeps one small
     vector per token instead, often 128-d. To score a document, each query token finds its best-matching document
-    token, and these best scores are added up (<em>MaxSim</em>). Query and document are encoded separately and compared
+    token, and these best scores are added up (<em>MaxSim</em>). For example, take the query "double refund". "double" matches "duplicate" best,
+    with a score of 0.8, and "refund" matches "reimbursed" with 0.7. The score of the document is 0.8 + 0.7 = 1.5. Query and document are encoded separately and compared
     only at the end, which is why it is called "late interaction". The cost is storage: tens to hundreds of
     vectors per document.
   </p>
   <p>
     ColBERTv2 (2021) made the vectors smaller, and the PLAID engine (2022) made search fast. Current models are
     <code>answerdotai/answerai-colbert-small-v1</code>, <code>jina-colbert-v2</code> and bge-m3's
-    multi-vector output. You can run it with the PyLate library, or in the search engines Qdrant and Vespa. Use
+    multi-vector output. You can run it with the PyLate library, with the class <code>MultiVectorEncoder</code> in sentence-transformers 6, or in the search engines Qdrant and Vespa. Use
     it for the first search when a single vector finds too little, or as a cheaper re-ranker than a cross-encoder.
     The code gets all three types (dense, sparse and multi-vector) from one model.
   </p>
@@ -291,7 +328,7 @@ for hit in reranker.rank(query, candidates, top_k=2, return_documents=True):
     <tr><th>Model type</th><th>Load with</th><th>Head / pooling</th><th>Output</th></tr>
     <tr><td>Dense bi-encoder (BGE, E5, GTE, Nomic, EmbeddingGemma, Qwen3-Embedding)</td><td><code>SentenceTransformer</code>, or <code>AutoModel</code> + your own pooling</td><td>Mean, [CLS] or last-token pooling, then L2-normalize (see <code>modules.json</code>)</td><td>One vector per text</td></tr>
     <tr><td>Sparse learned (SPLADE, OpenSearch neural sparse)</td><td><code>SparseEncoder</code> (sentence-transformers v5+), or <code>AutoModelForMaskedLM</code> + max-pool of log(1+ReLU)</td><td>MLM head over the vocabulary</td><td>Sparse term → weight map</td></tr>
-    <tr><td>Multi-vector (ColBERT, bge-m3 colbert)</td><td>PyLate, FlagEmbedding</td><td>Per-token linear projection, no pooling</td><td>One vector per token</td></tr>
+    <tr><td>Multi-vector (ColBERT, bge-m3 colbert)</td><td>PyLate, FlagEmbedding, <code>MultiVectorEncoder</code> (sentence-transformers 6)</td><td>Per-token linear projection, no pooling</td><td>One vector per token</td></tr>
     <tr><td>Encoder cross-encoder (MiniLM, bge-reranker, Jina)</td><td><code>CrossEncoder</code>, or <code>AutoModelForSequenceClassification</code></td><td>One-logit head on the pair</td><td>Relevance score</td></tr>
     <tr><td>LLM-based re-ranker (Qwen3-Reranker, mxbai v2)</td><td>The model card's loader: <code>AutoModelForCausalLM</code> with a yes/no prompt, or <code>CrossEncoder</code> where supported</td><td>Logit of "yes" vs "no"</td><td>Relevance score</td></tr>
     <tr><td>Hosted API</td><td>Provider SDK or OpenAI-compatible <code>embeddings.create</code></td><td>n/a</td><td>Vector; set dims and input type per request</td></tr>
@@ -441,7 +478,7 @@ for name in ["BAAI/bge-small-en-v1.5", "Alibaba-NLP/gte-modernbert-base",
 
   <p>Here is the same flow as a function. This form fits a design document or a review checklist:</p>
 
-<pre><code>from dataclasses import dataclass
+<pre data-run><code>from dataclasses import dataclass
 from typing import Literal
 
 Shape = Literal["label", "structure", "text", "vector"]
@@ -475,7 +512,11 @@ def choose_family(t: Task) -&gt; str:
     return f"instruct LLM/SLM with structured output ({tier}); log to distil later"
 
 print(choose_family(Task(shape="label", labelled_examples=5000, high_volume=True)))
-# fine-tuned encoder (token head for spans)</code></pre>
+#> fine-tuned encoder (token head for spans)
+print(choose_family(Task(shape="label", labelled_examples=20)))
+#> SetFit / embeddings + head
+print(choose_family(Task(shape="text", open_ended=True, data_must_stay_onprem=True)))
+#> instruct LLM/SLM with structured output (self-hosted open-weights); log to distil later</code></pre>
 
   <h2>Libraries on this page</h2>
 
@@ -495,7 +536,7 @@ print(choose_family(Task(shape="label", labelled_examples=5000, high_volume=True
     <li><strong>Plan a model change like a database migration.</strong> You cannot compare vectors from different models. The same holds for different prefixes or a different <code>truncate_dim</code>. So a new model means encoding all documents again and switching to the new index in one step. Store the model ID and version next to every vector.</li>
     <li><strong>Query latency budget:</strong> a 100M to 300M embedding model encodes a short query in a few ms on a graphics processing unit (GPU). On a central processing unit (CPU) it takes roughly 5 to 30 ms. A cross-encoder over 50 to 100 candidates adds tens of ms on GPU, and can add hundreds on CPU. Choose the number of candidates to fit your time limit.</li>
     <li><strong>Store smaller numbers (quantize):</strong> 8-bit integers (int8) instead of 32-bit floats cut storage 4× with a small recall loss. One bit per number (binary) cuts it 32×. It is less exact, so you usually score the best results again with the float vectors.</li>
-    <li><strong>Combine keyword and vector search (hybrid).</strong> For most company documents with product codes, names and special terms, this is better than either one alone. Merge the two result lists with reciprocal rank fusion (RRF) before re-ranking. RRF gives each document 1/(k + rank) per list and adds these up. Here rank is its position in the list, and k is a constant, often 60.</li>
+    <li><strong>Combine keyword and vector search (hybrid).</strong> For most company documents with product codes, names and special terms, this is better than either one alone. Merge the two result lists with reciprocal rank fusion (RRF) before re-ranking. RRF gives each document 1/(k + rank) per list and adds these up. Here rank is its position in the list, and k is a constant, often 60. For example, a document in places 1 and 3 gets 1/61 + 1/63 ≈ 0.032. A document in place 1 of only one list gets 0.016.</li>
     <li><strong>Typical gains</strong> (illustrative): adding a cross-encoder re-ranker to dense retrieval often improves nDCG@10 by several points. Fine-tuning an embedding model on a few thousand in-domain pairs often matters more than switching to a larger general model.</li>
   </ul>
 
