@@ -17,14 +17,29 @@
     It has two parts.
     An <strong>encoder</strong> reads the whole input, and a <strong>decoder</strong> writes the output one token at a time.
     This design is called sequence-to-sequence (seq2seq).
-    It was first used with older networks for translation (<a href="../04-sequences-attention/seq2seq-and-the-bottleneck.html">M4.3</a>); T5 uses transformer blocks.
+    It was first used with older networks for translation (<a href="../04-sequences-attention/seq2seq-and-the-bottleneck.html">Seq2Seq &amp; the Bottleneck, M4.3</a>); T5 uses transformer blocks.
   </p>
   <p>
     T5 is known for one simple idea: <strong>every language task can be written as text in, text out</strong>.
     Translation, summaries, and even classification use the same model in the same way.
     This page covers that idea and the way T5 was pretrained.
-    It then compares T5 with BERT (<a href="../06-model-families/bert-and-masked-lm.html">M6.2</a>) and GPT (<a href="../06-model-families/gpt-and-causal-lm.html">M6.3</a>) on one example sentence.
+    It then compares T5 with BERT (<a href="../06-model-families/bert-and-masked-lm.html">BERT &amp; Masked Language Modeling, M6.2</a>) and GPT (<a href="../06-model-families/gpt-and-causal-lm.html">GPT &amp; Causal Language Modeling, M6.3</a>) on one example sentence.
   </p>
+
+  <div class="keyterms" aria-label="Key terms on this page">
+    <div class="keyterms__title">Key terms on this page</div>
+    <dl>
+      <div><dt>Encoder-decoder</dt><dd>A model with two parts: one reads the whole input, the other writes the output.</dd></div>
+      <div><dt>Text-to-text</dt><dd>Writing every task as text in and text out, even when the answer is a label or a number.</dd></div>
+      <div><dt>Task prefix</dt><dd>Words at the start of the input that name the task, such as "summarize:".</dd></div>
+      <div><dt>Span</dt><dd>A run of consecutive tokens.</dd></div>
+      <div><dt>Span corruption</dt><dd>T5's pretraining task: remove spans from a text and let the decoder write them.</dd></div>
+      <div><dt>Sentinel token</dt><dd>A placeholder such as &lt;X&gt; that marks where a span was removed.</dd></div>
+      <div><dt>Denoising</dt><dd>Any training task where the model repairs damaged text.</dd></div>
+      <div><dt>Prefix language model <span class="abbr">(prefix LM)</span></dt><dd>A mixed form: full view inside the prompt, left-to-right view for the answer.</dd></div>
+      <div><dt>Ablation study</dt><dd>A set of tests that change one factor at a time to measure its effect.</dd></div>
+    </dl>
+  </div>
 
   <h2>Every task as text in, text out</h2>
 
@@ -67,7 +82,7 @@
         <text x="430" y="339" font-size="17" fill="#047857">3.8</text>
       </g>
       <g id="punch5" class="sp-hide">
-        <text x="320" y="250" text-anchor="middle" font-size="17" fill="#b91c1c" font-weight="700">even classification and regression answer AS TEXT</text>
+        <text x="320" y="250" text-anchor="middle" font-size="17" fill="#b91c1c" font-weight="700">labels and numbers are also written AS TEXT</text>
       </g>
     </svg>
     <p class="sp-caption" id="fig-t5-cap"></p>
@@ -107,6 +122,26 @@
     <code>"&lt;X&gt; for inviting &lt;Y&gt; last &lt;Z&gt;"</code>.
     The final &lt;Z&gt; marks the end.
   </p>
+  <p>
+    The rule fits in one short function. It takes a list of words and the spans to remove:
+  </p>
+<pre data-run><code>def corrupt(words, spans):                  # spans: (start, end) positions, end not included
+    inputs, target, position = [], [], 0
+    for (start, end), mark in zip(spans, ["&lt;X&gt;", "&lt;Y&gt;", "&lt;Z&gt;"]):
+        inputs += words[position:start] + [mark]      # keep the text before the gap
+        target += [mark] + words[start:end]           # the removed text goes to the target
+        position = end
+    inputs += words[position:]
+    target += [["&lt;X&gt;", "&lt;Y&gt;", "&lt;Z&gt;"][len(spans)]]   # one more placeholder marks the end
+    return " ".join(inputs), " ".join(target)
+
+words = "Thank you for inviting me to your party last week".split()
+inputs, target = corrupt(words, [(2, 4), (8, 9)])
+print("encoder reads :", inputs)
+#&gt; encoder reads : Thank you &lt;X&gt; me to your party &lt;Y&gt; week
+print("decoder writes:", target)
+#&gt; decoder writes: &lt;X&gt; for inviting &lt;Y&gt; last &lt;Z&gt;
+</code></pre>
   <p>
     This has three advantages:
   </p>
@@ -149,24 +184,24 @@
       <g id="sp-mlm" class="sp-hide">
         <rect x="30" y="60" width="580" height="64" rx="12" fill="#dbeafe" stroke="#93c5fd"/>
         <text x="44" y="86" font-size="17" fill="#1d4ed8" font-weight="700">MLM (BERT):</text>
-        <text x="180" y="86" font-size="17" class="mono" fill="#1d4ed8">Thank you [MASK] inviting me … [MASK] week</text>
-        <text x="44" y="112" font-size="17" fill="#1d4ed8">predict each blank IN PLACE, evidence from both sides → encoder</text>
+        <text x="166" y="86" font-size="17" class="mono" fill="#1d4ed8">Thank you [MASK] inviting me … [MASK] week</text>
+        <text x="44" y="112" font-size="17" fill="#1d4ed8">predict each blank IN PLACE from both sides → encoder</text>
       </g>
       <g id="sp-clm" class="sp-hide">
         <rect x="30" y="136" width="580" height="64" rx="12" fill="#fef3c7" stroke="#fcd34d"/>
         <text x="44" y="162" font-size="17" fill="#b45309" font-weight="700">Causal LM (GPT):</text>
         <text x="200" y="162" font-size="17" class="mono" fill="#b45309">Thank → you → for → inviting → …</text>
-        <text x="44" y="188" font-size="17" fill="#b45309">every position predicts its successor, left only → masked decoder</text>
+        <text x="44" y="188" font-size="17" fill="#b45309">every position predicts the next word → masked decoder</text>
       </g>
       <g id="sp-t5in" class="sp-hide">
         <rect x="30" y="212" width="580" height="64" rx="12" fill="#d1fae5" stroke="#6ee7b7"/>
-        <text x="44" y="238" font-size="17" fill="#047857" font-weight="700">Span corruption (T5), input:</text>
-        <text x="300" y="238" font-size="17" class="mono" fill="#047857">Thank you &lt;X&gt; me to your party &lt;Y&gt; week</text>
+        <text x="44" y="238" font-size="17" fill="#047857" font-weight="700">T5, input:</text>
+        <text x="150" y="238" font-size="17" class="mono" fill="#047857">Thank you &lt;X&gt; me to your party &lt;Y&gt; week</text>
         <text x="44" y="264" font-size="17" fill="#047857">each span becomes one placeholder; the encoder reads the rest</text>
       </g>
       <g id="sp-t5out" class="sp-hide">
         <rect x="30" y="288" width="580" height="42" rx="12" fill="#1e293b"/>
-        <text x="44" y="315" font-size="17" class="mono" fill="#fbbf24">target: &lt;X&gt; for inviting &lt;Y&gt; last &lt;Z&gt;&#8195;&#8195;← decoder generates ONLY the missing text</text>
+        <text x="44" y="315" font-size="17" class="mono" fill="#fbbf24">decoder writes: &lt;X&gt; for inviting &lt;Y&gt; last &lt;Z&gt;</text>
       </g>
       <g id="sp-punch" class="sp-hide">
         <rect x="30" y="340" width="580" height="34" rx="9" fill="#fee2e2" stroke="#fca5a5"/>
@@ -204,7 +239,7 @@
   </p>
   <ul>
     <li><strong>Training tasks that repair damaged text (denoising: hidden words or missing spans) gave better results after fine-tuning than next-token prediction, at the model sizes they tested</strong>;</li>
-    <li><strong>most clever variations mattered less than model size, amount of data and data quality</strong>.</li>
+    <li><strong>most changes to the method mattered less than model size, amount of data and data quality</strong>.</li>
   </ul>
   <p>
     A few months later, other researchers described the second point with formulas, the scaling laws (<a href="../07-compute-and-scale/scaling-laws-and-chinchilla.html">M7.4</a>).
@@ -226,7 +261,7 @@
   </ul>
   <p>
     For general use, decoder-only models such as GPT became the standard.
-    <a href="../05-transformer/encoder-vs-decoder-vs-both.html">M5.8</a> gives four reasons: one model handles every task, training is simpler, the model can learn from examples in the prompt, and chat is cheaper to run.
+    <a href="../05-transformer/encoder-vs-decoder-vs-both.html">Encoder vs Decoder vs Both (M5.8)</a> gives four reasons: one model handles every task, training is simpler, the model can learn from examples in the prompt, and chat is cheaper to run.
     But T5's text-to-text idea is now everywhere.
     You give an LLM a prompt, and every answer comes back as text.
   </p>
@@ -238,7 +273,7 @@
       Base is about the size of BERT-base and GPT-2-small combined.
       T5 trained on C4 (Colossal Clean Crawled Corpus): ~750 GB of cleaned text from Common Crawl, a public archive of web pages.
       The paper released it openly, and many later training datasets built on it.
-      FineWeb, the dataset from <a href="../06-model-families/pretraining-the-big-idea.html">M6.1</a>, reuses some of C4's filtering rules.
+      FineWeb, the dataset from <a href="../06-model-families/pretraining-the-big-idea.html">Pretraining (M6.1)</a>, reuses some of C4's filtering rules.
     </p>
     <p>
       Whisper, the speech-to-text model, is one of the most used encoder-decoder models today.
@@ -248,7 +283,7 @@
     <p>
       Flan-T5 was trained further on <strong>~1,800 tasks</strong> written as instructions.
       It showed that this kind of training helps a model follow new instructions too.
-      Today nearly every chat model gets such training, called instruction tuning (<a href="../08-fine-tuning/instruction-tuning-sft.html">M8.3</a>).
+      Today nearly every chat model gets such training, called instruction tuning (<a href="../08-fine-tuning/instruction-tuning-sft.html">Instruction Tuning (SFT), M8.3</a>).
     </p>
   </div>
 
@@ -258,7 +293,7 @@
       You can still see T5's influence in common tools:
     </p>
     <ul>
-      <li>some tokenizers print tokens that start with ▁. This mark comes from SentencePiece, the tokenizer that T5 uses (<a href="../05-transformer/tokenization-bpe-wordpiece.html">M5.1</a>);</li>
+      <li>some tokenizers print tokens that start with ▁. This mark comes from SentencePiece, the tokenizer that T5 uses (<a href="../05-transformer/tokenization-bpe-wordpiece.html">Tokenization, M5.1</a>);</li>
       <li>training data in the form "instruction: … output: …" follows the same idea as T5's task prefixes;</li>
       <li>a product that turns speech into text with Whisper uses the same encoder-decoder design.</li>
     </ul>
@@ -293,7 +328,7 @@ for prompt in [
       Flan-T5-base has ~250M parameters, about 1/700th of GPT-3.
       It still follows simple instructions fairly well, on a laptop CPU.
       Trying a small model like this helps you judge how large a model your task needs.
-      <a href="../08-fine-tuning/finetune-vs-rag-vs-prompt.html">M8.6</a> covers that decision in detail.
+      <a href="../08-fine-tuning/finetune-vs-rag-vs-prompt.html">Fine-tune vs RAG vs Prompt (M8.6)</a> covers that decision in detail.
     </p>
   </div>
 
@@ -317,7 +352,7 @@ for prompt in [
     </details>
     <details>
       <summary>What is a prefix LM and where does the idea appear today?</summary>
-      <div><p>A prefix LM splits the text into two parts with different attention rules. In the prefix (the prompt), every token can see every other token of the prefix. In the continuation, each token sees the prefix and only the earlier continuation tokens. An encoder-decoder uses two separate stacks for this, and a decoder-only model hides later tokens everywhere. A prefix LM uses one stack with a mixed mask. The T5 paper tested it as a variant. Today the idea is used when the whole input is known before writing starts. Examples are models that read an image in both directions before writing text, and some models that fill in missing code and read the surrounding code in both directions. It shows that the attention mask (<a href="../05-transformer/decoder-masking-and-generation.html">M5.7</a>) can take more forms than "all tokens" or "only earlier tokens".</p></div>
+      <div><p>A prefix LM splits the text into two parts with different attention rules. In the prefix (the prompt), every token can see every other token of the prefix. In the continuation, each token sees the prefix and only the earlier continuation tokens. An encoder-decoder uses two separate stacks for this, and a decoder-only model hides later tokens everywhere. A prefix LM uses one stack with a mixed mask. The T5 paper tested it as a variant. Today the idea is used when the whole input is known before writing starts. One example is PaliGemma, which reads an image and the prompt in both directions before it writes text. It shows that the attention mask (<a href="../05-transformer/decoder-masking-and-generation.html">Decoder, Masking &amp; Generation, M5.7</a>) can take more forms than "all tokens" or "only earlier tokens".</p></div>
     </details>
     <details>
       <summary>Write the input and the target for span corruption on a sentence of your choice.</summary>
