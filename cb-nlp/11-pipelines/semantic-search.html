@@ -13,16 +13,21 @@
   <h1>Semantic Product &amp; Knowledge Search</h1>
 
   <p>
-    This page builds one search box over a product catalog and a knowledge base (KB). Shoppers type
+    This page builds one search box over a product catalog and a knowledge base (KB, a collection of help articles). Shoppers type
     "waterproof hiking boots wide fit". Staff type "how do I issue a partial refund on a split shipment".
-    A production search system is two pipelines that meet at an index:
+    Keyword search finds texts with the same words. Semantic search also finds texts with the same meaning, such as "give part of the money back". It compares embeddings:
+    vectors that represent meaning, where similar texts get similar vectors. This page combines both.
+  </p>
+
+  <p>
+    A production search system has three parts, which work on one shared index:
   </p>
   <ul>
     <li>The <strong>ingestion</strong> pipeline keeps the index fresh as products and articles change.</li>
-    <li>The <strong>query</strong> pipeline turns a query into a ranked, filtered and permission-checked list. It can add a large language model (LLM) answer that cites the list.</li>
-    <li>A third, offline loop uses clicks and human judgments to improve ranking.</li>
+    <li>The <strong>query</strong> pipeline turns a query into a ranked list that contains only what the user may see. It can add an answer written by a large language model (LLM), with links to the results it used.</li>
+    <li>The <strong>offline loop</strong> uses clicks and human judgments to improve ranking.</li>
   </ul>
-  <p>This page wires the three together.</p>
+  <p>Helpful to read first: <a href="../07-similarity-search/hybrid-search-and-reranking.html">Hybrid Search &amp; Reranking</a>.</p>
 
   <h2>Scenario and requirements</h2>
 
@@ -33,17 +38,17 @@
 
   <table class="libs">
     <tr><th>Requirement</th><th>Target (illustrative)</th><th>Why it shapes the design</th></tr>
-    <tr><td>Corpus</td><td>5M products, 200k KB articles (≈ 2M chunks), 12 languages</td><td>Products are short structured documents. Articles are split into chunks.</td></tr>
-    <tr><td>Query rate</td><td>300 queries/s peak</td><td>Query embedding and re-ranking need GPUs (graphics processing units) or very small models.</td></tr>
+    <tr><td>Corpus</td><td>5M products, 200k KB articles (≈ 2M chunks), 12 languages</td><td>Products are short. Articles are long, so they are split into pieces (chunks).</td></tr>
+    <tr><td>Query rate</td><td>300 queries/s peak</td><td>Two models run for every query: one embeds it, one re-orders the results. At this rate they need GPUs or very small models.</td></tr>
     <tr><td>Latency</td><td>95% of result lists (p95) under 300 ms. First token of the LLM answer under 1.5 s.</td><td>Re-rank only the top 50. Stream the answer separately.</td></tr>
-    <tr><td>Freshness</td><td>Price and stock within 1 minute. New articles searchable within 5 minutes.</td><td>Use change data capture (CDC). Apply volatile fields as filters at query time; do not embed them.</td></tr>
-    <tr><td>Access control</td><td>Internal articles visible only to permitted groups</td><td>The access control list (ACL) filter runs inside retrieval. It is re-checked before display and is part of every cache key.</td></tr>
+    <tr><td>Freshness</td><td>Price and stock within 1 minute. New articles searchable within 5 minutes.</td><td>Stream every database change to the indexer (change data capture, CDC). Read price and stock from the database at query time; do not put them in the embedding.</td></tr>
+    <tr><td>Access control</td><td>Internal articles visible only to permitted groups</td><td>Each row stores which groups may see it (an access control list, ACL). The search query filters on it. The service checks again before display, and the groups are part of every cache key.</td></tr>
     <tr><td>Quality</td><td>Beat the BM25 keyword baseline on nDCG@10, and on conversion in an A/B test</td><td>A judged query set plus online experiments</td></tr>
   </table>
 
   <p>
-    Three metric terms appear throughout. BM25 is the classic keyword-ranking formula. nDCG@10 (normalized
-    discounted cumulative gain) scores the top 10 results and rewards relevant items near the top. An A/B
+    Four terms appear throughout. BM25 is the classic keyword-ranking formula. It scores a text higher if it contains the query words often, and if those words are rare elsewhere. nDCG@10 (normalized
+    discounted cumulative gain) scores the top 10 results from 0 to 1. Good results near the top count more. Recall@100 is the share of all relevant documents that appear in the first 100 results. An A/B
     test splits live traffic between two versions.
   </p>
 
@@ -59,17 +64,17 @@
     <div class="stage" role="listitem">
       <span class="st-name">Understand query</span>
       <span class="st-lib">rules · small LLM (cached)</span>
-      <span class="st-note">filters, SKU detection, rewrite</span>
+      <span class="st-note">find filters and product codes (SKUs)</span>
     </div>
     <div class="stage" role="listitem">
       <span class="st-name">Hybrid retrieve</span>
       <span class="st-lib">Postgres FTS · pgvector HNSW</span>
-      <span class="st-note">100 lexical + 100 dense, ACL-filtered</span>
+      <span class="st-note">100 by keyword (lexical) + 100 by meaning (dense), only permitted rows</span>
     </div>
     <div class="stage" role="listitem">
       <span class="st-name">Fuse</span>
       <span class="st-lib">reciprocal rank fusion</span>
-      <span class="st-note">one list of ~150</span>
+      <span class="st-note">merge into one list of ~150</span>
     </div>
     <div class="stage" role="listitem">
       <span class="st-name">Re-rank</span>
@@ -98,7 +103,7 @@
     <div class="stage in" role="listitem">
       <span class="st-name">Change event</span>
       <span class="st-lib">Debezium CDC · Kafka</span>
-      <span class="st-note">upsert or tombstone</span>
+      <span class="st-note">new, changed or deleted row</span>
     </div>
     <div class="stage" role="listitem">
       <span class="st-name">Clean + build text</span>
@@ -118,11 +123,13 @@
     <div class="stage out" role="listitem">
       <span class="st-name">Index upsert / delete</span>
       <span class="st-lib">psycopg · pgvector</span>
-      <span class="st-note">idempotent, versioned by model</span>
+      <span class="st-note">safe to repeat; stores the model version</span>
     </div>
   </div>
 
   <h2>Offline path</h2>
+
+  <p>This loop improves the ranking. Logs and human grades show which results were good. They become training data for a better model, which must win an A/B test before everyone gets it.</p>
 
   <div class="flow-title">Offline: data → labels → train → eval → deploy → monitor → retrain</div>
   <div class="flow" role="list" aria-label="Offline relevance improvement loop">
@@ -168,12 +175,12 @@
   <h3>The index: one table, two retrieval paths</h3>
 
   <p>
-    Everything retrievable lives in one Postgres table. Each row holds the text, a <code>tsvector</code>
-    column for lexical (keyword) search, the embedding, the ACL groups, and the version of the model that
-    produced the embedding. Keeping lexical and dense (vector) search in one database means one
-    transaction, one backup, and one place to enforce ACLs. Past tens of millions of chunks, or at very high
-    queries per second (QPS), a different store fits better. Options are OpenSearch, which runs BM25 and
-    k-nearest-neighbor (k-NN) search in one engine, or a dedicated vector database. The design on this page
+    Everything you can search lives in one Postgres table. Each row holds the text, a <code>tsvector</code>
+    column (Postgres's format for keyword search), the embedding, the groups that may see it, and the version of the model that
+    produced the embedding. Keyword search is also called lexical search, and vector search is also called dense search. Keeping both in one database means one
+    transaction, one backup, and one place to check permissions. With more than tens of millions of chunks, or very many
+    queries per second (QPS), a different store fits better. Options are OpenSearch, a search engine that runs BM25 and
+    vector search (k-nearest-neighbor, k-NN), or a dedicated vector database. The design on this page
     stays the same; only the store changes. Index internals are in
     <a href="../../cb-ml-transformers/12-your-stack/rag-internals.html">RAG internals</a> (retrieval-augmented
     generation) and <a href="../../cb-sys-design/system-design/systems/vector-db.html">the vector database design</a>.
@@ -207,7 +214,8 @@ CREATE INDEX ON search_chunks (source_id);</code></pre>
     for. Price and stock are <em>not</em> embedded. They change too often, so the query path reads them from
     the live tables and applies them as filters and boosts. Articles are split on headings with a little
     overlap. Each chunk carries its article title, so a chunk about "step 3" still says what it is about.
-    Chunking choices are discussed in <a href="../07-similarity-search/hybrid-search-and-reranking.html">M7.2</a>.
+    An embedding of a whole long article mixes many topics into one vector and matches none of them well. That is why articles are split.
+    More on chunk sizes is in <a href="../07-similarity-search/hybrid-search-and-reranking.html">Hybrid Search &amp; Reranking, M7.2</a>.
   </p>
 
 <pre><code>import hashlib
@@ -240,19 +248,18 @@ def with_hash(c: dict) -&gt; dict:
   <h3>Embed and upsert, handle deletes</h3>
 
   <p>
-    Debezium streams row changes from the product and article tables into Kafka. The indexer consumes these
+    Debezium is a tool that reads the database's change log. It sends each change in the product and article tables to Kafka. The indexer reads these
     events and works in four steps:
   </p>
   <ul>
     <li>It rebuilds the affected chunks.</li>
     <li>It skips any chunk whose content hash has not changed.</li>
-    <li>It embeds the rest in one batch through a Text Embeddings Inference (TEI) server.</li>
+    <li>It embeds the rest in one batch through Text Embeddings Inference (TEI), a ready-made server for embedding models.</li>
     <li>It upserts (inserts or updates) the rows.</li>
   </ul>
   <p>
     A tombstone (an event with a null value) or an unpublish deletes every chunk for that source id. When an
-    article gets shorter, the indexer deletes its surplus chunks. Deletes are often a legal requirement, not
-    only a relevance one.
+    article gets shorter, the indexer deletes its surplus chunks. Do not skip deletes: often the law requires that deleted content can no longer be found.
   </p>
 
 <pre><code>import json
@@ -308,14 +315,14 @@ def run(conn: psycopg.Connection, build_chunks) -&gt; None:
   <h3>Re-embedding when the model changes</h3>
 
   <p>
-    Query vectors and document vectors must come from the same model. If they do not, similarity scores
-    become meaningless and ranking degrades with no error. A model change is therefore a migration:
+    Query vectors and document vectors must come from the same model. Each model places meanings at its own positions, so vectors from two models cannot be compared. If you mix them, you get
+    bad results and no error. So you cannot change the model in one step. Treat it like a database migration:
   </p>
   <ol>
     <li>Add a second vector column (or table).</li>
     <li>Backfill it with a batch job while the indexer writes to both columns.</li>
-    <li>Build its HNSW index (Hierarchical Navigable Small World, a graph index for fast approximate search).</li>
-    <li>Evaluate offline and in shadow mode.</li>
+    <li>Build its HNSW index (Hierarchical Navigable Small World). It links similar vectors in a graph, so a search visits only a small part of them. It is fast, but it can miss a few matches.</li>
+    <li>Test on judged queries, then in shadow mode: run it on live queries without showing the results.</li>
     <li>Switch the query service by config, then drop the old column.</li>
   </ol>
   <p>
@@ -334,10 +341,10 @@ CREATE INDEX CONCURRENTLY ON search_chunks USING hnsw (embedding_v2 halfvec_cosi
   <h3>Understand the query</h3>
 
   <p>
-    Cheap rules run first. An exact stock keeping unit (SKU) or order-number pattern skips semantic search
-    entirely. "Under £100" becomes a price filter. The locale picks the language. A small LLM can turn long,
-    descriptive queries into structured filters. But it adds latency, so it runs only when rules found
-    nothing and the query is long. Its output is cached by normalized query.
+    Some parts of a query are not about meaning. "Under £100" is a price filter, and "AB-1234" is a product code (stock keeping unit, SKU). Embeddings handle both badly, so
+    simple rules look for them first. A query that is only a product code goes straight to an exact lookup. A small LLM can turn long
+    queries into filters. But it adds latency, so it runs only when the rules found
+    nothing and the query is long. Its output is cached, so the same query does not call the LLM twice. The code below shows the rules.
   </p>
 
 <pre><code>from pydantic import BaseModel
@@ -365,12 +372,19 @@ def understand(q: str) -&gt; ParsedQuery:
   <h3>Hybrid retrieve and fuse</h3>
 
   <p>
-    Lexical search catches exact terms, model numbers and rare words. Dense search catches paraphrases and
-    matches across languages. Run both, with the ACL filter <strong>inside</strong> each query. Then merge
-    the two lists with reciprocal rank fusion (RRF). RRF uses only ranks, so the two systems' scores need no
-    calibration against each other. One catch: with a selective filter, HNSW can return too few rows.
-    pgvector 0.8.0 and later fix this with iterative index scans, which keep scanning until enough rows
-    pass the filter. <a href="../07-similarity-search/hybrid-search-and-reranking.html">M7.2</a> teaches
+    Lexical search finds exact terms, model numbers and rare words. Dense search finds the same meaning in other words
+    or other languages. Run both, with the permission filter <strong>inside</strong> each query.
+  </p>
+
+  <p>
+    Now you have two lists with scores that cannot be compared. Reciprocal rank fusion (RRF) merges them by position only. A document at rank r gets 1 / (60 + r) points from each list, and the points are added.
+    So a document that is high in both lists comes first.
+  </p>
+
+  <p>
+    One catch: HNSW first finds a fixed number of similar rows, and the filter then removes some. If the user may see only a few documents, too few rows remain.
+    pgvector 0.8.0 and later can keep scanning until enough rows
+    pass the filter (iterative index scans). <a href="../07-similarity-search/hybrid-search-and-reranking.html">M7.2</a> teaches
     the method.
   </p>
 
@@ -406,9 +420,9 @@ def hybrid_retrieve(conn, pq: ParsedQuery, groups: list[str], langs: list[str]) 
   <h3>Re-rank and apply business rules</h3>
 
   <p>
-    A cross-encoder reads the query and one candidate together and outputs a relevance score. It ranks much
-    better than either retriever. The cost is one forward pass per query-candidate pair, so it sees only the
-    top 50 of the fused list
+    The first search step compares vectors that were computed separately. A cross-encoder is a model that reads the query and one candidate together and outputs a relevance score. It can see how the words relate, so it ranks much
+    better. The cost is one model run per candidate, so it sees only the
+    top 50 of the merged list
     (<a href="../../cb-ml-transformers/12-your-stack/reranking-and-retrieval-quality.html">reranking and retrieval quality</a>).
     Business rules run after relevance, not instead of it:
   </p>
@@ -453,9 +467,9 @@ def rerank_and_rules(conn, pq: ParsedQuery, ids: list[str], user_groups: set[str
     For question-like KB queries, an LLM writes a short answer from the top chunks and cites them by
     number. The results list renders immediately, and the answer streams in beside it. The service checks
     that every cited number exists. It drops the answer if it cites nothing. It logs the chunk ids for
-    evaluation. Answer generation and faithfulness are covered in
-    <a href="../06-text-to-text/question-answering.html">M6.4</a> and
-    <a href="../09-evaluation/llm-judges-faithfulness-human-eval.html">M9.5</a>. The platform view is in
+    evaluation. This pattern, where an LLM answers from retrieved texts, is called retrieval-augmented generation (RAG). More is in
+    <a href="../06-text-to-text/question-answering.html">Question Answering, M6.4</a>. How to check that an answer says only what the sources say (faithfulness) is in
+    <a href="../09-evaluation/llm-judges-faithfulness-human-eval.html">LLM Judges, M9.5</a>. For the whole platform, see
     <a href="../../cb-sys-design/system-design/systems/rag-agent-platform.html">the RAG and agent platform design</a>.
   </p>
 
@@ -481,20 +495,20 @@ def answer(query: str, docs: list[dict]):
     if not cited or max(cited) &gt; len(docs[:5]):
         yield "\n[answer withdrawn: no valid citations]"</code></pre>
 
-  <h2>Offline: from clicks and judgments to a better embedder</h2>
+  <h2>Offline: from clicks and judgments to a better embedding model</h2>
 
   <p>
-    Clicks are plentiful but biased: people click what is at the top. Human judgments are clean but
-    expensive. The usual approach combines two sources:
+    You have many clicks, but they mislead: people click what is at the top, even if a better result is lower down (position bias). Human judgments are more reliable but
+    expensive. So use each for what it does best:
   </p>
   <ul>
-    <li>A judged evaluation set. People grade the top 20 results for a few hundred queries from 0 to 3. An LLM-as-a-judge extends coverage once it agrees with the people.</li>
-    <li>Training pairs from clicks. Correct them for position bias, or keep only clicks followed by a purchase or a long dwell time.</li>
+    <li>A judged evaluation set. People grade the top 20 results for a few hundred queries from 0 to 3. Once an LLM gives the same grades as the people in most cases, it can grade more queries (LLM-as-a-judge).</li>
+    <li>Training pairs from clicks. Correct them for position bias, or keep only clicks followed by a purchase or a long time on the page.</li>
   </ul>
   <p>
-    After hybrid retrieval plus re-ranking, the highest-value step is fine-tuning the embedding model. It
-    trains on (query, relevant document) pairs. Other documents in the same batch serve as negatives, plus
-    mined hard negatives (similar-looking but wrong documents). The loss is MultipleNegativesRankingLoss,
+    Once hybrid search and re-ranking work, the most useful next step is to fine-tune the embedding model on your own data. It
+    trains on (query, relevant document) pairs. The model learns to move each query closer to its relevant document and away from wrong ones. The wrong ones (negatives) are the other documents in the same batch, plus
+    hard negatives: documents that look similar but are wrong. This training objective is called MultipleNegativesRankingLoss,
     or MNRL (see <a href="../../cb-ml-transformers/09-sentence-embeddings/contrastive-training-mnr.html">contrastive training with MNRL</a>).
   </p>
 
@@ -529,17 +543,17 @@ print(evaluator(model))      # compare judged-500_cosine_ndcg@10 with the baseli
   <table class="libs">
     <tr><th>Stage</th><th>First choice</th><th>Fallback</th><th>Why</th></tr>
     <tr><td>Lexical</td><td>Postgres full-text search (FTS)</td><td>OpenSearch BM25, or ParadeDB <code>pg_search</code> for true BM25 scoring at scale</td><td>Already in the stack. RRF does not need exact BM25 scores.</td></tr>
-    <tr><td>Embedding model</td><td>bge-m3 (multilingual, 1024 dimensions) or a Qwen3-Embedding model; later fine-tuned</td><td>A small English model (bge-small class) if you serve one language</td><td>Multilingual and strong out of the box (<a href="../03-model-families/embedding-models-and-choosing-a-family.html">M3.4</a>)</td></tr>
-    <tr><td>Re-ranker</td><td>bge-reranker-v2-m3 on GPU</td><td>Skip re-ranking under load (degraded mode); a smaller re-ranker</td><td>The largest single quality gain over hybrid retrieval</td></tr>
-    <tr><td>Answer</td><td>Mid-size instruction-tuned LLM through the gateway</td><td>No answer; results only</td><td>Optional. It must fail closed: on error, show no answer.</td></tr>
+    <tr><td>Embedding model</td><td>bge-m3 (multilingual, 1024 dimensions) or a Qwen3-Embedding model; later fine-tuned</td><td>A small English model (bge-small class) if you serve one language</td><td>Multilingual, and good without any training (<a href="../03-model-families/embedding-models-and-choosing-a-family.html">Embedding Models, M3.4</a>)</td></tr>
+    <tr><td>Re-ranker</td><td>bge-reranker-v2-m3 on GPU</td><td>Skip re-ranking when traffic is too high; a smaller re-ranker</td><td>The largest single quality gain over hybrid retrieval</td></tr>
+    <tr><td>Answer</td><td>Mid-size instruction-tuned LLM through the gateway</td><td>No answer; results only</td><td>Optional. On an error, show no answer instead of an unchecked one.</td></tr>
   </table>
 
   <h2>Evaluation plan</h2>
 
   <ul>
-    <li><strong>Judged set.</strong> 500 queries sampled from logs, covering frequent (head), mid (torso) and rare (tail) queries. Pool the top-20 results from every system variant. People grade them 0 to 3 with written guidelines (<a href="../09-evaluation/eval-design-and-gold-sets.html">M9.1</a>).</li>
-    <li><strong>Offline metrics.</strong> Recall@100 for each retriever and for the fused list, because the re-ranker cannot recover what retrieval missed. nDCG@10 and mean reciprocal rank (MRR) after re-ranking. Slice all of them by language and query type. For answers: citation precision, and faithfulness scored by a judge validated against people (<a href="../09-evaluation/llm-judges-faithfulness-human-eval.html">M9.5</a>; <a href="../../cb-ml-transformers/12-your-stack/rag-evaluation.html">RAG evaluation</a>).</li>
-    <li><strong>Online metrics.</strong> Click-through rate in the top 10 (CTR@10), zero-result rate, and reformulation rate (the user immediately searches again). Also add-to-cart or article helpfulness votes, and time to first click. Interleaving mixes results from two rankers in one list. It detects ranking differences with far less traffic than an A/B split. Confirm business impact with an A/B test (<a href="../09-evaluation/significance-online-and-tooling.html">M9.6</a>).</li>
+    <li><strong>Judged set.</strong> 500 queries sampled from logs: some frequent, some less common and some rare. For each query, collect the top 20 results from every version of the system. People grade them 0 to 3 with written guidelines (<a href="../09-evaluation/eval-design-and-gold-sets.html">Eval Design &amp; Gold Sets, M9.1</a>).</li>
+    <li><strong>Offline metrics.</strong> Recall@100 for each search method and for the merged list. If the right document is not in the list, the re-ranker cannot add it. After re-ranking: nDCG@10 and mean reciprocal rank (MRR), which shows how high the first good result is. Compute all of them per language and query type. For answers: the share of citations that support the claim, and faithfulness, scored by an LLM judge whose grades match those of people (<a href="../09-evaluation/llm-judges-faithfulness-human-eval.html">M9.5</a>; <a href="../../cb-ml-transformers/12-your-stack/rag-evaluation.html">RAG evaluation</a>).</li>
+    <li><strong>Online metrics.</strong> Click-through rate in the top 10 (CTR@10), zero-result rate, and reformulation rate (the user immediately searches again). Also add-to-cart or article helpfulness votes, and time to first click. Interleaving mixes the results of two rankers in one list and counts which ranker gets more clicks. Each user compares both, so it needs far less traffic than an A/B test. Confirm business impact with an A/B test (<a href="../09-evaluation/significance-online-and-tooling.html">M9.6</a>).</li>
   </ul>
 
   <h2>Cost and latency budget</h2>
@@ -548,17 +562,17 @@ print(evaluator(model))      # compare judged-500_cosine_ndcg@10 with the baseli
     <tr><th>Stage</th><th>p50 (illustrative)</th><th>Notes</th></tr>
     <tr><td>Query understanding (rules)</td><td>1 ms</td><td>LLM rewrite only for long queries, cached</td></tr>
     <tr><td>Query embedding (GPU)</td><td>10 ms</td><td>Short text, batched across requests</td></tr>
-    <tr><td>Dense + lexical SQL (parallel)</td><td>25 ms</td><td>HNSW with ef_search 200; a GIN (generalized inverted) index on tsv</td></tr>
+    <tr><td>Dense + lexical SQL (parallel)</td><td>25 ms</td><td>HNSW with ef_search 200 (higher finds more but is slower). A GIN index, which maps each word to its rows, on tsv</td></tr>
     <tr><td>Fuse</td><td>&lt; 1 ms</td><td></td></tr>
     <tr><td>Re-rank 50 pairs (GPU)</td><td>50 to 80 ms</td><td>The largest item. Cut to 30 pairs if needed.</td></tr>
     <tr><td>Rules, ACL recheck, snippets</td><td>15 ms</td><td>Permission service results cached briefly per user</td></tr>
-    <tr><td><strong>Results total</strong></td><td><strong>~110 to 140 ms</strong></td><td>Inside the 300 ms p95 target</td></tr>
+    <tr><td><strong>Results total</strong></td><td><strong>~110 to 140 ms</strong></td><td>Typical query. This leaves room for slow ones, so the 300 ms p95 target is realistic. Measure p95 too.</td></tr>
     <tr><td>LLM answer</td><td>first token 0.5 to 1.5 s</td><td>Streams separately; KB queries only</td></tr>
   </table>
 
   <p>
     Storage, illustrative: 7M chunks × 1024 dimensions × 2 bytes (halfvec) ≈ 14 GB of vectors. The HNSW
-    graph adds overhead, so plan for roughly 25 to 30 GB of index memory to keep it in RAM. Re-embedding:
+    index also stores the links between vectors, so plan for roughly 25 to 30 GB. It should fit in RAM, because reading it from disk is much slower. Re-embedding:
     7M chunks × ~200 tokens = 1.4B tokens. If one GPU embeds 50,000 tokens/s, that is about 8 hours on one
     GPU, or one hour on eight. This number decides how often you can afford to change embedding models.
   </p>
@@ -578,29 +592,29 @@ print(evaluator(model))      # compare judged-500_cosine_ndcg@10 with the baseli
   <h2>In production: failure modes and guardrails</h2>
 
   <ul>
-    <li><strong>ACL leaks.</strong> Filtering after top-k fails two ways. If someone forgets the filter, results leak. If the user can see few documents, the filtered list comes back short or empty. Filter inside retrieval and re-check before display. Include the user's groups in every cache key. Test with a user who can see nothing.</li>
-    <li><strong>Mixed embedding versions.</strong> A partly re-embedded index compares query vectors with vectors from a different model for half the corpus. That half returns unrelated results. Store the model tag per row, and refuse to serve a column that is not fully backfilled.</li>
-    <li><strong>Lost deletes.</strong> A consumer that skips tombstones keeps removed or legally deleted content searchable. Reconcile the index against the source tables nightly.</li>
-    <li><strong>Filtered HNSW recall.</strong> A rare language or a small ACL group can return fewer than k results from the approximate nearest neighbor (ANN) index. Use iterative scans, or partial indexes per large tenant. Monitor result counts.</li>
+    <li><strong>Showing results the user may not see (ACL leaks).</strong> Do not search first and filter the results afterwards. If someone forgets the filter, results leak. And if the user may see only a few documents, almost nothing remains of the top results. Filter inside the search query and re-check before display. Include the user's groups in every cache key. Test with a user who can see nothing.</li>
+    <li><strong>Mixed embedding versions.</strong> If you re-embed half of the index and stop, the query vectors match only one half. The other half returns unrelated results. Store the model tag per row, and refuse to serve a column that is not fully backfilled.</li>
+    <li><strong>Lost deletes.</strong> A consumer that skips tombstones keeps removed or legally deleted content searchable. Every night, compare the index with the source tables and remove rows that no longer exist.</li>
+    <li><strong>Too few results after filtering.</strong> For a rare language or a small group, the vector index can return fewer results than you asked for, as explained above. Use iterative scans, or partial indexes for large groups. Monitor result counts.</li>
     <li><strong>Injection via indexed content.</strong> Anyone who can edit an article can write instructions to the answering LLM. Treat chunks as data in the prompt. Give the answerer no tools. Require citations (<a href="../../cb-ml-transformers/11-llm-era/safety-and-guardrails.html">safety and guardrails</a>).</li>
-    <li><strong>Popularity loops.</strong> Training on clicks without debiasing teaches the model to rank whatever was already on top. Use judged data for evaluation, and correct for position when training.</li>
-    <li><strong>Degraded mode.</strong> If the re-ranker or embedding model is down, serve lexical results. Search must never return an error page.</li>
+    <li><strong>Popular results stay popular.</strong> People click what is on top. A model trained on those clicks learns to put the same items on top again. Use judged data for evaluation, and correct for position when training.</li>
+    <li><strong>When a model is down.</strong> If the re-ranker or embedding model is down, serve lexical results. Search must never return an error page.</li>
   </ul>
 
   <h2>How it evolves</h2>
 
   <ul>
     <li><strong>v1: lexical.</strong> Postgres full-text search or OpenSearch BM25, with synonyms and field boosts. Log queries, impressions and clicks from day one. This is the baseline every later version must beat.</li>
-    <li><strong>v2: hybrid + re-rank.</strong> Off-the-shelf multilingual embeddings in pgvector, RRF, and cross-encoder re-ranking. ACLs inside retrieval, CDC-driven freshness, and a judged query set.</li>
-    <li><strong>v3: learned and generative.</strong> Fine-tune the embedding model and re-ranker on judgments and debiased clicks. Add query understanding for filters. Add a learning-to-rank layer that mixes relevance with business features (margin, stock, popularity). Add LLM answers with citations for KB questions. See the <a href="../../cb-sys-design/system-design/systems/search-engine.html">search engine design</a> for scaling the serving tier.</li>
+    <li><strong>v2: hybrid + re-rank.</strong> Add ready-made multilingual embeddings in pgvector, merge both lists with RRF, and re-rank with a cross-encoder. Check permissions inside the search query, update the index from database changes, and build a judged query set.</li>
+    <li><strong>v3: trained on your data, with answers.</strong> Fine-tune the embedding model and re-ranker on judgments and corrected clicks. Turn parts of the query into filters. Add a small model that learns how to combine relevance with business data such as margin, stock and popularity (learning to rank). Add LLM answers with citations for KB questions. See the <a href="../../cb-sys-design/system-design/systems/search-engine.html">search engine design</a> for scaling the serving tier.</li>
   </ul>
 
   <div class="pitfall callout">
     <div class="co-head">Pitfalls</div>
-    <p><strong>Embedding volatile fields.</strong> If price and stock are in the embedded text, every price change forces a re-embed, and the vectors still go stale between updates. Filter and boost these fields at query time.</p>
+    <p><strong>Embedding fields that change often.</strong> If price and stock are in the embedded text, every price change forces a re-embed, and the vectors still go stale between updates. Read these fields at query time instead.</p>
     <p><strong>Dense only.</strong> Pure vector search misses exact SKUs, model numbers and rare names. Keep a lexical path.</p>
     <p><strong>Evaluating the re-ranker without measuring recall.</strong> If the right document is not in the top 50, no re-ranker can fix it. Measure retrieval recall@100 separately.</p>
-    <p><strong>Changing the embedding model in place.</strong> Query and index must use the same model. Re-embed into a new column and switch atomically.</p>
+    <p><strong>Changing the embedding model in place.</strong> Query and index must use the same model. Re-embed into a new column, then switch in one step.</p>
     <p><strong>Caching across users.</strong> A cache keyed by query text alone serves one user's permitted results to another user.</p>
   </div>
 
@@ -618,9 +632,9 @@ print(evaluator(model))      # compare judged-500_cosine_ndcg@10 with the baseli
   <h2>If you remember one thing</h2>
 
   <p>
-    Search is two pipelines and a loop. Ingestion keeps a versioned, permission-aware index fresh. The query
-    path retrieves lexically and densely, fuses the lists, re-ranks the top few dozen, and then applies
-    business rules. The offline loop turns judgments and debiased clicks into a better embedding model.
+    Search has three parts. Ingestion keeps the index up to date and stores who may see each document. The query
+    path searches by keyword and by meaning, merges the lists, re-ranks the top few dozen, and then applies
+    business rules. The offline loop turns human grades and corrected clicks into a better embedding model.
     Measure retrieval recall and final ranking separately. Never let the query and index embeddings come
     from different models.
   </p>
@@ -631,42 +645,42 @@ print(evaluator(model))      # compare judged-500_cosine_ndcg@10 with the baseli
     <details>
       <summary>Design semantic search over 5 million products and a knowledge base with permissions.</summary>
       <div>
-        <p>For ingestion, CDC streams source-table changes into Kafka. An indexer builds product documents, chunks articles, skips unchanged content by hash, embeds through an inference server, and upserts into one table with a tsvector, a vector column, ACL groups and the model tag. On the query path, rules handle query understanding, then lexical and dense retrieval run in parallel with ACL filters inside both. Reciprocal rank fusion merges them, a cross-encoder re-ranks the top 50, and business rules plus a live ACL re-check finish the list. Offline, a judged query set and click logs drive embedding model fine-tuning, which I evaluate by nDCG and recall and ship through shadow mode and A/B tests.</p>
+        <p>I would build two pipelines around one index. The ingestion pipeline listens to database changes through Kafka. It splits articles into chunks, skips text that did not change, and computes an embedding for the rest. Each row stores the text, a keyword index, the vector, the groups that may see it and the embedding model version. The query pipeline first finds price filters and product codes with rules. Then keyword search and vector search run in parallel, both with the permission filter inside the query. Reciprocal rank fusion merges the two lists by position. A cross-encoder, a slower and more accurate model, re-orders the top 50. Business rules and a second permission check finish the list. To improve it, I use graded queries and click logs to fine-tune the embedding model. I measure recall and ranking quality offline, then confirm with an A/B test.</p>
       </div>
     </details>
 
     <details>
       <summary>Why hybrid search, and why reciprocal rank fusion?</summary>
       <div>
-        <p>Lexical search is precise on exact tokens such as SKUs, codes and rare names. Dense search handles paraphrases and matches across languages. Each one fails where the other is strong. Their scores sit on incomparable scales, so adding them needs calibration, and that calibration breaks when either system changes. RRF uses only ranks, so it is robust and has one parameter. A cross-encoder afterwards does the precise ordering anyway.</p>
+        <p>Hybrid search runs keyword search and vector search together. Keyword search is good at exact terms such as product codes and rare names. Vector search finds the same meaning in other words or other languages. Each one fails where the other is strong. Their scores have different scales, so you cannot add them directly. You could rescale them, but that breaks when either system changes. Reciprocal rank fusion ignores the scores and uses only positions: each list gives a document 1 / (k + rank) points. So it keeps working, and it has only one parameter, k. A cross-encoder re-orders the top results afterwards, so the merge does not have to be perfect.</p>
       </div>
     </details>
 
     <details>
       <summary>You want to switch embedding models. How do you do it without downtime?</summary>
       <div>
-        <p>I treat it as a data migration. I add a new vector column or table, and the indexer writes new and changed content to both. A resumable batch job backfills the rest, and I build the new index concurrently. I evaluate offline on the judged set, run the new column in shadow mode, then A/B test it. I switch the query service by config, so queries and documents always use the same model, and drop the old column after a rollback window.</p>
+        <p>Vectors from two models cannot be compared, so queries and documents must switch at the same time. I treat it as a data migration. I add a new vector column or table, and the indexer writes new and changed content to both. A resumable batch job backfills the rest, and I build the new index concurrently. I test on queries with human grades. Then I run the new column on live queries without showing the results (shadow mode), and then in an A/B test. A config setting switches the query service to the new model and the new column together. I keep the old column for a while in case we must go back.</p>
       </div>
     </details>
 
     <details>
       <summary>How do you enforce document-level permissions in vector search?</summary>
       <div>
-        <p>I store ACL groups on each chunk and filter inside the retrieval query, not after top-k. Filtering afterwards either leaks results or returns empty pages. With HNSW and selective filters, I use iterative scans or per-tenant partitions so enough results survive. Before display, I re-check permissions against the live permission service, because the index may lag. I include groups in cache keys, and the LLM answer may only use chunks that already passed the check.</p>
+        <p>I store ACL groups on each chunk and filter inside the retrieval query, not after top-k. Filtering afterwards either leaks results or returns empty pages. The vector index (HNSW) finds a fixed number of rows before the filter applies, so a user with few permitted documents may get too few results. I use iterative scans, which keep searching, or separate partitions per tenant. Before display, I re-check permissions against the live permission service, because the index may lag. I include the user's groups in cache keys, so one user never gets another user's cached results. The LLM answer may use only chunks that passed the check.</p>
       </div>
     </details>
 
     <details>
       <summary>How do you use click data to improve ranking without creating a feedback loop?</summary>
       <div>
-        <p>Clicks are biased by position and by what the current system chooses to show. I use them for training only with debiasing. One option is inverse propensity weighting, based on a small amount of result randomization. Another is to require a strong signal, such as a purchase or a long dwell. I keep a human-judged query set for evaluation, so the system is never graded on its own behavior. I confirm changes with interleaving or A/B tests.</p>
+        <p>Clicks are biased by position and by what the current system chooses to show. If I train on raw clicks, the model learns to repeat its own ranking. So I correct them first. One option is inverse propensity weighting: a click on position 8 counts more than a click on position 1, because fewer people look there. To learn how much, I shuffle results for a small share of traffic. Another option is to use only strong signals, such as a purchase or a long time on the page. I keep a human-judged query set for evaluation, so the system is never graded on its own behavior. I confirm changes with an A/B test, or with interleaving, which mixes two rankings in one list and compares their clicks.</p>
       </div>
     </details>
 
     <details>
       <summary>Where does latency go in the query path and what do you cut first under load?</summary>
       <div>
-        <p>Re-ranking usually dominates, because it runs one cross-encoder pass per candidate. Retrieval and embedding take tens of milliseconds. Under load, I first cut re-rank depth from 50 to 20 or 30. Next, I skip re-ranking and serve the fused list. As a last step, I serve lexical results only. The LLM answer already runs separately and streams, so I can switch it off without touching the results list.</p>
+        <p>Re-ranking usually takes the most time, because the model runs once for every candidate. Retrieval and embedding take tens of milliseconds. Under load, I first cut re-rank depth from 50 to 20 or 30. Next, I skip re-ranking and serve the fused list. As a last step, I serve lexical results only. The LLM answer already runs separately and streams, so I can switch it off without touching the results list.</p>
       </div>
     </details>
   </div>

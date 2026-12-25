@@ -13,12 +13,21 @@
   <h1>Intent Router with LLM Fallback</h1>
 
   <p>
-    Picture the chat entry point of a banking, telecom or retail app. A user types "block my card", "why is
-    my bill higher this month" or "can I move my appointment to Friday". Most messages are one of a few
-    dozen well-understood requests. A deterministic handler (ordinary backend code) can serve those in
-    milliseconds. A minority are unusual, multi-part or ambiguous. Those benefit from a large language model
-    (LLM) that can call tools. An intent router sends each user message (utterance) down the cheapest path
-    that can handle it safely. It also learns from the expensive path, so the cheap path keeps growing.
+    Think of the chat in a banking, telecom or retail app. A user types "block my card", "why is
+    my bill higher this month" or "can I move my appointment to Friday". What the user wants to do is called the intent. Most messages have one of a few
+    dozen known intents. Ordinary backend code (a deterministic handler) can serve those in
+    milliseconds. Some messages are unusual, unclear or ask for several things. For those, use a large language model
+    (LLM) that can call the same backend functions (tools).
+  </p>
+
+  <p>
+    An intent router decides which way each user message (utterance) goes. A small classifier recognizes the common intents, and this is the fast path. Everything it is not sure about goes to the slower and more expensive LLM.
+    The LLM's answers then become training examples for the classifier, so over time fewer messages need the LLM.
+  </p>
+
+  <p>
+    Helpful to read first: <a href="../04-classification/fine-tuned-encoder-classifier.html">Fine-Tuned Encoder Classifier</a> and
+    <a href="../04-classification/imbalance-thresholds-calibration.html">Imbalance, Thresholds &amp; Calibration</a>.
   </p>
 
   <h2>Scenario and requirements</h2>
@@ -30,11 +39,11 @@
 
   <table class="libs">
     <tr><th>Requirement</th><th>Target (illustrative)</th><th>Why it shapes the design</th></tr>
-    <tr><td>Volume</td><td>2M user turns/day; 60 intents</td><td>The common case must be cheap: a classifier, not an LLM call.</td></tr>
+    <tr><td>Volume</td><td>2M user messages (turns) per day; 60 intents</td><td>The common case must be cheap: a classifier, not an LLM call.</td></tr>
     <tr><td>Latency</td><td>Fast path under 150 ms end to end for 95% of turns (p95). LLM path p95 under 3 s.</td><td>Most users take the fast path, so every millisecond there reaches most users.</td></tr>
-    <tr><td>Coverage</td><td>&ge; 85% of turns on the fast path, rising over time</td><td>Calibrated confidence and a distillation loop (training the classifier on the LLM's decisions)</td></tr>
-    <tr><td>Accuracy</td><td>Misroute rate under 2%. Out-of-scope recall &ge; 90%.</td><td>An explicit out-of-scope class and per-intent thresholds</td></tr>
-    <tr><td>Safety</td><td>No money-moving or account-changing action without explicit confirmation. Resistant to prompt injection.</td><td>Risky intents get higher thresholds, confirmation steps and backend authorization.</td></tr>
+    <tr><td>Coverage</td><td>&ge; 85% of turns on the fast path, rising over time</td><td>You need probabilities you can trust (calibrated): of the answers with 90% confidence, about 90% should be right. You also train the classifier on the LLM's decisions (distillation).</td></tr>
+    <tr><td>Accuracy</td><td>Under 2% of messages go to the wrong handler (misroutes). At least 90% of messages that match no intent are recognized (out-of-scope recall).</td><td>A separate "out of scope" class, and a minimum confidence (threshold) for each intent</td></tr>
+    <tr><td>Safety</td><td>The app never moves money or changes an account unless the user confirms. It resists prompt injection: messages that try to give the LLM new instructions.</td><td>Risky intents need higher confidence and a confirmation. The backend checks that the user is allowed to do it.</td></tr>
   </table>
 
   <p>Voice assistants run speech-to-text upstream. This router receives text.</p>
@@ -61,7 +70,7 @@
     <div class="stage" role="listitem">
       <span class="st-name">Classify + slots</span>
       <span class="st-lib">encoder (ONNX) · gliner · regex</span>
-      <span class="st-note">calibrated intents + slot values</span>
+      <span class="st-note">intents + details such as a date (slots)</span>
     </div>
     <div class="stage" role="listitem">
       <span class="st-name">Confidence gate</span>
@@ -88,9 +97,9 @@
   <h2>Offline path</h2>
 
   <p>
-    The LLM path is not only a fallback; it is also a labeler. Every turn it handles successfully is a
-    candidate training example for the classifier. The offline loop harvests those turns and adds
-    human-verified misroutes. Then it retrains, so the fast path's share rises with each release.
+    When the LLM handles a message correctly, you know which intent the message had. So the message is a
+    possible training example for the classifier. The offline loop collects these messages. It adds
+    messages that went to the wrong handler, after a person has corrected them. Then it retrains the classifier, which can handle more messages itself after each release.
   </p>
 
   <div class="flow-title">Offline: data → labels → train → eval → deploy → monitor → retrain</div>
@@ -103,7 +112,7 @@
     <div class="stage" role="listitem">
       <span class="st-name">Harvest labels</span>
       <span class="st-lib">LLM decisions · misroute reports</span>
-      <span class="st-note">weak labels from successful turns</span>
+      <span class="st-note">unverified (weak) labels from successful turns</span>
     </div>
     <div class="stage" role="listitem">
       <span class="st-name">Verify</span>
@@ -118,7 +127,7 @@
     <div class="stage" role="listitem">
       <span class="st-name">Evaluate</span>
       <span class="st-lib">gold set · coverage@precision</span>
-      <span class="st-note">in-scope F1, OOS recall, ECE</span>
+      <span class="st-note">known intents, out-of-scope (OOS), calibration</span>
     </div>
     <div class="stage" role="listitem">
       <span class="st-name">Shadow + rollout</span>
@@ -134,15 +143,15 @@
 
   <h2>Stage by stage</h2>
 
-  <h3>v1: a semantic router with zero training</h3>
+  <h3>v1: a semantic router that needs no training</h3>
 
   <p>
-    On day one there are no labeled utterances. There is only a list of intents, and the product team writes
-    a handful of examples per intent. A semantic router embeds those examples as vectors. It routes a new
-    utterance to the intent whose examples are most similar, if the similarity is high enough. Otherwise it
-    falls back to the LLM. It ships in a day, and its logs become the classifier's training data. The
-    <code>semantic-router</code> library packages the same idea, but the core is a few lines
-    (<a href="../07-similarity-search/semantic-similarity-and-dedup.html">M7.1</a>).
+    At the start you have no labeled messages. You have a list of intents, and the product team writes
+    a few examples for each. A semantic router turns those examples into embeddings: vectors where similar meanings are close together. It compares a new
+    message with all examples and picks the intent whose examples are most similar. If the similarity is too low, the message goes to
+    the LLM. You can build this in a day, and its logs later become the classifier's training data. The
+    <code>semantic-router</code> library does the same, but the core is a few lines
+    (<a href="../07-similarity-search/semantic-similarity-and-dedup.html">Semantic Similarity &amp; Dedup, M7.1</a>).
   </p>
 
 <pre><code>import numpy as np
@@ -172,13 +181,13 @@ def semantic_route(text: str, threshold: float = 0.72, top_k: int = 3) -&gt; tup
 # semantic_route("my card got nicked")   -&gt; ('block_card', 0.78)
 # semantic_route("do you sell pizza")    -&gt; (None, 0.41)       -&gt; LLM path / out of scope</code></pre>
 
-  <h3>Conversation state: the contract between turns</h3>
+  <h3>Conversation state: what the system is waiting for</h3>
 
   <p>
-    Many utterances only make sense in context, such as "yes", "the second one" or "Friday instead". The
-    state record says what the system is waiting for. The gate reads it before the classifier. If a
-    confirmation is pending, "yes" is an answer, not an intent. State lives in Redis, keyed by session, with
-    a time to live (TTL) after which it expires.
+    Some messages make sense only after the previous one, such as "yes", "the second one" or "Friday instead". So the system stores a small
+    record per conversation. It says which question the system asked and is waiting for. The router reads this record before it looks at the classifier's result. If the system asked "Block your debit card?",
+    then "yes" is the answer to that question, not a new intent. The record is stored in Redis and deleted after
+    a set time without messages. The code below defines the record, and the decision the router returns.
   </p>
 
 <pre><code>from typing import Literal
@@ -209,11 +218,10 @@ class RouteDecision(BaseModel):
   <h3>Normalize and guardrails</h3>
 
   <p>
-    Guardrails run before anything else. An injection attempt then never reaches the LLM path, and policy
-    handles abusive or overlong input. Llama Prompt Guard 2 is a small classifier for prompt injection and
-    jailbreak attempts. It comes in a 22M-parameter English-only variant and an 86M multilingual variant,
-    both with a 512-token context. A classifier reduces risk but does not remove it. So the LLM path is
-    designed on the assumption that some injections get through
+    First the text is cleaned: invisible characters and extra spaces are removed. Then guardrails, which are safety checks, stop messages that should not go further. They run before the other models, so a detected
+    injection never reaches the LLM. Llama Prompt Guard 2 is a small classifier for prompt injection and
+    jailbreaks (attempts to make the LLM break its rules). It has a 22M-parameter version for English and an 86M multilingual version.
+    Both read at most 512 tokens. The classifier misses some attacks. So the LLM path must stay safe even if an injection gets through
     (<a href="../../cb-ml-transformers/11-llm-era/safety-and-guardrails.html">safety and guardrails</a>).
   </p>
 
@@ -241,20 +249,23 @@ def guardrails(text: str) -&gt; str | None:
   <h3>Classify and extract slots</h3>
 
   <p>
-    Once v1 has collected a few thousand turns, a fine-tuned encoder replaces the semantic router. Use
-    SetFit with little data (<a href="../04-classification/embeddings-plus-head-and-setfit.html">M4.3</a>)
-    and a fully fine-tuned encoder once there is more
+    Once v1 has collected a few thousand messages, a trained classifier replaces the semantic router. With little data, use
+    SetFit, which trains a good classifier from a few examples per class (<a href="../04-classification/embeddings-plus-head-and-setfit.html">Embeddings + Head, and SetFit, M4.3</a>).
+    With more data, fine-tune a full encoder
     (<a href="../04-classification/fine-tuned-encoder-classifier.html">M4.4</a>). Two design points matter:
   </p>
   <ul>
-    <li>It has an explicit <code>out_of_scope</code> class, trained on real off-topic traffic. A softmax over in-scope intents always picks one, and it is confidently wrong on anything new.</li>
-    <li>It uses sigmoid outputs, one per intent, so "block my card and order a new one" can return two intents.</li>
+    <li>It has an explicit <code>out_of_scope</code> class, trained on real off-topic messages. Without it, the classifier must always choose one of the known intents, and is often confident about a wrong one.</li>
+    <li>Each intent gets its own probability between 0 and 1 (a sigmoid output). So "block my card and order a new one" can return two intents. With softmax, all probabilities share a total of 1, so two intents could not both be near 1.</li>
   </ul>
   <p>
-    Temperature scaling calibrates the probabilities
-    (<a href="../04-classification/imbalance-thresholds-calibration.html">M4.6</a>). Slots (the parameters an
-    intent needs, such as a date) come from regex for formatted values and from GLiNER for the rest
-    (<a href="../05-extraction/ner-and-gliner-pipelines.html">M5.1</a>).
+    Classifiers are often too confident. Temperature scaling corrects this: it divides the raw scores by one number, here 1.3, before computing the probabilities
+    (<a href="../04-classification/imbalance-thresholds-calibration.html">M4.6</a>).
+  </p>
+
+  <p>
+    An intent often needs details, called slots: moving an appointment needs a date. Amounts have a fixed format, so a regex finds them. GLiNER, a small model that finds words of the types you name, finds the rest
+    (<a href="../05-extraction/ner-and-gliner-pipelines.html">NER &amp; GLiNER Pipelines, M5.1</a>).
   </p>
 
 <pre><code>import dateparser
@@ -289,13 +300,13 @@ def extract_slots(text: str) -&gt; dict[str, str]:
   <h3>Confidence gate</h3>
 
   <p>
-    The gate is where the economics and the safety policy live. It applies its rules in this order:
+    The gate is the code that decides where a message goes. This decision affects both cost and safety. It applies its rules in this order:
   </p>
   <ol>
-    <li>State comes first. A pending confirmation or slot question consumes the turn.</li>
-    <li>The top intent must clear its own threshold, chosen offline for the target precision. Risky intents have higher thresholds and always end in a confirmation step.</li>
-    <li>Two confident intents become a short plan, handled in order.</li>
-    <li>A near-tie between two intents gets a clarification question with buttons. That is cheaper than an LLM guess, and the user picks the right answer directly.</li>
+    <li>State comes first. If the system is waiting for an answer, the message is treated as that answer.</li>
+    <li>The top intent must reach its own threshold. You choose it on test data so that, for example, 98% of the accepted messages are right. Risky intents need a higher value and always ask for confirmation.</li>
+    <li>If two intents pass their thresholds, both are handled, one after the other.</li>
+    <li>If two intents have almost the same probability, ask the user with buttons: "Block card" or "Order card"? That is cheaper than asking the LLM, and the user knows the answer.</li>
     <li>Everything else goes to the LLM path.</li>
   </ol>
 
@@ -328,10 +339,10 @@ def gate(text: str, state: ConversationState, intents: list[tuple[str, float]], 
   <h3>Deterministic handlers</h3>
 
   <p>
-    A handler is ordinary backend code with a typed input. One pydantic model plays three roles: the
-    handler's contract, the slot list for the gate, and (below) the tool schema the LLM sees. Both paths
-    therefore call the same function with the same validation. Authorization happens in the backend, with
-    the user's session. It never depends on a model deciding the user is allowed.
+    A handler is ordinary backend code, one per intent. A pydantic model, a Python class that checks its input, describes the arguments. The same class is used twice:
+    to check the slots on the fast path, and to tell the LLM which arguments the tool takes. So both paths
+    call the same function with the same checks. The backend decides from
+    the user's session whether the action is allowed. This decision is never left to a model.
   </p>
 
 <pre><code>from dataclasses import dataclass
@@ -367,7 +378,7 @@ def run_handler(intent: str, user_id: str, slots: dict) -&gt; str:
   <h3>LLM path: tools or a clarifying question</h3>
 
   <p>
-    The LLM receives the conversation, a scope statement, and the handlers as tools. It can do one of three
+    The LLM receives the conversation, a prompt that says what it may help with, and the handlers as tools. A tool is a function that the LLM can ask your code to run. The LLM can do one of three
     things:
   </p>
   <ul>
@@ -377,9 +388,8 @@ def run_handler(intent: str, user_id: str, slots: dict) -&gt; str:
   </ul>
   <p>
     The same pydantic models validate every tool call. Risky tools return a confirmation request instead of
-    executing. This is the agent loop from
-    <a href="../../atlas/python/agent-loop-tool-use.html">the agent loop and tool use</a>, with a deliberate
-    limit: a chat entry point is not an open-ended agent.
+    executing. An LLM agent normally repeats such tool calls until a task is done
+    (<a href="../../atlas/python/agent-loop-tool-use.html">the agent loop and tool use</a>). Here the code runs only one action per turn, which keeps the reply fast and the behavior easy to predict.
   </p>
 
 <pre><code>import json
@@ -414,15 +424,18 @@ def llm_path(history: list[dict], state: ConversationState) -&gt; dict:
         return {"type": "confirm", "intent": name, "args": args.model_dump()}
     return {"type": "handled", "intent": name, "text": HANDLERS[name].run(state.user_id, args)}</code></pre>
 
-  <h3>Log, harvest and distill</h3>
+  <h3>Log the results and train on them</h3>
 
   <p>
-    Each turn writes one log row. It records the route taken, the intents and probabilities, and the tool
-    the LLM chose, if any. It also records the outcome signals that follow: task completed, user rephrased
-    within 30 seconds, user asked for a human, or conversation abandoned. LLM-path turns with a successful
-    tool call and no rephrase become weak labels (likely but unverified) for the classifier. People verify a
-    sample, and they always verify confusable intent pairs. Retraining on these labels distills the LLM's
-    routing into the classifier (<a href="../08-fine-tuning/distilling-llm-to-small-model.html">M8.3</a>).
+    Each message writes one log row: the route taken, the intents and probabilities, and the tool
+    the LLM chose, if any. The row also stores what happened next. Was the task completed? Did the user ask again in other words
+    within 30 seconds, ask for a human, or leave?
+  </p>
+
+  <p>
+    Suppose the LLM called <code>block_card</code>, the call worked, and the user did not ask again. Then the message very likely meant "block card". That is a weak label: probably right, but nobody checked it. People check a
+    sample, and always check pairs of intents that are easy to confuse. The classifier is then retrained on these labels, so it learns the LLM's
+    decisions (<a href="../08-fine-tuning/distilling-llm-to-small-model.html">Distilling an LLM into a Small Model, M8.3</a>).
   </p>
 
 <pre><code>import pandas as pd
@@ -442,20 +455,21 @@ def harvest(logs: pd.DataFrame, gold_ids: set[str], verify_frac: float = 0.1) -&
 
   <table class="libs">
     <tr><th>Stage</th><th>First choice</th><th>Fallback</th><th>Why</th></tr>
-    <tr><td>v1 router</td><td>Semantic router over example utterances (small embedding model)</td><td>LLM for everything while the team writes examples</td><td>Zero training. Ships in a day. Its logs become training data.</td></tr>
-    <tr><td>Intent classifier</td><td>SetFit, then a fine-tuned encoder with an out-of-scope (OOS) class and sigmoid outputs, exported to ONNX (Open Neural Network Exchange) with int8 weights</td><td>The semantic router</td><td>Single-digit milliseconds on a CPU (central processing unit). You can calibrate it.</td></tr>
-    <tr><td>Slots</td><td>Regex + GLiNER + dateparser</td><td>Ask the user (slot question)</td><td>Formatted values are deterministic. Others need a model.</td></tr>
+    <tr><td>v1 router</td><td>Semantic router over example utterances (small embedding model)</td><td>LLM for everything while the team writes examples</td><td>No training. Built in a day. Its logs become training data.</td></tr>
+    <tr><td>Intent classifier</td><td>SetFit, then a fine-tuned encoder with an out-of-scope (OOS) class and sigmoid outputs. For speed, export it to the ONNX model format with 8-bit (int8) weights.</td><td>The semantic router</td><td>Less than 10 ms on a CPU. You can calibrate it.</td></tr>
+    <tr><td>Slots</td><td>Regex + GLiNER + dateparser</td><td>Ask the user (slot question)</td><td>Values with a fixed format need only a rule. Others need a model.</td></tr>
     <tr><td>Injection guard</td><td>Llama Prompt Guard 2 (22M English, 86M multilingual)</td><td>Rules + the LLM path's own constraints</td><td>Small enough to run on every turn</td></tr>
-    <tr><td>LLM path</td><td>Mid-size tool-calling LLM via the gateway</td><td>Hand off to a human</td><td>Handles the long tail, limited to the same tools</td></tr>
+    <tr><td>LLM path</td><td>Mid-size tool-calling LLM via the gateway</td><td>Hand off to a human</td><td>Handles the many rare requests, but can use only the same tools</td></tr>
   </table>
 
   <h2>Evaluation plan</h2>
 
   <ul>
-    <li><strong>Gold set.</strong> 3,000 real turns with context, labeled with intents (multi-label), slots and out-of-scope. Include a deliberately large out-of-scope slice from real traffic (<a href="../09-evaluation/eval-design-and-gold-sets.html">M9.1</a>).</li>
-    <li><strong>Offline metrics.</strong> In-scope accuracy and macro-F1. Out-of-scope precision and recall, as in the CLINC150 benchmark design. Coverage at the target precision. Expected calibration error (ECE): the gap between stated probability and real accuracy. Slot F1 (<a href="../09-evaluation/classification-metrics.html">M9.2</a>, <a href="../09-evaluation/extraction-metrics.html">M9.3</a>). For the LLM path: tool-choice accuracy and argument validity on a replay set.</li>
-    <li><strong>End to end.</strong> Replay full conversations through the router and handlers in a sandbox, and measure task success. This catches state bugs that per-turn metrics miss.</li>
-    <li><strong>Online metrics.</strong> Fast-path share, containment (resolved without a human), rephrase rate, misroute reports, escalation rate, p95 latency per path, and cost per conversation. New classifiers first run in shadow mode: their routes are compared, but nobody acts on them. Then comes a staged rollout (<a href="../09-evaluation/significance-online-and-tooling.html">M9.6</a>, <a href="../10-production/monitoring-drift-and-feedback.html">M10.4</a>).</li>
+    <li><strong>Gold set.</strong> 3,000 real turns with the messages before them. People label the intents (one or more), the slots and what is out of scope. Include many out-of-scope messages from real traffic, or you cannot measure that class well (<a href="../09-evaluation/eval-design-and-gold-sets.html">Eval Design &amp; Gold Sets, M9.1</a>).</li>
+    <li><strong>Offline metrics for the classifier.</strong> Accuracy and macro-F1 on known intents. Precision and recall on out-of-scope messages; the public CLINC150 benchmark tests the same. Coverage: the share of messages the fast path can take at the target precision. Expected calibration error (ECE): the gap between stated probability and real accuracy. F1 for slots (<a href="../09-evaluation/classification-metrics.html">Classification Metrics, M9.2</a>, <a href="../09-evaluation/extraction-metrics.html">Extraction Metrics, M9.3</a>).</li>
+    <li><strong>Offline metrics for the LLM path.</strong> On recorded conversations: does it choose the right tool, and are the arguments valid?</li>
+    <li><strong>Whole conversations.</strong> Run recorded conversations through the router and handlers in a test environment, and count how many tasks succeed. This finds errors in the conversation state that single-message metrics miss.</li>
+    <li><strong>Online metrics.</strong> Fast-path share, share of conversations solved without a human (containment), how often users ask again in other words, reported misroutes, p95 latency per path, and cost per conversation. A new classifier first runs in shadow mode: it makes decisions on live messages, but they are only logged. Then it gets a small share of traffic, and more step by step (<a href="../09-evaluation/significance-online-and-tooling.html">Significance &amp; Online Tests, M9.6</a>, <a href="../10-production/monitoring-drift-and-feedback.html">Monitoring &amp; Drift, M10.4</a>).</li>
   </ul>
 
   <h2>Cost and latency budget</h2>
@@ -475,9 +489,9 @@ def harvest(logs: pd.DataFrame, gold_ids: set[str], verify_frac: float = 0.1) -&
     Cost, illustrative: suppose 15% of 2M turns take the LLM path. That is 300,000 calls × (1,200 input +
     80 output tokens) = 360M input and 24M output tokens a day. At an example $0.40 and $1.60 per million
     tokens, that is $144 + $38 ≈ <strong>$182/day</strong>. Sending every turn to the LLM would cost about
-    $1,210/day. It would also add one to three seconds to every reply. Distillation that raises the
-    fast-path share from 85% to 95% cuts the LLM bill to about $60/day. The encoders on the fast path cost a
-    few CPU pods. Latency matters as much as cost here. Most users ask common things, and they get an answer
+    $1,210/day. It would also add one to three seconds to every reply. If retraining raises the
+    fast-path share from 85% to 95%, the LLM bill falls to about $60/day. The small models on the fast path need only a
+    few CPU servers. Latency matters as much as cost here. Most users ask common things, and they get an answer
     in about a tenth of a second.
   </p>
 
@@ -497,29 +511,29 @@ def harvest(logs: pd.DataFrame, gold_ids: set[str], verify_frac: float = 0.1) -&
   <h2>In production: failure modes and guardrails</h2>
 
   <ul>
-    <li><strong>Confident out-of-scope errors.</strong> Without an OOS class, "what's the weather" routes to <code>check_balance</code> with high confidence. Train the OOS class on real traffic and track its recall.</li>
-    <li><strong>Injection through the LLM path.</strong> The guard catches common attempts. Four controls contain the rest. Tools are allowlisted. Arguments are validated. Risky tools require confirmation. The backend authorizes every action with the user's session.</li>
-    <li><strong>Context-dependent utterances.</strong> Without state, "yes" or "Friday instead" can route to any intent. State rules run before the classifier. The classifier also sees the previous bot message as its first input segment.</li>
-    <li><strong>Release-day drift.</strong> A new app feature produces utterances the classifier has never seen. They fall to the LLM, so costs and latency rise. Alert on the fast-path share, and add the new intent from harvested logs.</li>
-    <li><strong>LLM path slowness or outage.</strong> On timeout, fall back to a clarification with buttons for the top intents, or to a human. The chat entry point must never hang.</li>
-    <li><strong>Distilling the LLM's mistakes.</strong> Weak labels copy LLM errors into the classifier. Harvest only turns with positive outcome signals. Verify a sample. Keep the gold set labeled by humans.</li>
+    <li><strong>Unknown requests sent to a wrong handler.</strong> Without an out-of-scope class, "what's the weather" routes to <code>check_balance</code> with high confidence. Train the OOS class on real traffic and track its recall.</li>
+    <li><strong>Injection through the LLM path.</strong> The guard catches common attempts. Four controls limit what the rest can do. The LLM can use only the listed tools. Your code checks the arguments. Risky tools need confirmation. The backend checks that this user may do the action.</li>
+    <li><strong>Messages that depend on the last one.</strong> Without the stored state, "yes" or "Friday instead" can go to any intent. So the state rules run first. The classifier also reads the previous bot message together with the new message.</li>
+    <li><strong>New kinds of messages after a release.</strong> A new app feature leads to messages the classifier has never seen. They go to the LLM, so cost and latency rise. Set an alert on the fast-path share, and add the new intent from the logs.</li>
+    <li><strong>The LLM is slow or down.</strong> After a timeout, show buttons for the most likely intents, or hand over to a human. The user must always get an answer.</li>
+    <li><strong>Learning the LLM's mistakes.</strong> If the LLM chose a wrong tool, the classifier learns the same error. Use only messages where the task succeeded. Check a sample. Let people label the gold set.</li>
   </ul>
 
   <h2>How it evolves</h2>
 
   <ul>
-    <li><strong>v1: semantic router + LLM fallback.</strong> Example utterances per intent and an embedding similarity threshold. Everything else goes to the LLM with tools. No training data needed, and full logging from day one.</li>
-    <li><strong>v2: trained, calibrated fast path.</strong> SetFit, then a fine-tuned encoder with OOS and multi-label outputs. Per-intent thresholds, slot extraction, a state-aware gate, confirmation for risky intents, and shadow deployment.</li>
-    <li><strong>v3: a closing loop.</strong> Weekly distillation from LLM-path successes. Active learning on confusable pairs. Per-locale models. The LLM path is reserved for genuinely open requests. Fast-path share and cost per conversation are the headline numbers. The wider architecture is in <a href="../../cb-sys-design/architecture/topics/ai-architecture.html">AI system architecture</a>.</li>
+    <li><strong>v1: semantic router + LLM fallback.</strong> A few example messages per intent, compared by embedding similarity. Everything else goes to the LLM with tools. You need no training data. Log everything from the first day.</li>
+    <li><strong>v2: a trained classifier.</strong> SetFit, then a fine-tuned encoder that can return several intents or "out of scope". Add calibration, a threshold per intent, slots, conversation state, and confirmation for risky intents. Test new models in shadow mode.</li>
+    <li><strong>v3: regular retraining.</strong> Every week, retrain on messages the LLM handled well. Let people label the intents the classifier confuses most (active learning). Add models per language or country. The LLM then sees only open questions. Fast-path share and cost per conversation are the main numbers to watch. The wider architecture is in <a href="../../cb-sys-design/architecture/topics/ai-architecture.html">AI system architecture</a>.</li>
   </ul>
 
   <div class="pitfall callout">
     <div class="co-head">Pitfalls</div>
-    <p><strong>Trusting raw softmax.</strong> With uncalibrated probabilities, a threshold of 0.9 does not mean 90% precision, so every threshold is a guess. Calibrate first, then choose thresholds per intent.</p>
-    <p><strong>No out-of-scope class.</strong> A closed-set classifier always picks something. Model "none of the above" explicitly.</p>
-    <p><strong>Two schemas for one action.</strong> If the handler and the LLM tool define arguments differently, the two paths accept different inputs over time. Generate the tool schema from the handler's model.</p>
+    <p><strong>Trusting raw probabilities.</strong> With uncalibrated probabilities, a threshold of 0.9 does not mean 90% precision, so every threshold is a guess. Calibrate first, then choose thresholds per intent.</p>
+    <p><strong>No out-of-scope class.</strong> A classifier that knows only your intents always picks one of them. Train a class for "none of the above".</p>
+    <p><strong>Two schemas for one action.</strong> If the handler and the LLM tool each have their own list of arguments, someone will change one and forget the other. Generate the tool schema from the handler's model.</p>
     <p><strong>Letting the LLM authorize.</strong> The model can choose a tool. Only the backend decides whether this user may perform the action.</p>
-    <p><strong>Ignoring the rephrase signal.</strong> A user who repeats themselves within seconds is the cheapest misroute label you will ever get. Log it.</p>
+    <p><strong>Ignoring users who ask again.</strong> If a user repeats the question in other words within seconds, the first route was probably wrong. This label costs nothing, so log it.</p>
   </div>
 
   <div class="xref callout">
@@ -536,10 +550,10 @@ def harvest(logs: pd.DataFrame, gold_ids: set[str], verify_frac: float = 0.1) -&
   <h2>If you remember one thing</h2>
 
   <p>
-    Put a calibrated classifier with an out-of-scope class in front of the LLM. Send the LLM only what the
-    classifier cannot handle confidently. Both paths call the same typed handlers. Risky actions need
-    confirmation and backend authorization. Every LLM-path success is a training example that moves the
-    next similar turn onto the fast path.
+    Put a small classifier in front of the LLM. It needs probabilities you can trust and a class for "none of these". Send the LLM only what the
+    classifier is not sure about. Both paths call the same handlers. Risky actions need
+    confirmation and a permission check in the backend. Each message the LLM handles well is a training example, so the
+    classifier can take similar messages next time.
   </p>
 
   <div class="interview">
@@ -548,42 +562,42 @@ def harvest(logs: pd.DataFrame, gold_ids: set[str], verify_frac: float = 0.1) -&
     <details>
       <summary>Design the routing layer for an in-app assistant handling 2 million turns a day.</summary>
       <div>
-        <p>Each turn is normalized and screened by a small injection classifier. Then a calibrated multi-label intent classifier, with an out-of-scope class and slot extraction, runs in tens of milliseconds. A gate checks conversation state first, then per-intent thresholds. Confident intents go to deterministic handlers, with confirmation for risky ones; near-ties get a clarifying question; the rest go to an LLM with the same handlers exposed as tools. Every turn is logged with route and outcome, and successful LLM-path turns are harvested to retrain the classifier, so the fast-path share grows.</p>
+        <p>Most messages ask for one of a few dozen things, so I put a small classifier in front of an LLM. First, a safety check looks for prompt injection. Then the classifier predicts the intent in tens of milliseconds, and also extracts details such as a date. It has a class for "none of these". A gate then decides. If the system is waiting for an answer, such as a confirmation, the message is that answer. If the classifier is confident enough for this intent, ordinary backend code handles it, and risky actions ask for confirmation. If two intents are almost equal, I ask the user. Everything else goes to the LLM, which can call the same backend functions as tools. I log every route and result. Messages the LLM handled well become training data, so the classifier can take more of them over time.</p>
       </div>
     </details>
 
     <details>
       <summary>Why not send everything to the LLM?</summary>
       <div>
-        <p>Latency, cost and control. The fast path answers in about 100 ms end to end, versus one to three seconds, and most traffic is a few dozen common intents. At millions of turns a day, an LLM call per turn costs several times more than a mostly-classifier system. Deterministic handlers are also testable and predictable, which matters for account and money actions. The LLM is valuable on the long tail and as a labeler, not on the common requests.</p>
+        <p>Latency, cost and control. The fast path answers in about 100 ms end to end, versus one to three seconds, and most traffic is a few dozen common intents. At millions of messages a day, calling the LLM for each one costs several times more than calling it only for the difficult 15%. Ordinary backend code is also easy to test and does the same thing every time, which matters for accounts and money. The LLM is useful for the many rare requests, and for labeling training data. The common requests do not need it.</p>
       </div>
     </details>
 
     <details>
       <summary>How do you detect out-of-scope utterances reliably?</summary>
       <div>
-        <p>I train an explicit out-of-scope class on real off-topic traffic. I do not rely on low softmax confidence, because closed-set models are confidently wrong on new inputs. I calibrate probabilities and set per-intent thresholds, so low-confidence predictions fall through. I evaluate out-of-scope precision and recall on a dedicated slice of the gold set. I refresh that slice from the LLM path's out-of-scope decisions and from user rephrases.</p>
+        <p>Out of scope means the message matches none of my intents. I add a class for it and train it on real off-topic messages. Low confidence alone is not enough, because a classifier that knows only my intents is often very confident about a wrong one. I also calibrate the probabilities and set a threshold per intent, so uncertain messages go to the LLM. I measure precision and recall for this class on its own part of the test set. I keep adding new examples: messages the LLM called out of scope, and messages users had to repeat.</p>
       </div>
     </details>
 
     <details>
       <summary>What is a semantic router and when is it the right v1?</summary>
       <div>
-        <p>It embeds a handful of example utterances per intent. It routes a new utterance to the most similar intent if the similarity passes a threshold, and to a fallback otherwise. It needs no training and ships quickly. That makes it the right start when you have intents and examples but no labeled traffic. Its weaknesses are coarse confidence, no slot extraction, and poor separation of near-duplicate intents. So a trained classifier replaces it once its logs provide enough labels.</p>
+        <p>It is a router that compares meanings. It turns a few example messages per intent into embeddings, which are vectors that represent meaning. A new message goes to the intent with the most similar examples. If the similarity is below a threshold, it goes to a fallback, such as an LLM. It needs no training and ships quickly. That makes it the right start when you have intents and examples but no labeled traffic. It has three weaknesses. A similarity score is not a probability. It does not extract details such as dates. And it confuses intents that are close, such as "block card" and "replace card". So I replace it with a trained classifier once its logs give enough labels.</p>
       </div>
     </details>
 
     <details>
       <summary>How do you distill the LLM's decisions into the classifier without copying its errors?</summary>
       <div>
-        <p>I harvest only LLM-path turns with positive outcome signals: a tool call that completed, no rephrase shortly after, and no request for a human. I weight them below human labels. Annotators verify a random sample and every confusable intent pair. The gold set stays human-labeled, so evaluation is independent of the LLM. Then I retrain, recalibrate, compare coverage at target precision with the current model, and ship through shadow mode.</p>
+        <p>The LLM's decisions become training labels, so I must filter out the wrong ones. I use only messages where the result looks right: the tool call worked, the user did not ask again, and did not ask for a human. These labels count less in training than human labels. People check a random sample, and all intents that are easy to confuse. Only people label the test set, so the LLM cannot hide its own errors there. Then I retrain and calibrate again. I ask how many messages the new model can take at the same precision, compared with the current one. Before release, it runs in shadow mode, where its decisions are only logged.</p>
       </div>
     </details>
 
     <details>
       <summary>A user says "block my card and send me a new one". How does the system handle it?</summary>
       <div>
-        <p>The classifier uses independent sigmoid outputs, so it can return both <code>block_card</code> and <code>order_card</code> above threshold. The gate turns two confident intents into a short ordered plan and collects any missing slots. It asks for confirmation, because blocking a card is risky. Then it runs both handlers and reports the results. More than two intents, or two that conflict, go to the LLM path, which can ask the user to take them one at a time.</p>
+        <p>The message has two intents. The classifier gives each intent its own probability, so both <code>block_card</code> and <code>order_card</code> can pass their thresholds. The gate puts them in order and asks for missing details, such as which card. It asks for confirmation, because blocking a card is risky. Then it runs both handlers and reports the results. More than two intents, or two that conflict, go to the LLM path, which can ask the user to take them one at a time.</p>
       </div>
     </details>
   </div>

@@ -15,10 +15,13 @@
   <p>
     A text model can get worse without a single error in the logs. Customers start writing about a new
     product. A marketing campaign brings in users who write in another language. A policy change redefines
-    what "urgent" means. Uptime dashboards stay green while quality falls. The input data has moved away
-    from what the model was trained on (drift). This page shows what to watch at four levels and how to
-    detect drift in text and embeddings. It also covers monitoring for Large Language Model (LLM) features.
-    Finally, it turns production traffic into a feedback loop: relabel, retrain, redeploy.
+    what "urgent" means. The service still answers every request, so the usual dashboards show no problem. But more of the answers are wrong. When live data
+    moves away from what the model was trained on, this is called drift.
+  </p>
+
+  <p>
+    This page shows what to measure and how to detect drift in text. It also covers features built on a Large Language Model (LLM).
+    Finally, it shows a feedback loop: people check a sample of live predictions, and their corrections become new training data.
   </p>
 
   <h2>Pipeline at a glance</h2>
@@ -28,7 +31,7 @@
     <div class="stage in" role="listitem">
       <span class="st-name">Log</span>
       <span class="st-lib">structlog · presidio</span>
-      <span class="st-note">redacted input features, prediction, version</span>
+      <span class="st-note">input without personal data, prediction, model version</span>
     </div>
     <div class="stage" role="listitem">
       <span class="st-name">Metrics</span>
@@ -38,7 +41,7 @@
     <div class="stage" role="listitem">
       <span class="st-name">Drift checks</span>
       <span class="st-lib">numpy · scipy · Evidently</span>
-      <span class="st-note">PSI, JS, embedding MMD vs reference</span>
+      <span class="st-note">compare today's data with a reference period</span>
     </div>
     <div class="stage" role="listitem">
       <span class="st-name">Quality sampling</span>
@@ -48,12 +51,12 @@
     <div class="stage warn" role="listitem">
       <span class="st-name">Alert</span>
       <span class="st-lib">Alertmanager · Grafana</span>
-      <span class="st-note">page on symptoms, ticket on drift</span>
+      <span class="st-note">wake someone for user problems, open a ticket for drift</span>
     </div>
     <div class="stage out" role="listitem">
       <span class="st-name">Runbook</span>
       <span class="st-lib">on-call</span>
-      <span class="st-note">triage, rollback, relabel</span>
+      <span class="st-note">written steps: find the cause, roll back, relabel</span>
     </div>
   </div>
 
@@ -87,7 +90,7 @@
     <div class="stage" role="listitem">
       <span class="st-name">Evaluate</span>
       <span class="st-lib">CI gate (M10.3)</span>
-      <span class="st-note">golden set + recent slice</span>
+      <span class="st-note">fixed test set + recent examples</span>
     </div>
     <div class="stage out" role="listitem">
       <span class="st-name">Redeploy</span>
@@ -99,18 +102,23 @@
   <h2>What to monitor: four levels</h2>
 
   <p>
-    System metrics tell you the service is up. Only the other three levels tell you it is still
-    <em>right</em>. Outcome metrics measure real quality, but they arrive late. Data and model metrics
+    System metrics tell you the service is up. They do not tell you whether its answers are still
+    <em>right</em>. For that you need the other three levels. Outcome metrics measure real quality, because they show how people react to the answers. But they arrive late. Data and model metrics
     arrive early, but a change in them does not always mean quality dropped.
   </p>
 
   <table class="libs">
     <tr><th>Level</th><th>Signals</th><th>Example alert or check</th><th>Latency of signal</th></tr>
     <tr><td>System</td><td>Latency percentiles (p50/p95/p99), error rate, throughput, queue depth, CPU/GPU utilization and memory, tokens/s</td><td>p99 latency above the service-level objective (SLO) for 10 min. 5xx errors above 1%.</td><td>Seconds</td></tr>
-    <tr><td>Data (inputs)</td><td>Input length in tokens, language mix, share of empty or truncated inputs, unknown-token rate and tokens per word, embedding distribution</td><td>Share of non-English inputs doubles. Truncation rate above 5%.</td><td>Minutes to hours</td></tr>
-    <tr><td>Model (outputs)</td><td>Predicted label distribution, mean and distribution of confidence, abstention rate (the model declines and hands off), fallback rate, entity counts per document</td><td>Population Stability Index (PSI) of the label distribution above 0.2 week over week</td><td>Minutes to hours</td></tr>
+    <tr><td>Data (inputs)</td><td>Input length in tokens (words or word pieces), language mix, share of empty or cut-off (truncated) inputs, share of unknown tokens, tokens per word, embeddings (vectors that represent meaning)</td><td>Share of non-English inputs doubles. Truncation rate above 5%.</td><td>Minutes to hours</td></tr>
+    <tr><td>Model (outputs)</td><td>Predicted label distribution, mean and distribution of confidence, abstention rate (the model declines and hands off), fallback rate, entity counts per document</td><td>Label shares differ a lot from last week: Population Stability Index (PSI, explained below) above 0.2</td><td>Minutes to hours</td></tr>
     <tr><td>Outcome</td><td>Human overrides (an agent moves the ticket), thumbs up/down, escalations, resolution time, conversion</td><td>Override rate up 3 points over 7 days</td><td>Hours to weeks</td></tr>
   </table>
+
+<p>
+    The code below records the data and model signals for every prediction with Prometheus, a monitoring system that collects counters and histograms.
+    It also logs one event with personal data removed.
+  </p>
 
 <pre><code># Log + Metrics: instrument the prediction path (prometheus_client), log a redacted event
 import time
@@ -146,37 +154,42 @@ async def predict_and_record(req_id: str, text: str):
 
   <h2>Drift types in text</h2>
 
+  <p>
+    There are three types of drift. They differ in what changes: the inputs, how common each label is, or the correct answer itself.
+    In the table, x is the input text, y is its correct label, and P means "how often".
+  </p>
+
   <table class="libs">
     <tr><th>Type</th><th>What changes</th><th>Text example</th><th>Detectable without labels?</th></tr>
     <tr><td>Covariate (data) drift</td><td>P(x): the inputs</td><td>A new product launches. Tickets mention "Pro Max" and new error codes. A new market adds Portuguese.</td><td>Yes: lengths, language, vocabulary, embeddings</td></tr>
     <tr><td>Label (prior) drift</td><td>P(y): class frequencies</td><td>A billing outage makes "billing" 40% of tickets instead of 15%.</td><td>Partly: the predicted label distribution moves</td></tr>
-    <tr><td>Concept drift</td><td>P(y | x): the meaning of the label</td><td>A new policy says "refund requests over $500 are urgent". The same text now has a different correct label.</td><td>No: you need fresh labels or outcome signals</td></tr>
+    <tr><td>Concept drift</td><td>P(y | x): the correct label for the same text</td><td>A new policy says "refund requests over $500 are urgent". The same text now has a different correct label.</td><td>No: you need fresh labels or outcome signals</td></tr>
   </table>
 
   <div class="connect callout">
-    <div class="co-head">Why drift alerts are not pages</div>
+    <div class="co-head">Do not wake people up for drift alone</div>
     <p>
-      Drift is a statistical change, not necessarily a quality drop. A seasonal shift in topics can be
+      Drift means the data changed. It does not always mean the answers got worse. For example, more delivery questions in December can be
       harmless to a good model. Treat drift like a slow-query report in Postgres: a reason to look. Open a
-      ticket and sample examples. Wake up on-call (page) only for symptoms users feel: latency, errors and
-      override rate. Do not page on a divergence score.
+      ticket and read some examples. Wake up the on-call engineer (a page) only for problems users feel: latency, errors and
+      override rate, the share of predictions that people correct.
     </p>
   </div>
 
   <h2>Drift checks</h2>
 
-  <h3>Categorical outputs: PSI, KL and JS divergence</h3>
+  <h3>Categories: PSI, KL and JS divergence</h3>
 
   <p>
-    A categorical distribution counts how often each category appears. Examples are predicted labels,
-    detected language and length buckets. Compare the current window against a reference window. The
-    reference is usually the validation data or a known-good production week. Three scores are common:
+    Start with values that fall into categories, such as predicted labels or
+    detected language. Count the share of each category, for example "billing 15%". Compare today's shares with a reference period. The
+    reference is usually the validation data or a production week when the model worked well. A divergence score sums up the differences in one number. It is 0 when the shares are identical. Three scores are common:
   </p>
 
   <ul>
-    <li><strong>PSI</strong> is the industry habit. Rules of thumb, not laws: below 0.1 means little change, 0.1 to 0.25 moderate, above 0.25 large.</li>
-    <li><strong>Kullback-Leibler (KL) divergence</strong> is asymmetric. It becomes infinite when a category is new.</li>
-    <li><strong>Jensen-Shannon (JS) divergence</strong> is symmetric and bounded (0 to 1 in base 2). That makes it easier to set a threshold.</li>
+    <li><strong>PSI</strong> is the most widely used in companies. As a rough guide, below 0.1 means little change, 0.1 to 0.25 moderate, above 0.25 large.</li>
+    <li><strong>Kullback-Leibler (KL) divergence</strong> gives a different value if you swap today and the reference (it is asymmetric). It becomes infinite when a category appears that the reference never had.</li>
+    <li><strong>Jensen-Shannon (JS) divergence</strong> gives the same value in both directions, and it always lies between 0 and 1 (in base 2). That makes it easier to set a threshold.</li>
   </ul>
 
 <pre><code># Drift checks (categorical): PSI and Jensen-Shannon on predicted-label distributions
@@ -201,6 +214,10 @@ print(f"PSI={psi(ref, cur):.3f}  JS={jensenshannon(ref, cur, base=2):.3f}")
 print(pd.DataFrame({"ref": ref, "cur": cur}, index=CATS).round(3))   # always look at WHICH class moved</code></pre>
 
   <h3>Inputs: length, language and vocabulary</h3>
+
+  <p>
+    You can learn a lot about the inputs without any model. The code below computes simple numbers for two sets of texts: length, share of cut-off texts, tokens per word, unknown tokens and share of non-English texts.
+  </p>
 
 <pre><code># Drift checks (data): cheap text descriptors that catch many real incidents
 import numpy as np
@@ -229,24 +246,24 @@ print(describe(reference_texts)); print(describe(today_texts))
 # {'tokens_p50': 44.0, ..., 'fertility': 1.58, 'non_english_share': 0.11}   &lt;- new market?</code></pre>
 
   <p>
-    Subword tokenizers split rare words into smaller known pieces. So they rarely emit an unknown token,
-    and the unknown-token rate is mostly useful for word-level models. <strong>Fertility</strong> (tokens
-    per word) is the better signal for subword tokenizers. New jargon, product codes or a new language
+    Modern tokenizers split rare words into smaller known pieces (subwords). So they rarely meet an unknown token,
+    and the unknown-token rate is mostly useful for older models that work on whole words. <strong>Fertility</strong> (the average number of tokens
+    per word) is the better signal here. New jargon, product codes or a new language
     break into more pieces, so fertility rises. In the example above it moves from 1.31 to 1.58.
   </p>
 
   <h3>Embeddings: centroid distance, MMD, domain classifier</h3>
 
   <p>
-    An embedding is a vector that represents the meaning of a text. Embed a sample of inputs with a fixed
-    embedding model, then compare the reference and current clouds of vectors. Three detectors, from
+    Length and language can stay the same while the topics change. To catch that, compare meaning. An embedding is a vector (a list of numbers) that represents the meaning of a text. Texts with similar meaning get similar vectors. Embed a sample of old and new inputs with the same
+    embedding model, then check whether the two groups of vectors differ. There are three methods, from
     cheapest to most sensitive:
   </p>
 
   <ul>
-    <li><strong>Centroid distance</strong>: the cosine distance between the two mean vectors.</li>
-    <li><strong>Maximum Mean Discrepancy (MMD)</strong>: a kernel two-sample statistic. It is near 0 when both samples come from the same distribution.</li>
-    <li><strong>Domain classifier</strong>: train a model to tell reference texts from current texts. Score it with the Area Under the Receiver Operating Characteristic curve (ROC AUC). An AUC of 0.5 means it cannot tell them apart. Well above 0.5 means the distributions differ.</li>
+    <li><strong>Centroid distance</strong>: average each group into one vector (its centroid) and measure how far the two point in different directions (cosine distance).</li>
+    <li><strong>Maximum Mean Discrepancy (MMD)</strong>: compare how similar vectors are inside each group with how similar they are across the two groups. MMD is near 0 when both groups look like they come from the same source. It also notices changes that leave the average unchanged.</li>
+    <li><strong>Domain classifier</strong>: train a small model to tell old texts from new ones. If it can, the texts differ. Its score is the Area Under the Receiver Operating Characteristic curve (ROC AUC). That is the chance that it ranks a random new text above a random old one. An AUC of 0.5 is a coin flip: it cannot tell them apart. Well above 0.5 means the texts have changed.</li>
   </ul>
 
   <p>
@@ -290,10 +307,13 @@ for i in newest[:5]:
     print(round(p[len(R) + i], 2), today_texts[i][:80])</code></pre>
 
   <p>
-    Thresholds for MMD and centroid distance are not universal. Calibrate them on pairs of known-good
-    weeks, which gives a "no drift" baseline. Or run a permutation test: shuffle both samples together and
-    recompute the score many times. Alert only when the excess lasts across several windows, not on one
-    window. The Evidently library packages these checks with reports and dashboards:
+    There is no standard threshold for MMD and centroid distance. The values depend on your texts and your embedding model. So compute the score between
+    two weeks when nothing was wrong. That shows how high it gets without drift. Or run a permutation test: mix both samples, split them at random and
+    recompute the score many times. A real change should score higher than almost all random splits. Alert only when the score stays high for several periods in a row.
+  </p>
+
+  <p>
+    Evidently, an open-source Python library, has ready-made drift checks with reports and dashboards:
   </p>
 
 <pre><code># Evidently (0.7+ API): drift report over derived per-request features
@@ -313,8 +333,8 @@ result.save_html("reports/drift_2026-12-02.html")      # attach to the drift tic
   <p>
     LLM features need everything above plus a trace for each call. A trace records every step of one
     request: prompt version, model, retrieved documents, tool calls, token usage, latency and output. With
-    it you can replay one bad answer end to end. Common tools are <strong>Langfuse</strong> and
-    <strong>Arize Phoenix</strong> (open-source tracing and evaluation) and MLflow Tracing. Vendor
+    it you can see which step caused a bad answer. Common tools are <strong>Langfuse</strong> and
+    <strong>Arize Phoenix</strong> (open-source tracing and evaluation) and MLflow Tracing. General
     Application Performance Monitoring (APM) tools that accept OpenTelemetry also work. OpenTelemetry is an
     open standard for traces, metrics and logs. Its <strong>GenAI semantic conventions</strong> standardize
     attribute names such as <code>gen_ai.request.model</code> and <code>gen_ai.usage.input_tokens</code>.
@@ -322,12 +342,16 @@ result.save_html("reports/drift_2026-12-02.html")      # attach to the drift tic
   </p>
 
   <ul>
-    <li><strong>Token usage and cost</strong> per tenant and feature (<a href="serving-llms-and-cost-control.html">M10.2</a>).</li>
-    <li><strong>Judge-scored samples</strong>: in LLM-as-a-judge, a second model scores outputs against a rubric. Score a small random share of production outputs this way, for faithfulness or rubric compliance (<a href="../09-evaluation/llm-judges-faithfulness-human-eval.html">M9.5</a>). Track the mean score daily.</li>
-    <li><strong>Hallucination and refusal rates</strong>: a hallucination is a claim the sources do not support. The judge or a grounding check flags these. A pattern or a classifier detects refusals. Both rates move when the provider updates a model.</li>
+    <li><strong>Token usage and cost</strong> per tenant (customer) and feature (<a href="serving-llms-and-cost-control.html">Serving LLMs &amp; Cost Control, M10.2</a>).</li>
+    <li><strong>Judge-scored samples</strong>: in LLM-as-a-judge, a second model scores outputs against written criteria (a rubric). Score a small random share of production outputs this way. One common criterion is faithfulness: does the answer say only what the sources support? (<a href="../09-evaluation/llm-judges-faithfulness-human-eval.html">LLM Judges, M9.5</a>) Track the mean score daily.</li>
+    <li><strong>Hallucination and refusal rates</strong>: a hallucination is a claim the sources do not support. The judge can flag these. A refusal is an answer such as "I cannot help with that". A text pattern or a classifier detects those. Both rates move when the provider updates a model.</li>
     <li><strong>Invalid output rate</strong>: JSON that fails the schema, enum values outside the allowed set, retries and fallbacks.</li>
-    <li><strong>Prompt-injection attempts and guardrail triggers</strong>: prompt injection is input text that tries to override your instructions. Count inputs flagged by an injection classifier, Personally Identifiable Information (PII) filters or content filters. A sudden rise means an attack or a new bug in a client.</li>
+    <li><strong>Prompt-injection attempts and guardrail triggers</strong>: prompt injection is input text that tries to override your instructions. Guardrails are checks that block unsafe inputs or outputs. Count inputs flagged by an injection classifier, Personally Identifiable Information (PII) filters or content filters. A sudden rise means an attack or a new bug in a client.</li>
   </ul>
+
+  <p>
+    The code below wraps one LLM call in a span, which is one timed step of a trace. It records the model, prompt version and token counts. It also sends 2% of the calls to a queue where a judge model scores them.
+  </p>
 
 <pre><code># OpenTelemetry span with GenAI attributes around an LLM call, plus judge-scored sampling
 import random
@@ -362,12 +386,12 @@ async def traced_chat(client, model: str, prompt_version: str, messages: list[di
     <li>Redact <em>before</em> anything leaves the process: logs, traces and review queues.</li>
     <li>Keep raw text only where a documented purpose needs it.</li>
     <li>Set retention per store. For example, keep raw review samples for 30 days and aggregated metrics for 13 months.</li>
-    <li>Hash user identifiers.</li>
+    <li>Replace user ids with a hash, so logs do not show who wrote the text.</li>
   </ul>
 
   <p>
-    PII detection itself is covered in
-    <a href="../05-extraction/pii-detection-and-redaction.html">M5.3</a>.
+    Finding PII is covered in
+    <a href="../05-extraction/pii-detection-and-redaction.html">PII Detection &amp; Redaction, M5.3</a>. The code below uses Presidio, Microsoft's open-source PII library. The example output shows that it misses some items, so test it on your own data.
   </p>
 
 <pre><code># Redact with Presidio before logging or tracing
@@ -391,28 +415,32 @@ print(redact("Hi, I'm Priya, card ending 8812, mail priya@example.com"))
   <p>
     True labels arrive late or never. A ticket's correct queue is known only when an agent resolves it
     days later. Whether a summary was good may never be recorded. So use <strong>proxy metrics</strong>:
-    signals that arrive sooner and move with quality. Examples:
+    signals that arrive sooner and usually rise or fall together with real quality. Examples:
   </p>
 
   <ul>
-    <li>human overrides and re-routes</li>
-    <li>edit distance between the drafted reply and the reply the agent sent</li>
+    <li>how often people override the prediction, for example by moving a ticket to another queue</li>
+    <li>how much an agent changes a drafted reply before sending it (edit distance)</li>
     <li>thumbs down and escalations</li>
-    <li>the share of abstentions</li>
+    <li>how often the model declines to answer (abstentions)</li>
   </ul>
 
   <p>
     When late labels arrive, join them back to the logged prediction by request ID and model version.
-    Then compute real accuracy on a rolling window. Validate each proxy once against real labels, so you
+    Then compute real accuracy over, say, the last 7 days. Also check once whether each proxy really follows this accuracy, so you
     know how far to trust it.
   </p>
 
   <h2>Sample, review and relabel</h2>
 
   <p>
-    Random samples estimate overall quality without bias. Targeted samples, such as low-confidence
-    predictions, find errors faster. Use both, but keep the random slice separate. Targeted samples are
+    People can check only a small part of the traffic, so choose that part with care. A random sample represents all traffic, so it gives a fair estimate of accuracy. Targeted samples, such as low-confidence
+    predictions, find errors faster. Use both, but keep them separate. Targeted samples are
     harder than average, so mixing them into the estimate makes accuracy look worse than it is.
+  </p>
+
+  <p>
+    The code below builds a daily batch of 300: 100 random, 100 with the lowest confidence, and 100 where a second model disagrees.
   </p>
 
 <pre><code># Sample: build a daily review batch = random + low-confidence + disagreement
@@ -434,9 +462,9 @@ push_to_review_queue(batch)        # e.g. Argilla dataset or Label Studio projec
 # Accuracy is estimated ONLY from reason == "random"; the other slices feed training data.</code></pre>
 
   <p>
-    <strong>Active learning</strong> generalizes the targeted slices. It picks the unlabeled examples the
-    model would learn the most from. The standard method is uncertainty sampling: pick examples with the
-    smallest margin between the top two class probabilities. Add diversity too: cluster the embeddings and
+    <strong>Active learning</strong> goes one step further. It picks the unlabeled examples the
+    model would learn the most from. The standard method is uncertainty sampling: pick examples where the top two classes have almost the
+    same probability (a small margin). For example, billing 0.41 against shipping 0.39. Add diversity too: cluster the embeddings and
     take a few examples from each cluster. Without diversity, you may label 50 near-duplicates of the same
     confusing ticket.
   </p>
@@ -461,19 +489,21 @@ def select_for_labelling(probs: np.ndarray, embeddings: np.ndarray, budget: int 
   <table class="libs">
     <tr><th>Trigger</th><th>How it works</th><th>Good for</th><th>Risk</th></tr>
     <tr><td>Schedule</td><td>Retrain monthly or weekly on a sliding window of fresh labels</td><td>Steady, slow drift and predictable operations</td><td>Retrains when nothing changed. Misses sudden shifts between runs.</td></tr>
-    <tr><td>Drift</td><td>Sustained data or prediction drift above a calibrated threshold opens a retrain job</td><td>New topics, new markets</td><td>Drift without quality loss wastes a retrain. Retraining without new labels cannot fix concept drift.</td></tr>
+    <tr><td>Drift</td><td>A retrain starts when a drift score stays above its threshold for some time</td><td>New topics, new markets</td><td>Drift without quality loss wastes a retrain. Retraining on old labels cannot fix concept drift, because the old labels are now wrong.</td></tr>
     <tr><td>Metric drop</td><td>Rolling accuracy on random review samples, or a proxy metric, falls below a floor</td><td>Directly tied to quality</td><td>Slow when labels are delayed</td></tr>
-    <tr><td>Event</td><td>Taxonomy change, new product, policy change</td><td>Concept drift you know about in advance</td><td>Needs a process link between product and ML teams</td></tr>
+    <tr><td>Event</td><td>The list of labels changes, or there is a new product or policy</td><td>Concept drift you know about in advance</td><td>Works only if the product team tells the ML team</td></tr>
   </table>
 
   <p>
-    Whatever triggers it, the retrained model passes the same Continuous Integration (CI) gate and canary
-    as any release (<a href="versioning-ci-and-registry.html">M10.3</a>). A canary sends a small share of
-    traffic to the new version first. Add a "recent" slice to the gold set so the gate also measures the
-    new distribution. Keep the old slice too.
+    A retrained model goes through the same steps as any release (<a href="versioning-ci-and-registry.html">Versioning, CI &amp; Registry, M10.3</a>). It must pass the quality tests in Continuous Integration (CI). Then a canary sends it a small share of
+    traffic first. Add recent examples to the gold set (the fixed, human-labeled test set), so the tests also cover the new kind of input. Keep the old examples too.
   </p>
 
   <h2>Alert design</h2>
+
+  <p>
+    The Prometheus rules below use two severities. <code>page</code> wakes someone up. <code>ticket</code> waits for working hours. Slow responses and a jump in abstentions page. Drift and a rising override rate open a ticket.
+  </p>
 
 <pre data-lang="yaml"><code># prometheus rules: page on user-facing symptoms, ticket on statistical drift
 groups:
@@ -497,22 +527,22 @@ groups:
         labels: { severity: ticket }</code></pre>
 
   <ul>
-    <li>Page only on symptoms with a clear action. Examples: latency and errors, abstention or fallback spikes, invalid LLM outputs, a collapsing outcome metric.</li>
+    <li>Page only for problems that need action now. Examples: latency and errors, a jump in abstentions or fallbacks, invalid LLM outputs, a sharp fall in an outcome metric.</li>
     <li>Route drift to a ticket with the report attached. The report shows which classes moved and the 20 most "new" examples.</li>
-    <li>Every alert links to a dashboard and a runbook section. Delete alerts that have no action.</li>
-    <li>Segment by tenant, language and channel. A 30% drop for one tenant disappears in a global average.</li>
+    <li>Every alert links to a dashboard and to its section in the runbook, the written steps for handling an incident. Delete alerts that have no action.</li>
+    <li>Measure each tenant, language and channel separately. A 30% drop for one tenant is invisible in the overall average.</li>
   </ul>
 
   <h2>Runbook: "model quality dropped"</h2>
 
   <ol>
-    <li><strong>Confirm the signal.</strong> Is it a real quality drop (overrides, reviewed samples, judge score) or only drift? Check the time series, not one point.</li>
-    <li><strong>Check what changed.</strong> List recent deploys of the model, the service and upstream producers. Check changes to the prompt alias or threshold config. For hosted LLMs, check provider model updates. The release manifest and registry audit log answer this in minutes.</li>
-    <li><strong>Segment.</strong> Break the drop down by tenant, language, channel, input length and predicted class. Most incidents hit one segment. Examples: a new client sending HTML, a new language, a template change.</li>
+    <li><strong>Confirm the signal.</strong> Is it a real quality drop (overrides, reviewed samples, judge score) or only drift? Look at the trend, not one data point.</li>
+    <li><strong>Check what changed.</strong> List recent deploys of the model, the service and the systems that send it text. Check changes to the prompt alias or threshold config. For hosted LLMs, check provider model updates. The release manifest and registry audit log answer this in minutes.</li>
+    <li><strong>Find the affected group.</strong> Break the drop down by tenant, language, channel, input length and predicted class. Most incidents hit one segment. Examples: a new client sending HTML, a new language, a template change.</li>
     <li><strong>Read examples.</strong> Pull 50 recent low-confidence and overridden examples (redacted). A human usually spots the pattern within ten minutes.</li>
-    <li><strong>Mitigate.</strong> If a release caused it, roll back the alias. Otherwise raise the abstention threshold so more traffic goes to the fallback or to humans. You can also route the affected segment to the LLM fallback.</li>
-    <li><strong>Fix forward.</strong> Fix the upstream bug, or label the new pattern through the feedback loop. Then retrain, run the gate and canary the new model.</li>
-    <li><strong>Follow up.</strong> Add the failing examples to the gold set or behavioral tests. Add the missing monitor so the next occurrence alerts earlier.</li>
+    <li><strong>Mitigate.</strong> If a release caused it, roll back the alias. Otherwise raise the abstention threshold, so the model hands more uncertain cases to humans or to a fallback. You can also send the affected group to an LLM.</li>
+    <li><strong>Fix the cause.</strong> Fix the bug in the sending system, or label examples of the new pattern and retrain. Test the new model and release it with a canary.</li>
+    <li><strong>Follow up.</strong> Add the failing examples to the gold set or behavioral tests. Add the alert that was missing, so you notice sooner next time.</li>
   </ol>
 
   <h2>Libraries on this page</h2>
@@ -520,11 +550,11 @@ groups:
   <table class="libs">
     <tr><th>Library</th><th>What it does here</th><th>Alternative</th></tr>
     <tr><td>prometheus_client + Grafana</td><td>Latency, label, confidence and abstention metrics; dashboards and alerts</td><td>OpenTelemetry metrics to any backend; Datadog</td></tr>
-    <tr><td>opentelemetry</td><td>Traces with GenAI semantic-convention attributes</td><td>Langfuse SDK, Phoenix / OpenInference instrumentation</td></tr>
+    <tr><td>opentelemetry</td><td>Traces with standard attribute names for LLM calls</td><td>Langfuse SDK, Phoenix / OpenInference instrumentation</td></tr>
     <tr><td>scipy / numpy / scikit-learn</td><td>PSI, JS divergence, MMD, domain-classifier AUC, k-means</td><td>alibi-detect for packaged detectors</td></tr>
     <tr><td>evidently</td><td>Drift reports and test suites over reference vs current data</td><td>whylogs (open source; WhyLabs shut down its hosted platform), NannyML</td></tr>
     <tr><td>Langfuse / Arize Phoenix</td><td>LLM tracing, prompt versions, judge scores, datasets</td><td>MLflow Tracing, LangSmith</td></tr>
-    <tr><td>presidio</td><td>PII redaction before logging</td><td>GLiNER-based PII models (M5.3), cloud DLP APIs</td></tr>
+    <tr><td>presidio</td><td>PII redaction before logging</td><td>PII models based on GLiNER (M5.3), cloud data loss prevention (DLP) APIs</td></tr>
     <tr><td>lingua</td><td>Language identification for language-mix monitoring</td><td>fastText <code>lid.176</code>, langdetect</td></tr>
     <tr><td>Argilla / Label Studio</td><td>Human review and relabeling queues</td><td>Prodigy, an internal admin UI</td></tr>
   </table>
@@ -533,15 +563,15 @@ groups:
 
   <ul>
     <li><strong>Reference windows.</strong> Keep two. The training/validation data answers "did we leave the training distribution?". A recent known-good production window answers "did something change this week?".</li>
-    <li><strong>Sample sizes.</strong> Drift statistics on 50 requests are noise. Use at least a few hundred requests per window and per segment. For small tenants, widen the window.</li>
-    <li><strong>Cost.</strong> Embedding 2k sampled inputs per hour with a small encoder costs very little. Judging 2% of LLM outputs with a strong model can cost as much as the feature itself. Size the sample to the precision you need.</li>
-    <li><strong>Review throughput.</strong> A reviewer labels on the order of a few hundred short texts per day. Size the daily batch to the team. Otherwise the queue grows into a backlog nobody trusts.</li>
-    <li><strong>Log the model version on every prediction.</strong> Without it, you cannot separate "the world changed" from "we deployed".</li>
+    <li><strong>Sample sizes.</strong> A drift score on 50 requests changes mostly by chance. Use at least a few hundred requests per window and per segment. For small tenants, widen the window.</li>
+    <li><strong>Cost.</strong> Embedding 2k sampled inputs per hour with a small encoder costs very little. Judging 2% of LLM outputs with a strong model can cost as much as the feature itself. Judge only as many outputs as you need for a stable average.</li>
+    <li><strong>Review throughput.</strong> A reviewer labels on the order of a few hundred short texts per day. Match the daily batch to the team. Otherwise the queue grows faster than people can work through it.</li>
+    <li><strong>Log the model version on every prediction.</strong> Without it, you cannot tell whether the data changed or your own release caused the change.</li>
   </ul>
 
   <div class="pitfall callout">
     <div class="co-head">Pitfalls</div>
-    <p><strong>Monitoring only the system level.</strong> Latency and error dashboards stay green through a complete quality collapse. At minimum, add the prediction distribution, confidence and an outcome proxy.</p>
+    <p><strong>Monitoring only the system level.</strong> Latency and error dashboards stay green even when most answers are wrong. At minimum, add the share of each predicted label, the confidence and one proxy metric.</p>
     <p><strong>Paging on drift.</strong> Divergence scores move with seasons and campaigns. If they page on-call, people learn to ignore alerts. Open tickets for drift; page for symptoms.</p>
     <p><strong>Estimating accuracy from targeted samples.</strong> Low-confidence and disagreement samples are much harder than average. Accuracy computed on them underestimates true accuracy. Use the random slice for estimates.</p>
     <p><strong>Logging raw text everywhere.</strong> Traces and review tools become the largest PII store in the company. Redact at the source and set retention.</p>
@@ -561,8 +591,7 @@ groups:
 
   <p>
     Monitor four levels, not one: system, inputs, outputs and outcomes. Log the model version with every
-    prediction. Treat drift as a reason to look and a quality drop as a reason to act. Close the loop:
-    sample production traffic into human review, so the next model learns from this month's mistakes.
+    prediction. Treat drift as a reason to look and a quality drop as a reason to act. Send a sample of production traffic to human review every day, so the next model learns from this month's mistakes.
   </p>
 
   <div class="interview">
@@ -571,7 +600,7 @@ groups:
     <details>
       <summary>How would you monitor a text classifier in production when true labels arrive weeks later?</summary>
       <div>
-        <p>Start with system metrics for availability. Add label-free early warnings and compare them against reference windows. Input descriptors include length, language, fertility and embedding drift. Output descriptors include the predicted label distribution, confidence and abstention rate. Next, add proxy outcome metrics that arrive quickly, such as human overrides, re-routes and escalations. Validate each proxy once against real labels. Send a daily random sample to human review to estimate accuracy directly. Join late labels back by request ID and model version to get a rolling true accuracy. Page on symptoms and outcome proxies; open tickets for drift.</p>
+        <p>I use signals that do not need labels, and I add a small number of labels myself. System metrics show that the service is up. For early warnings, I compare today's data with a period when the model worked well. On the input side I watch text length, language, tokens per word and embedding drift, which is a change in meaning. On the output side I watch the share of each predicted label, the confidence and how often the model abstains. Next, I add proxy metrics that arrive quickly, such as how often agents correct a prediction or escalate. I check once that each proxy really follows true accuracy. Send a daily random sample to human review to estimate accuracy directly. Join late labels back by request ID and model version to get a rolling true accuracy. Page on symptoms and outcome proxies; open tickets for drift.</p>
       </div>
     </details>
 
@@ -585,28 +614,28 @@ groups:
     <details>
       <summary>How do you detect drift in embedding space, and how do you set thresholds?</summary>
       <div>
-        <p>Embed a sample of reference and current inputs with a fixed, versioned embedding model. The cheapest check is the cosine distance between the two centroids. Better checks are a kernel two-sample statistic such as MMD, or a domain classifier trained to separate the two samples. A cross-validated AUC near 0.5 means no detectable difference. The classifier's top-scored examples show what is new. Set thresholds by calibrating on pairs of known-good windows, or with a permutation test. Alert only when the excess persists across several windows.</p>
+        <p>An embedding turns each text into a vector that represents its meaning. I embed a sample of old and current inputs with the same fixed model. The cheapest check is the cosine distance between the two average vectors. A better check is Maximum Mean Discrepancy (MMD), which compares the two groups as a whole, not only their averages. Another is a domain classifier: I train a model to tell old texts from new ones. If its AUC, tested on held-out texts, is near 0.5, it is guessing, so there is no detectable difference. The texts it finds most typical of the new group show what changed. For thresholds, I compute the same score between two normal weeks and alert only well above that. The score must also stay high for several periods.</p>
       </div>
     </details>
 
     <details>
       <summary>What extra monitoring does an LLM-based feature need compared with a classifier?</summary>
       <div>
-        <p>It needs a trace per call with prompt version, model, retrieved context, tool calls, tokens, latency and output, so you can replay a bad answer. It needs cost and token usage per tenant and feature. Quality signals come from a judge: it scores a sampled share of outputs for faithfulness or rubric compliance, and tracks hallucination and refusal rates. Validity signals are schema failures, retries and fallbacks. Security signals are prompt-injection detections and guardrail triggers. Finally, you need provider change detection, because a hosted model can change behavior without any deploy on your side.</p>
+        <p>It needs a trace per call with prompt version, model, retrieved context, tool calls, tokens, latency and output, so you can replay a bad answer. It needs cost and token usage per tenant and feature. For quality, a judge model scores a sample of outputs, for example on whether each claim is supported by the sources. I also track hallucination and refusal rates. For validity, I count outputs that do not match the JSON schema, retries and fallbacks. For security, I count prompt-injection attempts, where input text tries to override the instructions. Finally, I run a fixed set of test prompts regularly, because a hosted model can change behavior without any deploy on our side.</p>
       </div>
     </details>
 
     <details>
       <summary>Design a feedback loop that improves a ticket classifier every month.</summary>
       <div>
-        <p>Log every prediction with the model version and redacted text. Each day, sample a random slice for an unbiased accuracy estimate. Add targeted slices: low confidence, disagreement with a challenger model or LLM judge, and active learning picks (uncertainty plus diversity). Reviewers label them in Argilla or Label Studio, following versioned guidelines. The labels go into a Data Version Control (DVC) snapshot, and a recent slice joins the gold set. A monthly or triggered pipeline retrains the model. The CI gate compares challenger and champion on old and recent slices, and a canary rolls out the winner. Train only on human-verified labels, so the model does not relearn its own errors.</p>
+        <p>Log every prediction with the model version and redacted text. Each day, sample a random slice for an unbiased accuracy estimate. Add targeted slices: low confidence, disagreement with a challenger model or LLM judge, and active learning picks (uncertainty plus diversity). Reviewers label them in Argilla or Label Studio, following versioned guidelines. The labels go into a Data Version Control (DVC) snapshot, and a recent slice joins the gold set. A monthly or triggered pipeline retrains the model. Automated tests compare the new model with the live one on old and recent examples. If it wins, a canary gives it a small share of traffic first. Train only on human-verified labels, so the model does not relearn its own errors.</p>
       </div>
     </details>
 
     <details>
       <summary>You get an alert that the human override rate doubled overnight. What do you do?</summary>
       <div>
-        <p>First confirm the rise is real and sustained. Then check what changed: model or prompt alias, thresholds, service deploys, upstream producers and, for hosted LLMs, provider updates. Segment the overrides by tenant, language, channel, length and class to find the affected slice. Read a sample of overridden examples. Mitigate fast: roll back a bad release, or reduce automation by raising the abstention threshold or routing the slice to a fallback. Then fix forward with labeling and retraining. Finally, add the examples to the gold set and add a monitor for that segment.</p>
+        <p>First confirm the rise is real and sustained. Then check what changed: model or prompt alias, thresholds, service deploys, upstream producers and, for hosted LLMs, provider updates. Split the overrides by tenant, language, channel, length and class to find the affected group. Read a sample of overridden examples. Then limit the damage quickly. If a release caused it, roll it back. If not, raise the abstention threshold so more cases go to people, or send the affected group to a fallback. After that, fix the cause with new labels and retraining. Finally, add the examples to the gold set and add a monitor for that segment.</p>
       </div>
     </details>
   </div>

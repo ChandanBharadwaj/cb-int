@@ -13,22 +13,23 @@
   <h1>Serving Encoders</h1>
 
   <p>
-    An encoder reads the whole input in one forward pass and outputs labels or vectors. It has no
-    generation loop. Classifiers, Named Entity Recognition (NER) taggers, embedding models and re-rankers
-    are all encoders. They are cheap enough to run on CPU and fast enough for a synchronous request path.
-    That holds only if you do four things:
+    An encoder is a model that reads the whole input in one run (a forward pass) and outputs labels or vectors. It has no
+    generation loop, unlike a Large Language Model (LLM), which runs once per output token. Classifiers, Named Entity Recognition (NER) taggers, embedding models (text to vector) and re-rankers (query and document to relevance score)
+    are all encoders. They are cheap enough to run on CPU and fast enough to call while a user waits. That holds only if you do four things:
   </p>
 
   <ul>
-    <li>export them properly</li>
-    <li>batch requests</li>
-    <li>cap sequence length</li>
-    <li>scale on the right signal</li>
+    <li>export them to a format made for serving</li>
+    <li>run several requests together as one batch</li>
+    <li>limit the input length (the sequence length, counted in tokens, which are words or word pieces)</li>
+    <li>add servers based on the right signal, such as queue length</li>
   </ul>
 
   <p>
-    This page takes a fine-tuned encoder from a <code>transformers</code> checkpoint to a load-tested
-    Kubernetes service.
+    This page starts from a checkpoint, which is a saved, trained model on disk. Here it comes from
+    Hugging Face's <code>transformers</code> library. The page ends with a load-tested service on Kubernetes.
+    Read first, if encoders are new to you: <a href="../03-model-families/encoder-only-models.html">Encoder-Only: BERT to ModernBERT</a>
+    and <a href="../04-classification/fine-tuned-encoder-classifier.html">Fine-Tuned Encoder Classifier</a>.
   </p>
 
   <h2>Pipeline at a glance</h2>
@@ -48,17 +49,17 @@
     <div class="stage" role="listitem">
       <span class="st-name">Optimize</span>
       <span class="st-lib">ORTOptimizer · OptimizationConfig</span>
-      <span class="st-note">fuse attention, LayerNorm, GELU</span>
+      <span class="st-note">merge small operations into fewer, faster ones</span>
     </div>
     <div class="stage" role="listitem">
       <span class="st-name">Quantize</span>
       <span class="st-lib">ORTQuantizer · AutoQuantizationConfig</span>
-      <span class="st-note">fp32 → int8 weights</span>
+      <span class="st-note">32-bit floats (fp32) → 8-bit integers (int8)</span>
     </div>
     <div class="stage warn" role="listitem">
       <span class="st-name">Validate</span>
       <span class="st-lib">evaluate · numpy</span>
-      <span class="st-note">gold-set F1 and agreement, before vs after</span>
+      <span class="st-note">compare quality on a labeled test set, before vs after</span>
     </div>
     <div class="stage out" role="listitem">
       <span class="st-name">Package</span>
@@ -92,7 +93,7 @@
     <div class="stage" role="listitem">
       <span class="st-name">Inference</span>
       <span class="st-lib">onnxruntime · InferenceSession.run</span>
-      <span class="st-note">input_ids → logits / vectors</span>
+      <span class="st-note">token ids → raw scores (logits) or vectors</span>
     </div>
     <div class="stage out" role="listitem">
       <span class="st-name">Post-process</span>
@@ -102,26 +103,29 @@
   </div>
 
   <div class="connect callout">
-    <div class="co-head">You already know this shape</div>
+    <div class="co-head">How this compares to an ordinary backend service</div>
     <p>
-      An inference server is a bounded thread pool in front of an expensive resource. A JDBC pool in
-      front of Postgres has the same shape. The micro-batcher works like Kafka's producer batching:
+      An inference server runs a model for its callers. It limits the load on an expensive resource, as a JDBC connection pool does for Postgres. The micro-batcher
+      collects single requests into small groups, like a Kafka producer:
       <code>linger.ms</code> becomes <code>max_wait_ms</code>. Likewise, <code>batch.size</code> becomes
-      <code>max_batch</code>. Readiness probes, circuit breakers and blue-green releases carry over
-      unchanged. Three things are new. Compute cost depends on <em>sequence length</em>. Memory is often
-      native, outside any heap. Accuracy can change when you optimize the model.
+      <code>max_batch</code>. Three things are new. The compute cost of a request depends on how long its text is. Model memory is
+      often allocated outside the language's heap, so heap metrics miss it. And making the model faster can change its answers.
     </p>
   </div>
 
   <h2>Export</h2>
 
   <p>
-    Open Neural Network Exchange (ONNX) is a portable file format for model graphs. ONNX Runtime (ORT)
-    executes it on CPU or GPU without PyTorch. It uses fused kernels: several small operations merged into
-    one routine. Dropping PyTorch shrinks images from several GB to a few hundred MB. Hugging Face's
-    exporter now lives in the <code>optimum-onnx</code> package. Older guides say
-    <code>optimum[exporters]</code>. The command-line interface (CLI) is the shortest route. It infers the
-    task from the model's config.
+    Exporting saves the PyTorch model as a graph: the list of math operations and how they connect.
+    Open Neural Network Exchange (ONNX) is a portable file format for such graphs. ONNX Runtime (ORT)
+    is the engine that runs the file on CPU or GPU.
+  </p>
+
+  <p>
+    ORT is faster, because it merges several small operations into one optimized routine (a fused kernel).
+    Without PyTorch, the container image also shrinks from several GB to a few hundred MB.
+    Hugging Face's exporter now lives in the <code>optimum-onnx</code> package. Older guides say
+    <code>optimum[exporters]</code>. The command-line tool is the shortest route. It reads the task from the model's config file.
   </p>
 
 <pre data-lang="bash"><code>pip install "optimum-onnx[onnxruntime]"      # CPU; use the onnxruntime-gpu extra for CUDA
@@ -135,7 +139,7 @@ optimum-cli export onnx \
 ls ./onnx/ticket-intent/
 # config.json  model.onnx  special_tokens_map.json  tokenizer.json  tokenizer_config.json</code></pre>
 
-  <p>You can run the same export from Python, which is handy inside a training pipeline:</p>
+  <p>You can run the same export from Python, inside a training pipeline. The tokenizer files go in the same folder, because a model works only with the tokenizer it was trained with.</p>
 
 <pre><code># Export: PyTorch checkpoint -&gt; ONNX via optimum's ORTModel classes
 from optimum.onnxruntime import ORTModelForSequenceClassification
@@ -158,11 +162,19 @@ tokenizer.save_pretrained(out)          # ships tokenizer.json next to model.onn
   <h2>Optimize</h2>
 
   <p>
-    Graph optimization rewrites the ONNX graph so it runs faster. It folds constants and removes no-op
-    nodes. It also fuses the many small operations of attention and LayerNorm into single kernels. Levels
-    1 and 2 do not change the numbers the model outputs, so they cost no accuracy. The optimum presets O3
-    and O4 go further. O3 adds a GELU approximation, which can shift outputs slightly. O4 adds fp16 and
-    runs only on GPU.
+    Graph optimization rewrites the ONNX graph so it computes the same result with less work. It does three things:
+  </p>
+
+  <ul>
+    <li>It computes constant parts once, ahead of time (constant folding).</li>
+    <li>It removes operations that do nothing.</li>
+    <li>It merges groups of small operations into one routine. Attention (tokens exchanging information) and LayerNorm (keeping values in a stable range) gain the most.</li>
+  </ul>
+
+  <p>
+    Levels 1 and 2 do not change the numbers the model outputs, so they cost no accuracy. The <code>optimum</code> library
+    also has presets named O1 to O4. O3 replaces GELU, a function used inside each layer, with a faster approximation. That
+    can shift outputs slightly. O4 also uses 16-bit floats (fp16) and runs only on GPU.
   </p>
 
 <pre><code># Optimize: graph fusions with ORTOptimizer (numerically safe at O2)
@@ -183,20 +195,30 @@ optimizer.optimize(save_dir="./onnx/ticket-intent-o2", optimization_config=confi
   <h2>Quantize</h2>
 
   <p>
-    Quantization stores weights as 8-bit integers instead of 32-bit floats. The model file gets about 4×
-    smaller. CPUs with int8 dot-product instructions also run int8 matrix multiplies faster than fp32.
-    Examples are x86 chips with Vector Neural Network Instructions (VNNI) and ARM chips with dot-product
-    extensions. The theory (scales, zero points, per-channel) is in
+    A model's weights are the numbers it learned in training. Quantization stores them as 8-bit integers (int8) instead of
+    32-bit floats (fp32). The model file gets about 4× smaller. It also runs faster on CPUs with special instructions for 8-bit math, such as
+    x86 chips with Vector Neural Network Instructions (VNNI). The catch: 8 bits hold less detail, so some answers can change.
+  </p>
+
+  <p>
+    Weights are fixed, so you can convert them ahead of time. Activations, the values the model computes for each input,
+    are not. Converting them needs a scale: the factor that maps their real range
+    onto the 8-bit range. The two int8 modes below differ in when that scale is computed. The theory is in
     <a href="../../cb-ml-transformers/11-llm-era/quantization-and-inference-stack.html">Quantization &amp; the Inference Stack</a>.
-    This section covers the practical choice.
   </p>
 
   <table class="libs">
     <tr><th>Mode</th><th>How</th><th>Use when</th></tr>
-    <tr><td>Dynamic int8</td><td>Weights quantized offline. Activation scales computed per batch at run time.</td><td>Default for transformer encoders on CPU. Needs no calibration data. Accuracy loss is usually small.</td></tr>
-    <tr><td>Static int8</td><td>Activation ranges measured once on a calibration set and frozen into the graph</td><td>You need more CPU speed. Needs a representative calibration set and more careful accuracy checks.</td></tr>
-    <tr><td>fp16 / bf16</td><td>Half-precision weights and activations</td><td>GPU serving. Near-lossless and about 2× smaller than fp32.</td></tr>
+    <tr><td>Dynamic int8</td><td>Weights are converted offline. Activation scales are computed for each batch at run time.</td><td>Default for transformer encoders on CPU. Needs no sample data. Accuracy loss is usually small.</td></tr>
+    <tr><td>Static int8</td><td>Activation ranges are measured once on sample inputs (a calibration set), then stored in the graph as fixed values</td><td>You need more CPU speed. The sample inputs must look like real traffic, and accuracy needs more careful checks.</td></tr>
+    <tr><td>fp16 / bf16</td><td>Weights and activations stored as 16-bit floats (half precision)</td><td>GPU serving. Almost no accuracy loss, and about 2× smaller than fp32.</td></tr>
   </table>
+
+<p>
+    The code shows both int8 modes. The static version first
+    runs 300 recent tickets through the model to measure the activation ranges. <code>avx512_vnni</code> names the
+    CPU type to target.
+  </p>
 
 <pre><code># Quantize: dynamic int8 (no calibration) and static int8 (with calibration)
 from datasets import load_dataset
@@ -227,20 +249,26 @@ sq.quantize(save_dir="./onnx/ticket-intent-int8-static",
   <h2>Validate</h2>
 
   <p>
-    Never ship a quantized model because "int8 usually loses under 1 point". A gold set is a fixed,
-    human-labeled test set (<a href="../09-evaluation/eval-design-and-gold-sets.html">M9.1</a>). Run the
+    Do not rely on "int8 usually loses under 1 point". Your model may lose more, so measure it on
+    a gold set: a fixed test set labeled by people (see
+    <a href="../09-evaluation/eval-design-and-gold-sets.html">Eval Design &amp; Gold Sets, M9.1</a>). Run the
     same gold set through three models: PyTorch, fp32 ONNX and int8 ONNX. Compare three things:
   </p>
 
   <ul>
-    <li>the task metric</li>
+    <li>the task metric, such as F1 (one score that balances missed labels and wrong labels)</li>
     <li>the <em>agreement rate</em>: the share of inputs where old and new predictions match</li>
-    <li>per-class recall, because quantization error is not spread evenly across classes</li>
+    <li>the score of each class on its own, because quantization can hurt one class and leave the others unchanged</li>
   </ul>
 
   <p>
-    For embedding models, compare cosine similarity between fp32 and int8 vectors. Then re-run your
-    retrieval metric.
+    For an embedding model, compare the fp32 and int8 vectors with cosine similarity (how closely two
+    vectors point the same way). Then re-run your search quality metric.
+  </p>
+
+  <p>
+    The code below prints these numbers. Macro-F1 is the average F1 over all classes, with each class counting equally.
+    The last line is a gate: limits that the int8 model must meet before release.
   </p>
 
 <pre><code># Validate: compare fp32 vs int8 on the gold set before promoting
@@ -272,14 +300,18 @@ print("per-class F1 delta:", np.round(f1_score(gold, p8, average=None) - f1_scor
   <h2>ONNX Runtime sessions and threads</h2>
 
   <p>
-    An <code>InferenceSession</code> loads the graph and allocates memory once. It is expensive to
-    create. It is safe to call <code>run()</code> on it from many threads. Create one session per process
-    at startup and share it. ORT has its own thread pool. <code>intra_op_num_threads</code> sets how many
-    cores one <code>run()</code> uses to parallelize a matrix multiply. The classic mistake is
-    oversubscription: more busy threads than cores. Example: 4 uvicorn workers × 8 intra-op threads on a
-    pod limited to 4 CPUs. That gives 32 busy threads fighting for 4 cores. The Linux Completely Fair
-    Scheduler (CFS) then throttles the pod for exceeding its CPU limit. The result is spikes in p99 latency,
-    the latency that 99% of requests stay under.
+    An <code>InferenceSession</code> is the ORT object that holds a loaded model. Creating it is slow. Calling <code>run()</code> on it from many threads is safe. So create one session per process
+    at startup and share it.
+  </p>
+
+  <p>
+    ORT also has its own thread pool. <code>intra_op_num_threads</code> sets how many cores one <code>run()</code> call
+    uses to split up its math. A common mistake is oversubscription: more busy threads than cores. Example: a pod has a
+    limit of 4 CPUs. It runs 4 uvicorn workers (Python web server processes), and each uses 8 ORT threads.
+    That gives 32 busy threads sharing 4 cores. The pod uses up its CPU limit early in each time slice. The Linux
+    Completely Fair Scheduler (CFS) then pauses it until the next slice. Requests caught in a pause are slow.
+    You see this as spikes in p99 latency, the latency that 99% of requests stay under.
+    The code below avoids it: one shared session, with as many threads as the pod has cores.
   </p>
 
 <pre><code># Inference: one shared session per process, threads sized to the CPU limit
@@ -310,19 +342,20 @@ def run_batch(input_ids: np.ndarray, attention_mask: np.ndarray) -&gt; np.ndarra
     <div class="co-head">Rule of thumb for CPU pods</div>
     <p>
       Run one model process per pod. Set <code>intra_op_num_threads</code> equal to the CPU limit. Scale
-      out with more replicas, not more workers per pod. Set the CPU request equal to the limit, which puts
-      the pod in the Guaranteed Quality of Service (QoS) class. Then the scheduler and ORT agree on how
-      many cores you really have.
+      out with more replicas, not more workers per pod. In Kubernetes, set the CPU and memory requests (what is reserved) equal to the limits (the maximum). This puts
+      the pod in the Guaranteed Quality of Service (QoS) class. Kubernetes then reserves exactly the number of
+      cores that ORT expects.
     </p>
   </div>
 
-  <h2>CPU or GPU: do the throughput arithmetic</h2>
+  <h2>CPU or GPU: compare the cost</h2>
 
   <p>
     An encoder forward pass costs roughly <strong>2 × parameters × tokens</strong> floating-point
     operations (FLOPs). Example: a 110M-parameter base model on a 128-token input needs about
-    2 × 1.1×10⁸ × 128 ≈ 28 GFLOPs (billion FLOPs). That number, plus measured throughput, decides the
-    hardware. The arithmetic below uses illustrative prices and throughputs. Measure your own with the
+    2 × 1.1×10⁸ × 128 ≈ 28 GFLOPs (billion FLOPs). To choose hardware, you also need the measured throughput: how many requests per second (rps) one machine can handle.
+    The code below turns that and an hourly price into a cost per million requests. Utilization is the share of
+    the capacity you use. You pay for the unused share too. The prices and throughputs are illustrative. Measure your own with the
     load test at the end of this page.
   </p>
 
@@ -345,41 +378,48 @@ for util in (0.05, 0.3, 0.8):
 # But at 20 rps average you need ONE GPU (or ONE-TWO CPU pods): absolute spend, not unit cost, decides.</code></pre>
 
   <p>
-    Read the result in two ways. Per unit, a busy GPU is about 7× cheaper in this illustrative example.
-    In absolute terms, a service doing 20 requests per second needs one or two CPU pods. They cost about
-    $0.40 to $0.80 an hour. A GPU node costs more and sits mostly idle. It also adds a GPU node pool to
-    operate. The usual outcome:
+    Read the result in two ways. Per request, a busy GPU is about 7× cheaper in this illustrative example.
+    But look at the total bill too. A service with 20 requests per second needs only one or two CPU pods. They cost about
+    $0.40 to $0.80 an hour. One GPU costs more per hour, sits mostly idle at that load, and adds GPU machines to operate. The usual outcome:
   </p>
 
   <ul>
     <li>On CPU: small and base encoders with short inputs.</li>
-    <li>On GPU: large encoders, long inputs (512+ tokens), bulk embedding backfills, and re-rankers that score 100 pairs per query.</li>
+    <li>On GPU: large encoders, long inputs (512+ tokens), bulk jobs that embed a whole document collection, and re-rankers that score 100 query-document pairs per query.</li>
   </ul>
 
   <h2>Micro-batch</h2>
 
   <p>
-    A single input leaves most of a GPU idle. It also pays a fixed overhead per call: kernel launches,
-    Python code and memory copies. <strong>Dynamic batching</strong> holds incoming requests for a few
-    milliseconds and runs them as one batch. Two knobs control it:
+    A single input leaves most of a GPU idle. Each call also has a
+    fixed cost, such as Python code and memory copies. But requests arrive one at a time. <strong>Dynamic batching</strong> holds them for a few
+    milliseconds and runs them as one batch, which shares that cost. Two settings control it:
   </p>
 
   <ul>
     <li><code>max_batch</code> caps memory and the run time of one batch.</li>
-    <li><code>max_wait_ms</code> caps the extra queueing delay a lone request pays at low load.</li>
+    <li><code>max_wait_ms</code> caps how long a request waits for others to join it.</li>
   </ul>
 
   <p>
-    On CPU the gain is smaller but real. On GPU, batching often raises throughput 5 to 20×. Tune it with
+    On GPU, batching often raises throughput 5 to 20×. On CPU the gain is smaller but still useful. Tune it with
     these rules:
   </p>
 
   <ul>
-    <li><strong>Latency budget.</strong> p99 ≈ <code>max_wait_ms</code> + time to run a full batch + queueing. Example: the service-level objective (SLO) is 50 ms, and a batch of 32 takes 20 ms. Start at <code>max_wait_ms=5</code>.</li>
-    <li><strong>Sort by length.</strong> A batch is padded to its longest member. Sorting a batch by token count cuts wasted compute. Bucketing similar lengths together works too. For offline jobs, sort the whole dataset.</li>
-    <li><strong>Truncation limits.</strong> Attention cost grows with the square of the input length. Pick <code>max_length</code> from the real length distribution. Often the p99 ticket fits in 256 tokens. Reject or chunk anything longer at the API edge.</li>
-    <li><strong>Tokenization is on the request path.</strong> Use the Rust "fast" tokenizer: <code>tokenizers</code>, or <code>AutoTokenizer</code>, which loads it by default. Tokenize the whole batch in one call. The Rust code then runs in parallel outside Python's Global Interpreter Lock (GIL).</li>
+    <li><strong>Latency budget.</strong> p99 ≈ <code>max_wait_ms</code> + time to run a full batch + queueing. Example: your latency target, the service-level objective (SLO), is 50 ms, and a batch of 32 takes 20 ms.
+      Start at <code>max_wait_ms=5</code>. That leaves 25 ms for waiting behind earlier batches.</li>
+    <li><strong>Sort by length.</strong> Short texts are filled up with empty tokens (padding) to match the longest text in the batch. The model spends time on that padding.
+      So batch texts of similar length together. For offline jobs, sort the whole dataset by length.</li>
+    <li><strong>Truncation limits.</strong> Attention cost grows with the square of the input length. Pick <code>max_length</code>, where texts are cut off, from the lengths of your real inputs. Often 99% of tickets fit in 256 tokens. Reject longer texts in the API, or split them into chunks.</li>
+    <li><strong>Tokenizing takes time too.</strong> It runs on every request. Use the fast tokenizer written in Rust: <code>tokenizers</code>, or <code>AutoTokenizer</code>, which loads it by default. Tokenize the whole batch in one call. The Rust code then uses several cores at once. Python's Global Interpreter Lock (GIL) does not hold it back.</li>
   </ul>
+
+  <p>
+    In the service below, each HTTP request puts its text on a queue and waits. One background task takes up
+    to 32 texts, tokenizes them and runs the model once. It turns the raw scores (logits) into probabilities
+    (softmax) and hands each request its own answer. If the queue is full, the API returns 503 at once.
+  </p>
 
 <pre><code># Micro-batch + Tokenize + Inference + Post-process: FastAPI service with an asyncio batcher
 import asyncio, time
@@ -443,28 +483,29 @@ async def classify(req: In):
     return {"label": label, "score": round(score, 4), "model": "ticket-intent@v7-int8"}</code></pre>
 
   <p>
-    <code>run_batch</code> is the ORT function from the previous section. A hand-rolled batcher works
-    for one model. For several models, or for GPU-grade batching, use a server that already batches.
+    <code>run_batch</code> is the ORT function from the previous section. Writing your own batcher is fine
+    for one model. For several models, or for heavy GPU traffic, use a server that already does the batching.
   </p>
 
   <h2>Text Embeddings Inference (TEI)</h2>
 
   <p>
-    Hugging Face <strong>Text Embeddings Inference</strong> (TEI) is a Rust server for encoder models.
-    It batches requests by token count. It uses Flash Attention (a fast, memory-efficient attention
-    kernel) on GPU, and ONNX or Candle on CPU. It exports Prometheus metrics. It has four endpoints:
+    Hugging Face <strong>Text Embeddings Inference</strong> (TEI) is a ready-made server for encoder models, written in Rust.
+    You start its container with a model name and get an HTTP API. It limits each batch by total tokens, so a few long texts
+    do not overload it. On GPU it uses Flash Attention, a faster way to compute attention
+    with less memory. On CPU it uses ONNX or Candle (a Rust machine learning library). It
+    exports Prometheus metrics. It has four main endpoints:
   </p>
 
   <ul>
-    <li><code>/embed</code>: dense vectors</li>
-    <li><code>/embed_sparse</code>: SPLADE-style sparse vectors</li>
-    <li><code>/rerank</code>: cross-encoder re-rankers</li>
-    <li><code>/predict</code>: sequence classifiers</li>
+    <li><code>/embed</code>: ordinary (dense) embedding vectors</li>
+    <li><code>/embed_sparse</code>: sparse vectors (one weight per vocabulary word, mostly zeros), from models such as SPLADE</li>
+    <li><code>/rerank</code>: re-rankers (cross-encoders, which read the query and the document together)</li>
+    <li><code>/predict</code>: classifiers that give one label per text</li>
   </ul>
 
   <p>
-    For standard embedding, re-ranker and classifier models, TEI removes the need to write a service at
-    all.
+    For standard embedding, re-ranker and classifier models, TEI means you do not write a service at all. The commands below start TEI, then call two endpoints.
   </p>
 
 <pre data-lang="bash"><code># GPU image (CPU: ghcr.io/huggingface/text-embeddings-inference:cpu-1.10)
@@ -481,6 +522,10 @@ curl -s localhost:8080/embed  -H 'content-type: application/json' \
 curl -s localhost:8080/rerank -H 'content-type: application/json' \
   -d '{"query": "double charge refund", "texts": ["Refund policy ...", "Shipping times ..."]}'
 # [{"index":0,"score":0.97},{"index":1,"score":0.02}]          (illustrative)</code></pre>
+
+<p>
+    From Python, reuse connections and set a short timeout, so a slow model server cannot block your own service.
+  </p>
 
 <pre><code># Calling TEI from Python with connection pooling and a timeout
 import httpx
@@ -499,10 +544,10 @@ print(len(vecs[0]))      # 768 for bge-base</code></pre>
   <h2>NVIDIA Triton and the other servers</h2>
 
   <p>
-    NVIDIA Triton Inference Server serves many models and frameworks from one process. Since 2025 NVIDIA
-    brands it <strong>NVIDIA Dynamo Triton</strong>. You configure a server-side dynamic batcher per model.
-    Pick Triton when a GPU fleet hosts many models. Also pick it when you need ensembles, where tokenizer,
-    model and post-processing run as one server-side pipeline.
+    NVIDIA Triton Inference Server is a general model server. One process can host many models from different frameworks. Since 2025 NVIDIA calls it <strong>NVIDIA Dynamo Triton</strong>. It batches for you, with limits per model.
+    Pick Triton when a group of GPU servers hosts many models. Also pick it when the server should run a chain of
+    steps, such as tokenizer, model and post-processing (an ensemble). The config below describes one model: its inputs, outputs, batching limits
+    and number of copies.
   </p>
 
 <pre data-lang="text"><code># model_repository/ticket_intent/config.pbtxt   (model file at ticket_intent/1/model.onnx)
@@ -520,22 +565,26 @@ instance_group [ { kind: KIND_GPU, count: 2 } ]</code></pre>
 
   <table class="libs">
     <tr><th>Server</th><th>Strengths</th><th>Trade-offs</th><th>Pick it when</th></tr>
-    <tr><td>Custom FastAPI + ORT</td><td>Full control, tiny image, easy custom pre/post-processing</td><td>You own batching, metrics, back-pressure</td><td>One or two CPU models with bespoke logic</td></tr>
+    <tr><td>Custom FastAPI + ORT</td><td>Full control, tiny image, easy custom pre/post-processing</td><td>You write and maintain batching, metrics and overload handling yourself</td><td>One or two CPU models with custom logic</td></tr>
     <tr><td>TEI</td><td>No code for embeddings, re-rankers or classifiers. Token-based batching and built-in metrics.</td><td>Only supported encoder architectures. Little room for custom logic.</td><td>Embedding, re-ranking, standard classification</td></tr>
     <tr><td>Triton (Dynamo Triton)</td><td>Multi-model, multi-framework, per-model dynamic batching, ensembles, GPU sharing</td><td>Steeper learning curve, config files, large images</td><td>A GPU platform serving many models</td></tr>
     <tr><td>TorchServe</td><td>Formerly PyTorch's official server</td><td>In limited maintenance since 2025: no planned fixes or security patches</td><td>Existing deployments only; do not start new ones</td></tr>
-    <tr><td>BentoML</td><td>Python-first services, adaptive batching, packaging into "Bentos", BentoCloud</td><td>Another framework abstraction to learn</td><td>Python teams that want batching and packaging without deep Kubernetes work</td></tr>
-    <tr><td>Ray Serve</td><td>Python composition of many models, fractional GPUs, autoscaling inside Ray</td><td>You run a Ray cluster</td><td>Multi-step pipelines, mixed CPU/GPU stages, teams already on Ray</td></tr>
-    <tr><td>KServe</td><td>Kubernetes custom resource (<code>InferenceService</code>), canary rollouts, scale-to-zero via Knative. Hosts Triton and Hugging Face runtimes.</td><td>Platform-level install and operations</td><td>A platform team standardizing model serving on Kubernetes</td></tr>
+    <tr><td>BentoML</td><td>Services in Python, batching that adapts to load, model and code packed in one bundle (a "Bento"). BentoCloud is the hosted version.</td><td>One more framework to learn</td><td>Python teams that want batching and packaging without deep Kubernetes work</td></tr>
+    <tr><td>Ray Serve</td><td>Combines many models in Python, lets models share a GPU, and autoscales. Part of Ray, a framework for running Python on many machines.</td><td>You must run a Ray cluster</td><td>Multi-step pipelines, mixed CPU/GPU stages, teams already on Ray</td></tr>
+    <tr><td>KServe</td><td>A model server is one Kubernetes resource (<code>InferenceService</code>). Canary rollouts (a new version gets a small share of traffic first). Zero pods when idle, via the Knative add-on. Hosts Triton and Hugging Face servers.</td><td>Must be installed and operated for the whole cluster</td><td>A platform team standardizing model serving on Kubernetes</td></tr>
   </table>
 
   <h2>Warm-up, health and readiness</h2>
 
   <p>
-    The first <code>run()</code> on a fresh session allocates memory arenas and picks kernels. On GPU,
-    the first batch of each new shape can take seconds. So run a warm-up batch of the maximum shape in the
-    startup hook, here the FastAPI <code>lifespan</code> above. Only then report ready. Map the probes the
-    same way you map Spring Boot Actuator's liveness and readiness groups.
+    The first <code>run()</code> on a new session is slow, because it allocates its working memory. On GPU,
+    the first batch of each new shape (batch size and text length) can take seconds. So run one dummy batch of the maximum size at startup (a warm-up), and only then report ready. In the FastAPI service above, the
+    <code>lifespan</code> function does it.
+  </p>
+
+  <p>
+    The deployment file below sets three Kubernetes probes. Startup gives the model time to load. Readiness decides whether the pod gets
+    traffic. Liveness decides whether it is restarted. Spring Boot Actuator has the same liveness and readiness groups.
   </p>
 
 <pre data-lang="yaml"><code># deployment.yaml (excerpt)
@@ -559,20 +608,21 @@ containers:
       failureThreshold: 3</code></pre>
 
   <p>
-    Keep <code>/livez</code> minimal: it only proves the event loop answers. Make <code>/readyz</code>
-    check two things: warm-up finished, and the queue is below a high-water mark. Then an overloaded pod
-    drops out of the Kubernetes Service until it drains. Never call the model inside the liveness probe. A
+    Keep <code>/livez</code> minimal: it only proves that the process still answers. Make <code>/readyz</code>
+    check two things: the warm-up has finished, and the queue is below a limit you set. Then an overloaded pod
+    receives no new requests until it has worked through its queue. Never call the model inside the liveness probe. A
     slow batch would fail the probe, and Kubernetes would restart a healthy pod.
   </p>
 
   <h2>Autoscaling on Kubernetes</h2>
 
   <p>
-    The Horizontal Pod Autoscaler (HPA) usually scales on CPU. That works tolerably for CPU-bound
-    encoder pods. It fails for GPU pods, where CPU stays low while the GPU saturates. It also fails for
-    anything with a queue. Scale on the signal that predicts latency: <strong>queue depth</strong>,
-    in-flight requests per pod, or p95 latency. KEDA (Kubernetes Event-driven Autoscaling) turns any
-    Prometheus query into an HPA metric.
+    The Horizontal Pod Autoscaler (HPA) is the part of Kubernetes that adds and removes pods. It usually looks at CPU use.
+    That works well enough for encoders that run on CPU. It fails on GPU pods, because the CPU stays quiet while the GPU
+    is full. It also reacts late when requests queue, because waiting requests use no CPU. So scale on a signal that
+    predicts latency: <strong>queue depth</strong> (how many requests are waiting),
+    requests in progress per pod, or p95 latency (the time 95% of requests stay under). KEDA (Kubernetes Event-driven Autoscaling)
+    is an add-on that lets the HPA use any Prometheus query. The config below adds a replica for about every 32 waiting requests.
   </p>
 
 <pre data-lang="yaml"><code>apiVersion: keda.sh/v1alpha1
@@ -598,19 +648,24 @@ spec:
 
   <p>
     Scaling out takes time. A GPU node can take minutes to provision. A pod can take 30 to 90 seconds to
-    pull a multi-GB image and warm up. Keep headroom with <code>minReplicaCount</code>. Pre-pull images
-    with a DaemonSet or image streaming. Use scale-to-zero only for asynchronous or batch workloads.
+    pull a multi-GB image and warm up. Traffic can rise faster than that, so keep spare pods running with <code>minReplicaCount</code>. Download images to each node
+    ahead of time, for example with a DaemonSet (a pod that runs on every node). Use scale-to-zero only for asynchronous or batch workloads.
   </p>
 
   <h2>Smaller models and caching</h2>
 
   <p>
-    The largest serving win is usually a smaller model. One option is distillation: train a small
-    student model to copy a large teacher, or a Large Language Model (LLM)
-    (<a href="../08-fine-tuning/distilling-llm-to-small-model.html">M8.3</a>). Another option is to start
+    A smaller model usually saves more than any other step on this page. One option is distillation: train a small
+    student model to copy the answers of a large teacher model, which can be an LLM
+    (<a href="../08-fine-tuning/distilling-llm-to-small-model.html">Distilling an LLM into a Small Model, M8.3</a>). Another option is to start
     from a small encoder. A 6-layer MiniLM or <code>bge-small</code> (33M parameters) costs roughly 3 to 4×
-    less than a 110M base model at the same length. Some embedding models are trained with Matryoshka
-    loss. You can truncate their vectors (768 → 256 dims) to shrink the index, at a small quality cost.
+    less than a 110M base model at the same length. Some embedding models are trained with Matryoshka loss, which puts the most important information in the first
+    numbers of each vector. You can then keep only the first 256 of 768 numbers. The search index shrinks, at a small quality cost.
+  </p>
+
+  <p>
+    A cache avoids the model call when the same text comes in again. The key below is a
+    hash of the text plus the model version, so a model update never returns old answers.
   </p>
 
 <pre><code># Cache lookup: exact-match result cache keyed by normalized text + model revision
@@ -633,26 +688,27 @@ async def classify_cached(text: str):
     return result</code></pre>
 
   <p>
-    Caching pays off for repeated inputs such as search queries, product titles and templated
-    notifications. For free-text tickets the hit rate is usually low. For document embeddings, store the
+    Caching helps when inputs repeat, as with search queries, product titles and notifications made from a
+    template. Tickets that people write themselves are rarely identical, so few of them hit the cache. For document embeddings, store the
     vector with the document. Recompute it only when the text or the model revision changes.
   </p>
 
   <h2>Load testing and reading percentiles</h2>
 
   <p>
-    Load-test with the real length distribution, not one short sentence repeated. A test with 20-token
-    inputs says nothing about the 400-token tail. Report three percentiles at increasing request rates:
+    Load-test with a sample of real inputs, long and short, not one short sentence repeated. A test with 20-token
+    inputs says nothing about how the service handles the 400-token ones. Report three percentiles at increasing request rates:
   </p>
 
   <ul>
-    <li>p50: the typical request</li>
-    <li>p95: what most users feel at a bad moment</li>
-    <li>p99: what your SLO and timeouts must survive</li>
+    <li>p50: half of all requests are faster than this, so it shows the typical request</li>
+    <li>p95: 1 request in 20 is slower than this</li>
+    <li>p99: 1 request in 100 is slower than this; set your SLO and timeouts with it in mind</li>
   </ul>
 
   <p>
-    Then find the knee where p99 bends upward. That request rate is your per-pod capacity.
+    As you raise the rate, p99 stays flat for a while and then climbs sharply. The rate where it starts to climb is the
+    capacity of one pod. The first script below uses Locust, a load-testing tool in Python.
   </p>
 
 <pre><code># locustfile.py: realistic inputs sampled from production-like texts
@@ -671,6 +727,11 @@ class ClassifyUser(HttpUser):
 # locust -f locustfile.py --host http://ticket-intent:8000 -u 200 -r 20 -t 5m --headless --csv out
 # out_stats.csv: Median, 95%, 99% response times and Requests/s per endpoint</code></pre>
 
+<p>
+    The second uses k6, a load-testing tool with JavaScript scripts. It sends 300 requests every second, no matter how fast the
+    server replies.
+  </p>
+
 <pre data-lang="javascript"><code>// k6: open model (constant arrival rate) avoids coordinated omission
 import http from 'k6/http';
 export const options = {
@@ -686,10 +747,10 @@ export default function () {
 }</code></pre>
 
   <p>
-    Prefer an <em>open</em> workload for capacity tests: a fixed arrival rate, as in the k6 scenario. A
-    closed workload has N users, and each waits for a reply before sending again. When the server slows, a
-    closed workload sends less, which hides queueing delay. This error is called "coordinated omission".
-    It makes p99 look far better than production will be.
+    For capacity tests, prefer a fixed arrival rate, as in the k6 script. This is called an <em>open</em> workload. In a
+    closed workload, as in the Locust script, a fixed number of users each wait for a reply before they send again. When the server gets slow, a
+    closed workload also sends less, so queues stay short. Real users do not. This measurement error is called "coordinated omission".
+    It makes p99 look far better than it will be in production.
   </p>
 
   <h2>Libraries on this page</h2>
@@ -703,23 +764,23 @@ export default function () {
     <tr><td>text-embeddings-inference</td><td>Ready-made server for embed / rerank / predict</td><td>Infinity, Triton, self-written service</td></tr>
     <tr><td>Triton Inference Server</td><td>Multi-model GPU serving with dynamic batching</td><td>KServe, Ray Serve, BentoML</td></tr>
     <tr><td>KEDA</td><td>Autoscale on Prometheus queue depth or latency</td><td>HPA with Prometheus Adapter custom metrics</td></tr>
-    <tr><td>redis</td><td>Result and embedding cache</td><td>Postgres table keyed by hash; in-process LRU</td></tr>
-    <tr><td>locust / k6</td><td>Load tests, percentiles, capacity knee</td><td>Gatling (familiar from JVM land), vegeta</td></tr>
+    <tr><td>redis</td><td>Result and embedding cache</td><td>Postgres table keyed by hash; an in-process cache that drops the least recently used entries (LRU)</td></tr>
+    <tr><td>locust / k6</td><td>Load tests, percentiles, capacity of one pod</td><td>Gatling (common in Java and Scala teams), vegeta</td></tr>
   </table>
 
   <h2>In production</h2>
 
   <ul>
     <li><strong>Typical numbers (illustrative, measure yours).</strong> Take a quantized base encoder at 128 tokens on a 4 to 8 vCPU pod. Expect single-digit to low tens of milliseconds per request. With batching, expect a few hundred requests per second per pod. A small encoder is several times faster. Embedding a 10M-document corpus is a GPU batch job measured in hours. On CPU it would take days.</li>
-    <li><strong>Memory.</strong> fp32 weights take about 4 bytes × parameters (110M → ~440 MB). int8 takes about a quarter of that. ORT arenas add activation memory proportional to batch × length². Size pod memory from a load test at <code>max_batch</code> × <code>max_length</code>, not from the file size.</li>
+    <li><strong>Memory.</strong> fp32 weights take about 4 bytes × parameters (110M → ~440 MB). int8 takes about a quarter of that. ORT also needs working memory for the intermediate values. It grows with batch × length², because attention compares every token with every other token. Size pod memory from a load test at <code>max_batch</code> × <code>max_length</code>, not from the file size.</li>
     <li><strong>Image size and cold start.</strong> A PyTorch + CUDA image is several GB. An ORT CPU image with an int8 model is a few hundred MB and starts in seconds.</li>
-    <li><strong>Version everything that touches numerics.</strong> The ORT version, ONNX opset, quantization config and tokenizer file belong in the release manifest (<a href="versioning-ci-and-registry.html">M10.3</a>).</li>
-    <li><strong>Metrics to export</strong>: request latency histogram, batch size histogram, queue depth, input token length and prediction distribution (<a href="monitoring-drift-and-feedback.html">M10.4</a>).</li>
+    <li><strong>Record the version of everything that can change the model's outputs.</strong> That means the ORT version, the ONNX opset (its operation list version), the quantization config and the tokenizer file. They belong in the release manifest (<a href="versioning-ci-and-registry.html">Versioning, CI &amp; Registry, M10.3</a>).</li>
+    <li><strong>Metrics to export</strong>: request latency histogram, batch size histogram, queue depth, input token length, and how often each label is predicted (<a href="monitoring-drift-and-feedback.html">Monitoring, Drift &amp; Feedback Loops, M10.4</a>).</li>
   </ul>
 
   <div class="pitfall callout">
     <div class="co-head">Pitfalls</div>
-    <p><strong>Thread oversubscription.</strong> Several workers each use all cores inside a CPU-limited container. Symptoms: normal p50, p99 several times higher, and rising CFS throttling metrics. Fix: one process per pod, with threads equal to the CPU limit.</p>
+    <p><strong>Thread oversubscription.</strong> Several workers each use all cores inside a CPU-limited container. Symptoms: p50 is normal, p99 is several times higher, and the metric for paused CPU time (CFS throttling) rises. Fix: one process per pod, with threads equal to the CPU limit.</p>
     <p><strong>Quantizing without a gold-set check.</strong> Average accuracy barely moves while one minority class loses ten points. Always compare per-class metrics and agreement before and after.</p>
     <p><strong>Tokenizer mismatch.</strong> Serving differs from training in <code>tokenizer.json</code>, lowercasing or <code>max_length</code>. Quality then drops without any error. Ship the exported tokenizer next to the model and load it from there.</p>
     <p><strong>Unbounded queues.</strong> A queue without a limit turns overload into memory growth and timeouts for everyone. Bound it and return 503 early so clients back off.</p>
@@ -739,9 +800,9 @@ export default function () {
   <h2>If you remember one thing</h2>
 
   <p>
-    Export to ONNX and quantize. Prove on the gold set that nothing important moved. Serve one shared
-    session per process behind a bounded micro-batcher. Cap input length and scale on queue depth. Decide
-    CPU versus GPU with arithmetic on your real traffic, not on per-unit benchmarks.
+    Export the model to ONNX and quantize it. Prove on the gold set that the answers are still good. Serve one shared
+    session per process, behind a small batcher with a limited queue. Limit the input length, and add pods when the queue grows. Choose
+    CPU or GPU by the total cost at your real traffic, not by the cost per request of a fully busy machine.
   </p>
 
   <div class="interview">
@@ -750,42 +811,42 @@ export default function () {
     <details>
       <summary>Walk me through taking a fine-tuned BERT classifier to a low-latency production service.</summary>
       <div>
-        <p>Export to ONNX with optimum. Apply graph optimization; its fusions do not change the outputs. Then apply dynamic int8 quantization for CPU. Validate on the gold set with an explicit tolerance: macro-F1, per-class F1 and agreement with the fp32 model. Serve with ONNX Runtime, one session per process, and intra-op threads equal to the CPU limit. Use the fast tokenizer with a fixed max_length. Put a bounded micro-batcher with a small max wait in front of the model. Warm up before reporting ready, and export latency and queue metrics. Load-test with a realistic length distribution to find per-pod capacity. Then autoscale on queue depth or in-flight requests.</p>
+        <p>First I export the model to ONNX, a portable model format, with Hugging Face's optimum library. Then I apply graph optimization, which merges small operations without changing the outputs. For CPU I also apply dynamic int8 quantization, which stores the weights as 8-bit integers. Because that can change answers, I compare it with the original 32-bit (fp32) model on a labeled gold set. I check macro-F1, per-class F1 and how often the two models agree, against limits set in advance. I serve with ONNX Runtime: one session per process, and as many threads as the CPU limit. I use the fast tokenizer with a fixed maximum length. In front of the model I put a small batcher with a limited queue and a short maximum wait. The service runs a warm-up batch before it reports ready, and it exports latency and queue metrics. Load-test with a realistic length distribution to find per-pod capacity. Then autoscale on queue depth or in-flight requests.</p>
       </div>
     </details>
 
     <details>
       <summary>Dynamic vs static quantization: what is the difference and which do you pick for a transformer encoder?</summary>
       <div>
-        <p>Both store weights as int8. Dynamic quantization computes activation scales per batch at run time. It needs no calibration data and adapts to each input. Static quantization measures activation ranges once on a calibration set and bakes them into the graph. It is faster, but outliers hurt it, and so does calibration data that does not match production. For transformer encoders on CPU, dynamic is the usual default. Transformer activations have outliers, and fixed static ranges lose precision on them. I would try static only if dynamic misses the latency target. Then I would use a representative calibration set and check accuracy per class.</p>
+        <p>Both store the weights as 8-bit integers. They differ in how they treat activations, the values the model computes for each input. To fit activations into 8 bits you need their range. Dynamic quantization measures the range for each batch at run time. It needs no sample data and adapts to each input. Static quantization measures the range once, on a calibration set, and keeps it fixed. It is faster, but it loses accuracy if the calibration data does not look like production. For transformer encoders on CPU, dynamic is the usual default. Their activations contain a few very large values (outliers), and a fixed range that covers them leaves little precision for normal values. I would try static only if dynamic misses the latency target. Then I would use a representative calibration set and check accuracy per class.</p>
       </div>
     </details>
 
     <details>
       <summary>How do you choose max batch size and max wait for a dynamic batcher?</summary>
       <div>
-        <p>Start from the latency SLO. The worst-case added latency is roughly the max wait plus the time to run a full batch. Measure batch latency at several sizes. Pick the largest batch whose run time fits inside the budget with margin. Set the wait to a few milliseconds. Memory also bounds the max batch, since activations scale with batch × sequence length². Then load-test at rising arrival rates. If throughput keeps rising with batch size and p99 stays within the SLO, increase both knobs. At low traffic the wait mostly adds latency, so keep it small.</p>
+        <p>Start from the latency target (SLO). A batcher holds requests briefly and runs them together. The worst-case added latency is roughly the max wait plus the time to run a full batch. Measure batch latency at several sizes. Pick the largest batch whose run time fits inside the budget with margin. Set the wait to a few milliseconds. Memory also limits the batch size, because working memory grows with batch × sequence length². Then load-test at rising arrival rates. If throughput keeps rising with batch size and p99 stays within the SLO, increase both settings. At low traffic there are few requests to batch, so the wait mostly adds latency. Keep it small.</p>
       </div>
     </details>
 
     <details>
       <summary>When would you serve an encoder on GPU rather than CPU?</summary>
       <div>
-        <p>Use a GPU when sustained traffic keeps it busy. Also use one for long inputs (hundreds of tokens, where attention dominates) and for large models. Bulk jobs fit GPUs too, such as embedding a corpus or re-ranking many pairs per query. The arithmetic is cost per hour divided by achieved throughput at realistic utilization. Per unit, a busy GPU wins. But a service with modest traffic pays for an idle GPU and for operating a GPU node pool. Small or base encoders with short inputs and moderate traffic are usually cheaper and easier to run on CPU with int8.</p>
+        <p>Use a GPU when sustained traffic keeps it busy. Also use one for long inputs (hundreds of tokens, where attention dominates) and for large models. Bulk jobs fit GPUs too, such as embedding a corpus or re-ranking many pairs per query. The arithmetic is cost per hour divided by achieved throughput at realistic utilization. Per request, a busy GPU is cheaper. But a service with modest traffic pays for a GPU that is mostly idle, and for the work of operating GPU machines. Small or base encoders with short inputs and moderate traffic are usually cheaper and easier to run on CPU with 8-bit (int8) weights.</p>
       </div>
     </details>
 
     <details>
       <summary>Your encoder service has fine p50 but p99 is ten times higher. What do you check?</summary>
       <div>
-        <p>First check the input length distribution. Long inputs, and padding to the longest batch member, inflate tail latency. So check truncation and length-sorting. Next check thread oversubscription and CPU throttling in the container; both show up as tail spikes. Then check queueing. Does queue depth grow at peak? Is the batcher's max wait too high? Do garbage collection (GC) pauses or tokenizing on the event loop cause stalls? Finally, check cold starts after scale-out without warm-up, and noisy neighbors on shared nodes. Percentile metrics broken down by input length bucket usually point at the cause.</p>
+        <p>First check the input length distribution. Long inputs are slow. They also slow down short inputs in the same batch, because every text is padded to the longest one. So check that long texts are truncated and that similar lengths are batched together. Next check the threads. With more busy threads than cores, the container hits its CPU limit and gets paused. Then check queueing. Does the queue grow at peak? Is the batcher's maximum wait too high? Does garbage collection (GC) or tokenizing block the event loop? Finally, check for new pods that take traffic without a warm-up, and for other workloads competing on the same machine. Splitting the latency percentiles by input length usually points at the cause.</p>
       </div>
     </details>
 
     <details>
       <summary>TEI, Triton, or your own FastAPI service: how do you decide?</summary>
       <div>
-        <p>If the model is a standard embedding, re-ranker or sequence classifier, TEI is the default. It gives batching, metrics and good performance with no code. Triton fits better when a platform hosts many models across frameworks on shared GPUs. It also fits when you need server-side ensembles; KServe can host Triton for this. I write my own FastAPI service when pre- or post-processing is custom, the model is small and CPU-only, or I need tight control. Then I own batching, back-pressure and metrics myself. I would avoid TorchServe for new work, because it is in limited maintenance.</p>
+        <p>If the model is a standard embedding model, re-ranker or text classifier, I start with TEI, Hugging Face's ready-made server for encoders. It gives batching, metrics and good performance with no code. Triton, NVIDIA's general model server, fits better when a platform hosts many models from different frameworks on shared GPUs. It can also run tokenizer, model and post-processing as one chain on the server. KServe can run Triton on Kubernetes. I write my own FastAPI service when pre- or post-processing is custom, the model is small and CPU-only, or I need tight control. Then I have to build batching, overload handling and metrics myself. I would avoid TorchServe for new work, because it is in limited maintenance.</p>
       </div>
     </details>
   </div>
