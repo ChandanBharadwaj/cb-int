@@ -1,0 +1,543 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Time Series &amp; Forecasting · cb-ml</title>
+  <meta name="description" content="Forecasting for beginners: trend and seasonality, simple baselines, rolling-origin tests, exponential smoothing by hand, lag features with boosted trees, and prediction intervals. With an interactive chart, Python and Postgres.">
+  <script>(function(){try{var t=localStorage.getItem('cbml-theme');if(t)document.documentElement.setAttribute('data-theme',t);}catch(e){}})();</script>
+  <link rel="stylesheet" href="assets/styles.css">
+  <link rel="stylesheet" href="assets/viz/viz.css">
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/styles/github-dark.min.css">
+  <script defer src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js"></script>
+  <script defer src="assets/app.js"></script>
+  <script src="assets/viz/viz.js"></script>
+</head>
+<body>
+  <a class="skip" href="#main">Skip to content</a>
+
+  <header class="topbar">
+    <button id="menuBtn" class="iconbtn" aria-label="Open navigation" aria-expanded="false">☰</button>
+    <a class="topbar__brand" href="index.html"><span class="logo">ml</span> cb-ml</a>
+    <span class="topbar__spacer"></span>
+    <button id="themeBtn" class="iconbtn" aria-label="Toggle theme">☾</button>
+  </header>
+
+  <aside id="drawer" class="drawer" aria-label="Site navigation">
+    <div class="drawer__head">
+      <span class="logo">ml</span>
+      <div><div class="drawer__title">cb-ml</div><div class="drawer__sub">AI/ML · GenAI interview prep</div></div>
+    </div>
+    <nav id="drawerNav"></nav>
+  </aside>
+  <div id="scrim" class="scrim"></div>
+
+  <main id="main">
+    <span class="eyebrow">Part 2 · Classical ML in Depth</span>
+    <h1>Time Series &amp; Forecasting</h1>
+    <p class="lede">
+      How many orders will arrive each day in the next two weeks? How much stock do we need? How many drivers on Saturday? The answers lie in
+      the past of the same number, and here the order of the rows matters. This page starts with a forecast you can do in your head. By
+      the end you can build a stronger one, test it without looking into the future, and say when the simple one is good enough.
+    </p>
+    <div class="prereq"><b>Read first</b> <a href="ml-regression.html">Regression: Predicting a Number</a> <span>·</span> <a href="ml-validation-tuning.html">Validation &amp; Hyperparameter Tuning</a></div>
+
+    <div class="callout ladder">
+      <div class="callout__title">Where this sits on the ladder</div>
+      <strong>Rung 0 to 2: from a rule to classical ML.</strong> “Same day last week” is one line of SQL. Exponential smoothing and boosted trees
+      train in seconds on a normal CPU. Climb only as far as the test results justify.
+      <div class="chips"><span class="chip cpu">CPU</span><span class="chip cost">cheap</span><span class="chip">e.g. orders, stock, staff, load</span></div>
+    </div>
+
+    <div class="keyterms" aria-label="Key terms on this page">
+      <div class="keyterms__title">Key terms on this page</div>
+      <dl>
+        <div><dt>Time series</dt><dd>One value per time step, in order, such as orders per day.</dd></div>
+        <div><dt>Trend</dt><dd>The slow movement up or down.</dd></div>
+        <div><dt>Seasonality</dt><dd>A pattern that repeats after a fixed time, such as busy Saturdays every week.</dd></div>
+        <div><dt>Horizon</dt><dd>How far ahead you predict, such as 14 days.</dd></div>
+        <div><dt>Origin</dt><dd>The moment the forecast is made. Only data from before it may be used.</dd></div>
+        <div><dt>Backtest</dt><dd>Repeating the forecast at several past origins and comparing it with what really happened.</dd></div>
+        <div><dt>Exponential smoothing</dt><dd>An average of the past in which recent values count more.</dd></div>
+        <div><dt>Lag</dt><dd>An earlier value of the series, used as a feature. Lag 14 is the value 14 days ago.</dd></div>
+        <div><dt>WAPE</dt><dd>Weighted Absolute Percentage Error: all errors added up, divided by all real values added up.</dd></div>
+        <div><dt>Prediction interval</dt><dd>A range that should contain the real value in, for example, 90% of the cases.</dd></div>
+      </dl>
+    </div>
+
+    <nav class="toc" aria-label="On this page">
+      <div class="toc__title">On this page</div>
+      <ol>
+        <li><a href="#different">What makes time different</a></li>
+        <li><a href="#parts">Trend, seasonality and noise</a></li>
+        <li><a href="#baseline">Start with a baseline</a></li>
+        <li><a href="#backtest">Test honestly: the rolling origin</a></li>
+        <li><a href="#metrics">Measure the error: MAE, WAPE, MASE</a></li>
+        <li><a href="#smoothing">Exponential smoothing by hand</a></li>
+        <li><a href="#arima">ARIMA in plain words</a></li>
+        <li><a href="#trees">Boosted trees on lags and calendar</a></li>
+        <li><a href="#more">Many series, ranges, and foundation models</a></li>
+        <li><a href="#sql">The daily table in Postgres: gaps and late data</a></li>
+        <li><a href="#code">Code: baselines against smoothing and trees</a></li>
+        <li><a href="#mistakes">Common mistakes</a></li>
+        <li><a href="#when">When to use which method</a></li>
+        <li><a href="#qa">Interview Q&amp;A</a></li>
+      </ol>
+    </nav>
+
+    <h2 id="different">What makes time different</h2>
+    <p>In most tables you can shuffle the rows and nothing is lost. In a time series you cannot. Three things follow:</p>
+    <ul>
+      <li><strong>Neighbors are alike.</strong> A strong Tuesday is often followed by a strong Wednesday. So 365 days contain less information than 365 independent rows.</li>
+      <li><strong>The future is not in the training data.</strong> You always predict outside the time range you trained on, and the world changes.</li>
+      <li><strong>A random split cheats.</strong> If the model trains on Monday and Wednesday, predicting Tuesday is easy. In real use you never have the Wednesday. So split by time: train on the past, test on what came after.</li>
+    </ul>
+
+    <h2 id="parts">Trend, seasonality and noise</h2>
+    <p>
+      Many business series can be read as three parts. Say the average is 200 orders per day and grows by 3 per week (the trend). Saturdays are 40% above the average (the seasonality). What is left over is
+      <strong>noise</strong>: random differences that no model can predict. A Saturday in week 10 then gives about (200 + 30) × 1.4 = 322, plus or minus the noise.
+    </p>
+    <p>
+      The parts can be added (“Saturdays bring 80 more orders”) or multiplied (“Saturdays bring 40% more”). If the weekly waves get larger while the business grows, multiply.
+      Data can have several seasons at once: hour of the day, day of the week, month of the year. The catch: to learn a yearly pattern you need at least two years.
+    </p>
+
+    <h2 id="baseline">Start with a baseline</h2>
+    <div class="ig" role="group" aria-label="Three simple baselines for forecasting">
+      <div class="ig-cards">
+        <div class="ig-card t-1"><div class="ig-h"><i class="ig-i i-clock" aria-hidden="true"></i>Last value</div><div class="ig-d">Tomorrow is like today. Hard to beat for prices of shares, poor for shops with busy weekends.</div></div>
+        <div class="ig-card t-2"><div class="ig-h"><i class="ig-i i-repeat" aria-hidden="true"></i>Same day last week</div><div class="ig-d">Next Saturday is like last Saturday. The usual baseline for daily business data (seasonal naive).</div></div>
+        <div class="ig-card t-3"><div class="ig-h"><i class="ig-i i-chart" aria-hidden="true"></i>Average of 4 same days</div><div class="ig-d">Next Saturday is the average of the last four. Calmer, because one strange day counts only a quarter.</div></div>
+      </div>
+    </div>
+    <p>
+      These three need no training and one line of code. They are serious competitors. In the test at the end of this page, the third one beats a proper statistical model.
+    </p>
+
+    <h2 id="backtest">Test honestly: the rolling origin</h2>
+    <p>
+      One test period is not enough. It may contain a holiday, or no surprise at all. So repeat what you will do in real life: stand at a past day (the <strong>origin</strong>), use only what was known
+      then, predict the whole <strong>horizon</strong>, and write down the error. Then move the origin forward and do it again. This is a <strong>backtest with a rolling origin</strong>. The final score is the average over all origins.
+    </p>
+    <div class="viz" id="backtest-player" data-viz="backtest"></div>
+    <p>
+      Press <em>Next test</em> a few times. Then switch on the weekly pattern and look for the best alpha. The best value for <em>Steady orders</em> is not the best one for <em>Sudden jump</em>. The next
+      sections explain what alpha does.
+    </p>
+    <p>Two details decide if a backtest is honest:</p>
+    <ul>
+      <li><strong>Use the real horizon.</strong> If staff plans are made 14 days ahead, test 14 days ahead. “Tomorrow” is much easier and says little about day 14.</li>
+      <li><strong>Leave a gap if there is one.</strong> If Monday's numbers are complete only on Wednesday, a forecast made on Tuesday must not use Monday. The time between the last usable day and the first predicted day is the <strong>gap</strong>.
+        <code>TimeSeriesSplit(gap=2)</code> in scikit-learn does this for you.</li>
+    </ul>
+
+    <h2 id="metrics">Measure the error: MAE, WAPE, MASE</h2>
+    <p>Four days, with real orders 100, 80, 120, 200 and forecasts 110, 90, 100, 180. The errors are 10, 10, 20 and 20.</p>
+    <div class="ig" role="group" aria-label="Three forecast error measures">
+      <div class="ig-tiles">
+        <div class="ig-tile"><div class="ig-num">15</div><div class="ig-h">MAE</div><div class="ig-d">Mean Absolute Error: 60 / 4. In orders per day, easy to explain.</div></div>
+        <div class="ig-tile"><div class="ig-num">12%</div><div class="ig-h">WAPE</div><div class="ig-d">60 / 500. Total error divided by total orders. Good for comparing large and small products.</div></div>
+        <div class="ig-tile"><div class="ig-num">0.75</div><div class="ig-h">MASE</div><div class="ig-d">Mean Absolute Scaled Error: 15 / 20, if “same day last week” had an average error of 20 in the training data.</div></div>
+      </div>
+      <p class="ig-note">MASE below 1 means better than the typical error of that baseline. Its baseline error comes from the training data, one season ahead.</p>
+    </div>
+    <p>
+      Avoid MAPE, the average of the daily percentages, for data with small values. On a day with 1 order and a forecast of 5, it counts 400%. On a day with 0 orders you cannot calculate it.
+      Also look at the <strong>bias</strong>, the average of forecast minus real value. A MAE of 15 with a bias of −14 means that you are too low almost every day, and the stock runs out.
+    </p>
+
+    <h2 id="smoothing">Exponential smoothing by hand</h2>
+    <p>
+      The idea: keep one number, the <strong>level</strong>, as your current opinion of “normal”. After each day, move it a part of the way toward the new value. That part is called <strong>alpha</strong>, between 0 and 1.
+    </p>
+    <p><code>new level = old level + alpha × (real value − old level)</code></p>
+    <p>With alpha = 0.5 and a starting level of 100:</p>
+    <div class="tablewrap">
+      <table>
+        <thead><tr><th>Day</th><th>Forecast (old level)</th><th>Real value</th><th>Error</th><th>New level</th></tr></thead>
+        <tbody>
+          <tr><td>1</td><td>100</td><td>120</td><td>+20</td><td>100 + 0.5 × 20 = 110</td></tr>
+          <tr><td>2</td><td>110</td><td>110</td><td>0</td><td>110</td></tr>
+          <tr><td>3</td><td>110</td><td>130</td><td>+20</td><td>110 + 0.5 × 20 = 120</td></tr>
+          <tr><td>4</td><td>120</td><td>?</td><td></td><td></td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>
+      The forecast for day 4 is 120, and also for day 5 and every later day: the forecast is a flat line. Older values fade out. With alpha = 0.5 the newest value has weight 0.5, the one before 0.25, then 0.125, and so on.
+      A high alpha reacts fast but also follows noise. A low alpha is calm but slow after a real change. In practice the software picks the alpha with the smallest one-day-ahead error.
+    </p>
+    <p>
+      Two more numbers can be updated in the same way: a <strong>slope</strong> for the trend and one <strong>seasonal value per weekday</strong>. With all three, the method is called <strong>Holt-Winters</strong>. The chart above uses level and weekday values.
+      A useful option is a <strong>damped</strong> trend: the growth fades out over the horizon. Without it, the forecast continues the growth of one good month forever.
+    </p>
+
+    <h2 id="arima">ARIMA in plain words</h2>
+    <p>ARIMA is the other classic. The name lists its three parts:</p>
+    <ul>
+      <li><strong>AR (AutoRegressive):</strong> a linear regression on the last values of the series itself. “Tomorrow = 0.7 × today + 0.2 × yesterday + a constant.”</li>
+      <li><strong>I (Integrated):</strong> do not model the values, but the change from one day to the next. This removes a trend. Taking changes is called <strong>differencing</strong>.</li>
+      <li><strong>MA (Moving Average):</strong> also use the last forecast errors. “We were 20 too low yesterday, so go up a bit.”</li>
+    </ul>
+    <p>
+      The order (2, 1, 1) means: two past values, one round of differencing, one past error. SARIMA adds the same parts for a season. Tools such as <code>AutoARIMA</code> choose the numbers. ARIMA is good for one
+      single, long, regular series. The catch: one model per series, and holidays or promotions need extra work.
+    </p>
+
+    <h2 id="trees">Boosted trees on lags and calendar</h2>
+    <p>
+      You can also turn forecasting into normal regression. Each day becomes one row, and the columns describe what was known when the forecast was made. Then any table model works, such as <a href="ml-boosting.html">boosted trees</a>.
+    </p>
+    <ul>
+      <li><strong>Lags:</strong> the value 14, 21 and 28 days ago, so the same weekday.</li>
+      <li><strong>Averages:</strong> the mean of the last 28 known days.</li>
+      <li><strong>Calendar:</strong> weekday, month, public holiday, day before a holiday, school vacation.</li>
+      <li><strong>Plans:</strong> promotion yes or no, price, a new store.</li>
+    </ul>
+    <h3>Known in advance, or not?</h3>
+    <p>
+      For every column ask: will I know its value for the target day when I make the forecast? The weekday, holidays and planned promotions: yes. The weather in 14 days, the number of website visits, yesterday's orders: no.
+      Such columns may only enter as old values. With a horizon of 14 days, the newest allowed lag is 14. A lag of 1 looks great in a careless test and is missing in real use. To use the weather, use the weather <em>forecast</em> of that time, not the real weather.
+    </p>
+    <p>
+      There are two ways to reach day 14. <strong>Direct:</strong> use only features that are at least 14 days old, as here (or train one model per day ahead). <strong>Recursive:</strong> predict tomorrow, feed the prediction back in as if it were real, and repeat. Recursive can use
+      the newest values, but its errors grow with every step.
+    </p>
+    <h3>The trend problem</h3>
+    <p>
+      A tree predicts averages of target values it has seen. It cannot continue a trend. In the code below, a model trained on two years of a growing shop predicts 359 orders per day for the end of the third year. The real average is 442.
+      The cure is to give the model a target without trend: the ratio “orders ÷ average of the last 28 known days”, or the difference to it. The trees learn “Saturdays are 1.4 times normal”, and you multiply back at the end.
+    </p>
+
+    <h2 id="more">Many series, ranges, and foundation models</h2>
+    <h3>Many series at once</h3>
+    <p>
+      A shop has 5,000 products, not one series. Two options: one small model per product, or one <strong>global model</strong>, trained on the rows of all products together, with columns such as category and price. The global model sees far more examples, and
+      a new product can borrow the pattern of similar ones. Divide each series by its own average first, otherwise the large products decide everything. Also check that the forecasts of all products add up to a sensible total.
+    </p>
+    <h3>Predict a range</h3>
+    <p>
+      Stock planning needs “how many at most?”, not the middle. A <strong>prediction interval</strong> gives a low and a high value. The easiest way uses your backtest: collect the ratios “real ÷ forecast” of past origins and take their 5% and 95% points. Multiply new forecasts by them. Then check on later
+      origins how often the real value fell inside. Expect wider ranges for days that are further away, so for long horizons do this per day ahead. Quantile models are the other way, see <a href="ml-regression.html#range">Regression</a>.
+    </p>
+    <h3>Foundation models for forecasting</h3>
+    <p>
+      Since 2024 there are large networks that were trained on very many series and forecast yours without training on it. Examples are Chronos (Amazon), TimesFM (Google) and Moirai (Salesforce). They are attractive for many short series and quick starts. Be careful with
+      claims: public test data may have been part of the training data, and not every model can use your promotions and holidays. Treat one as a further candidate in your own backtest, next to “same day last week”.
+    </p>
+
+    <h2 id="sql">The daily table in Postgres: gaps and late data</h2>
+    <p>
+      <code>GROUP BY day</code> gives no row for a day without orders. Then “7 rows back” is no longer “7 days back”, and every lag is wrong. Build a full calendar first with <code>generate_series</code>, then join the orders to it:
+    </p>
+    <div class="codewrap">
+      <div class="codewrap__bar"><span class="codewrap__lang">sql</span><span>one row per product and day, with lags for a 14-day horizon</span><button class="copybtn" type="button">Copy</button></div>
+<pre data-lang="sql"><code class="language-sql">WITH calendar AS (                       -- every product on every day, without holes
+  SELECT p.id AS product_id, d::date AS day
+  FROM   products p
+  CROSS  JOIN generate_series(date '2025-01-01', current_date - 1, interval '1 day') AS d
+  WHERE  d &gt;= p.first_sold_on            -- before that, "0 orders" would be wrong
+), daily AS (
+  SELECT product_id,
+         (created_at AT TIME ZONE 'Europe/Vienna')::date AS day,   -- the local day
+         count(*) AS orders
+  FROM   orders
+  GROUP  BY 1, 2
+), filled AS (
+  SELECT c.product_id, c.day,
+         CASE WHEN s.day IS NOT NULL THEN NULL       -- shop closed or system down: unknown
+              ELSE coalesce(x.orders, 0) END AS orders            -- open, no orders: a real 0
+  FROM   calendar c
+  LEFT   JOIN daily x       ON x.product_id = c.product_id AND x.day = c.day
+  LEFT   JOIN shop_closed s ON s.day = c.day
+)
+SELECT product_id, day, orders,
+       lag(orders, 14) OVER w AS orders_14,
+       lag(orders, 21) OVER w AS orders_21,
+       avg(orders) OVER (w ROWS BETWEEN 41 PRECEDING AND 14 PRECEDING) AS recent
+FROM   filled
+WINDOW w AS (PARTITION BY product_id ORDER BY day)
+ORDER  BY product_id, day;</code></pre>
+    </div>
+    <p>To get the rows for the forecast itself, extend the calendar by 14 days. All lags are still known there. Three questions to answer for your data:</p>
+    <ul>
+      <li><strong>Is a gap a zero or unknown?</strong> No orders on an open day is 0. A day when the system was down is unknown (NULL). If you fill it with 0, the model learns a crash that customers never caused. “Sold out” is similar: sales were 0, demand was not.</li>
+      <li><strong>When is a day complete?</strong> Late bookings and cancellations change old days. If you test with today's corrected numbers, the test knows more than the live system did. Store when each value was recorded, and in a backtest use only what was recorded before the origin.</li>
+      <li><strong>Which day is it?</strong> Group by the local day of the shop, not by UTC. Days with a clock change have 23 or 25 hours.</li>
+    </ul>
+
+    <h2 id="code">Code: baselines against smoothing and trees</h2>
+    <p>
+      Three years of simulated daily orders: they double over time, have a weekly pattern, slow random waves, and 30 promotions of three days with 35% more orders. Every method predicts the next 14 days, at 13 origins over the last half year.
+    </p>
+    <div class="codewrap">
+      <div class="codewrap__bar"><span class="codewrap__lang">python</span><span>data, baselines and the backtest</span><button class="copybtn" type="button">Copy</button></div>
+<pre data-run><code class="language-python">import warnings
+import numpy as np
+import pandas as pd
+
+warnings.filterwarnings("ignore")
+rng = np.random.default_rng(1)
+days = pd.date_range("2023-01-02", "2025-12-28", freq="D")
+n = len(days)
+weekday = np.array([1.00, 0.92, 0.90, 0.96, 1.18, 1.42, 1.25])[days.dayofweek]
+promo = np.zeros(n, dtype=int)
+for monday in rng.choice(np.arange(14, n - 7, 7), 30, replace=False):
+    promo[monday + 2:monday + 5] = 1                       # Wednesday to Friday
+wave = np.zeros(n)
+for i in range(1, n):                                      # good and bad phases
+    wave[i] = 0.6 * wave[i - 1] + rng.normal(0, 0.05)
+expected = np.linspace(200, 400, n) * weekday * (1 + 0.35 * promo) * np.exp(wave)
+orders = pd.Series(rng.poisson(expected), index=days).astype(float)
+
+H = 14                                                     # horizon in days
+origins = [n - H * k for k in range(13, 0, -1)]            # 13 forecasts, one after the other
+
+def last_value(o):     return np.full(H, orders.iloc[o - 1])
+def last_week(o):      return np.tile(orders.iloc[o - 7:o], 2)
+def four_weeks(o):     return np.tile(orders.iloc[o - 28:o].to_numpy().reshape(4, 7).mean(axis=0), 2)
+
+usual_error = (orders - orders.shift(7)).abs().iloc[:origins[0]].mean()    # for MASE
+
+def backtest(name, method):
+    real = np.concatenate([orders.iloc[o:o + H] for o in origins])
+    guess = np.concatenate([method(o) for o in origins])   # method(o) sees only days before o
+    error = np.abs(real - guess)
+    on_promo = np.concatenate([promo[o:o + H] for o in origins]) == 1
+    print(f"{name}: MAE {error.mean():.1f}, WAPE {error.sum() / real.sum():.1%}, "
+          f"MASE {error.mean() / usual_error:.2f}, MAE on promotion days {error[on_promo].mean():.0f}")
+
+backtest("last value", last_value)
+backtest("same day last week", last_week)
+backtest("average of 4 same days", four_weeks)
+#&gt; last value: MAE 81.8, WAPE 19.3%, MASE 2.00, MAE on promotion days 53
+#&gt; same day last week: MAE 50.4, WAPE 11.9%, MASE 1.23, MAE on promotion days 114
+#&gt; average of 4 same days: MAE 35.9, WAPE 8.4%, MASE 0.88, MAE on promotion days 110</code></pre>
+    </div>
+    <p>Now Holt-Winters, and trees with and without the knowledge of planned promotions:</p>
+    <div class="codewrap">
+      <div class="codewrap__bar"><span class="codewrap__lang">python</span><span>Holt-Winters and boosted trees</span><button class="copybtn" type="button">Copy</button></div>
+<pre data-run><code class="language-python">from lightgbm import LGBMRegressor
+from statsmodels.tsa.holtwinters import ExponentialSmoothing
+
+def holt_winters(o):
+    model = ExponentialSmoothing(orders.iloc[:o], trend="add", seasonal="mul", seasonal_periods=7)
+    return model.fit().forecast(H).to_numpy()
+
+# Every feature is known 14 days ahead: old values, the calendar and the promotion plan.
+table = pd.DataFrame({"weekday": days.dayofweek, "promo": promo}, index=days)
+for lag in (14, 21, 28):
+    table[f"orders_{lag}"] = orders.shift(lag)
+table["recent"] = orders.shift(H).rolling(28).mean()
+
+def trees(columns, without_trend):
+    scale = table["recent"] if without_trend else pd.Series(1.0, index=days)
+    def method(o):
+        model = LGBMRegressor(n_estimators=200, learning_rate=0.05, num_leaves=8,
+                              random_state=0, n_jobs=1, verbose=-1)
+        model.fit(table[columns].iloc[42:o], (orders / scale).iloc[42:o])
+        return model.predict(table[columns].iloc[o:o + H]) * scale.iloc[o:o + H].to_numpy()
+    return method
+
+everything = list(table.columns)
+no_promo = [c for c in everything if c != "promo"]
+backtest("Holt-Winters", holt_winters)
+backtest("trees, no promotion column", trees(no_promo, True))
+backtest("trees, target with trend", trees(everything, False))
+backtest("trees, target without trend", trees(everything, True))
+#&gt; Holt-Winters: MAE 42.0, WAPE 9.9%, MASE 1.03, MAE on promotion days 100
+#&gt; trees, no promotion column: MAE 37.5, WAPE 8.8%, MASE 0.92, MAE on promotion days 103
+#&gt; trees, target with trend: MAE 33.7, WAPE 7.9%, MASE 0.82, MAE on promotion days 32
+#&gt; trees, target without trend: MAE 32.0, WAPE 7.5%, MASE 0.78, MAE on promotion days 22
+
+# The trend problem: two years of training, no lags, then look at the end of year three.
+simple = pd.DataFrame({"weekday": days.dayofweek, "promo": promo, "day": np.arange(n)})
+model = LGBMRegressor(n_estimators=200, learning_rate=0.05, num_leaves=8, random_state=0, n_jobs=1, verbose=-1)
+model.fit(simple.iloc[:731], orders.iloc[:731])
+print(f"last 90 days: predicted {model.predict(simple.iloc[-90:]).mean():.0f} per day, real {orders.iloc[-90:].mean():.0f}")
+#&gt; last 90 days: predicted 359 per day, real 442</code></pre>
+    </div>
+    <p>What the numbers say, without polishing:</p>
+    <ul>
+      <li><strong>The 4-week average beats Holt-Winters</strong>, 35.9 against 42.0. With three other random seeds the two were about equal. A stronger name is no guarantee.</li>
+      <li><strong>Trees without the promotion column are no better than the 4-week average</strong> (37.5). The past alone does not contain more.</li>
+      <li><strong>The promotion plan is what helps.</strong> On promotion days the error falls from about 100 to 22. There are only 9 such days in the test, but the trees with this column also won with the three other seeds.</li>
+      <li><strong>Removing the trend</strong> helps a little here (33.7 to 32.0), because the model trains again at every origin. Without retraining and without lags, the last line shows the full problem: 359 against 442.</li>
+      <li><strong>MASE is 1.23 for “same day last week” itself.</strong> It compares with the average error during training, when the shop was smaller. Compare methods within one test, not with the number 1 alone.</li>
+    </ul>
+    <p>Last, a 90% range from the errors of the first seven forecasts, checked on the six later ones:</p>
+    <div class="codewrap">
+      <div class="codewrap__bar"><span class="codewrap__lang">python</span><span>a prediction interval from the backtest</span><button class="copybtn" type="button">Copy</button></div>
+<pre data-run><code class="language-python">method = trees(everything, True)
+forecast = {o: method(o) for o in origins}
+
+ratios = np.concatenate([orders.iloc[o:o + H] / forecast[o] for o in origins[:7]])
+low, high = np.quantile(ratios, [0.05, 0.95])
+inside = np.concatenate([(orders.iloc[o:o + H] &gt;= low * forecast[o]) &amp; (orders.iloc[o:o + H] &lt;= high * forecast[o])
+                         for o in origins[7:]])
+print(f"range: {low:.2f} to {high:.2f} times the forecast, {inside.mean():.0%} of the later days inside")
+#&gt; range: 0.86 to 1.17 times the forecast, 90% of the later days inside</code></pre>
+    </div>
+    <p>
+      90% asked, 90% found. That is partly luck: with another random seed the same code reached only 79%. Six forecasts are few, and errors within one forecast are alike. So keep counting in production.
+    </p>
+
+    <h2 id="mistakes">Common mistakes</h2>
+    <div class="ig" role="group" aria-label="Common forecasting mistakes">
+      <div class="ig-cards">
+        <div class="ig-card t-bad"><div class="ig-h"><i class="ig-i i-x" aria-hidden="true"></i>Random split</div><div class="ig-d">The model sees the day after the test day. Split by time, with several origins.</div></div>
+        <div class="ig-card t-bad"><div class="ig-h"><i class="ig-i i-x" aria-hidden="true"></i>Lags younger than the horizon</div><div class="ig-d">Yesterday's orders are not known 14 days ahead. The test looks great, the live system does not.</div></div>
+        <div class="ig-card t-bad"><div class="ig-h"><i class="ig-i i-x" aria-hidden="true"></i>No simple baseline</div><div class="ig-d">Report “same day last week” and the 4-week average next to every model.</div></div>
+        <div class="ig-card t-bad"><div class="ig-h"><i class="ig-i i-x" aria-hidden="true"></i>Judging by the chart</div><div class="ig-d">A forecast that copies yesterday looks perfect in a plot, one day late. Trust the error, not the eye.</div></div>
+      </div>
+    </div>
+
+    <h2 id="when">When to use which method</h2>
+    <div class="tablewrap">
+      <table>
+        <thead><tr><th>Your situation</th><th>Start with</th><th>The catch</th></tr></thead>
+        <tbody>
+          <tr><td>First version, or a stable weekly pattern</td><td>Average of 4 same weekdays</td><td>Follows a trend two to three weeks late.</td></tr>
+          <tr><td>Few series, clear trend and season, no plans to include</td><td>Holt-Winters or ARIMA</td><td>One strange day shortly before the origin can disturb it.</td></tr>
+          <tr><td>Promotions, prices, holidays, many products</td><td>One global boosted-tree model</td><td>You must build the lags correctly and remove the trend.</td></tr>
+          <tr><td>Many short series, little time</td><td>A foundation model, tested against the baseline</td><td>Heavier to run, hard to explain.</td></tr>
+          <tr><td>“When will this customer leave?”</td><td><a href="ml-survival.html">Survival analysis</a></td><td>That is a time until an event, not a series.</td></tr>
+          <tr><td>A price of a share for tomorrow</td><td>The last value</td><td>Nearly everything else is noise.</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2 id="qa">Interview Q&amp;A</h2>
+    <details class="qa">
+      <summary class="qa__q"><span class="badge core">core</span>How do you validate a forecasting model?</summary>
+      <div class="qa__a">
+        <p>With a rolling origin. I choose several past dates, train on everything before each date, predict the full horizon that the business needs, and average the errors. If data arrives late, I leave the same gap in the test. Every
+          feature must have been known at the origin, in the version that existed then. I report the error per day ahead too, because day 14 is harder than day 1, and always next to a seasonal baseline.</p>
+      </div>
+    </details>
+    <details class="qa">
+      <summary class="qa__q"><span class="badge core">core</span>What does alpha do in exponential smoothing?</summary>
+      <div class="qa__a">
+        <p>It says how far the level moves toward the newest value. With alpha = 1 the forecast is the last value. With alpha near 0 the level hardly moves. The weight of older values shrinks by the factor (1 − alpha) per step, so with 0.3 the weights are 0.3, 0.21, 0.147 and so on. High alpha
+          suits series whose level really jumps, low alpha suits a stable level with much noise. The software chooses it by minimizing the one-step error on the training data.</p>
+      </div>
+    </details>
+    <details class="qa">
+      <summary class="qa__q"><span class="badge trap">trap</span>A model has R² = 0.97 on next-day sales. The plot of forecast and reality looks perfect. Ship it?</summary>
+      <div class="qa__a">
+        <p>Not yet. If the level moves slowly, “same as yesterday” also gets a very high R² and a plot that looks right, only shifted by one day. I would ask for the MASE or the MAE next to the naive forecast. Then I would check the split (by time?), the features (known in advance?) and the horizon. If orders to suppliers are
+          placed two weeks ahead, a next-day score answers the wrong question.</p>
+      </div>
+    </details>
+    <details class="qa">
+      <summary class="qa__q"><span class="badge trap">trap</span>Your tree model uses yesterday's sales as its best feature. The horizon is 14 days. What is wrong?</summary>
+      <div class="qa__a">
+        <p>For day 14, “yesterday” is day 13, which nobody knows yet. In the test the column was filled with real values, so the score is too good. Options: use only lags of at least 14 days (direct), train one model per day ahead, each with the lags allowed for it, or predict step by step and feed predictions back in (recursive). If I choose recursive, the backtest
+          must also be recursive.</p>
+      </div>
+    </details>
+    <details class="qa">
+      <summary class="qa__q"><span class="badge trap">trap</span>Why does a boosted-tree forecast stay flat while sales grow? How do you fix it?</summary>
+      <div class="qa__a">
+        <p>A leaf returns an average of training targets, so a prediction cannot go beyond the range seen in training. I remove the trend from the target: predict the ratio or the difference to a recent average, or fit a simple trend first and let the trees predict the rest. Lags as features help only partly, because the output is still limited. More frequent
+          training also helps, but only until the next jump.</p>
+      </div>
+    </details>
+    <details class="qa">
+      <summary class="qa__q"><span class="badge senior">senior</span>Design demand forecasts for 5,000 products in 40 stores.</summary>
+      <div class="qa__a">
+        <p>I start from the decision: who orders what, how many days ahead, and is too much or too little worse? That gives the horizon and the quantile. If running out is expensive, I forecast a high quantile, such as 0.9, not the average.</p>
+        <p>Then a gap-free daily table per product and store, with NULL for closed days and a flag for “sold out”. Baseline: average of four same weekdays. Model: one global boosted-tree model with lags, calendar, promotion and price, and a target divided by the recent average. Slow products with mostly zeros get a separate
+          treatment, such as a Poisson or Tweedie loss (loss functions for counts and for amounts with many zeros), or a weekly forecast. I backtest with a rolling origin, look at WAPE per product group and at the bias, and compare the resulting stock and sold-out days, not only the error.</p>
+        <p>In production a nightly job writes forecasts with the origin date and model version, so that we can later compare them with reality. If the data of the day is incomplete, the job falls back to the baseline.</p>
+      </div>
+    </details>
+    <details class="qa">
+      <summary class="qa__q"><span class="badge senior">senior</span>The forecast was good for a year and is now 20% too low every day. What do you check?</summary>
+      <div class="qa__a">
+        <p>A constant error in one direction is bias, not noise. First the data: did a channel or a country get added, did the time zone or the definition of an order change, are the lags still filled? Then the world: a price change, a competitor closing, a new branch. Then the model: does it train on
+          new data, and can its output follow a trend? As a quick measure I correct the forecast with the ratio of real to predicted orders of the last weeks. For the future I monitor the bias over 14 days against a limit, and the baseline next to it. If the baseline beats the model for two weeks, someone gets an alert.</p>
+      </div>
+    </details>
+
+    <div class="callout">
+      <div class="callout__title">Remember</div>
+      Stand at a past day, use only what was known, predict the whole horizon, repeat. Compare every model with “same day last week” and the 4-week average. Knowledge of the future plan often helps more than a better algorithm. Next,
+      <a href="ml-recommenders.html">Recommenders &amp; Ranking</a> is about choosing what to show to whom.
+    </div>
+
+    <nav class="pagenav" id="pageNav" aria-label="Page navigation"></nav>
+    <div class="sitefoot">cb-ml · Part 2 · Classical ML in Depth</div>
+  </main>
+  <script>
+  /* Rolling-origin backtest: exponential smoothing with optional weekly pattern, against "same day last week". */
+  (function () {
+    var N = 126, H = 14, FIRST = 35, LAST = 112, WEEK = [-8, -16, -18, -8, 10, 28, 12], DATA = { steady: [], jump: [] }, r = CBViz.rng(12);
+    for (var i = 0; i < N; i++) {
+      var e = r.normal(0, 9), base = 100 + 0.08 * i + WEEK[i % 7] + e;
+      DATA.steady.push(Math.round(base)); DATA.jump.push(Math.round(base + (i >= 60 ? 45 : 0)));
+    }
+    var GAMMA = 0.15;
+    // runs through the days before "origin", returns the level, the weekly pattern and the one-day-ahead forecasts
+    function smooth(y, origin, alpha, season) {
+      var level = 0, s = [0, 0, 0, 0, 0, 0, 0], one = [], i, k;
+      for (i = 0; i < 14; i++) level += y[i] / 14;
+      if (season) for (k = 0; k < 7; k++) s[k] = (y[k] + y[k + 7]) / 2 - level;
+      for (i = 14; i < origin; i++) {
+        k = i % 7; one.push([i, level + s[k]]);
+        var fresh = level + alpha * (y[i] - s[k] - level);
+        if (season) s[k] = s[k] + GAMMA * (y[i] - fresh - s[k]);
+        level = fresh;
+      }
+      var f = []; for (i = origin; i < origin + H; i++) f.push([i, level + s[i % 7]]);
+      return { one: one, f: f };
+    }
+    function naive(y, origin) { var f = []; for (var i = origin; i < origin + H; i++) f.push([i, y[origin - 7 + (i - origin) % 7]]); return f; }
+    function mae(y, f) { return f.reduce(function (s, p) { return s + Math.abs(y[p[0]] - p[1]); }, 0) / f.length; }
+    CBViz.define('backtest', {
+      title: 'Forecast 14 days, again and again',
+      sub: 'Simulated daily orders. The model only sees the days before the vertical line. Move the line forward to test it at 12 points in time.',
+      controls: [
+        { id: 'data', type: 'buttons', label: 'Data', value: 'steady', items: [{ text: 'Steady orders', value: 'steady' }, { text: 'Sudden jump', value: 'jump' }] },
+        { id: 's', type: 'buttons', label: 'Weekly pattern', value: 'off', items: [{ text: 'No weekly pattern', value: 'off' }, { text: 'With weekly pattern', value: 'on' }] },
+        { id: 'a', type: 'range', label: 'Alpha (weight of the newest day)', min: 0.02, max: 0.98, step: 0.02, value: 0.3 },
+        { id: 'o', type: 'range', label: 'Forecast starts on day', min: FIRST, max: LAST, step: 7, value: 77 },
+        { type: 'buttons', items: [{ text: 'Next test', run: function (ui) { ui.set('o', ui.values.o >= LAST ? FIRST : ui.values.o + 7); } }] }
+      ],
+      legend: [{ color: 'ink', name: 'Real orders' }, { color: 2, name: 'Exponential smoothing' }, { color: 1, name: 'Same day last week' }],
+      plots: [
+        { id: 'main', h: 290, label: 'Daily orders with the forecast for the next 14 days', x: function (v) { return { min: v.o - 35, max: v.o + H, label: 'Day' }; }, y: function (v) { return { min: 60, max: v.data === 'jump' ? 210 : 160, label: 'Orders per day' }; } },
+        { id: 'err', h: 190, label: 'Error of both methods for each test', x: { min: FIRST - 4, max: LAST + 4, ticks: [35, 49, 63, 77, 91, 105], label: 'Test: forecast starts on day' }, y: { min: 0, max: 50, label: 'Average error (MAE) of each test' } }
+      ],
+      draw: function (v, ui) {
+        var p = ui.plot('main'), q = ui.plot('err'), y = DATA[v.data], season = v.s === 'on', now = smooth(y, v.o, v.a, season), nv = naive(y, v.o), real = [], sum = [0, 0], cnt = 0, worse = 0;
+        for (var i = v.o - 35; i < v.o + H; i++) real.push([i, y[i]]);
+        p.rect(v.o - 0.5, 60, v.o + H, p.y.max, { color: 'ink2', opacity: 0.07 });
+        p.line(real.slice(0, 35), { color: 'ink', width: 1.6 });
+        p.line(now.one.filter(function (a) { return a[0] >= v.o - 35; }), { color: 2, width: 1.5, opacity: 0.55 });
+        p.dots(real.slice(35), { color: 'ink', r: 3.2, tip: function (d) { return 'Day ' + d[0] + ': ' + d[1] + ' orders'; } });
+        p.line(nv, { color: 1, width: 2.2, dash: '5 4' });
+        p.line(now.f, { color: 2, width: 3 });
+        p.vline(v.o - 0.5, 'Forecast starts', { anchor: 'end' });
+        for (var o = FIRST; o <= LAST; o += 7) {
+          var a = mae(y, smooth(y, o, v.a, season).f), b = mae(y, naive(y, o)), tip = 'Start on day ' + o + '\nSmoothing: ' + a.toFixed(1) + '\nSame day last week: ' + b.toFixed(1);
+          sum[0] += a; sum[1] += b; cnt++; if (a > b) worse++;
+          if (o === v.o) q.rect(o - 3.4, 0, o + 3.4, 50, { color: 'acc', opacity: 0.14 });
+          q.bar(o - 1.25, Math.min(50, a), { color: 2, w: 2.2, tip: tip }); q.bar(o + 1.25, Math.min(50, b), { color: 1, w: 2.2, tip: tip });
+        }
+        var A = sum[0] / cnt, B = sum[1] / cnt;
+        ui.read({ 'Smoothing, this test': mae(y, now.f).toFixed(1), 'Smoothing, average of 12 tests': A.toFixed(1), 'Same day last week, average': B.toFixed(1) });
+        var hit = v.data === 'jump' && v.o > 46 && v.o <= 60, m;
+        if (hit) m = 'The jump happens after the forecast was made, on day 60. No method can know it from past orders. Only a known plan, such as a new branch, would help.';
+        else if (!season) m = (A > B ? 'Without a weekly pattern the forecast is a flat line, and the baseline wins: ' : 'The flat forecast wins on average, ') + A.toFixed(1) + ' against ' + B.toFixed(1) + '. ' + (v.a > 0.6 ? 'With this high alpha it also depends on which weekday came last.' : 'Switch on the weekly pattern.');
+        else if (Math.abs(A - B) < 0.15) m = 'Both methods are equally good on average here (' + A.toFixed(1) + '). Change alpha.';
+        else m = A < B ? 'Smoothing wins: ' + A.toFixed(1) + ' against ' + B.toFixed(1) + '. It averages many weeks, so one strange day does not spoil the forecast. ' + (v.data === 'jump' ? 'After a jump it needs time to adapt: ' + (v.a < 0.15 ? 'this alpha is slow.' : 'try a lower alpha and compare.') : 'It lost ' + worse + ' of 12 tests, so one single test could mislead you.')
+          : 'The baseline wins: ' + B.toFixed(1) + ' against ' + A.toFixed(1) + '. ' + (v.a < 0.15 ? 'With this low alpha the level adapts too slowly after the jump.' : 'With this high alpha, smoothing follows the noise of the last day.');
+        ui.say(m);
+      }
+    });
+  })();
+  </script>
+</body>
+</html>
