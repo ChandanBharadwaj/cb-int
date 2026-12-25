@@ -42,6 +42,22 @@
     The example data is the ticket set from <a href="../04-classification/framing-and-labelling.html">M4.1</a>: support tickets, each with one of 11 customer intents.
   </p>
 
+  <div class="keyterms" aria-label="Key terms on this page">
+    <div class="keyterms__title">Key terms on this page</div>
+    <dl>
+      <div><dt>Zero-shot</dt><dd>Using a model on labels it was never trained on, without any labeled examples.</dd></div>
+      <div><dt>Few-shot</dt><dd>Showing the model a handful of examples, here inside the prompt.</dd></div>
+      <div><dt>Entailment</dt><dd>The first text makes the second one true. "My card was billed 2x" entails "The customer was charged twice".</dd></div>
+      <div><dt>Prompt</dt><dd>The text you send to the LLM: instructions, label definitions and the ticket.</dd></div>
+      <div><dt>Constrained decoding</dt><dd>Blocking every token that would break the required output format while the LLM writes.</dd></div>
+      <div><dt>Logprob</dt><dd>The logarithm of the probability the LLM gave a token. It can be turned back into a probability.</dd></div>
+      <div><dt>Self-consistency</dt><dd>Asking the same question several times and using the share of equal answers as confidence.</dd></div>
+      <div><dt>Prompt caching</dt><dd>Reusing the work done for the unchanged start of a prompt, which makes later calls cheaper and faster.</dd></div>
+      <div><dt>Distillation</dt><dd>Training a small model on the answers of a large one.</dd></div>
+      <div><dt>Cascade</dt><dd>A cheap model answers first. Only the cases it is unsure about go to a stronger, more expensive one.</dd></div>
+    </dl>
+  </div>
+
   <h2>Pipeline at a glance</h2>
 
   <div class="flow" role="list" aria-label="Zero-shot classification options and the production arc">
@@ -89,6 +105,7 @@
     The entailment score of each hypothesis becomes that label's score.
     For one label per ticket, a softmax turns the entailment scores into probabilities that sum to 1 over the labels.
     With <code>multi_label=True</code>, each label gets its own yes/no probability, so several labels can score high.
+    The wording of the template and of the labels changes the scores, so try two or three wordings on a few labeled tickets.
   </p>
 
   <p>
@@ -179,7 +196,7 @@ def embed_zero_shot(texts: list[str], temperature: float = 0.05):
     q = emb.encode(texts, normalize_embeddings=True)                  # (n, 384)
     sims = q @ desc_vecs.T                                            # cosine similarities
     p = np.exp(sims / temperature)
-    p /= p.sum(1, keepdims=True)                                      # pseudo-probabilities, not calibrated
+    p /= p.sum(1, keepdims=True)                                      # sum to 1, but 0.7 does not mean 70% right
     return [(names[i], float(p[r, i])) for r, i in enumerate(p.argmax(1))]
 
 print(embed_zero_shot(["I can't log into my account after resetting my password"]))
@@ -244,10 +261,10 @@ PROMPT_VERSION = "intent-v7"
 client = OpenAI(base_url=os.environ["LLM_BASE_URL"], api_key=os.environ["LLM_API_KEY"])
 MODEL = os.environ.get("LLM_MODEL", "your-model-id")
 
-FEW_SHOT = [  # chosen for the confusable pairs
+FEW_SHOT = [  # chosen from intents that get mixed up
     ("Parcel arrived smashed. I want my money back.", "refund_request"),
     ("Parcel arrived smashed, can you send another one?", "item_damaged"),
-    ("Do you deliver to Norway?", "product_question"),
+    ("Do you deliver to Norway?", "product_question"),      # decided after the M4.2 error review
     ("Are you hiring warehouse staff?", "out_of_scope"),
 ]
 
@@ -333,7 +350,7 @@ print(label)                                           # account_access</code></
   </p>
 
   <ul>
-    <li><strong>Logprobs on the label token.</strong> Ask for a one-token answer, such as one letter per label. Request <code>logprobs</code> with <code>top_logprobs</code>. The API then also returns the probability of each likely token, as a logarithm. Rescale the probabilities of the valid letters so they sum to 1 (renormalize). This costs one output token and gives a probability for every label. It needs a model and endpoint that return logprobs. Many reasoning models and some hosted APIs do not.</li>
+    <li><strong>Logprobs on the label token.</strong> Ask for a one-token answer, such as one letter per label. Request <code>logprobs</code> with <code>top_logprobs</code>. The API then also returns the probability of each likely token, as a logarithm. For example, a logprob of &minus;0.05 means a probability of e<sup>&minus;0.05</sup> = 0.95. Rescale the probabilities of the valid letters so they sum to 1 (renormalize). This costs one output token and gives a probability for every label. It needs a model and endpoint that return logprobs. Many reasoning models and some hosted APIs do not.</li>
     <li><strong>Self-consistency.</strong> Ask the same question several times with some randomness (a moderate temperature). If 4 of 5 answers agree, the confidence is 0.8. It works with any model. It multiplies cost by the number of samples, though, so use it only on tickets that look uncertain.</li>
   </ul>
 
@@ -343,12 +360,17 @@ print(label)                                           # account_access</code></
     Check them against a labeled sample. Then correct them so that 0.9 does mean about 90% (calibration) before you set a cut-off.
   </p>
 
+  <p>
+    The first function reads the probabilities of the letters. The second asks five times and counts the votes.
+    The system prompt gives each intent a letter, because a name such as <code>double_charge</code> is split into several tokens, while a letter is one token.
+  </p>
+
 <pre><code>import math
 from collections import Counter
 
 LETTERS = [chr(ord("A") + i) for i in range(len(names))]          # A..K
 LETTER_TO_LABEL = dict(zip(LETTERS, names))
-SYSTEM_LETTER = (SYSTEM + "\n\nAnswer with ONLY the letter of the intent:\n" +
+SYSTEM_LETTER = (SYSTEM + "\n\nDo not write the intent name. Answer with ONLY its letter:\n" +
                  "\n".join(f"{l}: {n}" for l, n in LETTER_TO_LABEL.items()))
 
 def classify_with_logprobs(ticket: str) -&gt; tuple[str, float, dict]:
@@ -362,8 +384,10 @@ def classify_with_logprobs(ticket: str) -&gt; tuple[str, float, dict]:
         tok_ = t.token.strip()
         if tok_ in LETTER_TO_LABEL:
             mass[LETTER_TO_LABEL[tok_]] = mass.get(LETTER_TO_LABEL[tok_], 0.0) + math.exp(t.logprob)
-    total = sum(mass.values()) or 1.0
-    dist = {k: v / total for k, v in mass.items()}                    # renormalized over valid labels
+    if not mass:                                                      # the model answered something else
+        return "out_of_scope", 0.0, {}
+    total = sum(mass.values())
+    dist = {k: v / total for k, v in mass.items()}                    # rescaled to sum to 1 over the valid labels
     best = max(dist, key=dist.get)
     return best, dist[best], dist
 
@@ -414,7 +438,7 @@ async def classify_many(tickets: list[str], concurrency: int = 32) -&gt; list[st
                 try:
                     r = await aclient.chat.completions.create(
                         model=MODEL, temperature=0, max_tokens=120,
-                        messages=[{"role": "system", "content": SYSTEM},          # identical prefix: cache hit
+                        messages=[{"role": "system", "content": SYSTEM},          # same start every time: cached
                                   {"role": "user", "content": f"Ticket:\n{t}"}],
                         response_format={"type": "json_schema",
                                          "json_schema": {"name": "TicketIntent", "strict": True,
@@ -493,6 +517,7 @@ labels = asyncio.run(classify_many(test_texts))</code></pre>
   <p>
     The first part of the code builds the training set. It uses the human label where there is one, and drops unreviewed labels with low confidence.
     <code>route()</code> is the cascade: the encoder answers when it is sure enough, and the LLM handles the rest.
+    If the encoder is sure on 85% of 1M tickets, the LLM sees only 150,000 of them, so the LLM bill falls by 85%.
   </p>
 
 <pre><code>import pandas as pd
@@ -508,7 +533,7 @@ def route(ticket: str, encoder_predict, threshold: float = 0.85) -&gt; tuple[str
     label, conf = encoder_predict(ticket)                # milliseconds, self-hosted
     if conf &gt;= threshold:
         return label, "encoder"
-    return classify(ticket).intent.value, "llm"         # the uncertain slice pays for the LLM</code></pre>
+    return classify(ticket).intent.value, "llm"         # only unsure tickets cost an LLM call</code></pre>
 
   <h2>Libraries on this page</h2>
 

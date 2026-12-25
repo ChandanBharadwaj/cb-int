@@ -29,6 +29,21 @@
     <li>deciding which outputs a human must check.</li>
   </ul>
 
+  <div class="keyterms" aria-label="Key terms on this page">
+    <div class="keyterms__title">Key terms on this page</div>
+    <dl>
+      <div><dt>Machine Translation <span class="abbr">(MT)</span></dt><dd>Translation by a computer program.</dd></div>
+      <div><dt>Neural Machine Translation <span class="abbr">(NMT)</span></dt><dd>A neural model made only for translation, such as Marian or NLLB.</dd></div>
+      <div><dt>Segment</dt><dd>The unit you translate, usually one sentence.</dd></div>
+      <div><dt>Placeholder</dt><dd>A variable inside a text, such as <code>{name}</code>, that must stay unchanged.</dd></div>
+      <div><dt>Glossary</dt><dd>A list of terms with the translation that must always be used.</dd></div>
+      <div><dt>Translation memory <span class="abbr">(TM)</span></dt><dd>A store of approved past translations.</dd></div>
+      <div><dt>Post-editing</dt><dd>A person corrects the output of the machine.</dd></div>
+      <div><dt>Quality estimation <span class="abbr">(QE)</span></dt><dd>Predicting how good a translation is, without a correct version to compare with.</dd></div>
+      <div><dt>Low-resource language</dt><dd>A language with little text available for training.</dd></div>
+    </dl>
+  </div>
+
   <h2>Pipeline at a glance</h2>
 
   <p>
@@ -79,7 +94,7 @@
   <p>
     Machine translation is the task that the encoder-decoder transformer was made for. The encoder reads the source sentence. The decoder writes
     the translation (the target). Attention lets the decoder look back at the source words while it writes
-    (<a href="../../cb-ml-transformers/04-sequences-attention/attention-is-born.html">Attention is born</a>).
+    (<a href="../../cb-ml-transformers/04-sequences-attention/attention-is-born.html">Attention: how a model looks back at the input</a>).
     Dedicated Neural Machine Translation (NMT) models still use that architecture. Today you choose
     between three families of engine. Many teams use all three, with code that picks one per request.
   </p>
@@ -212,7 +227,7 @@ def translate_ct2(sentences: list[str]) -&gt; list[str]:
     return [ct_tok.decode(ct_tok.convert_tokens_to_ids(r.hypotheses[0]), skip_special_tokens=True)
             for r in results]
 
-# NLLB: pass the target language as a forced prefix, then drop it from the output
+# NLLB: pass the target language as a fixed first token, then drop it from the output
 nllb_ct2 = ctranslate2.Translator("models/nllb-600m-ct2", device="cuda", compute_type="int8_float16")
 src_tokens = nllb_tok.convert_ids_to_tokens(nllb_tok.encode("Where is the station?"))
 res = nllb_ct2.translate_batch([src_tokens], target_prefix=[["fra_Latn"]], beam_size=4)
@@ -248,7 +263,8 @@ def translate_llm(segs: list[Seg], src: str, tgt: str, glossary: dict[str, str],
     system = (f"You are a professional {src} to {tgt} translator. Translate every segment "
               f"faithfully: do not add, drop or explain content. Use {formality} register. "
               f"Use these term translations exactly: {json.dumps(glossary, ensure_ascii=False)}. "
-              f"Never translate: {', '.join(dnt)}. Copy tokens like __PH0__ unchanged.")
+              f"Never translate: {', '.join(dnt)}. Copy tokens like __PH0__ unchanged. "
+              'Return JSON: {"translations": [{"id": "...", "text": "..."}]}, with the same ids.')
     user = (f"Context (do not translate): {context}\n\n"
             f"Segments:\n{json.dumps([s.model_dump() for s in segs], ensure_ascii=False)}")
     resp = client.chat.completions.create(
@@ -331,8 +347,8 @@ print(res.text)
 
   <p>
     NMT models are trained on single sentences. So you split long inputs into sentences, translate
-    them in batches, and rejoin them with the original whitespace and paragraph breaks. The
-    rule-based <code>pysbd</code> handles abbreviations and decimals correctly.
+    them in batches, and rejoin them. The code below keeps the paragraph breaks. Line breaks inside a paragraph are lost, so treat lists and tables separately. The
+    rule-based <code>pysbd</code> handles most abbreviations and decimals correctly.
     <code>wtpsplit</code> uses Segment any Text (SaT) models. It handles many languages and text with missing
     punctuation. LLMs can take whole paragraphs, which is one reason they use
     context better.
@@ -365,10 +381,10 @@ def translate_document(text: str, translate_fn, lang: str = "en") -&gt; str:
     after MT. Reject any output where a placeholder is missing, new or repeated.
   </p>
 
-<pre><code>import re
+<pre data-run><code>import re
 from collections import Counter
 
-PLACEHOLDER = re.compile(r"\{[A-Za-z_][\w.]*\}|%\(\w+\)[sd]|%[sd]|\$\{\w+\}|&lt;/?[a-z][^&gt;]*&gt;")
+PLACEHOLDER = re.compile(r"\{[\w.]*\}|%\(\w+\)[sd]|%[sd]|\$\{\w+\}|&lt;/?[a-z][^&gt;]*&gt;")
 
 def mask(text: str) -&gt; tuple[str, list[str]]:
     found: list[str] = []
@@ -378,15 +394,29 @@ def mask(text: str) -&gt; tuple[str, list[str]]:
     return PLACEHOLDER.sub(repl, text), found
 
 def unmask(text: str, found: list[str]) -&gt; str:
-    return re.sub(r"__PH(\d+)__", lambda m: found[int(m.group(1))], text)
+    def repl(m: re.Match) -&gt; str:
+        i = int(m.group(1))
+        return found[i] if i &lt; len(found) else m.group(0)      # the model invented a token: leave it
+    return re.sub(r"__PH(\d+)__", repl, text)
 
 def placeholders_ok(src: str, tgt: str) -&gt; bool:
-    return Counter(PLACEHOLDER.findall(src)) == Counter(PLACEHOLDER.findall(tgt))
+    same = Counter(PLACEHOLDER.findall(src)) == Counter(PLACEHOLDER.findall(tgt))
+    return same and "__PH" not in tgt
 
-masked, ph = mask("Hi {first_name}, you have &lt;b&gt;%d&lt;/b&gt; new messages.")
-# 'Hi __PH0__, you have __PH1____PH2____PH3__ new messages.'
-target = unmask(translate_marian([masked])[0], ph)
-assert placeholders_ok("Hi {first_name}, you have &lt;b&gt;%d&lt;/b&gt; new messages.", target)</code></pre>
+source = "Hi {first_name}, you have &lt;b&gt;%d&lt;/b&gt; new messages."
+masked, ph = mask(source)
+print(masked)
+#&gt; Hi __PH0__, you have __PH1____PH2____PH3__ new messages.
+target = unmask("Hallo __PH0__, Sie haben __PH1____PH2____PH3__ neue Nachrichten.", ph)
+print(target, placeholders_ok(source, target))
+#&gt; Hallo {first_name}, Sie haben &lt;b&gt;%d&lt;/b&gt; neue Nachrichten. True
+print(placeholders_ok(source, "Hallo {vorname}, Sie haben &lt;b&gt;%d&lt;/b&gt; neue Nachrichten."))
+#&gt; False</code></pre>
+
+  <p>
+    In your pipeline, the German sentence comes from the engine, for example <code>translate_marian([masked])[0]</code>.
+    The last call shows the error to catch: the variable name itself was translated.
+  </p>
 
   <p>
     Test which kind of token your engine copies reliably. Some NMT models change the underscores or
@@ -401,7 +431,7 @@ assert placeholders_ok("Hi {first_name}, you have &lt;b&gt;%d&lt;/b&gt; new mess
   <ol>
     <li>Translate the text for each plural form.</li>
     <li>Add the forms that the target language needs. In the Python library <code>babel</code>,
-      <code>Locale.parse("pl").plural_form.tags</code> lists them.</li>
+      <code>Locale.parse("pl").plural_form.tags</code> lists them. The list leaves out <code>other</code>, which every language has.</li>
     <li>Validate the final pattern with a real ICU parser, for example ICU4J's
       <code>MessageFormat</code> in your Java build.</li>
   </ol>
@@ -425,7 +455,7 @@ assert placeholders_ok("Hi {first_name}, you have &lt;b&gt;%d&lt;/b&gt; new mess
     glossary term unchanged.
   </p>
 
-<pre><code>def check_terms(src: str, tgt: str, glossary: dict[str, str], dnt: set[str]) -&gt; list[str]:
+<pre data-run><code>def check_terms(src: str, tgt: str, glossary: dict[str, str], dnt: set[str]) -&gt; list[str]:
     issues = []
     for term, expected in glossary.items():
         if re.search(rf"\b{re.escape(term)}\b", src, re.I) and expected.lower() not in tgt.lower():
@@ -435,9 +465,9 @@ assert placeholders_ok("Hi {first_name}, you have &lt;b&gt;%d&lt;/b&gt; new mess
             issues.append(f"do-not-translate: '{term}' missing")
     return issues
 
-check_terms("Open the workspace in Acme Studio.", "Öffnen Sie den Bereich in Acme Studio.",
-            {"workspace": "Arbeitsbereich"}, {"Acme Studio"})
-# ["glossary: 'workspace' should be 'Arbeitsbereich'"]</code></pre>
+print(check_terms("Open the workspace in Acme Studio.", "Öffnen Sie den Bereich in Acme Studio.",
+                  {"workspace": "Arbeitsbereich"}, {"Acme Studio"}))
+#&gt; ["glossary: 'workspace' should be 'Arbeitsbereich'"]</code></pre>
 
   <h3>Translation memory</h3>
 
@@ -447,6 +477,7 @@ check_terms("Open the workspace in Acme Studio.", "Öffnen Sie den Bereich in Ac
     to 99%), the old translation goes to a translator or to the LLM as a reference. In Postgres, the
     <code>pg_trgm</code> extension scores similarity by shared three-letter sequences (trigrams) and
     can use an index. In Python, <code>rapidfuzz</code> does the same kind of fuzzy matching in memory. The query below returns the best match for one segment.
+    The two scales differ: a trigram score of 0.6 is not a "60% match" in a translation tool. Look at real pairs before you set a limit.
   </p>
 
 <pre data-lang="sql"><code>CREATE EXTENSION IF NOT EXISTS pg_trgm;
@@ -458,7 +489,7 @@ CREATE INDEX tm_source_trgm ON tm USING gin (source gin_trgm_ops);
 -- best fuzzy match for one segment
 SELECT target, similarity(source, $1) AS score
 FROM tm
-WHERE src_lang = 'en' AND tgt_lang = 'de' AND source % $1      -- % uses pg_trgm.similarity_threshold
+WHERE src_lang = 'en' AND tgt_lang = 'de' AND source % $1      -- % means: similarity at least pg_trgm.similarity_threshold (0.3 by default)
 ORDER BY score DESC
 LIMIT 1;</code></pre>
 
@@ -483,8 +514,9 @@ LIMIT 1;</code></pre>
     Detect the source language before translating. User content may have the wrong language label, mix languages, or
     already be in the target language. <code>lingua</code> is a detector that is accurate on short text. Two other detectors, fastText's
     <code>lid.176</code> and GlotLID, are faster and cover many more languages. Short strings such as
-    "OK" or product names fit several languages. So accept the result only if the best language scores well above the second. When the detector
-    is unsure, use the language of the user's account or UI. The code does this, then picks an engine for the language pair.
+    "OK" or product names fit several languages. So accept the result only if the best language scores well above the second.
+    That rule alone is not enough: with the settings below, lingua labels "OK" as French. So the code does not trust the detector for texts under 15 characters.
+    When the text is too short or the detector is unsure, it uses the language of the user's account or UI. Then it picks an engine for the language pair.
   </p>
 
 <pre><code>from lingua import Language, LanguageDetectorBuilder
@@ -498,11 +530,11 @@ detector = (LanguageDetectorBuilder
 ROUTES = {("en", "de"): "ct2-marian", ("en", "hi"): "indictrans2", ("en", "fr"): "ct2-marian"}
 
 def route(text: str, tgt: str, fallback_src: str) -&gt; tuple[str, str]:
-    lang = detector.detect_language_of(text)
+    lang = detector.detect_language_of(text) if len(text) &gt;= 15 else None   # too short to trust
     src = lang.iso_code_639_1.name.lower() if lang else fallback_src
     if src == tgt:
         return src, "skip"                              # already in the target language
-    return src, ROUTES.get((src, tgt), "llm")           # unknown pair: general LLM</code></pre>
+    return src, ROUTES.get((src, tgt), "llm")           # pair not in the table: LLM</code></pre>
 
   <h2>Quality estimation without references</h2>
 
@@ -550,7 +582,7 @@ needs_post_edit([("Reset your password.", "Setzen Sie Ihr Passwort zurück."),
     <li><strong>BLEU</strong> (Bilingual Evaluation Understudy): word-sequence overlap with the
       reference.</li>
     <li><strong>chrF</strong> (character n-gram F-score): character-sequence overlap. It handles
-      languages with many word endings better than BLEU, because two forms of a word share most characters.</li>
+      languages with many word endings better than BLEU, because two forms of a word share most characters. For BLEU, "Lizenz" and "Lizenzen" are two different words. chrF gives most of the points.</li>
     <li><strong>COMET</strong>: a model trained on human ratings of translations. It agrees with human judgment more closely than
       BLEU.</li>
   </ul>
@@ -595,7 +627,7 @@ print(round(out.system_score, 4))
   </ul>
 
 <pre><code>import torch
-from IndicTransToolkit import IndicProcessor          # pip install IndicTransToolkit
+from IndicTransToolkit import IndicProcessor          # pip install IndicTransToolkit "transformers&lt;5"
 from transformers import AutoModelForSeq2SeqLM, AutoTokenizer
 
 IT2 = "ai4bharat/indictrans2-en-indic-dist-200M"
@@ -682,9 +714,9 @@ def translate_indic(sentences: list[str], tgt: str = "hin_Deva") -&gt; list[str]
   <div class="xref callout">
     <div class="co-head">Go deeper</div>
     <ul>
-      <li><span class="trk">Missing Middle</span> <a href="../../cb-ml-transformers/04-sequences-attention/attention-is-born.html">Attention is born</a>: attention was invented for translation. The page shows how it lines up source and target words.</li>
+      <li><span class="trk">Missing Middle</span> <a href="../../cb-ml-transformers/04-sequences-attention/attention-is-born.html">Attention: how a model looks back at the input</a>: attention was invented for translation. The page shows how it lines up source and target words.</li>
       <li><span class="trk">Missing Middle</span> <a href="../../cb-ml-transformers/04-sequences-attention/seq2seq-and-the-bottleneck.html">Seq2seq and the bottleneck</a>: why the encoder-decoder shape exists.</li>
-      <li><span class="trk">Missing Middle</span> <a href="../../cb-ml-transformers/06-model-families/t5-and-seq2seq-revived.html">T5 &amp; seq2seq revived</a>: the architecture under MADLAD-400 and most NMT models.</li>
+      <li><span class="trk">Missing Middle</span> <a href="../../cb-ml-transformers/06-model-families/t5-and-seq2seq-revived.html">T5 &amp; seq2seq revived</a>: the architecture of MADLAD-400. Marian and NLLB have the same encoder-decoder shape.</li>
       <li><span class="trk">Design Atlas</span> <a href="../../cb-sys-design/architecture/topics/build-vs-buy.html">Build vs buy</a>: the decision framework for hosted MT versus self-hosted models.</li>
     </ul>
   </div>
@@ -712,7 +744,7 @@ def translate_indic(sentences: list[str], tgt: str = "hin_Deva") -&gt; list[str]
     <details>
       <summary>How do you keep placeholders and HTML intact through machine translation?</summary>
       <div>
-        <p>I replace them with opaque tokens that the engine copies reliably, then translate. After translation I restore them and compare the placeholders in source and target, with counts. Any mismatch is rejected. For HTML, I either translate only the text nodes or use the engine's tag-handling mode. ICU plural messages need each branch translated, plus the plural categories the target locale requires, then a check with a real ICU parser. These checks run in Continuous Integration (CI) for localization bundles, so a broken string fails the build instead of a user's screen.</p>
+        <p>I replace them with opaque tokens that the engine copies reliably, then translate. After translation I restore them and compare the placeholders in source and target, with counts. Any mismatch is rejected. For HTML, I either translate only the text nodes or use the engine's tag-handling mode. ICU plural messages need each branch translated, plus the plural categories the target locale requires, then a check with a real ICU parser. These checks run in Continuous Integration (CI) for localization bundles, so a broken string fails the build and never reaches a user.</p>
       </div>
     </details>
 
@@ -740,7 +772,7 @@ def translate_indic(sentences: list[str], tgt: str = "hin_Deva") -&gt; list[str]
     <details>
       <summary>Design translation for user-generated support tickets in 30 languages.</summary>
       <div>
-        <p>I detect the language with a confidence score and skip tickets already in the agent's language. Then I route by language pair. Common pairs at volume go to a self-hosted NMT model under CTranslate2. Messy or tone-sensitive replies go to an LLM. Low-confidence cases go to a stronger model or a human. I mask order numbers, emails and code, and I cache repeated text. The agent's reply is translated back with formality that matches the customer. QE flags low-quality translations to the agent. I log language, engine and QE score for monitoring.</p>
+        <p>I detect the language with a confidence score and skip tickets already in the agent's language. Then I route by language pair. Common pairs at volume go to a self-hosted NMT model under CTranslate2. Messy or tone-sensitive replies go to an LLM. If the language is uncertain, I use the customer's account language or ask a human. I mask order numbers, emails and code, and I cache repeated text. The agent's reply is translated back with formality that matches the customer. QE flags low-quality translations to the agent. I log language, engine and QE score for monitoring.</p>
       </div>
     </details>
   </div>

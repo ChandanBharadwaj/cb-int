@@ -37,6 +37,22 @@
     The full fine-tuning lesson (<a href="../08-fine-tuning/full-finetune-with-trainer.html">M8.1</a>) teaches its arguments, checkpoints and debugging.
   </p>
 
+  <div class="keyterms" aria-label="Key terms on this page">
+    <div class="keyterms__title">Key terms on this page</div>
+    <dl>
+      <div><dt>Encoder</dt><dd>A neural network that reads a whole text and turns it into vectors. BERT is the best-known example.</dd></div>
+      <div><dt>Fine-tuning</dt><dd>Training a pretrained model further on your own labeled examples.</dd></div>
+      <div><dt>Classification head</dt><dd>A new last layer that turns the encoder's vector into one score per class.</dd></div>
+      <div><dt>Logit</dt><dd>The raw score for a class, before it becomes a probability.</dd></div>
+      <div><dt>Truncation</dt><dd>Cutting a text that is longer than the model's input limit.</dd></div>
+      <div><dt>Class weights</dt><dd>Numbers that make mistakes on rare classes cost more during training.</dd></div>
+      <div><dt>Focal loss</dt><dd>A training error that counts examples the model already gets right much less.</dd></div>
+      <div><dt>Macro-F1</dt><dd>The average of the per-class F1 scores. Rare classes count as much as common ones.</dd></div>
+      <div><dt>Checkpoint</dt><dd>A saved copy of the model at one point during training.</dd></div>
+      <div><dt>Threshold</dt><dd>The cut-off above which a probability counts as "yes".</dd></div>
+    </dl>
+  </div>
+
   <h2>Pipeline at a glance</h2>
 
   <p>
@@ -152,7 +168,7 @@ ml_model = AutoModelForSequenceClassification.from_pretrained(
 )
 
 print(model.config.problem_type, ml_model.config.problem_type)
-# None multi_label_classification   (None is inferred as single_label from integer labels)
+# None multi_label_classification   (with None, integer labels select the single-label loss)
 print(sum(p.numel() for p in model.parameters()) / 1e6)
 # about 150 (million parameters)</code></pre>
 
@@ -181,6 +197,8 @@ print(sum(p.numel() for p in model.parameters()) / 1e6)
     Head + tail is the usual choice for training.
     Chunking is mostly used at prediction time, for long documents.
     The code prints the length distribution, then applies head + tail: up to 128 tokens from the start and the rest from the end.
+    The model expects one special token at the start and one at the end, so 510 of the 512 positions are left for text.
+    A ticket of 611 tokens keeps its first 128 and last 382 tokens, and loses 101 in the middle.
   </p>
 
 <pre><code>import numpy as np
@@ -197,10 +215,10 @@ MAX_LEN, HEAD = 512, 128
 
 def head_tail_encode(text: str) -&gt; dict:
     ids = tok(text, add_special_tokens=False)["input_ids"]
-    budget = MAX_LEN - tok.num_special_tokens_to_add()
+    budget = MAX_LEN - 2                                    # room for the two special tokens
     if len(ids) &gt; budget:
         ids = ids[:HEAD] + ids[-(budget - HEAD):]      # keep start and end, drop the middle
-    ids = tok.build_inputs_with_special_tokens(ids)
+    ids = [tok.cls_token_id] + ids + [tok.sep_token_id]     # BERT-style start and end tokens
     return {"input_ids": ids, "attention_mask": [1] * len(ids)}
 
 def prepare(df: pd.DataFrame) -&gt; Dataset:
@@ -251,13 +269,16 @@ def compute_metrics_multilabel(eval_pred, threshold=0.5):
   </p>
 
   <ul>
-    <li><strong>Class weights</strong> multiply each example's loss by a weight for its class. Rarer classes get a higher weight, so mistakes on them cost more. A common weight is one divided by the class frequency. A square root on top keeps the weights from getting extreme.</li>
+    <li><strong>Class weights</strong> multiply each example's loss by a weight for its class. Rarer classes get a higher weight, so mistakes on them cost more. A common weight is one divided by the class frequency. A square root on top keeps the weights from getting extreme. In our data, <code>double_charge</code> (2% of tickets) then gets a weight of 2.1 and <code>delivery_late</code> (21%) gets 0.65.</li>
     <li><strong>Focal loss</strong> multiplies each example's loss by (1 − p<sub>t</sub>)<sup>γ</sup>. Here p<sub>t</sub> is the probability the model gives the true class. With γ (gamma) = 2, an example the model already gets right with p<sub>t</sub> = 0.9 has its loss multiplied by 0.01. One with p<sub>t</sub> = 0.1 keeps 0.81 of its loss. Training then focuses on the hard examples. Start with γ = 2.</li>
   </ul>
 
   <p>
     Both go in a <code>Trainer</code> subclass that overrides <code>compute_loss</code>.
     Keep the <code>num_items_in_batch</code> argument in the signature, because recent transformers versions (including v5) pass it.
+    There is a catch if you add up gradients over several small batches before each update (<code>gradient_accumulation_steps</code> above 1).
+    The Trainer may then assume that your loss is already divided by the number of batches, and the updates become too large.
+    Set <code>self.model_accepts_loss_kwargs = False</code> in <code>__init__</code> to make it divide.
     The class below supports both: pass <code>class_weights</code>, or set <code>focal_gamma</code> above 0.
     The lesson on imbalance (<a href="../04-classification/imbalance-thresholds-calibration.html">M4.6</a>) discusses whether these help more than moving the decision threshold.
   </p>
@@ -281,7 +302,7 @@ class ClassBalancedTrainer(Trainer):
         w = self.class_weights.to(logits.device) if self.class_weights is not None else None
         ce = F.cross_entropy(logits, labels, weight=w, reduction="none")       # per example
         if self.focal_gamma &gt; 0:
-            p_t = torch.exp(-F.cross_entropy(logits, labels, reduction="none"))   # prob of true class
+            p_t = torch.exp(-F.cross_entropy(logits, labels, reduction="none"))   # probability of the true class
             ce = (1 - p_t) ** self.focal_gamma * ce
         loss = ce.sum() / (w[labels].sum() if w is not None else len(labels))
         return (loss, outputs) if return_outputs else loss</code></pre>
@@ -353,7 +374,8 @@ tok.save_pretrained("models/intent-modernbert-v1")</code></pre>
     A cut-off of 0.5 is rarely the best for every label.
     The model saw few examples of rare labels, so it rarely gives them a high probability. A lower cut-off finds more of them.
     Tune one threshold per label on the validation set, and ship the thresholds with the model.
-    The code tries 19 values per label and keeps the one with the best F1.
+    The code tries 19 values per label, from 0.05 to 0.95, and keeps the one with the best F1.
+    A label with very few validation examples can get a threshold that is right only by luck. Keep 0.5 for a label with fewer than about 20 real cases.
   </p>
 
   <p>
@@ -418,7 +440,7 @@ DEPT_OF = {"refund_request": "billing", "double_charge": "billing", "payment_fai
 DEPTS = sorted(set(DEPT_OF.values()))
 
 class TwoLevelClassifier(nn.Module):
-    """Shared encoder, a department head and an intent head. Loss = CE(dept) + CE(intent)."""
+    """Shared encoder, a department head and an intent head. Loss = CE(intent) + 0.5 * CE(dept)."""
     def __init__(self, model_id: str, n_dept: int, n_intent: int, dept_weight: float = 0.5):
         super().__init__()
         self.encoder = AutoModel.from_pretrained(model_id)
@@ -430,7 +452,7 @@ class TwoLevelClassifier(nn.Module):
     def forward(self, input_ids, attention_mask, dept_labels=None, intent_labels=None):
         h = self.encoder(input_ids=input_ids, attention_mask=attention_mask).last_hidden_state
         mask = attention_mask.unsqueeze(-1).to(h.dtype)
-        pooled = (h * mask).sum(1) / mask.sum(1)              # masked mean pooling
+        pooled = (h * mask).sum(1) / mask.sum(1)              # average the token vectors, skip padding
         dept_logits, intent_logits = self.dept_head(pooled), self.intent_head(pooled)
         loss = None
         if intent_labels is not None:
@@ -451,7 +473,7 @@ class TwoLevelClassifier(nn.Module):
   <ul>
     <li>Sort inputs by length, so each batch needs little padding.</li>
     <li>Run under <code>torch.inference_mode()</code>, which turns off gradient tracking.</li>
-    <li>Keep the tokenizer settings identical to training, including head + tail truncation if you used it.</li>
+    <li>Prepare the text exactly as in training. The batched code below reuses <code>head_tail_encode()</code> for that reason.</li>
   </ul>
 
   <p>
@@ -463,6 +485,7 @@ class TwoLevelClassifier(nn.Module):
 
 clf = pipeline("text-classification", model="models/intent-modernbert-v1",
                device=0 if torch.cuda.is_available() else -1)
+# the pipeline cuts long texts at the end only (no head + tail), so use it for short tickets
 print(clf("I was charged twice for order A-4471", top_k=3, truncation=True, max_length=512))
 # [{'label': 'double_charge', 'score': 0.97}, {'label': 'refund_request', 'score': 0.02}, ...]
 
@@ -477,8 +500,8 @@ def classify(texts: list[str], batch_size: int = 64) -&gt; list[tuple[str, float
     out: list = [None] * len(texts)
     for i in range(0, len(texts), batch_size):
         idx = order[i:i + batch_size]
-        enc = tok([texts[j] for j in idx], padding=True, truncation=True,
-                  max_length=MAX_LEN, return_tensors="pt").to(infer_model.device)
+        rows = [head_tail_encode(texts[j]) for j in idx]            # same function as in training
+        enc = tok.pad(rows, return_tensors="pt").to(infer_model.device)
         probs = infer_model(**enc).logits.float().softmax(-1).cpu()
         conf, pred = probs.max(-1)
         for j, p, c in zip(idx, pred.tolist(), conf.tolist()):
@@ -563,7 +586,7 @@ def classify_long(text: str, window: int = 512, stride: int = 64) -&gt; str:
 
   <div class="pitfall callout">
     <div class="co-head">Pitfalls</div>
-    <p><strong>Integer labels in a multilabel model.</strong> With <code>problem_type="multi_label_classification"</code>, labels must be float multi-hot vectors. Integer class ids raise an error about shape or number type. Worse, a single-label setup trains without error on the first label only.</p>
+    <p><strong>Integer labels in a multilabel model.</strong> With <code>problem_type="multi_label_classification"</code>, labels must be float multi-hot vectors. Integer class ids raise an error about shape or number type. The opposite mistake gives no error. If you keep only the first label of each ticket, a single-label model trains normally and never learns the other labels.</p>
     <p><strong>Forgetting id2label.</strong> Without it, the pipeline returns <code>LABEL_7</code>. A mapping stored somewhere else can be off by one, and then a whole class goes to the wrong queue. Keep the mapping in the model config, generated from the taxonomy enum.</p>
     <p><strong>Learning rate too high.</strong> On base models, 1e-4 and above often fails: the loss grows, or the model predicts only the most common class. If validation macro-F1 stays flat at the majority-class level, lower the learning rate first.</p>
     <p><strong>Selecting the checkpoint on the test set.</strong> Then the test score is too good, because you chose the model that fits those examples best. Use the validation set to pick the checkpoint and to tune thresholds. Evaluate on the test set once.</p>
@@ -618,7 +641,7 @@ def classify_long(text: str, window: int = 512, stride: int = 64) -&gt; str:
     <details>
       <summary>Why tune per-label thresholds for a multilabel classifier, and how?</summary>
       <div>
-        <p>Each label's sigmoid output has its own score distribution, shaped by label frequency and difficulty. So one 0.5 cut-off is too high for rare labels and sometimes too low for frequent ones. I take the validation-set logits (raw scores) and apply the sigmoid. For each label, I search a grid of thresholds for the one that maximizes F1, or the one that meets a required precision. I save the thresholds with the model and apply them at inference. I tune them on validation data, never on the test set, and tune them again after each retrain.</p>
+        <p>Each label's sigmoid output has its own score distribution, shaped by label frequency and difficulty. So one 0.5 cut-off is often too high for rare labels and sometimes too low for frequent ones. I take the validation-set logits (raw scores) and apply the sigmoid. For each label, I search a grid of thresholds for the one that maximizes F1, or the one that meets a required precision. I save the thresholds with the model and apply them at inference. I tune them on validation data, never on the test set, and tune them again after each retrain.</p>
       </div>
     </details>
 

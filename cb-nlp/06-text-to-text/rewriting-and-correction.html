@@ -22,6 +22,22 @@
     this page is about preventing that.
   </p>
 
+  <div class="keyterms" aria-label="Key terms on this page">
+    <div class="keyterms__title">Key terms on this page</div>
+    <dl>
+      <div><dt>Grammatical Error Correction <span class="abbr">(GEC)</span></dt><dd>Fixing grammar, spelling and punctuation and leaving the rest alone.</dd></div>
+      <div><dt>Over-editing</dt><dd>Changing more than the task asked for.</dd></div>
+      <div><dt>Edit list</dt><dd>A list of small replacements that code applies to the original text.</dd></div>
+      <div><dt>Diff</dt><dd>The exact differences between two texts.</dd></div>
+      <div><dt>Edit ratio</dt><dd>The share of words that changed, from 0 (same text) to 1 (all different).</dd></div>
+      <div><dt>Guard</dt><dd>An automatic check that a rewrite must pass before anyone sees it.</dd></div>
+      <div><dt>Edit distance</dt><dd>The number of single-letter changes that turn one word into another.</dd></div>
+      <div><dt>Entailment</dt><dd>Text A entails text B if B must be true whenever A is true.</dd></div>
+      <div><dt>Style transfer</dt><dd>Changing how a text sounds and keeping what it says.</dd></div>
+      <div><dt>Text normalization <span class="abbr">(TN)</span></dt><dd>Turning written forms such as "£49.99" into a standard or spoken form.</dd></div>
+    </dl>
+  </div>
+
   <h2>Pipeline at a glance</h2>
 
   <p>
@@ -165,9 +181,9 @@ def llm_gec(text: str) -&gt; tuple[str, list[Edit]]:
     edits = EditList.model_validate_json(resp.choices[0].message.content).edits
     applied, out = [], text
     for e in edits:
-        if e.original and out.count(e.original) == 1:      # unambiguous: apply
+        if e.original and out.count(e.original) == 1:      # found exactly once: apply
             out = out.replace(e.original, e.replacement)
-            applied.append(e)                               # ambiguous or missing: skip
+            applied.append(e)                               # missing, or found twice: skip
     return out, applied</code></pre>
 
   <h2>Spelling and query correction</h2>
@@ -183,7 +199,8 @@ def llm_gec(text: str) -&gt; tuple[str, list[Edit]]:
     <li>a language model, P(<em>w</em>): how common the intended word or phrase is.</li>
   </ul>
   <p>
-    Take the typo "hte". It is one swap away from "the", and "the" is very common, so "the" wins over rarer words.
+    Take the typo "hte". Suppose P("hte"|"the") = 0.001 and P("the") = 0.05. Their product is 0.00005.
+    For the rarer word "hate", suppose 0.002 and 0.0001. The product is 0.0000002, so "the" wins (illustrative numbers).
   </p>
   <p>
     <strong>SymSpell</strong> is a library that finds the candidates fast. In advance, it stores every
@@ -192,7 +209,9 @@ def llm_gec(text: str) -&gt; tuple[str, list[Edit]]:
     pairs (bigrams).
   </p>
 
-  <p>The code adds your own product terms to the dictionary, and it never changes product codes.</p>
+  <p>
+    The code adds your own product terms to the dictionary, and it never changes product codes. The last example shows a wrong correction.
+  </p>
 
 <pre><code>from importlib.resources import files
 from symspellpy import SymSpell, Verbosity
@@ -223,8 +242,14 @@ def correct_query(q: str) -&gt; str:
         return " ".join(fixed)
     return sym.lookup_compound(q.lower(), max_edit_distance=2)[0].term
 
-print(correct_query("wireles hedphones noise cancling"))   # wireless headphones noise cancelling
-print(correct_query("sony xm5 hedphones"))                 # sony xm5 headphones</code></pre>
+print(correct_query("wireles hedphones"))      # wireless headphones
+print(correct_query("sony xm5 hedphones"))     # sony xm5 headphones
+print(correct_query("noise cancling"))         # noise candling   (wrong)</code></pre>
+
+  <p>
+    Why "candling"? It is one letter away from "cancling", and "cancelling" is two letters away. SymSpell prefers the smaller distance, even for a rare word.
+    Removing "candling" from the dictionary does not help. Then "handling" wins, because it is also two letters away and more common. What helps is a small table of typos from your query logs, such as "cancling" to "cancelling". Check it before SymSpell.
+  </p>
 
   <p>
     <strong>When search needs it:</strong> queries with zero or few results, and queries typed on
@@ -259,7 +284,7 @@ print(correct_query("sony xm5 hedphones"))                 # sony xm5 headphones
     <li><strong>Measure and reject.</strong> Compute the edit ratio (the share of words changed) with <code>difflib</code>. Reject or retry outputs above a per-task threshold. The threshold is small for GEC and larger for simplification.</li>
   </ul>
 
-<pre><code>import difflib
+<pre data-run><code>import difflib
 
 def word_diff(a: str, b: str) -&gt; list[tuple[str, str, str]]:
     sa, sb = a.split(), b.split()
@@ -271,7 +296,7 @@ def edit_ratio(a: str, b: str) -&gt; float:
     """Share of words changed: 0.0 identical, 1.0 completely rewritten."""
     return 1.0 - difflib.SequenceMatcher(a=a.split(), b=b.split(), autojunk=False).ratio()
 
-MAX_EDIT = {"gec": 0.15, "formalise": 0.45, "simplify": 0.6}
+MAX_EDIT = {"gec": 0.15, "formalize": 0.45, "simplify": 0.9}      # illustrative: tune per task
 
 def accept(task: str, original: str, rewritten: str) -&gt; bool:
     return edit_ratio(original, rewritten) &lt;= MAX_EDIT[task]
@@ -279,8 +304,15 @@ def accept(task: str, original: str, rewritten: str) -&gt; bool:
 src = "Their going to deliver the parcel tomorow morning."
 out = "They are going to deliver your package tomorrow morning."
 print(word_diff(src, out))
-# [('replace', 'Their', 'They are'), ('replace', 'the parcel tomorow', 'your package tomorrow')]
-print(round(edit_ratio(src, out), 2), accept("gec", src, out))   # 0.53 False: over-edited</code></pre>
+#&gt; [('replace', 'Their', 'They are'), ('replace', 'the parcel tomorow', 'your package tomorrow')]
+print(round(edit_ratio(src, out), 2), accept("gec", src, out))
+#&gt; 0.53 False</code></pre>
+
+  <p>
+    The rewrite fixed two real errors ("Their" and "tomorow"). It also changed "the parcel" to "your package", which nobody asked for.
+    The edit ratio is 0.53, far above the GEC limit of 0.15, so the code rejects it. The catch: in a short sentence, two valid fixes can already exceed the limit.
+    For sentences under about 10 words, limit the number of edits instead.
+  </p>
 
   <h2>Preserving meaning, entities and numbers</h2>
 
@@ -292,14 +324,21 @@ print(round(edit_ratio(src, out), 2), accept("gec", src, out))   # 0.53 False: o
     say the same thing.
   </p>
 
-<pre><code>import re
-from sentence_transformers import SentenceTransformer, CrossEncoder
+<pre data-run><code>import re
+
+NUM = re.compile(r"(?&lt;!\d)[-+]?\d+(?:[.,]\d+)*%?")            # "45." at the end of a sentence gives "45"
+URL = re.compile(r"https?://\S*[\w/]|[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
+NEG = re.compile(r"\b(?:not|no|never|without|cannot)\b|n['’]t\b", re.I)
+
+print(NUM.findall("Pay £1,250.00 by day 5."), NEG.findall("We don't refund, and you can't cancel."))
+#&gt; ['1,250.00', '5'] ["n't", "n't"]</code></pre>
+
+  <p>The function below combines these patterns with the two models.</p>
+
+<pre><code>from sentence_transformers import SentenceTransformer, CrossEncoder
 
 emb = SentenceTransformer("BAAI/bge-small-en-v1.5")
 nli = CrossEncoder("cross-encoder/nli-deberta-v3-base")      # labels: contradiction, entailment, neutral
-NUM = re.compile(r"[-+]?\d[\d,.]*%?")
-URL = re.compile(r"https?://\S+|[\w.+-]+@[\w-]+\.[\w.]+")
-NEG = re.compile(r"\b(not|no|never|n't|without)\b", re.I)
 
 def guards(src: str, out: str, entities: list[str]) -&gt; dict[str, bool]:
     sim = float(emb.encode(src, normalize_embeddings=True) @ emb.encode(out, normalize_embeddings=True))
@@ -310,7 +349,7 @@ def guards(src: str, out: str, entities: list[str]) -&gt; dict[str, bool]:
         "entities": all(e in out for e in entities),         # from spaCy / GLiNER on src
         "negation": len(NEG.findall(src)) == len(NEG.findall(out)),
         "similar": sim &gt;= 0.85,                              # tune per task on labeled pairs
-        "entails": bool(p[0, 1] &gt; 0.5 and p[1, 1] &gt; 0.5),   # bidirectional = paraphrase
+        "entails": bool(p[0, 1] &gt; 0.5 and p[1, 1] &gt; 0.5),   # both directions = same meaning
     }
 
 g = guards("Refund £49.99 to Priya by Friday.", "Refund £45 to Priya by Friday.", ["Priya"])
@@ -341,6 +380,7 @@ print(g)   # {'numbers': False, ...}  -&gt; reject and retry, or return the orig
 
   <p>
     The code asks for three candidates, removes those that changed a number or too many words, and returns the most readable one left.
+    The most readable candidate can also be the one that left out the most. For medical or legal text, also check that the source entails the result, and let a person compare the facts.
   </p>
 
 <pre><code>import textstat
@@ -355,7 +395,7 @@ def simplify(text: str, n: int = 3) -&gt; str:
         messages=[{"role": "system", "content": SIMPLIFY}, {"role": "user", "content": text}])
     candidates = [c.message.content for c in resp.choices]
     ok = [c for c in candidates
-          if guards(text, c, entities=[])["numbers"] and edit_ratio(text, c) &lt;= MAX_EDIT["simplify"] + 0.3]
+          if sorted(NUM.findall(text)) == sorted(NUM.findall(c)) and accept("simplify", text, c)]
     pool = ok or [text]                                              # fall back to the original
     return min(pool, key=textstat.flesch_kincaid_grade)              # most readable that passed
 
@@ -379,7 +419,7 @@ def simplify(text: str, n: int = 3) -&gt; str:
 from transformers import pipeline
 
 BRAND_RULES = ("Voice: warm, direct, plain English. Use 'we' and 'you'. No exclamation marks, "
-               "no jargon, no blame. Lead with what we will do. Keep under 120 words.")
+               "no jargon. Do not blame the customer. Lead with what we will do. Keep under 120 words.")
 EXAMPLES = ["We've refunded the duplicate charge. You'll see it in 3 to 5 working days.",
             "We can't change the delivery address after dispatch, but we can redirect it for you."]
 ex_vecs = emb.encode(EXAMPLES, normalize_embeddings=True)
@@ -416,7 +456,7 @@ print(formality.model.config.id2label)</code></pre>
     (<a href="../09-evaluation/significance-online-and-tooling.html">M9.6</a>).
   </p>
 
-<pre><code>BANNED = re.compile(r"\b(shocking|you won't believe|act now|free!!)\b", re.I)
+<pre><code>BANNED = re.compile(r"\b(?:shocking|you won't believe|act now)\b|\bfree!!", re.I)
 
 def subject_lines(body: str, n: int = 8, max_chars: int = 60) -&gt; list[str]:
     resp = client.chat.completions.create(
@@ -511,7 +551,7 @@ def detox(text: str) -&gt; dict:
     sim = float(emb.encode(text, normalize_embeddings=True) @ emb.encode(out, normalize_embeddings=True))
     return {"text": out, "toxicity": (round(before, 2), round(after, 2)), "similarity": round(sim, 2)}
 
-# {'text': 'this update is bad, please fix the app', 'toxicity': (0.91, 0.03), 'similarity': 0.78}</code></pre>
+# {'text': 'this update is bad, please fix the app', 'toxicity': (0.91, 0.03), 'similarity': 0.78}   (illustrative)</code></pre>
 
   <h2>Batch vs interactive latency</h2>
 
@@ -533,7 +573,7 @@ def detox(text: str) -&gt; dict:
     <code>R:VERB:TENSE</code> for a replaced verb tense. It reports three numbers. Precision is the share of the system's edits that are right.
     Recall is the share of the needed edits that it made. <strong>F0.5</strong> combines them and weights
     precision twice as much as recall, because a wrong correction annoys users more than a missed
-    one.
+    one. System A has precision 0.8 and recall 0.4. System B has precision 0.4 and recall 0.8. Both have an F1 of 0.53. F0.5 is 0.67 for A and 0.44 for B, so A wins.
   </p>
   <p>
     <strong>GLEU</strong> here means the GEC variant by Napoles et al. It is not the metric with the same name from Google, which is

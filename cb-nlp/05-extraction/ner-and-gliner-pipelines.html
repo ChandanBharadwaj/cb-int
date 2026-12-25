@@ -6,6 +6,7 @@
   <title>NER &amp; GLiNER Pipelines — Applied NLP</title>
   <link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22>📝</text></svg>">
   <link rel="stylesheet" href="../assets/css/site.css">
+  <link rel="stylesheet" href="../../cb-ml/assets/viz/viz.css">
 </head>
 <body data-page="05-extraction/ner-and-gliner-pipelines">
 <main id="content">
@@ -32,6 +33,32 @@
     already extracted. Everything here works on plain strings. Each result has character offsets: the
     positions in the string where the span starts and ends.
   </p>
+
+  <div class="keyterms" aria-label="Key terms on this page">
+    <div class="keyterms__title">Key terms on this page</div>
+    <dl>
+      <div><dt>Span</dt><dd>A piece of text, stored as its start and end position.</dd></div>
+      <div><dt>Character offset</dt><dd>The position of a character in the original string. Offsets let you compare the results of different detectors.</dd></div>
+      <div><dt>Gazetteer</dt><dd>A list of known names, such as your product catalog, matched exactly.</dd></div>
+      <div><dt>Sub-word token</dt><dd>A word or a piece of a word. It is the unit a model reads.</dd></div>
+      <div><dt>BIO tags</dt><dd>Begin, Inside, Outside: one tag per token that marks where an entity starts, continues, or is absent.</dd></div>
+      <div><dt>Label alignment</dt><dd>Giving each sub-word token the right label when the labels were made per word.</dd></div>
+      <div><dt>Zero-shot</dt><dd>Using a model on types it was never trained on, with no labeled examples.</dd></div>
+      <div><dt>Overlap policy</dt><dd>The written rule that decides which span wins when two detectors mark the same text.</dd></div>
+      <div><dt>Normalization</dt><dd>Turning the found text into a typed value, such as "3 March" into 2026-03-03.</dd></div>
+      <div><dt>Threshold</dt><dd>A cut-off on the confidence score. It decides whether a value is stored, reviewed or dropped.</dd></div>
+    </dl>
+  </div>
+
+  <div class="ig" role="group" aria-label="What do you want to pull out of the text?">
+    <p class="ig-title">What do you want to pull out of the text?</p>
+    <ul class="ig-decide">
+      <li><div><div class="ig-h">Names, places, amounts</div><div class="ig-d">Short pieces that stand in the text.</div></div><span class="ig-pick"><i class="ig-i i-target" aria-hidden="true"></i>NER or GLiNER</span></li>
+      <li><div><div class="ig-h">A complete JSON object</div><div class="ig-d">Several fields that belong together.</div></div><a class="ig-pick" href="structured-extraction-with-llms.html"><i class="ig-i i-data" aria-hidden="true"></i>LLM with a schema</a></li>
+      <li><div><div class="ig-h">Personal data, to hide it</div><div class="ig-d">Missing one is worse than hiding too much.</div></div><a class="ig-pick" href="pii-detection-and-redaction.html"><i class="ig-i i-shield" aria-hidden="true"></i>PII detection</a></li>
+      <li><div><div class="ig-h">Who did what, or which topic</div><div class="ig-d">Links between entities, or groups of texts.</div></div><a class="ig-pick" href="relations-linking-and-topics.html"><i class="ig-i i-split" aria-hidden="true"></i>Relations &amp; topics</a></li>
+    </ul>
+  </div>
 
   <h2>Pipeline at a glance</h2>
 
@@ -232,9 +259,11 @@ print(spacy_spans(["Priya Sharma paid £49.99 to Acme Corp on 3 March."])[0])
 
   <p>
     The step that most often goes wrong is <strong>label alignment</strong>. Your correct (gold) labels are per word, but the tokenizer
-    splits words into sub-words. "A-4471" may become five tokens with only one label between them. The tokenizer's <code>word_ids()</code> tells you which word each
+    splits words into sub-words. "A-4471" may become four tokens ("A", "-", "44", "71") with only one label between them. The tokenizer's <code>word_ids()</code> tells you which word each
     token came from. Give the word's label to its first sub-token. Give <code>-100</code> to the remaining
     sub-tokens and to the special tokens that mark the start and end of the text. The training error (loss) ignores that value.
+    So the labels for "A-4471" are B-ORDER_ID, -100, -100, -100.
+    If you gave all four tokens the tag B-ORDER_ID instead, the model would learn that one order id is four separate entities.
   </p>
 
   <p>
@@ -362,6 +391,7 @@ LABEL_THRESHOLDS = {           # tuned on a dev set, per label (illustrative val
 
 def gliner_spans(texts: list[str]) -&gt; list[list[dict]]:
     labels = list(LABEL_THRESHOLDS)
+    # ask for everything above the lowest threshold, then filter per label below
     batches = gl.inference(texts, labels, threshold=min(LABEL_THRESHOLDS.values()),
                            flat_ner=True, batch_size=16)
     out = []
@@ -452,8 +482,9 @@ gl.save_pretrained("gliner-ft/final")</code></pre>
     a better one. <code>merge_adjacent</code> joins two neighboring pieces with the same label.
   </p>
 
-<pre><code>from dataclasses import dataclass
+<pre data-run><code>from dataclasses import dataclass
 
+# exact rules first, then the stronger models, then the general model
 SOURCE_PRIORITY = {"regex": 3, "gazetteer": 3, "ruler": 3, "encoder": 2, "gliner": 2, "spacy": 1}
 
 @dataclass(frozen=True)
@@ -465,13 +496,13 @@ class Span:
     source: str
 
 def resolve_overlaps(spans: list[Span]) -&gt; list[Span]:
-    # 1. exact duplicates: same range and label, keep the highest score
+    # 1. exact duplicates (same range and label): keep the highest score
     best: dict[tuple, Span] = {}
     for s in spans:
         k = (s.start, s.end, s.label)
         if k not in best or s.score &gt; best[k].score:
             best[k] = s
-    # 2. greedy selection by priority, then length, then score
+    # 2. best first: sort by source priority, then length, then score
     ranked = sorted(best.values(),
                     key=lambda s: (SOURCE_PRIORITY[s.source], s.end - s.start, s.score),
                     reverse=True)
@@ -489,7 +520,21 @@ def merge_adjacent(spans: list[Span], text: str) -&gt; list[Span]:
             p = out.pop()
             s = Span(p.start, s.end, s.label, min(p.score, s.score), p.source)
         out.append(s)
-    return out</code></pre>
+    return out
+
+text = "Order A-4471 from Acme Corp"
+found = [Span(6, 12, "ORDER_ID", 1.0, "regex"), Span(6, 12, "PRODUCT", 0.71, "gliner"),
+         Span(18, 22, "ORG", 0.80, "spacy"), Span(18, 27, "ORG", 0.76, "gliner")]
+for s in resolve_overlaps(found):
+    print(text[s.start:s.end], s.label, s.source)
+#> A-4471 ORDER_ID regex
+#> Acme Corp ORG gliner</code></pre>
+
+  <p>
+    The regex wins over GLiNER on "A-4471", because exact rules have the highest priority.
+    For the company, GLiNER wins over spaCy, although its score is lower.
+    Scores from two different models are not on the same scale, so the source comes before the score in the sort order.
+  </p>
 
   <h2>Normalize</h2>
 
@@ -511,7 +556,7 @@ SYMBOL_TO_ISO = {"£": "GBP", "$": "USD", "€": "EUR", "₹": "INR", "Rs": "INR
 def normalise_date(raw: str, received_at: datetime, locale_order: str = "DMY"):
     return dateparser.parse(raw, settings={
         "RELATIVE_BASE": received_at,        # "yesterday" relative to the email, not to now
-        "PREFER_DATES_FROM": "past",         # a complaint refers to a past purchase
+        "PREFER_DATES_FROM": "past",         # a complaint is about a past purchase
         "DATE_ORDER": locale_order,          # 03/04 = 3 April for UK/India customers
         "RETURN_AS_TIMEZONE_AWARE": False,
     })
@@ -534,6 +579,7 @@ print(normalise_money("Rs. 1,25,000"))                    # (Decimal('125000'), 
     each chunk and shift its offsets back to document positions. Then merge the results. The overlap
     catches entities that cross a cut. An edge guard drops spans that touch a chunk boundary, because they may be cut in half.
     The neighboring chunk contains the whole entity and finds it there.
+    This works only if the overlap is longer than your longest entity. A 250-character address does not fit in an overlap of 200.
   </p>
 
   <div class="flow-title">Long-document NER</div>
@@ -565,7 +611,7 @@ print(normalise_money("Rs. 1,25,000"))                    # (Decimal('125000'), 
     </div>
   </div>
 
-<pre><code>def windows(text: str, size: int = 1500, overlap: int = 200):
+<pre data-run><code>def windows(text: str, size: int = 1500, overlap: int = 200):
     """Yield (start, end) character windows, cutting at a sentence end where possible."""
     start, n = 0, len(text)
     while start &lt; n:
@@ -592,7 +638,10 @@ def ner_long(text: str, edge: int = 5) -&gt; list[Span]:
             if touches_left or touches_right:
                 continue                                       # the other window sees it whole
             spans.append(Span(s, e, p["label"], p["score"], "gliner"))
-    return resolve_overlaps(spans)</code></pre>
+    return resolve_overlaps(spans)
+
+print(list(windows("x" * 3000)))      # no sentence ends here, so every cut is at the full size
+#> [(0, 1500), (1300, 2800), (2600, 3000)]</code></pre>
 
   <h2>Threshold &amp; route: the hybrid pipeline</h2>
 
@@ -611,6 +660,11 @@ def ner_long(text: str, edge: int = 5) -&gt; list[Span]:
     <li>Between <em>review</em> and <em>accept</em>, it goes to a human queue.</li>
     <li>Below <em>review</em>, it is dropped.</li>
   </ul>
+
+  <p>
+    For example, "person" has 0.7 and 0.4 in the code below.
+    A name with a score of 0.82 is stored, one with 0.55 goes to a person, and one with 0.31 is dropped.
+  </p>
 
   <p>
     If a required field is missing, the document also goes to review, or to an LLM as in

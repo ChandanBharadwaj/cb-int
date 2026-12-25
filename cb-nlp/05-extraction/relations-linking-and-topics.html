@@ -42,6 +42,22 @@
     Inputs are text. If a source is a PDF, assume its text is already extracted.
   </p>
 
+  <div class="keyterms" aria-label="Key terms on this page">
+    <div class="keyterms__title">Key terms on this page</div>
+    <dl>
+      <div><dt>Triple</dt><dd>One fact in the form (head, relation, tail), such as (Globex, acquired, Initech).</dd></div>
+      <div><dt>Mention</dt><dd>A name as it appears in the text, for example "MSFT".</dd></div>
+      <div><dt>Knowledge base <span class="abbr">(KB)</span></dt><dd>Your table of known entities, with an id, names and a description for each.</dd></div>
+      <div><dt>NIL</dt><dd>The answer "this entity is not in the knowledge base".</dd></div>
+      <div><dt>Candidate generation</dt><dd>Collecting all records that could match a mention, before picking one.</dd></div>
+      <div><dt>Cross-encoder</dt><dd>A model that reads two texts together and gives one score for how well they match.</dd></div>
+      <div><dt>Zero-shot</dt><dd>Using a model on labels it was never trained on, without examples.</dd></div>
+      <div><dt>c-TF-IDF</dt><dd>A score for how typical a word is for one group of documents compared with the other groups.</dd></div>
+      <div><dt>Outlier topic</dt><dd>Topic <code>-1</code> in BERTopic: documents that fit no group.</dd></div>
+      <div><dt>Coherence</dt><dd>A score for whether the top words of a topic often appear together.</dd></div>
+    </dl>
+  </div>
+
   <h2>Pipeline at a glance</h2>
 
   <div class="flow" role="list" aria-label="From entities to a knowledge graph">
@@ -73,7 +89,8 @@
   </div>
 
   <p>
-    The knowledge graph flow works on single sentences. NIL means "no matching record".
+    This flow handles one document at a time. NIL means "no matching record".
+    The sections below start with relation extraction, because it shows why the two steps before it are needed.
     Keyphrases and topics are not part of this flow. They describe what a whole document or a whole collection of documents (a corpus)
     is about. The second half of the page covers them.
   </p>
@@ -140,7 +157,7 @@ def candidate_pairs(ents: list[dict], text: str, window: int = 300):
     for h, t in permutations(ents, 2):
         if (h["label"], t["label"]) not in ALLOWED:
             continue
-        if abs(h["start"] - t["start"]) &gt; window:          # cheap proximity filter
+        if abs(h["start"] - t["start"]) &gt; window:          # skip pairs that are far apart
             continue
         yield h, t
 
@@ -299,7 +316,7 @@ triples = [t for t in Triples.model_validate_json(r.choices[0].message.content).
     database is worth it when most queries follow several edges (multi-hop), such as "suppliers of companies that Globex bought".
   </p>
 
-<pre><code>import networkx as nx
+<pre data-run><code>import networkx as nx
 
 kg = nx.MultiDiGraph()
 
@@ -312,9 +329,10 @@ def add_fact(head_id: str, rel: str, tail_id: str, doc_id: str, evidence: str, s
 add_fact("org:globex", "acquired", "org:initech", "news-1182", "Globex ... has acquired Initech", 0.91, "glirel")
 add_fact("per:jane-park", "ceo_of", "org:globex", "news-1182", "Jane Park, CEO of Globex", 0.97, "glirel")
 
-print(list(kg.predecessors("org:globex")))            # ['per:jane-park']
+print(list(kg.predecessors("org:globex")))            # who points at Globex?
+#> ['per:jane-park']
 print([(h, d["relation"], t) for h, t, d in kg.out_edges("org:globex", data=True)])
-# [('org:globex', 'acquired', 'org:initech')]</code></pre>
+#> [('org:globex', 'acquired', 'org:initech')]</code></pre>
 
 <pre data-lang="sql"><code>CREATE TABLE kg_edge (
   id          bigserial PRIMARY KEY,
@@ -366,6 +384,8 @@ CREATE INDEX ON kg_edge (tail_id, relation);</code></pre>
   <p>
     The example: a complaint mentions "Apple". Your KB has Apple Inc. and also an "Apple"
     fruit-juice brand that you sell. The first block below finds the candidates, and the second picks one of them.
+    The name alone cannot decide, because "Apple" is an alias of both records.
+    So the second step scores the whole sentence against each description. "Laptop" and "charge" fit "makes the iPhone, iPad and Mac computers" better than "fruit juice brand".
   </p>
 
   <div class="flow-title">Entity linking</div>
@@ -428,16 +448,16 @@ alias_keys = list(alias_index)
 emb = SentenceTransformer("BAAI/bge-small-en-v1.5")
 kb_vecs = emb.encode([f'{e["name"]}: {e["desc"]}' for e in KB], normalize_embeddings=True)
 
-def candidates(mention: str, context: str, k: int = 20) -&gt; set[str]:
+def candidates(mention: str, context: str, k: int = 20) -&gt; list[str]:
     m = norm(mention)
-    cands = set(alias_index.get(m, set()))                                  # 1. exact alias
+    cands = dict.fromkeys(sorted(alias_index.get(m, ())))                   # 1. exact alias (dict keeps the order)
     for key, score, _ in process.extract(m, alias_keys, scorer=fuzz.WRatio,
                                          limit=10, score_cutoff=85):        # 2. fuzzy
-        cands |= alias_index[key]
+        cands.update(dict.fromkeys(sorted(alias_index[key])))
     q = emb.encode(f"{mention} | {context}", normalize_embeddings=True)    # 3. embedding
     for i in (kb_vecs @ q).argsort()[::-1][:5]:
-        cands.add(KB[i]["id"])
-    return set(list(cands)[:k])</code></pre>
+        cands.setdefault(KB[i]["id"])
+    return list(cands)[:k]                                                 # best sources first</code></pre>
 
 <pre><code>from sentence_transformers import CrossEncoder
 
@@ -445,14 +465,14 @@ KB_BY_ID = {e["id"]: e for e in KB}
 reranker = CrossEncoder("cross-encoder/ms-marco-MiniLM-L6-v2")   # fine-tune on your link pairs for best results
 
 def link(mention: str, context: str, nil_threshold: float = 0.0) -&gt; tuple[str | None, float]:
-    ids = sorted(candidates(mention, context))
+    ids = candidates(mention, context)
     if not ids:
         return None, 0.0
     query = context.replace(mention, f"[{mention}]", 1)                    # mark the mention
     pairs = [(query, f'{KB_BY_ID[i]["name"]}. {KB_BY_ID[i]["desc"]}') for i in ids]
     scores = reranker.predict(pairs)                                        # higher = better match
     best = int(scores.argmax())
-    if scores[best] &lt; nil_threshold:                                       # tune on a dev set
+    if scores[best] &lt; nil_threshold:                                       # 0.0 fits this model's raw scores; tune it
         return None, float(scores[best])                                    # NIL: queue for curation
     return ids[best], float(scores[best])
 
@@ -478,7 +498,8 @@ print(link("Apple", "The Apple multipack was leaking and the cartons were sticky
     <a href="pii-detection-and-redaction.html">M5.3</a>), "Priya Sharma" and "Priya" must get the same
     placeholder. The library <code>fastcoref</code> provides two English models. <code>FCoref</code> is fast.
     <code>LingMessCoref</code> is larger and more accurate. An LLM can resolve coreference for
-    low-volume or non-English text.   </p>
+    low-volume or non-English text.
+  </p>
 
   <p>
     The output is a list of clusters: groups of mentions that mean the same thing.
@@ -582,14 +603,21 @@ review = ("The battery life on this laptop is excellent, easily ten hours of cod
 # YAKE: no model, many languages, lower score = more relevant
 yk = yake.KeywordExtractor(lan="en", n=3, dedupLim=0.9, top=6)
 print(yk.extract_keywords(review))
-# [('battery life', 0.03), ('laptop is excellent', 0.05), ('fan gets loud', 0.07), ...]
+# [('easily ten hours', 0.001), ('laptop is excellent', 0.011), ('easily ten', 0.011),
+#  ('hours of coding', 0.011), ('battery life', 0.015), ('ten hours', 0.015)]
 
-# KeyBERT: embedding similarity + MMR for diversity
+# KeyBERT: embedding similarity, plus MMR to avoid near-duplicates
 kb = KeyBERT(model=SentenceTransformer("all-MiniLM-L6-v2"))
 print(kb.extract_keywords(review, keyphrase_ngram_range=(1, 3), stop_words="english",
                           use_mmr=True, diversity=0.5, top_n=6))
-# [('laptop battery life', 0.62), ('trackpad small', 0.48), ('fan loud load', 0.41),
-#  ('customer support replaced charger', 0.39), ...]   (illustrative)</code></pre>
+# [('battery life laptop', 0.62), ('trackpad small', 0.48), ('fan gets loud', 0.41),
+#  ('support replaced charger', 0.39), ...]   (illustrative)</code></pre>
+
+  <p>
+    YAKE uses only counts and positions, so it ranks the odd fragment "easily ten hours" first. "Battery life" comes fifth.
+    KeyBERT removes stop words before it builds the phrases. Its "battery life laptop" is therefore not a literal quote. The text says "battery life on this laptop".
+    If phrases must appear in the text, set <code>stop_words=None</code> or check each phrase against the text.
+  </p>
 
   <h2>Topic modeling</h2>
 
@@ -609,7 +637,7 @@ print(kb.extract_keywords(review, keyphrase_ngram_range=(1, 3), stop_words="engl
     <li><strong>Reduce:</strong> shorten the vectors from hundreds of numbers to about 5 with a method called UMAP. Documents that were close stay close. Grouping works better on short vectors.</li>
     <li><strong>Cluster:</strong> group documents that are close together. Each group is a topic.</li>
     <li><strong>Describe:</strong> find the words that are typical for each group. TF-IDF (term frequency-inverse document frequency)
-    scores how specific a word is to a document. The class-based version (c-TF-IDF) treats all documents of a group as one big document.</li>
+    scores how specific a word is to a document. The class-based version (c-TF-IDF) treats all documents of a group as one big document. If "battery" appears 900 times in one group and 20 times in all the others, it gets a high score there. "Good" appears about equally often in every group, so it gets a low score everywhere.</li>
     <li><strong>Label:</strong> optionally, an LLM writes a readable name.</li>
   </ol>
 
@@ -673,8 +701,10 @@ umap_model = UMAP(n_neighbors=15, n_components=5, min_dist=0.0, metric="cosine",
 hdbscan_model = HDBSCAN(min_cluster_size=50, min_samples=10, metric="euclidean",
                         cluster_selection_method="eom", prediction_data=True)
 
-# Describe: c-TF-IDF over 1-2 grams, down-weighting words frequent in every topic
-vectorizer = CountVectorizer(stop_words="english", ngram_range=(1, 2), min_df=10)
+# Describe: c-TF-IDF over 1-2 grams; words frequent in every topic count less.
+# min_df counts topics here, not documents: BERTopic joins the documents of a topic first.
+# So min_df=10 would drop every word that occurs in fewer than 10 topics.
+vectorizer = CountVectorizer(stop_words="english", ngram_range=(1, 2), min_df=1)
 ctfidf = ClassTfidfTransformer(reduce_frequent_words=True)
 
 # Label: keyword refinement plus an LLM label from representative docs
@@ -694,7 +724,7 @@ topics, _ = topic_model.fit_transform(docs, embeddings)
 
 print(topic_model.get_topic_info()[["Topic", "Count", "Name", "LLM"]].head(4))
 #    Topic  Count                         Name                              LLM
-#       -1  41210            -1_the_it_and_was                  [Miscellaneous ...]
+#       -1  41210   -1_product_good_bought_use                  [Miscellaneous ...]
 #        0   9120  0_battery_charge_drains_hours      [Battery drains too quickly]
 #        1   6405   1_refund_return_days_support   [Slow refunds after returns]
 #        2   5170  2_screen_cracked_arrived_box   [Screens arriving cracked]   (illustrative)</code></pre>
@@ -719,9 +749,11 @@ print(topic_model.get_topic_info()[["Topic", "Count", "Name", "LLM"]].head(4))
 
 <pre><code># Outliers: reassign by c-TF-IDF similarity, then refresh topic descriptions
 new_topics = topic_model.reduce_outliers(docs, topics, strategy="c-tf-idf", threshold=0.1)
-topic_model.update_topics(docs, topics=new_topics, vectorizer_model=vectorizer)
+# pass all three models again: update_topics falls back to defaults, and the LLM labels would be lost
+topic_model.update_topics(docs, topics=new_topics, vectorizer_model=vectorizer,
+                          ctfidf_model=ctfidf, representation_model=representation)
 
-# Dynamic topics: frequency and representation per time bin
+# Dynamic topics: document count and top words per period
 tot = topic_model.topics_over_time(docs, timestamps, nr_bins=24,
                                    evolution_tuning=True, global_tuning=True)
 print(tot[tot.Topic == 0][["Timestamp", "Frequency", "Words"]].tail(3))
@@ -738,8 +770,8 @@ week_topics, _ = topic_model.transform(new_docs, emb_model.encode(new_docs, norm
   </p>
 
   <ul>
-    <li><strong>Coherence</strong> measures whether a topic's top words often appear in the same documents. "Battery" and "charger" do; "battery" and "refund" less so. Common measures are NPMI (normalized pointwise mutual information) and C_v.</li>
-    <li><strong>Diversity</strong> is the share of unique words across all topics' top words. Low diversity means several topics are about the same thing.</li>
+    <li><strong>Coherence</strong> measures whether a topic's top words often appear in the same documents. "Battery" and "charger" do; "battery" and "refund" less so. Common measures are NPMI (normalized pointwise mutual information) and C_v. NPMI runs from -1 (the words never appear together) over 0 (as often as by chance) to 1 (always together).</li>
+    <li><strong>Diversity</strong> is the share of unique words across all topics' top words. Low diversity means several topics are about the same thing. With 50 topics of 10 words each, 405 different words give 405 / 500 = 0.81.</li>
     <li><strong>Outlier share</strong> tells you how many documents belong to no topic.</li>
   </ul>
 

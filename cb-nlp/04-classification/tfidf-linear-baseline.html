@@ -34,6 +34,22 @@
     This page gives the full production recipe on the ticket dataset from <a href="../04-classification/framing-and-labelling.html">M4.1</a>. In it, each support ticket has one of 11 customer intents.
   </p>
 
+  <div class="keyterms" aria-label="Key terms on this page">
+    <div class="keyterms__title">Key terms on this page</div>
+    <dl>
+      <div><dt>Baseline</dt><dd>A first, cheap model. Every later model must beat its score.</dd></div>
+      <div><dt>N-gram</dt><dd>A run of n words or characters. "Charged twice" is a word 2-gram.</dd></div>
+      <div><dt>Term frequency-inverse document frequency <span class="abbr">(TF-IDF)</span></dt><dd>A weight per n-gram: high when it is frequent in this text and rare in the other texts.</dd></div>
+      <div><dt>Sparse vector</dt><dd>A long list of numbers in which almost every position is zero.</dd></div>
+      <div><dt>Linear classifier</dt><dd>Multiplies each input number by a learned weight and adds the results to get one score per class.</dd></div>
+      <div><dt>Coefficient</dt><dd>One of those learned weights. It shows how strongly an n-gram pushes a text towards a class.</dd></div>
+      <div><dt>Cross-validation</dt><dd>Training and testing several times, each time with a different part of the data as the test part.</dd></div>
+      <div><dt>Regularization</dt><dd>A penalty that keeps the weights small, so the model does not memorize the training data.</dd></div>
+      <div><dt>Macro-F1</dt><dd>The plain average of the F1 scores of all classes, so rare classes count as much as common ones.</dd></div>
+      <div><dt>Calibration</dt><dd>Adjusting scores so that 0.8 means "right about 80% of the time".</dd></div>
+    </dl>
+  </div>
+
   <h2>Pipeline at a glance</h2>
 
   <div class="flow" role="list" aria-label="TF-IDF plus linear classifier pipeline">
@@ -91,6 +107,15 @@
     The reason is that a few phrases, such as "charged twice" or "where is my parcel", are enough to reveal many intents.
   </p>
 
+  <p>
+    Here is one score by hand, with illustrative numbers.
+    A ticket contains "charged twice" with a TF-IDF value of 0.6 and "refund" with a value of 0.3.
+    For the class <code>double_charge</code>, the learned weights are 5.0 and 0.5, so the score is 0.6 &times; 5.0 + 0.3 &times; 0.5 = 3.15.
+    For <code>refund_request</code>, the weights are 0.4 and 4.0, so the score is 0.6 &times; 0.4 + 0.3 &times; 4.0 = 1.44.
+    The higher score wins, and the model answers <code>double_charge</code>.
+    Every n-gram the model never saw in training adds nothing, which is the main weakness of this approach.
+  </p>
+
   <h2>Load splits</h2>
 
   <p>
@@ -120,6 +145,7 @@ print(len(dev), len(test), len(test_recent))
     Single words and word pairs (unigrams and bigrams) capture phrases.
     Character n-grams inside word boundaries (<code>char_wb</code>) catch what the word vocabulary misses.
     That includes misspellings, word endings and product codes, such as "refnd", "refunded" and "A-4471".
+    For example, "refnd" is not in the word vocabulary, but it shares the pieces "ref" and "nd" with "refund".
     <code>sublinear_tf</code> replaces each raw count with 1 + log(count), which grows slowly.
     A word repeated ten times then counts about 3 times as much as a word used once, not 10 times.
   </p>
@@ -148,7 +174,9 @@ print("word features:", n_word)
   <p>
     <strong>LogisticRegression or LinearSVC?</strong> Both are linear.
     They differ in the training error they minimize (the loss).
-    A linear support vector machine (SVM) uses hinge loss, which stops caring about an example once it is on the correct side by a safe distance.
+    <code>LinearSVC</code> is a linear support vector machine (SVM).
+    Its loss, called hinge loss, is zero once an example is on the correct side by a safe distance.
+    Before that point, scikit-learn squares the loss by default (squared hinge), so large mistakes count much more than small ones.
     On text it is often about one point more accurate and very fast.
     It gives raw scores, though, not probabilities.
     Logistic regression gives probabilities directly. You need them for rules such as "send to a human below 0.7".
@@ -158,6 +186,9 @@ print("word features:", n_word)
 
   <p>
     <code>class_weight="balanced"</code> makes mistakes on rare classes cost more in training: the rarer the class, the higher the cost.
+    The weight is 1 / (number of classes &times; class share).
+    That is 1 / (11 &times; 0.020) = 4.5 for <code>double_charge</code> and 1 / (11 &times; 0.214) = 0.42 for <code>delivery_late</code>.
+    So one mistake on a double charge costs about 11 times as much as one on a late delivery.
     The model then finds more of the real <code>double_charge</code> tickets (higher recall). It also raises more false alarms (lower precision).
     The lesson on imbalance (<a href="../04-classification/imbalance-thresholds-calibration.html">M4.6</a>) compares ways to handle class imbalance.
   </p>
@@ -174,21 +205,27 @@ print("word features:", n_word)
     Score with <strong>macro-F1</strong>: the plain average of the per-class F1 scores.
     F1 is one number that is high only when both precision and recall are high.
     With macro-F1, small classes count as much as big ones.
+    Suppose one class has an F1 of 0.40 and the other ten have 0.90. The macro-F1 is then 0.85, even if the weak class is only 2% of the tickets.
+  </p>
+
+  <p>
     The setting <code>C</code> matters most. A small <code>C</code> keeps the weights small, which prevents the model from memorizing the training data (regularization).
     N-gram ranges come second.
+    From version 1.10, scikit-learn wants <code>alpha</code> = 1 / C for <code>LogisticRegression</code>. There, <code>C</code> still works but prints a warning, and version 1.14 removes it.
+    <code>LinearSVC</code> keeps <code>C</code>.
   </p>
 
 <pre><code>from sklearn.model_selection import GridSearchCV, StratifiedKFold
 from sklearn.svm import LinearSVC
 
 param_grid = [
-    {   # logistic regression branch
+    {   # logistic regression (from 1.10: clf__alpha, where alpha = 1 / C)
         "clf": [LogisticRegression(max_iter=3000)],
         "clf__C": [1.0, 4.0, 16.0],
         "clf__class_weight": [None, "balanced"],
         "features__word__ngram_range": [(1, 1), (1, 2)],
     },
-    {   # linear SVM branch
+    {   # linear SVM
         "clf": [LinearSVC()],
         "clf__C": [0.1, 0.5, 1.0],
         "clf__class_weight": [None, "balanced"],
@@ -268,11 +305,12 @@ for n, true, guess in sorted(off, reverse=True)[:5]:
 
   <p>
     Low-confidence errors are usually hard cases.
+    The text needs context that the features do not carry, or it truly fits two labels.
   </p>
 
 <pre><code>from sklearn.calibration import CalibratedClassifierCV
 
-# Use probabilities if the winner is LogisticRegression, else calibrate (see below)
+# LogisticRegression has probabilities; LinearSVC needs calibration first (see below)
 scorer = best if hasattr(best, "predict_proba") else CalibratedClassifierCV(best, cv=5).fit(X_dev, y_dev)
 proba = scorer.predict_proba(test["text"])
 classes = scorer.classes_
@@ -284,7 +322,8 @@ print(errors[["text", "intent", "pred", "conf"]].head(30))
 # "Box was crushed and the mug is in pieces, I want my money back"  item_damaged  refund_request  0.93
 #   -&gt; the definition says refund wins when a refund is asked for: this is a LABEL error
 # "do you ship to Norway?"  out_of_scope  product_question  0.71
-#   -&gt; taxonomy gap: shipping questions have no intent; decide where they belong</code></pre>
+#   -&gt; definition gap: no definition mentions shipping questions. Pick one intent,
+#      write it down and relabel (M4.5 uses product_question)</code></pre>
 
   <h3>Read the top coefficients</h3>
 
@@ -326,6 +365,7 @@ top_features(best)
 
 sizes, _, val_scores = learning_curve(
     best, X_dev, y_dev, train_sizes=[0.1, 0.25, 0.5, 0.75, 1.0],
+    shuffle=True, random_state=0,      # without it, 10% means the first rows of the table
     cv=StratifiedKFold(5, shuffle=True, random_state=0), scoring="f1_macro", n_jobs=-1)
 for n, s in zip(sizes, val_scores.mean(1)):
     print(f"{n:6d}  macro-F1={s:.3f}")
@@ -349,7 +389,7 @@ for n, s in zip(sizes, val_scores.mean(1)):
   <p>
     A model is <strong>calibrated</strong> when its scores match reality.
     For example, about 80% of the tickets it scores at 0.8 are correct.
-    You need calibration before you use scores for thresholds or routing.
+    You need calibration before you use scores to route tickets, for example "send to a person below 0.7".
     LinearSVC outputs margins, which say how far a ticket is from the border between two classes. They are not probabilities.
     <code>CalibratedClassifierCV</code> looks at data the model did not train on and learns which margin matches which probability.
     The mapping is either an S-shaped curve (sigmoid, also called Platt scaling) or a staircase that only goes up (isotonic regression).
@@ -361,6 +401,7 @@ for n, s in zip(sizes, val_scores.mean(1)):
   <p>
     The code calibrates the SVM and prints two scores.
     Log loss and Brier score both measure how far the predicted probabilities are from what really happened. Lower is better for both.
+    The Brier score is the average squared gap. If the model says 0.9 and the ticket is a double charge, the gap is 0.1 and adds 0.01. If it is not, the gap is 0.9 and adds 0.81.
   </p>
 
 <pre><code>from sklearn.metrics import log_loss, brier_score_loss
@@ -370,7 +411,7 @@ calibrated = CalibratedClassifierCV(svm_pipe, method="sigmoid", cv=5)   # 5 inte
 calibrated.fit(X_dev, y_dev)
 
 p = calibrated.predict_proba(test["text"])
-y_idx = np.searchsorted(calibrated.classes_, test["intent"])   # classes_ are sorted
+y_idx = np.searchsorted(calibrated.classes_, test["intent"])   # label name -&gt; class number
 print("log loss:", round(log_loss(y_idx, p, labels=range(len(calibrated.classes_))), 3))
 k = list(calibrated.classes_).index("double_charge")
 print("Brier (double_charge vs rest):", round(brier_score_loss(y_idx == k, p[:, k]), 4))
@@ -401,7 +442,7 @@ meta = {
     "model_version": version,
     "taxonomy_version": TAXONOMY_VERSION,
     "sklearn": sklearn.__version__,
-    "train_sha256": hashlib.sha256(pd.util.hash_pandas_object(dev).values.tobytes()).hexdigest(),
+    "train_sha256": hashlib.sha256(pd.util.hash_pandas_object(dev[["text", "intent"]]).values.tobytes()).hexdigest(),
     "test_macro_f1": round(f1_score(test["intent"], model.predict(test["text"]), average="macro"), 4),
     "classes": list(model.classes_),
 }

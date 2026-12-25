@@ -37,6 +37,21 @@
     already extracted.
   </p>
 
+  <div class="keyterms" aria-label="Key terms on this page">
+    <div class="keyterms__title">Key terms on this page</div>
+    <dl>
+      <div><dt>Structured extraction</dt><dd>Turning free text into an object with fixed, typed fields.</dd></div>
+      <div><dt>JSON schema</dt><dd>A standard description of which fields, types and values a JSON object may contain.</dd></div>
+      <div><dt>Nullable field</dt><dd>A field that may be <code>null</code>, so the model can say "not in the text".</dd></div>
+      <div><dt>Constrained decoding</dt><dd>Blocking every next token that would break the schema while the model writes.</dd></div>
+      <div><dt>Hallucination</dt><dd>A value the model returns although it appears nowhere in the text.</dd></div>
+      <div><dt>Evidence quote</dt><dd>The exact words of the source that contain a value.</dd></div>
+      <div><dt>Grounding</dt><dd>Checking that a value and its quote really occur in the source text.</dd></div>
+      <div><dt>Escalation</dt><dd>Sending a document to a larger model or a person after the cheap attempt fails.</dd></div>
+      <div><dt>Map-reduce</dt><dd>Extracting from each section separately (map), then merging the partial results (reduce).</dd></div>
+    </dl>
+  </div>
+
   <h2>Pipeline at a glance</h2>
 
   <div class="flow-title">Single-call path</div>
@@ -100,9 +115,19 @@
     Pydantic is a Python library that checks data against a class with typed fields.
     The class is the agreement between the LLM and your code. Pydantic turns it into a
     JavaScript Object Notation (JSON) schema, a standard description of which fields and types are allowed.
-    The schema goes to the LLM, including your field descriptions. So
+    The LLM should see this schema, including your field descriptions. So
     descriptions are prompt text. Each one should say what the field means, its format, and when it
-    should be <code>null</code>. Follow four rules:
+    should be <code>null</code>.
+  </p>
+
+  <p>
+    The catch: only some hosted APIs add the schema to the prompt for you.
+    vLLM and similar servers use it only to block invalid tokens, so the model never reads your descriptions.
+    To be safe, paste the schema into the system prompt yourself, as the code in the next section does.
+  </p>
+
+  <p>
+    Follow four rules when you write the class:
   </p>
 
   <ul>
@@ -121,7 +146,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 class LineItem(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    # Field order is generation order: evidence first, then the values read from it
+    # The model writes fields in this order: evidence first, then the values read from it
     evidence: str = Field(description="Exact substring of the input that contains this line item")
     description: str = Field(description="Item text exactly as written on the invoice")
     quantity: float | None = Field(description="Number of units; null if not stated")
@@ -143,10 +168,10 @@ class Invoice(BaseModel):
     def iso_date(cls, v: str | None) -&gt; str | None:
         if v is not None:
             from datetime import date
-            date.fromisoformat(v)          # a ValueError here becomes a validation error and a retry
+            date.fromisoformat(v)          # an invalid date raises an error, which triggers a retry
         return v
 
-SCHEMA = Invoice.model_json_schema()       # nested models land in "$defs" with "$ref"</code></pre>
+SCHEMA = Invoice.model_json_schema()       # the LineItem schema is stored under "$defs"</code></pre>
 
   <h2>Constrained call: three API mechanisms</h2>
 
@@ -169,19 +194,20 @@ SCHEMA = Invoice.model_json_schema()       # nested models land in "$defs" with 
 from openai import OpenAI
 
 client = OpenAI(base_url="http://llm-gateway:8000/v1", api_key="...")   # any OpenAI-compatible server
-SYSTEM = open("prompts/invoice_system.txt").read()                      # shown below
+SYSTEM = (open("prompts/invoice_system.txt").read()                     # shown below
+          + "\n\nJSON schema:\n" + json.dumps(SCHEMA))                  # so the model reads the descriptions
 
 def msgs(text: str) -&gt; list[dict]:
     return [{"role": "system", "content": SYSTEM},
             {"role": "user", "content": f"&lt;document&gt;\n{text}\n&lt;/document&gt;"}]
 
-# 1. JSON mode: valid JSON, any shape. You must validate.
+# 1. JSON mode: valid JSON, but any fields. You must validate.
 def extract_json_mode(text: str, model: str) -&gt; Invoice:
     r = client.chat.completions.create(model=model, messages=msgs(text), temperature=0,
                                        response_format={"type": "json_object"})
     return Invoice.model_validate(json.loads(r.choices[0].message.content))
 
-# 2. Structured outputs: the decoder is constrained to SCHEMA
+# 2. Structured outputs: only tokens that fit SCHEMA are possible
 def extract_json_schema(text: str, model: str) -&gt; Invoice:
     r = client.chat.completions.create(
         model=model, messages=msgs(text), temperature=0,
@@ -333,9 +359,12 @@ Rules:
   <p>
     In the code, <code>locate()</code> finds a quote in the source with <code>rapidfuzz</code>, a fuzzy-matching library.
     <code>ground()</code> returns a list of problems. It checks that the quotes exist and that the total appears inside its quote.
+    It compares numbers and not text, so 120 matches "120.00" but not "1200".
+    For invoices that write "1.250,00", convert the number format first.
   </p>
 
-<pre><code>from rapidfuzz import fuzz
+<pre><code>import re
+from rapidfuzz import fuzz
 
 def locate(quote: str, source: str, min_score: float = 92.0) -&gt; tuple[int, int] | None:
     if not quote:
@@ -353,8 +382,8 @@ def ground(inv: Invoice, source: str) -&gt; list[str]:
             problems.append("total_evidence is not an exact quote from the document")
         else:
             ev = (inv.total_evidence or "").replace(",", "")
-            forms = {f"{inv.total_amount:.2f}", f"{inv.total_amount:g}"}   # 120.00 or 120
-            if not any(f in ev for f in forms):
+            numbers = [float(n) for n in re.findall(r"\d+(?:\.\d+)?", ev)]   # "1,250.00" was cleaned to "1250.00"
+            if not any(abs(n - inv.total_amount) &lt; 0.005 for n in numbers):
                 problems.append("total_amount does not appear in total_evidence")
     for k, li in enumerate(inv.line_items):
         if locate(li.evidence, source) is None:
@@ -411,7 +440,7 @@ def ground(inv: Invoice, source: str) -&gt; list[str]:
     The Python library <code>instructor</code> does the retry part for you. It wraps an OpenAI-compatible client. With
     <code>response_model=Invoice</code>, it returns a validated object. On a
     <code>ValidationError</code>, it sends the error messages back to the model and asks again. It
-    repeats up to <code>max_retries</code> times. Put business rules, such as "line items must add up to the total", in pydantic validators. A broken rule then
+    repeats up to <code>max_retries</code> times. Put business rules in pydantic validators. The one below compares the sum of the line items with the total. It accepts a gap of up to 25%, because the total includes tax and discounts. A broken rule then
     also triggers a retry. The <code>context</code> argument passes the source text to validators,
     so grounding can be a validator too.
   </p>
@@ -424,9 +453,9 @@ class CheckedInvoice(Invoice):
     @model_validator(mode="after")
     def business_rules(self, info: ValidationInfo):
         src = (info.context or {}).get("source", "")
-        if self.total_amount is not None and self.line_items:
+        if self.total_amount and self.line_items:
             s = sum((li.quantity or 1) * (li.unit_price or 0) for li in self.line_items)
-            if s and abs(s - self.total_amount) / self.total_amount &gt; 0.25:
+            if s and abs(s - self.total_amount) &gt; 0.25 * abs(self.total_amount):   # leaves room for tax
                 raise ValueError(f"line items sum to {s:.2f} but total_amount is {self.total_amount}; "
                                  "re-read the totals (tax and discounts may explain a small gap)")
         problems = ground(self, src)
@@ -471,13 +500,13 @@ def extract_with_escalation(text: str) -&gt; tuple[Invoice | None, dict]:
             except ValidationError as e:
                 err = "; ".join(f"{'.'.join(map(str, x['loc']))}: {x['msg']}" for x in e.errors())
                 trace["attempts"].append({"model": model, "ok": False, "error": err[:500]})
-                # Repair turn: show the model its own output and the precise errors
+                # Ask again: show the model its own output and the exact errors
                 messages = messages + [
                     {"role": "assistant", "content": raw},
                     {"role": "user", "content": f"The JSON failed validation: {err}. "
                                                  "Return the corrected full JSON."}]
     log.warning("extraction failed, routing to review: %s", trace)
-    return None, trace          # caller enqueues for human review</code></pre>
+    return None, trace          # the caller sends it to human review</code></pre>
 
   <h2>Long documents: map, then reduce</h2>
 
@@ -487,7 +516,8 @@ def extract_with_escalation(text: str) -&gt; tuple[Invoice | None, dict]:
     document fits, accuracy on details in the middle of very long inputs drops. So split the
     document into sections. Extract a <em>partial</em> object from each section in parallel (the map
     step). Then merge the partial objects (the reduce step). Join the lists from all sections and remove
-    duplicates, comparing cleaned-up text so that "Widget" and "widget " count as the same. A field with a single value, such as the total,
+    duplicates, comparing cleaned-up text so that "Widget" and "widget " count as the same. The catch: an invoice can really list the same item twice.
+    If that happens in your data, compare the position of the evidence quote as well. A field with a single value, such as the total,
     can differ between sections. Choose one with a rule:
   </p>
 
@@ -541,7 +571,7 @@ from collections import Counter
 from openai import AsyncOpenAI
 
 aclient = AsyncOpenAI(base_url="http://vllm:8000/v1", api_key="EMPTY")
-sem = asyncio.Semaphore(16)                 # bound concurrency to protect the server
+sem = asyncio.Semaphore(16)                 # at most 16 calls at once, to protect the server
 
 async def extract_chunk(chunk: str) -&gt; Invoice:
     async with sem:
@@ -553,7 +583,8 @@ async def extract_chunk(chunk: str) -&gt; Invoice:
 
 def reduce_invoices(parts: list[Invoice]) -&gt; tuple[dict, dict]:
     merged, conflicts = {}, {}
-    for field in ("vendor_name", "invoice_number", "invoice_date", "currency", "total_amount"):
+    for field in ("vendor_name", "invoice_number", "invoice_date", "currency",
+                  "payment_terms", "total_amount"):
         values = [getattr(p, field) for p in parts if getattr(p, field) is not None]
         counts = Counter(values)
         if len(counts) == 1:
@@ -582,7 +613,7 @@ async def extract_long(chunks: list[str]) -&gt; tuple[dict, dict]:
   <ul>
     <li><strong>Small model first, escalate on failure.</strong> A failed check tells you, at no extra cost, that this document needs the larger model. Track how often that happens per document type. If it climbs, improve the small model or the prompt.</li>
     <li><strong>Send less text.</strong> Use rules or a classifier to keep only the sections that can contain the fields. Remove repeated text that carries no information before the call: signatures, disclaimers and quoted email history.</li>
-    <li><strong>Keep the start of the prompt the same.</strong> Put the system prompt and schema first and the document last. The provider or vLLM can then save its work on that shared start and reuse it for the next call (prefix caching,<a href="../10-production/serving-llms-and-cost-control.html">M10.2</a>).</li>
+    <li><strong>Keep the start of the prompt the same.</strong> Put the system prompt and schema first and the document last. The provider or vLLM can then save its work on that shared start and reuse it for the next call (prefix caching, <a href="../10-production/serving-llms-and-cost-control.html">M10.2</a>).</li>
     <li><strong>Batch offline work.</strong> Extraction for internal processing rarely needs an answer right away. Hosted batch APIs, which return results hours later, commonly charge about half the normal price. If you run vLLM yourself, keep it busy with many documents at once. The hardware costs the same whether it is idle or not.</li>
     <li><strong>Move common, simple fields to a smaller model.</strong> After a few thousand validated outputs, let GLiNER or a fine-tuned encoder extract the fields that are exact pieces of the text (<a href="ner-and-gliner-pipelines.html">M5.1</a>, <a href="../08-fine-tuning/distilling-llm-to-small-model.html">M8.3</a>). The LLM then handles only the derived fields.</li>
   </ul>
@@ -603,7 +634,7 @@ async def extract_long(chunks: list[str]) -&gt; tuple[dict, dict]:
     The code counts the four possible outcomes for each field.
   </p>
 
-<pre><code>from collections import defaultdict
+<pre data-run><code>from collections import defaultdict
 
 def norm(v):
     if isinstance(v, str):
@@ -627,7 +658,20 @@ def field_scores(preds: list[dict], golds: list[dict], fields: list[str]) -&gt; 
                 c["missed"] += 1
             else:
                 c["wrong"] += 1
-    return {f: {**c, "accuracy": c["correct"] / c["n"]} for f, c in s.items()}</code></pre>
+    return {f: {**c, "accuracy": c["correct"] / c["n"]} for f, c in s.items()}
+
+golds = [{"vendor": "Acme Ltd", "po_number": None}, {"vendor": "Globex", "po_number": "PO-7"}]
+preds = [{"vendor": "ACME Ltd ", "po_number": "INV-2291"}, {"vendor": "Globex", "po_number": None}]
+for field, c in field_scores(preds, golds, ["vendor", "po_number"]).items():
+    print(field, c)
+#> vendor {'correct': 2, 'hallucinated': 0, 'missed': 0, 'wrong': 0, 'n': 2, 'accuracy': 1.0}
+#> po_number {'correct': 0, 'hallucinated': 1, 'missed': 1, 'wrong': 0, 'n': 2, 'accuracy': 0.0}</code></pre>
+
+  <p>
+    The two <code>po_number</code> errors need different fixes.
+    In the first invoice, the model used the invoice number as a purchase order number, although the invoice has none. Improve the field description or add grounding.
+    In the second, it missed a number that is there. Look at how that vendor prints it.
+  </p>
 
   <h2>When to replace the LLM</h2>
 

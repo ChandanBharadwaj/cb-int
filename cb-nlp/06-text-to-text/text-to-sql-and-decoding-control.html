@@ -25,6 +25,22 @@
     Notation (JSON) schema, which fixes the shape of the output. You can read this half on its own.
   </p>
 
+  <div class="keyterms" aria-label="Key terms on this page">
+    <div class="keyterms__title">Key terms on this page</div>
+    <dl>
+      <div><dt>Schema linking</dt><dd>Finding the tables and columns that a question refers to.</dd></div>
+      <div><dt>Foreign key <span class="abbr">(FK)</span></dt><dd>A column that points to a row in another table, so two tables can be joined.</dd></div>
+      <div><dt>Few-shot example</dt><dd>A solved example placed in the prompt.</dd></div>
+      <div><dt>Abstract Syntax Tree <span class="abbr">(AST)</span></dt><dd>A query as a tree of its parts, which code can inspect safely.</dd></div>
+      <div><dt>Allow-list</dt><dd>A list of what is permitted. Everything else is rejected.</dd></div>
+      <div><dt>Row-Level Security <span class="abbr">(RLS)</span></dt><dd>A Postgres rule that decides which rows a database user can see.</dd></div>
+      <div><dt>Execution accuracy</dt><dd>The share of generated queries that return the same rows as the correct query.</dd></div>
+      <div><dt>Logit</dt><dd>The raw score that a model gives to each possible next token.</dd></div>
+      <div><dt>Sampling</dt><dd>Drawing the next token at random, with likely tokens drawn more often.</dd></div>
+      <div><dt>Constrained decoding</dt><dd>Blocking every next token that would break a required format.</dd></div>
+    </dl>
+  </div>
+
   <h2>Pipeline at a glance</h2>
 
   <p>
@@ -51,7 +67,7 @@
     <div class="stage" role="listitem">
       <span class="st-name">Generate</span>
       <span class="st-lib">openai client · structured output</span>
-      <span class="st-note">DDL + examples → SQL</span>
+      <span class="st-note">tables + examples → SQL</span>
     </div>
     <div class="stage warn" role="listitem">
       <span class="st-name">Validate</span>
@@ -92,7 +108,8 @@
   </ul>
   <p>
     Turn each document into a vector that represents its meaning (an embedding), and do the same with the question. The closest documents are the relevant tables. Then add every table that
-    a foreign key connects to them, so the model can write the joins. Good descriptions of tables and columns (<code>COMMENT ON</code> in Postgres)
+    a foreign key connects to them, so the model can write the joins.
+    For "revenue by country", the search may find only <code>orders</code>. The country is stored in <code>customers</code>, and the foreign key <code>orders.customer_id</code> leads to it. Good descriptions of tables and columns (<code>COMMENT ON</code> in Postgres)
     improve accuracy more than any other single change.
   </p>
 
@@ -116,7 +133,7 @@ SELECT conrelid::regclass AS from_table, confrelid::regclass AS to_table,
 FROM pg_constraint
 WHERE contype = 'f' AND connamespace = 'analytics'::regnamespace;
 
--- common values for low-cardinality columns (needs ANALYZE; respects table privileges)
+-- common values of columns with few distinct values (needs ANALYZE; you only see tables you may read)
 SELECT tablename, attname, most_common_vals::text
 FROM pg_stats
 WHERE schemaname = 'analytics' AND n_distinct BETWEEN 1 AND 30;</code></pre>
@@ -150,7 +167,7 @@ class SchemaIndex:
     def link(self, question: str, k: int = 4) -&gt; list[str]:
         q = emb.encode(question, normalize_embeddings=True)
         top = [self.names[i] for i in np.argsort(-(self.vecs @ q))[:k]]
-        hop = {n for t in top for n in self.fk_graph.get(t, set())}   # one FK hop for joins
+        hop = {n for t in top for n in self.fk_graph.get(t, set())}   # add direct FK neighbors, for joins
         return top + sorted(hop - set(top))</code></pre>
 
   <h2>Few-shot retrieval and generation</h2>
@@ -168,7 +185,7 @@ class SchemaIndex:
 from pydantic import BaseModel, Field
 
 client = OpenAI(base_url="http://vllm:8000/v1", api_key="EMPTY")
-MODEL = "Qwen/Qwen2.5-Coder-7B-Instruct"          # any capable instruct or code model
+MODEL = "Qwen/Qwen2.5-Coder-7B-Instruct"          # any instruct or code model you serve
 
 class SqlDraft(BaseModel):
     sql: str = Field(description="One PostgreSQL SELECT statement")
@@ -213,31 +230,43 @@ def generate_sql(question: str, schema: SchemaIndex, feedback: str = "") -&gt; S
       subquery (a Common Table Expression, or CTE), and <code>SELECT ... INTO</code>, which creates
       a table;</li>
     <li>only tables from a fixed list of allowed ones (an allow-list);</li>
-    <li>no dangerous functions, such as those that read files or wait;</li>
+    <li>no dangerous functions, such as those that read files, wait, or run SQL from a string;</li>
     <li>a row limit.</li>
   </ul>
   <p>
+    Checking table names has a catch. A query can name a CTE after a forbidden table, as in
+    <code>WITH users AS (SELECT * FROM users) SELECT * FROM users</code>. The inner <code>users</code> is the real table.
+    A check that skips every name defined in a <code>WITH</code> would let this query through.
+    So the code uses the <code>scope</code> module of sqlglot. It works out, for each name, whether it means a CTE or a real table.
+  </p>
+  <p>
     Then ask Postgres for the query plan with <code>EXPLAIN</code>. The plan contains an estimated cost, so you can
-    reject very expensive queries before they run. <a href="../../atlas/sql/explain.html">EXPLAIN</a> shows how to read
+    reject very expensive queries before they run. The cost has no unit such as seconds. Compare it with the cost of queries you already know. <a href="../../atlas/sql/explain.html">EXPLAIN</a> shows how to read
     plans.
   </p>
 
 <pre><code>import sqlglot
 from sqlglot import exp
+from sqlglot.errors import ParseError
+from sqlglot.optimizer.scope import traverse_scope
 
 ALLOWED_TABLES = {"orders", "customers", "order_items", "products"}
 FORBIDDEN_NODES = tuple(getattr(exp, n) for n in
                         ("Insert", "Update", "Delete", "Merge", "Drop", "Create", "Alter",
                          "Command", "Into", "Lock", "Copy") if hasattr(exp, n))
 FORBIDDEN_FUNCS = {"pg_sleep", "pg_read_file", "pg_read_binary_file", "pg_ls_dir", "lo_import",
-                   "lo_export", "dblink", "dblink_exec", "set_config", "pg_terminate_backend"}
+                   "lo_export", "dblink", "dblink_exec", "set_config", "pg_terminate_backend",
+                   "query_to_xml"}               # stricter: allow only functions you know
 MAX_ROWS = 1000
 
 class UnsafeSql(ValueError):
     pass
 
 def validate_sql(sql: str) -&gt; str:
-    statements = [s for s in sqlglot.parse(sql, read="postgres") if s is not None]
+    try:
+        statements = [s for s in sqlglot.parse(sql, read="postgres") if s is not None]
+    except ParseError as err:
+        raise UnsafeSql(f"syntax error: {err}") from err
     if len(statements) != 1:
         raise UnsafeSql("exactly one statement allowed")
     tree = statements[0]
@@ -245,23 +274,28 @@ def validate_sql(sql: str) -&gt; str:
         raise UnsafeSql(f"only SELECT allowed, got {type(tree).__name__}")
     if tree.find(*FORBIDDEN_NODES):
         raise UnsafeSql("data-modifying or DDL node found")
-    ctes = {c.alias_or_name for c in tree.find_all(exp.CTE)}
-    for t in tree.find_all(exp.Table):
-        if t.name not in ctes and (t.name not in ALLOWED_TABLES or t.db not in ("", "analytics")):
-            raise UnsafeSql(f"table not allowed: {t.sql()}")
+    for scope in traverse_scope(tree):                  # one scope per SELECT, also nested ones
+        for t in scope.sources.values():                # an exp.Table is a real table, not a CTE
+            if isinstance(t, exp.Table) and (t.name not in ALLOWED_TABLES
+                                             or t.db not in ("", "analytics")):
+                raise UnsafeSql(f"table not allowed: {t.sql()}")
     for f in tree.find_all(exp.Func):
         name = (f.name if isinstance(f, exp.Anonymous) else f.sql_name()).lower()
         if name in FORBIDDEN_FUNCS:
             raise UnsafeSql(f"function not allowed: {name}")
     limit = tree.args.get("limit")
-    if isinstance(tree, exp.Select) and (limit is None or int(limit.expression.name) &gt; MAX_ROWS):
-        tree = tree.limit(MAX_ROWS)                     # cap rows on the outer query
+    if limit is not None and not (isinstance(limit, exp.Limit) and limit.expression.is_int):
+        raise UnsafeSql("write LIMIT as a plain number")
+    if limit is None or int(limit.expression.name) &gt; MAX_ROWS:
+        tree = tree.limit(MAX_ROWS)                     # limits the rows of the whole query
     return tree.sql(dialect="postgres")
 
 validate_sql("SELECT country, COUNT(*) FROM orders o JOIN customers c ON c.id = o.customer_id GROUP BY 1")
 # 'SELECT country, COUNT(*) FROM orders AS o JOIN customers AS c ON c.id = o.customer_id GROUP BY 1 LIMIT 1000'
 # validate_sql("DELETE FROM orders")                 -&gt; UnsafeSql: only SELECT allowed, got Delete
-# validate_sql("SELECT 1; DROP TABLE orders")         -&gt; UnsafeSql: exactly one statement allowed</code></pre>
+# validate_sql("SELECT 1; DROP TABLE orders")         -&gt; UnsafeSql: exactly one statement allowed
+# validate_sql("WITH users AS (SELECT * FROM users) SELECT * FROM users")
+#                                                     -&gt; UnsafeSql: table not allowed: users</code></pre>
 
   <h2>Execute</h2>
 
@@ -287,20 +321,21 @@ validate_sql("SELECT country, COUNT(*) FROM orders o JOIN customers c ON c.id = 
 DSN = "postgresql://nl2sql_ro@replica.internal:5432/shop"     # password via PGPASSWORD / pgpass
 MAX_COST = 5e6                                                 # tune from EXPLAIN of real queries
 
-def execute_sql(sql: str, tenant_id: str, timeout: str = "5s") -&gt; tuple[list[str], list[tuple]]:
+def execute_sql(sql: str, tenant_id: str, params: list | None = None,
+                timeout: str = "5s") -&gt; tuple[list[str], list[tuple]]:
     with psycopg.connect(DSN, autocommit=True) as conn:
         with conn.transaction():
             conn.execute("SET TRANSACTION READ ONLY")
             conn.execute(f"SET LOCAL statement_timeout = '{timeout}'")   # constant, not user input
             conn.execute("SELECT set_config('app.tenant_id', %s, true)", (tenant_id,))  # for RLS
-            plan = conn.execute("EXPLAIN (FORMAT JSON) " + sql).fetchone()[0][0]["Plan"]
+            plan = conn.execute("EXPLAIN (FORMAT JSON) " + sql, params).fetchone()[0][0]["Plan"]
             if plan["Total Cost"] &gt; MAX_COST:
                 raise UnsafeSql(f"estimated cost {plan['Total Cost']:.0f} too high")
-            cur = conn.execute(sql)
+            cur = conn.execute(sql, params)
             cols = [d.name for d in cur.description]
             return cols, cur.fetchmany(MAX_ROWS)</code></pre>
 
-<pre data-lang="sql"><code>-- least-privilege role: read-only, specific objects, bounded
+<pre data-lang="sql"><code>-- a role with few rights: read-only, only the listed tables, limited time and connections
 CREATE ROLE nl2sql_ro LOGIN PASSWORD '...' NOSUPERUSER NOBYPASSRLS;
 GRANT CONNECT ON DATABASE shop TO nl2sql_ro;
 GRANT USAGE ON SCHEMA analytics TO nl2sql_ro;
@@ -308,12 +343,14 @@ GRANT SELECT ON analytics.orders, analytics.customers,
                 analytics.order_items, analytics.products TO nl2sql_ro;   -- or curated views
 ALTER ROLE nl2sql_ro SET default_transaction_read_only = on;
 ALTER ROLE nl2sql_ro SET statement_timeout = '10s';
+ALTER ROLE nl2sql_ro SET search_path = analytics;      -- so that "orders" means analytics.orders
 ALTER ROLE nl2sql_ro CONNECTION LIMIT 20;
 
 -- row-level security: a tenant only sees its own rows (not applied to table owners/superusers)
 ALTER TABLE analytics.orders ENABLE ROW LEVEL SECURITY;
 CREATE POLICY tenant_isolation ON analytics.orders FOR SELECT TO nl2sql_ro
-  USING (tenant_id = current_setting('app.tenant_id')::uuid);</code></pre>
+  USING (tenant_id = current_setting('app.tenant_id')::uuid);
+-- repeat ENABLE and CREATE POLICY for every table with tenant data, here also customers and order_items</code></pre>
 
   <h2>Self-correct and answer</h2>
 
@@ -402,14 +439,27 @@ def compile_metric(q: MetricQuery) -&gt; tuple[str, list]:
     where, params = ["o.created_at &gt;= %s", "o.created_at &lt; %s"], [q.date_from, q.date_to]
     if q.country:
         where.append("c.country = %s")
-        params.append(q.country)                              # values are bound, never interpolated
+        params.append(q.country)                              # the value travels apart from the SQL text
     sql = (f"SELECT {', '.join(dims + [METRICS[q.metric] + ' AS ' + q.metric])}\n"
            "FROM analytics.orders o JOIN analytics.customers c ON c.id = o.customer_id\n"
            f"WHERE {' AND '.join(where)}"
            + (f"\nGROUP BY {', '.join(str(i + 1) for i in range(len(dims)))}" if dims else ""))
     return sql, params
-# The LLM fills MetricQuery via response_format (as above); unknown metrics fail validation
-# and fall back to free-form SQL with a "not a certified metric" label.</code></pre>
+
+sql, params = compile_metric(MetricQuery(metric="revenue", group_by=["country"],
+                                         date_from="2026-07-01", date_to="2026-10-01"))
+print(sql)
+# SELECT c.country AS country, SUM(o.total_amount) FILTER (WHERE o.status = 'paid') AS revenue
+# FROM analytics.orders o JOIN analytics.customers c ON c.id = o.customer_id
+# WHERE o.created_at &gt;= %s AND o.created_at &lt; %s
+# GROUP BY 1
+# then: execute_sql(sql, tenant_id, params)</code></pre>
+
+  <p>
+    The LLM fills <code>MetricQuery</code> through <code>response_format</code>, as in the generation step.
+    The catch: the layer answers only questions about metrics that someone has defined.
+    For the rest, either say so or let the model write free SQL. Label that answer "not an approved metric".
+  </p>
 
   <h2>Evaluating text-to-SQL</h2>
 
@@ -445,7 +495,7 @@ def execution_match(pred_sql: str, gold_sql: str, tenant_id: str, ordered: bool 
         _, pred = execute_sql(validate_sql(pred_sql), tenant_id)
     except Exception:
         return False                                         # invalid or failing SQL counts as wrong
-    _, gold = execute_sql(gold_sql, tenant_id)
+    _, gold = execute_sql(gold_sql, tenant_id)               # use gold queries with under MAX_ROWS rows
     p, g = _norm(pred), _norm(gold)
     return p == g if ordered else Counter(p) == Counter(g)   # ORDER BY questions: ordered=True</code></pre>
 
@@ -486,9 +536,9 @@ def execution_match(pred_sql: str, gold_sql: str, tenant_id: str, ordered: bool 
     <li><strong>Beam search</strong> keeps the <em>k</em> most likely partial sequences and returns the best complete one. It suits sequence-to-sequence (seq2seq) tasks with one right answer: translation, Grammatical Error Correction (GEC), or summarization with BART or T5. <code>length_penalty</code> shifts the preference toward longer or shorter outputs. Chat LLMs rarely use beam search.</li>
     <li><strong>Sampling</strong> draws the next token at random from the probability distribution. The settings below change which tokens can be drawn, and how often:
       <ul>
-        <li><strong>Temperature</strong> divides the logits. Below 1, likely tokens become even more likely, so the text varies less. Above 1, unlikely tokens get more chances.</li>
+        <li><strong>Temperature</strong> divides the logits. Below 1, likely tokens become even more likely, so the text varies less. Above 1, unlikely tokens get more chances. Take three tokens with logits 2, 1 and 0. At temperature 1 their probabilities are 0.67, 0.24 and 0.09. At 0.5 they are 0.87, 0.12 and 0.02. At 2 they are 0.51, 0.31 and 0.19.</li>
         <li><strong>top-k</strong> keeps only the <em>k</em> most likely tokens.</li>
-        <li><strong>top-p</strong> keeps the smallest set of tokens whose probabilities add up to <em>p</em>.</li>
+        <li><strong>top-p</strong> keeps the smallest set of tokens whose probabilities add up to at least <em>p</em>. With 0.67, 0.24 and 0.09 and top-p 0.9, it keeps the first two tokens, because 0.67 + 0.24 = 0.91.</li>
         <li><strong>min-p</strong> keeps tokens whose probability is at least <em>min_p</em> times the top token's. With min-p 0.05 and a top token at 0.8, the limit is 0.04. If the model is sure, few tokens remain. If it is unsure, more remain.</li>
       </ul></li>
     <li><strong>Repetition controls</strong> make tokens less likely when they already appeared. There are three kinds:
@@ -516,19 +566,19 @@ msgs = [{"role": "user", "content": "Give a one-line subject for: order A-4471 r
 inputs = tok.apply_chat_template(msgs, add_generation_prompt=True, return_tensors="pt",
                                  return_dict=True)
 
-# 1) Greedy (near-deterministic): extraction, classification, SQL
+# 1) Greedy (almost the same output every time): extraction, classification, SQL
 greedy = lm.generate(**inputs, do_sample=False, max_new_tokens=64)
 
-# 2) Creative but bounded: subject lines, paraphrases (several candidates)
+# 2) Random within limits: subject lines, paraphrases (several candidates)
 sampled = lm.generate(**inputs, do_sample=True, temperature=0.8, top_p=0.95, top_k=50,
                       min_p=0.05, repetition_penalty=1.05, num_return_sequences=4,
                       max_new_tokens=40)
 
 # 3) Stop strings, banned phrases, biased sequences, and per-token scores
-avoid = tok(["Dear customer"], add_special_tokens=False).input_ids
+avoid = tok(["Dear customer", " Dear customer"], add_special_tokens=False).input_ids   # start / mid-text
 out = lm.generate(**inputs, do_sample=False, max_new_tokens=64,
                   stop_strings=["\n\n"], tokenizer=tok,                     # tokenizer needed for stop_strings
-                  bad_words_ids=avoid,                                       # never generate this sequence
+                  bad_words_ids=avoid,                                       # never generate these phrases
                   sequence_bias={tuple(tok(" urgent", add_special_tokens=False).input_ids): -5.0},
                   return_dict_in_generate=True, output_scores=True)
 logprobs = lm.compute_transition_scores(out.sequences, out.scores, normalize_logits=True)
@@ -548,7 +598,7 @@ for t, lp in zip(new_tokens, logprobs[0]):
       <code>n</code> and <code>seed</code>;</li>
     <li><code>frequency_penalty</code> and <code>presence_penalty</code>;</li>
     <li><code>logit_bias</code>: adds a number from -100 to 100 to the score of chosen tokens, to make them less or more likely. You choose them by token id, and these ids differ
-      between tokenizers.</li>
+      between tokenizers. The space matters too: "No" at the start of an answer and " No" after another word are two different tokens.</li>
     <li><code>logprobs</code> and <code>top_logprobs</code>: return the log-probability of each generated token and of its alternatives.</li>
   </ul>
   <p>
@@ -559,13 +609,14 @@ for t, lp in zip(new_tokens, logprobs[0]):
 
 <pre><code>import math
 
-no_id = tok(" No", add_special_tokens=False).input_ids[0]       # same tokenizer the server uses
+# "No" without a space: the answer starts with it. Load the tokenizer of the model on the server.
+no_id = tok("No", add_special_tokens=False).input_ids[0]
 resp = client.chat.completions.create(
     model=MODEL,
     messages=[{"role": "user", "content": "Is this review positive? 'Arrived late but works well.' "
                                           "Answer Yes or No."}],
     temperature=0.0, max_tokens=1, seed=42, stop=["\n"],
-    logit_bias={str(no_id): 2},                     # small nudge; -100 bans, 100 forces
+    logit_bias={str(no_id): 2},                     # a small push up; -100 bans, 100 forces
     logprobs=True, top_logprobs=3,
     extra_body={"top_k": 20, "min_p": 0.0, "repetition_penalty": 1.0},   # vLLM-specific
 )
@@ -602,7 +653,7 @@ print(first.token, {t.token: round(math.exp(t.logprob), 3) for t in first.top_lo
     The code defines a grammar for a small part of SQL and uses it with vLLM and llama.cpp. It also shows a fixed list of choices, and a regex for dates with outlines.
   </p>
 
-<pre><code># Grammar for a deliberately small SQL subset: one table, listed columns, bounded LIMIT (GBNF)
+<pre><code># Grammar for a small part of SQL: one table, listed columns, bounded LIMIT (GBNF)
 SQL_GBNF = r'''
 root    ::= "SELECT " cols " FROM orders" where? order? " LIMIT " [1-9] [0-9]?
 cols    ::= col (", " col)*
@@ -769,7 +820,7 @@ label = om("Ticket: 'card charged twice'. Category:", Literal["billing", "shippi
     <details>
       <summary>Design a safe text-to-SQL feature over a production Postgres database.</summary>
       <div>
-        <p>I build one document per table from the catalog, with comments, foreign keys and sample values, and retrieve the relevant tables for each question. I add similar verified question-SQL pairs as few-shot examples. The model generates one SELECT through structured output. I parse it with sqlglot and enforce a single read-only statement, allow-listed tables and functions, and a row limit, then check the EXPLAIN cost. Execution happens on a read replica, as a least-privilege role, in a read-only transaction with statement_timeout and row-level security for tenancy. I retry with the error message at most twice, show the SQL and assumptions with the answer, and log everything for audit and evaluation.</p>
+        <p>I build one document per table from the catalog, with comments, foreign keys and sample values, and retrieve the relevant tables for each question. I add similar verified question-SQL pairs as few-shot examples. The model generates one SELECT through structured output. I parse it with sqlglot and enforce a single read-only statement, allow-listed tables, no dangerous functions, and a row limit, then check the EXPLAIN cost. Execution happens on a read replica, as a least-privilege role, in a read-only transaction with statement_timeout and row-level security for tenancy. I retry with the error message at most twice, show the SQL and assumptions with the answer, and log everything for audit and evaluation.</p>
       </div>
     </details>
 

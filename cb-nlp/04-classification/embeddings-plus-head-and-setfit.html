@@ -27,6 +27,21 @@
     <li><strong>SetFit</strong>, a training method for very small datasets. It first fine-tunes the embedding model on pairs of examples, then fits a head. It reaches good accuracy from 8 to 64 examples per class.</li>
   </ul>
 
+  <div class="keyterms" aria-label="Key terms on this page">
+    <div class="keyterms__title">Key terms on this page</div>
+    <dl>
+      <div><dt>Sentence embedding</dt><dd>A list of numbers (a vector) that captures the meaning of a text. Similar texts get similar vectors.</dd></div>
+      <div><dt>Head</dt><dd>The small classifier that sits on top of the vectors and outputs the classes.</dd></div>
+      <div><dt>Frozen</dt><dd>Used as it is. Training does not change the embedding model.</dd></div>
+      <div><dt>Cosine similarity</dt><dd>How closely two vectors point the same way. 1 means the same direction.</dd></div>
+      <div><dt>k-nearest neighbors <span class="abbr">(kNN)</span></dt><dd>A method that labels a text by a vote of its k most similar labeled examples.</dd></div>
+      <div><dt>Contrastive training</dt><dd>Training on pairs of texts: same-class pairs are pulled together, different-class pairs are pushed apart.</dd></div>
+      <div><dt>SetFit</dt><dd>Contrastive training of an embedding model on a few examples, followed by a simple head.</dd></div>
+      <div><dt>Few-shot</dt><dd>Learning from a handful of labeled examples per class.</dd></div>
+      <div><dt>Multilabel</dt><dd>A task in which one text can have several labels at once.</dd></div>
+    </dl>
+  </div>
+
   <h2>Pipeline at a glance</h2>
 
   <div class="flow-title">Frozen embeddings + head (or kNN)</div>
@@ -108,6 +123,8 @@
     A linear head on them needs far fewer examples than one on term frequency-inverse document frequency (TF-IDF) features, which are weighted word counts.
     TF-IDF treats "refund" and "money back" as unrelated, so it must see each phrasing in training.
     The embedding already places them close together.
+    The catch is that a frozen embedding only separates what its original training made different.
+    Two internal product codes may look the same to it, whatever head you add.
   </p>
 
   <h2>Encode</h2>
@@ -115,7 +132,7 @@
   <p>
     Load a small embedding model and define <code>embed()</code>, which turns texts into vectors.
     The option <code>normalize_embeddings=True</code> scales each vector to length 1.
-    A plain dot product then equals the cosine similarity.
+    A plain dot product (multiply the vectors position by position and add up) then equals the cosine similarity.
   </p>
 
 <pre><code>import numpy as np
@@ -141,7 +158,8 @@ print(encoder.get_sentence_embedding_dimension(), encoder.max_seq_length)
 
   <p>
     Embedding is the slow step, and training the head takes almost no time.
-    So save the vectors to disk. The cache key should cover the model id and the text.
+    So save the vectors to disk. Build the file name from the model id and the texts (the cache key).
+    If either one changes, the name changes, and you never load old vectors by mistake.
     Then try as many heads, sample sizes and hyperparameters as you like without encoding again.
     In production, the same cache avoids computing a repeated text twice.
   </p>
@@ -150,7 +168,7 @@ print(encoder.get_sentence_embedding_dimension(), encoder.max_seq_length)
 from pathlib import Path
 
 def cached_embed(df: pd.DataFrame, split: str) -&gt; np.ndarray:
-    key = hashlib.sha256((MODEL_ID + "".join(df["ticket_id"].astype(str))).encode()).hexdigest()[:16]
+    key = hashlib.sha256("\x00".join([MODEL_ID, *df["text"]]).encode()).hexdigest()[:16]
     path = Path(f"cache/{split}-{MODEL_ID.replace('/', '_')}-{key}.npy")
     if path.exists():
         return np.load(path)
@@ -174,7 +192,8 @@ print(X_tr.shape)    # (8530, 384)</code></pre>
   </p>
 
   <p>
-    The code trains both heads and prints their macro-F1, the average F1 score over all classes.
+    The code trains both heads and prints their macro-F1.
+    F1 is one score that is high only when the model finds most cases of a class and raises few false alarms. Macro-F1 is its average over all classes.
     Because the vectors are cached, it can also test how many examples you need.
     It picks 8, 16, 32 and more examples per class at random and trains a new head each time.
   </p>
@@ -231,7 +250,8 @@ for n in [8, 16, 32, 64, 200]:
 
   <p>
     In <code>predict()</code>, each neighbor's vote is <code>exp(similarity / 0.05)</code>.
-    The small number 0.05 makes votes grow quickly with similarity, so the closest tickets decide.
+    The small number 0.05 is called the temperature. It makes votes grow quickly with similarity, so the closest tickets decide.
+    A neighbor at similarity 0.90 gets exp(18) and one at 0.80 gets exp(16). The first vote is therefore exp(2), about 7 times, bigger.
     The last lines add a new intent by inserting 20 examples.
   </p>
 
@@ -257,7 +277,7 @@ class KnnClassifier:
             votes = defaultdict(float)
             for s, i in zip(s_row, id_row):
                 if i != -1:
-                    votes[self.labels[int(i)]] += float(np.exp(s / 0.05))   # temperature-weighted vote
+                    votes[self.labels[int(i)]] += float(np.exp(s / 0.05))   # closer neighbor, bigger vote
             total = sum(votes.values())
             label, score = max(votes.items(), key=lambda kv: kv[1])
             out.append((label, score / total, id_row.tolist()))
@@ -291,7 +311,9 @@ knn.add(embed(new["text"]), ["gift_card_issue"] * len(new))</code></pre>
 
   <p>
     The number of pairs grows with the square of the number of examples.
-    So 16 tickets per class already give thousands of training pairs.
+    With 16 tickets in each of 11 classes, you have 176 tickets.
+    They form 1,320 same-class pairs and 14,080 different-class pairs.
+    SetFit repeats the smaller group until both are equally large (oversampling).
     SetFit needs no prompts and no large model, and training takes minutes.
   </p>
 
@@ -326,9 +348,9 @@ model = SetFitModel.from_pretrained("BAAI/bge-small-en-v1.5", labels=LABELS)   #
 args = TrainingArguments(
     batch_size=32,                    # body (pairs) batch size; a tuple sets body and head separately
     num_epochs=1,                     # epochs over the generated pairs
-    sampling_strategy="oversampling", # Make pairs: balance positive and negative pairs
+    sampling_strategy="oversampling", # Make pairs: repeat positives until they match negatives
     body_learning_rate=2e-5,
-    head_learning_rate=1e-2,
+    head_learning_rate=1e-2,          # ignored here: only the PyTorch head uses it
     eval_strategy="epoch",
     save_strategy="epoch",
     load_best_model_at_end=True,
@@ -396,7 +418,7 @@ ml_train = Dataset.from_dict({"text": train["text"].tolist(),
 ml_model = SetFitModel.from_pretrained("BAAI/bge-small-en-v1.5",
                                        multi_target_strategy="one-vs-rest")
 ml_trainer = Trainer(model=ml_model,
-                     args=TrainingArguments(batch_size=32, num_epochs=1, seed=42),
+                     args=TrainingArguments(batch_size=32, max_steps=1000, seed=42),   # 800 tickets make 320,000 pairs
                      train_dataset=ml_train.shuffle(seed=0).select(range(800)))
 ml_trainer.train()
 
@@ -407,6 +429,7 @@ print([LABELS[j] for j in np.flatnonzero(np.asarray(proba)[0] &gt; 0.5)])
   <p>
     SetFit also supports a PyTorch head that trains together with the body (a differentiable head).
     Enable it with <code>use_differentiable_head=True</code> and <code>head_params={"out_features": 11}</code>.
+    With this head, the training error of the classes also adjusts the body, not only the error on pairs.
     It helps on larger datasets but needs more tuning.
     Once you have several hundred examples per class, a standard fine-tuned encoder usually catches up with SetFit and then beats it.
   </p>

@@ -41,6 +41,22 @@
     extracted.
   </p>
 
+  <div class="keyterms" aria-label="Key terms on this page">
+    <div class="keyterms__title">Key terms on this page</div>
+    <dl>
+      <div><dt>Personally Identifiable Information <span class="abbr">(PII)</span></dt><dd>Any data that can identify a person.</dd></div>
+      <div><dt>Redaction</dt><dd>Removing or hiding PII in a text.</dd></div>
+      <div><dt>Trust boundary</dt><dd>The line between systems you control and everything outside them.</dd></div>
+      <div><dt>Quasi-identifier</dt><dd>A detail that is harmless alone but identifies a person together with others, such as postcode plus birth date.</dd></div>
+      <div><dt>Checksum</dt><dd>A calculation on the digits of a number that shows whether the number can be real.</dd></div>
+      <div><dt>Recognizer</dt><dd>One detector in Presidio. It finds one or more types of PII.</dd></div>
+      <div><dt>Pseudonymization</dt><dd>Replacing real values with stand-ins that someone with extra information can turn back.</dd></div>
+      <div><dt>Token vault</dt><dd>An encrypted store that maps each placeholder, such as &lt;PERSON_1&gt;, to the real value.</dd></div>
+      <div><dt>Recall</dt><dd>The share of the real PII that the system finds. Here it matters more than precision.</dd></div>
+      <div><dt>Leak rate</dt><dd>The share of PII characters that stay visible after redaction.</dd></div>
+    </dl>
+  </div>
+
   <h2>Pipeline at a glance</h2>
 
   <div class="flow" role="list" aria-label="PII detection and redaction pipeline">
@@ -94,7 +110,7 @@
 
   <p>This is engineering context only, not legal advice. Your privacy and legal teams define the policy.</p>
   <ul>
-    <li><strong>GDPR</strong> (General Data Protection Regulation, EU, plus the UK GDPR): personal data is any information about an identifiable person. Pseudonymized data is still personal data. Only truly anonymized data is out of scope.</li>
+    <li><strong>GDPR</strong> (General Data Protection Regulation, EU, plus the UK GDPR): personal data is any information about an identifiable person. Pseudonymized data is still personal data for anyone who can link it back to the person, which includes you as long as you hold the key or the map. Only truly anonymized data is out of scope.</li>
     <li><strong>HIPAA</strong> (Health Insurance Portability and Accountability Act, US): protects health information held by covered entities (such as hospitals and insurers) and by the companies that work for them. Its Safe Harbor de-identification method lists 18 identifier types to remove.</li>
     <li><strong>PCI DSS</strong> (Payment Card Industry Data Security Standard): stored card numbers must be unreadable. CVVs must not be stored after the payment is approved (authorization). Displayed numbers are masked.</li>
     <li><strong>India DPDP Act 2023</strong> (Digital Personal Data Protection Act): processing of digital personal data rests on consent and a stated purpose. Its Rules were notified in November 2025. Obligations phase in through 2027.</li>
@@ -123,7 +139,18 @@
     digit string in ten. So combine it with length, prefix and context words, such as "card" nearby.
   </p>
 
-  <p>The code pairs each regex with its validator and returns only the matches that pass both.</p>
+  <p>
+    The regex and the validator can also work against each other.
+    Take "4111 1111 1111 1111 12/27", a card number followed by its expiry date.
+    A regex for "13 to 19 digits" also takes the "12". The 18 digits fail the Luhn check, and the real card number leaks.
+    So match the exact grouping of the cards you accept, and test each pattern with other digits right after the number.
+    The IBAN pattern below has the same weakness: a word in capital letters right after the IBAN can hide it.
+  </p>
+
+  <p>
+    The code pairs each regex with its validator and returns only the matches that pass both.
+    Phone numbers have no check digit, so the pattern alone decides. This one covers Indian mobile numbers. For other countries, use the <code>phonenumbers</code> library.
+  </p>
 
 <pre><code>import re
 from stdnum import iban, luhn
@@ -135,26 +162,29 @@ def digits(s: str) -&gt; str:
 
 # Detect patterns: candidate regex -&gt; checksum validator
 RULES = {
-    "CREDIT_CARD": (re.compile(r"\b(?:\d[ -]?){12,18}\d\b"),
-                    lambda s: 13 &lt;= len(digits(s)) &lt;= 19 and luhn.is_valid(digits(s))),
+    # 16 digits in groups of 4, or 15 digits for American Express; add other lengths you accept
+    "CREDIT_CARD": (re.compile(r"\b(?:\d{4}[ -]?){3}\d{4}\b|\b3[47]\d{2}[ -]?\d{6}[ -]?\d{5}\b"),
+                    lambda s: luhn.is_valid(digits(s))),
     "IBAN_CODE":   (re.compile(r"\b[A-Z]{2}\d{2}(?: ?[A-Z0-9]){11,30}\b"), iban.is_valid),
     "IN_AADHAAR":  (re.compile(r"\b[2-9]\d{3}[ -]?\d{4}[ -]?\d{4}\b"), aadhaar.is_valid),  # Verhoeff
     "IN_PAN":      (re.compile(r"\b[A-Z]{5}\d{4}[A-Z]\b"), pan.is_valid),
     "US_SSN":      (re.compile(r"\b\d{3}-\d{2}-\d{4}\b"), ssn.is_valid),      # rejects 000, 666, 9xx
     "EMAIL_ADDRESS": (re.compile(r"\b[\w.+-]+@[\w-]+(?:\.[\w-]+)+\b"), lambda s: True),
+    "PHONE_NUMBER": (re.compile(r"(?&lt;!\w)(?:\+91[ -]?)?[6-9]\d{4}[ -]?\d{5}\b"), lambda s: True),
 }
 
 def pattern_pii(text: str) -&gt; list[dict]:
     found = []
     for etype, (rx, valid) in RULES.items():
         for m in rx.finditer(text):
-            if valid(m.group()):
+            free = all(m.end() &lt;= f["start"] or m.start() &gt;= f["end"] for f in found)
+            if free and valid(m.group()):                       # earlier rules win on the same text
                 found.append({"type": etype, "start": m.start(), "end": m.end(), "score": 1.0})
     return found
 
 print(pattern_pii("Card 4111 1111 1111 1111, PAN ABCPS1234K, ref 1234 5678 9012"))
 # [{'type': 'CREDIT_CARD', 'start': 5, 'end': 24, ...}, {'type': 'IN_PAN', 'start': 30, 'end': 40, ...}]
-# The 12-digit "ref" is too short for a card and starts with 1, so it is not an Aadhaar candidate.</code></pre>
+# The 12-digit "ref" is too short for a card and starts with 1, so it cannot be an Aadhaar number.</code></pre>
 
   <h2>Detect entities: NER and GLiNER PII models</h2>
 
@@ -186,7 +216,7 @@ PII_LABELS = ["person", "email", "phone number", "address", "date of birth",
 text = ("Hi, this is Priya Sharma, DOB 14/02/1991. I moved to 22 Park Street, Kolkata. "
         "Call me on +91 98765 43210 or priya.s@example.com about my asthma inhaler refund.")
 
-for e in pii_model.predict_entities(text, PII_LABELS, threshold=0.3):   # low threshold: recall first
+for e in pii_model.predict_entities(text, PII_LABELS, threshold=0.3):   # low threshold: miss less
     print(f'{e["label"]:&gt;18}  {e["text"]!r:32} {e["score"]:.2f}')
 #             person  'Priya Sharma'                   0.97
 #      date of birth  '14/02/1991'                     0.88
@@ -232,7 +262,7 @@ analyzer = AnalyzerEngine(nlp_engine=provider.create_engine(), supported_languag
 analyzer.registry.add_recognizer(InAadhaarRecognizer())
 analyzer.registry.add_recognizer(InPanRecognizer())
 
-# GLiNER as an extra NER recognizer (kept alongside spaCy for recall)
+# GLiNER as an extra NER recognizer (next to spaCy, so that fewer names are missed)
 analyzer.registry.add_recognizer(GLiNERRecognizer(
     model_name="urchade/gliner_multi_pii-v1",
     entity_mapping={"person": "PERSON", "address": "LOCATION", "phone number": "PHONE_NUMBER",
@@ -275,6 +305,13 @@ clinical_analyzer = AnalyzerEngine(nlp_engine=engine, supported_languages=["en"]
     base score, plus context words. Override <code>validate_result</code> to apply your own check
     digit. Returning <code>True</code> raises the score to the maximum. Returning <code>False</code>
     drops the match. For fixed names, use a deny list: a list of words that are always reported.
+  </p>
+
+  <p>
+    The example uses a check digit of the "mod-11" kind.
+    Multiply the first six digits by 7, 6, 5, 4, 3 and 2, add the results, and take the remainder after dividing by 11.
+    For 123456 the sum is 7 + 12 + 15 + 16 + 15 + 12 = 77, and 77 divided by 11 leaves 0.
+    So CUS-1234560 is valid, and CUS-1234567 is rejected.
   </p>
 
 <pre><code>from presidio_analyzer import Pattern, PatternRecognizer
@@ -334,7 +371,7 @@ AES_KEY = os.environ["PII_AES_KEY"]          # 16/24/32 chars, from your key man
 SALT = os.environ["PII_HASH_SALT"]           # &gt;= 16 bytes; fixed salt = same hash for same value
 
 _surrogates: dict[str, str] = {}
-def surrogate_name(original: str) -&gt; str:    # same real name -&gt; same fake name in this process
+def surrogate_name(original: str) -&gt; str:    # same real name, same fake name (in this process)
     return _surrogates.setdefault(original, fake.name())
 
 ops = {
@@ -350,7 +387,7 @@ res = anonymizer.anonymize(text=sample, analyzer_results=analyzer.analyze(text=s
 print(res.text)
 # "Hi, this is Anita Rao ... card ***************1111 ... PAN 3Fh9...=="
 
-# Recover only the encrypted values, in a privileged service
+# Decrypt only the PAN. Run this in a trusted service that holds the key
 pan_items = [i for i in res.items if i.entity_type == "IN_PAN"]
 back = DeanonymizeEngine().deanonymize(text=res.text, entities=pan_items,
                                        operators={"DEFAULT": OperatorConfig("decrypt", {"key": AES_KEY})})</code></pre>
@@ -429,7 +466,7 @@ class Pseudonymiser:
     def redact(self, text: str, language: str = "en") -&gt; tuple[str, str]:
         found = self.analyzer.analyze(text=text, language=language, score_threshold=0.3)
         token_for: dict[tuple[str, str], str] = {}   # (type, normalized value) -&gt; token
-        value_for: dict[str, str] = {}               # token -&gt; original surface form
+        value_for: dict[str, str] = {}               # token -&gt; original text
         n = Counter()
         out, last = [], 0
         for x in self._non_overlapping(found):
@@ -458,6 +495,7 @@ class Pseudonymiser:
 
 llm = OpenAI(base_url="https://llm-gateway.internal/v1", api_key="...")
 pz = Pseudonymiser(analyzer, redis.Redis(host="vault-redis"), key=Fernet.generate_key())
+# In production, load one fixed key from your key service. A new key on each start makes old vault entries unreadable.
 
 ticket = ("Priya Sharma (priya.s@example.com) says her refund for card ending 1111 never arrived. "
           "Priya called twice from +91 98765 43210.")
@@ -483,8 +521,14 @@ if unknown:
 
   <p>
     Logs are the most common place PII leaks. Request bodies, prompts and model outputs end up in a
-    log system that many people can read and that keeps data for a long time. Redact inside a logging filter. Every log line passes through it, so no developer
+    log system that many people can read and that keeps data for a long time. Redact inside a logging filter. Every message that this handler writes passes through it, so no developer
     can forget the step.
+  </p>
+
+  <p>
+    The catch: the filter below changes only the message.
+    Error tracebacks and extra fields are formatted later, and they can contain PII too.
+    Apply the same function to them in your log formatter.
   </p>
 
   <p>
@@ -518,13 +562,15 @@ logging.getLogger("app").addHandler(handler)</code></pre>
   <p>
     The fix is to always hold back the last part of the text, called the tail. The tail is at least as long as the longest PII pattern.
     Redact and send only the text before the tail, and never cut inside a match. An id that has only partly arrived is shorter
-    than the tail, so it is still held back. You send it only once it is complete and redacted. For model-based
+    than the tail, so it is still held back. You send it only once it is complete and redacted.
+    For example, with a tail of 48 characters, the chunk "call 98765 4" stays in the buffer. When "3210" arrives, the full number is there and is replaced.
+    The user sees the text about 48 characters late, which is hardly noticeable. For model-based
     detection, cut at the end of a sentence instead.
   </p>
 
 <pre><code>from typing import Iterable, Iterator
 
-HOLD = 48          # &gt;= longest pattern you redact (IBAN with spaces is about 42 chars)
+HOLD = 48          # &gt;= longest pattern you redact (an IBAN with spaces has up to 42 characters)
 
 def redact_patterns(s: str) -&gt; str:
     for f in sorted(pattern_pii(s), key=lambda f: f["start"], reverse=True):
@@ -575,7 +621,7 @@ def ascii_digits(text: str) -&gt; str:
                    for ch in text)
 
 msg = "Mera naam Rahul Verma hai, number ९८७६५ ४३२१०, PAN ABCPV1234K"
-print(pattern_pii(ascii_digits(msg)))          # patterns now see the phone digits
+print(pattern_pii(ascii_digits(msg)))          # now finds the PAN and the phone number
 print(pii_model.predict_entities(msg, ["person", "phone number"], threshold=0.3))
 # [{'text': 'Rahul Verma', 'label': 'person', ...}, ...]  (multilingual GLiNER)</code></pre>
 
@@ -598,7 +644,7 @@ print(pii_model.predict_entities(msg, ["person", "phone number"], threshold=0.3)
     recall twice as much as precision. See the lesson on extraction metrics (<a href="../09-evaluation/extraction-metrics.html">M9.3</a>).
   </p>
 
-<pre><code>from collections import defaultdict
+<pre data-run><code>from collections import defaultdict
 
 def pii_recall(gold: list[list[dict]], pred: list[list[dict]], texts: list[str]) -&gt; dict:
     hit, total = defaultdict(int), defaultdict(int)
@@ -618,9 +664,20 @@ def pii_recall(gold: list[list[dict]], pred: list[list[dict]], texts: list[str])
             gold_chars += len(chars)
             leaked_chars += sum(not covered[i] for i in chars)
     per_type = {k: hit[k] / total[k] for k in total}
-    return {"recall_by_type": per_type, "leak_rate": leaked_chars / max(gold_chars, 1)}
-# {'recall_by_type': {'PERSON': 0.96, 'PHONE_NUMBER': 0.99, 'IN_AADHAAR': 1.0, ...}, 'leak_rate': 0.012}
-# (illustrative)</code></pre>
+    return {"recall_by_type": per_type, "leak_rate": round(leaked_chars / max(gold_chars, 1), 2)}
+
+texts = ["Priya Sharma, 98765 43210"]
+gold = [[{"type": "PERSON", "start": 0, "end": 12}, {"type": "PHONE_NUMBER", "start": 14, "end": 25}]]
+pred = [[{"type": "PERSON", "start": 0, "end": 5}, {"type": "PHONE_NUMBER", "start": 14, "end": 25}]]
+print(pii_recall(gold, pred, texts))
+#> {'recall_by_type': {'PERSON': 1.0, 'PHONE_NUMBER': 1.0}, 'leak_rate': 0.3}</code></pre>
+
+  <p>
+    The example shows why you need both numbers.
+    The detector found only "Priya", so " Sharma" stays visible.
+    Typed recall still says 1.0, because an overlapping span counts as found.
+    The leak rate says that 7 of the 23 PII characters got through, which is 30%.
+  </p>
 
   <h2>Audit logging</h2>
 
