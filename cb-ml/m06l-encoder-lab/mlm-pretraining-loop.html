@@ -262,7 +262,26 @@ def setup(tc: TrainConfig) -&gt; str:
       1 − 0.0005 × 0.01 = 0.999995. One step changes almost nothing. Over thousands of steps, a weight that the gradient does not
       keep pushing up drifts toward zero.
     </div>
+    <div class="knobs">
+      <b>Turn the knobs:</b>
+      <ul>
+        <li><b>Switch the gradient off.</b> Then only this line acts, and the weight is multiplied by the same kind of factor again and again.
+        At the peak rate, 1,000 steps leave 0.999995¹⁰⁰⁰ ≈ 0.995 of the weight. Over our whole linear schedule of 40,000 steps, about 0.905 is left.
+        Decay with λ = 0.01 is a weak, steady pull.</li>
+        <li><b>Compare a large and a small weight.</b> The shrink is a share, not a fixed amount. At the peak, a weight of 2.0 loses 0.00001 per step
+        and a weight of 0.02 loses 0.0000001. Large weights are pulled hardest, and no weight is pushed past zero.</li>
+        <li><b>Set lr to 0.</b> The factor is exactly 1 and the decay stops. The pull follows the schedule: weak during warmup, strongest at the peak,
+        and fading out at the end together with the learning rate.</li>
+      </ul>
+    </div>
   </div>
+
+  <p>
+    Why a separate multiplication, and not a penalty added to the loss? With plain gradient descent the two are the same thing.
+    With Adam they are not. Adam rescales the gradient of every weight by its own running average, and a penalty inside the gradient
+    would be rescaled with it. Weights with large gradients would then get less pull than weights with small ones.
+    The separate line gives every decayed weight the same share. That separation is the "W" in AdamW.
+  </p>
 
   <p>
     So the code makes two groups, one with decay and one without. The rule is short: "decay only
@@ -311,6 +330,18 @@ def build_optimizer(model: torch.nn.Module, tc: TrainConfig) -&gt; torch.optim.A
     <div class="plain">
       <b>In plain words:</b> measure how much of the time after warmup is used up, and take that share away from the peak.
       Example at step 21,000: (21,000 − 2,000) / (40,000 − 2,000) = 0.5, so the rate is half the peak, 0.00025.
+    </div>
+    <div class="knobs">
+      <b>Turn the knobs:</b>
+      <ul>
+        <li><b>Set step to warmup, then to total.</b> At step 2,000 the fraction is 0, so the rate is the peak. At step 40,000 the fraction is 1,
+        so the rate is 0. The formula is the straight line through these two points, and every step lowers the rate by the same amount.</li>
+        <li><b>Change total after the start.</b> The whole line moves. With total = 80,000, step 21,000 would run at 1 − 19,000 / 78,000 ≈ 0.76
+        of the peak and not at 0.50. This is why a linear schedule needs the total before training starts.</li>
+        <li><b>Add up all the rates.</b> The line is one side of a triangle, so the average rate after warmup is half the peak.
+        Over all 40,000 steps, the linear schedule averages 0.50 of the peak. WSD averages 0.91, so it takes about 1.8 times as much
+        step size in total from the same number of steps.</li>
+      </ul>
     </div>
   </div>
 
@@ -461,7 +492,26 @@ print(torch.allclose(full, accumulated))
       Example: a norm of 4.0 with a limit of 1.0 gives the factor 0.25. Every value shrinks to a quarter, so the direction of the step stays the same.
       A norm of 0.5 gives the factor 1, and nothing changes.
     </div>
+    <div class="knobs">
+      <b>Turn the knobs:</b>
+      <ul>
+        <li><b>Make the gradient 100 times larger.</b> A norm of 4.0 and a norm of 400 both come out with the norm 1.0. Above the limit,
+        the size of the gradient is thrown away and only its direction is used. Below the limit, nothing is changed at all.</li>
+        <li><b>Spread a tiny value over all weights.</b> If each of the 17.3M values were 0.001, the norm would be
+        0.001 × √17,300,000 ≈ 4.2. The norm grows with the square root of the number of values. So the limit 1.0 is a limit on the
+        whole gradient, not on any single value.</li>
+        <li><b>Clip each value on its own.</b> This is the obvious alternative, and it bends the step. Take a gradient with the two values 3 and 0.4.
+        Its norm is about 3.03, so norm clipping gives 0.99 and 0.13, still in the ratio 7.5 to 1. Cutting each value at 1.0 gives 1 and 0.4,
+        a ratio of 2.5 to 1. That points in a different direction.</li>
+      </ul>
+    </div>
   </div>
+
+  <p>
+    The picture: the gradient is an arrow in a space with one axis per weight, and the norm is its length. Draw a ball with
+    radius c around the starting point. An arrow that ends inside the ball is left alone. An arrow that pokes out is cut off
+    where it crosses the surface. It is never turned.
+  </p>
   <p>
     <code>torch.compile</code> analyzes the model once and merges many small GPU operations into fewer,
     larger ones. The first step then takes tens of seconds longer. In return, small models get
@@ -576,7 +626,28 @@ def train(tc: TrainConfig) -&gt; None:
       Example with two tokens that get the probabilities 0.5 and 0.125: the logs are −0.69 and −2.08, their average is −1.39,
       and e<sup>1.39</sup> = 4. The model is as unsure as with 4 equally likely tokens.
     </div>
+    <div class="knobs">
+      <b>Turn the knobs:</b>
+      <ul>
+        <li><b>Give every token the probability 1.</b> Every log is 0, so PPPL = e⁰ = 1. That is the floor: one candidate, no doubt.
+        Blind guessing gives every token 1/V, and PPPL equals V, here 16,384.</li>
+        <li><b>Halve every probability.</b> PPPL doubles. With 0.25 and 0.0625 in the example, it rises from 4 to 8.
+        The scale counts "how many equally likely candidates", so it is easier to read than the loss.</li>
+        <li><b>Add one confident mistake.</b> Nine tokens at 0.5 and a tenth at 0.5 give PPPL = 2. Change the tenth to 0.0001 and
+        PPPL rises to about 4.7. One token in ten more than doubles the result, because the log of a tiny probability is a large negative number.</li>
+        <li><b>Score a longer text with the same probabilities.</b> Nothing changes, because the formula divides by N. So you can compare
+        texts of different lengths.</li>
+      </ul>
+    </div>
   </div>
+
+  <p>
+    There is a second way to read the formula. The average of logs, exponentiated, is the geometric mean: multiply the N probabilities and take
+    the Nth root. In the example that is √(0.5 × 0.125) = 0.25, and PPPL is 1 / 0.25 = 4. Why not the ordinary average,
+    (0.5 + 0.125) / 2 ≈ 0.31? Because the probability of a whole text is a product of the token probabilities, not a sum.
+    The geometric mean is the single value that, used for every token, gives the same product. The MLM loss and its perplexity
+    <code class="fx">exp(MLM loss)</code> follow the same pattern. The difference is which tokens are hidden at once.
+  </p>
 
   <p>
     The first block below computes the three numbers. The second computes pseudo-perplexity.
@@ -859,7 +930,26 @@ for s in ["the capital of france is [MASK] .",
       A peak of 312 × 10¹² FLOPs per second at an MFU of 0.30 gives 9.4 × 10¹³ per second. The division gives about 1,440 seconds, which is 0.4 hours.
       The MFU values are illustrative.
     </div>
+    <div class="knobs">
+      <b>Turn the knobs:</b>
+      <ul>
+        <li><b>Set D to 1.</b> One token costs 6 × 17.1M ≈ 1.0 × 10⁸ FLOPs. Every training token passes through every weight,
+        so the price per token is set by the model size alone.</li>
+        <li><b>Double N and double D.</b> The work grows 4 times, because the two multiply. A larger model usually also needs more text.
+        That is how ModernBERT-base ends up at roughly 10,000 times our compute with only 9 times our parameters.</li>
+        <li><b>Lower the MFU.</b> It sits under the fraction line, so the time grows faster and faster as it falls.
+        From 0.50 to 0.45 adds about 0.03 hours. From 0.10 to 0.05 adds 1.2 hours. At a low MFU, a small loss of efficiency costs a lot of time.</li>
+        <li><b>Change the batch size.</b> It does not appear in the formula. The work depends on how many tokens you train on, not on how
+        you group them. The batch size acts only through the MFU, because larger batches usually keep the GPU busier.</li>
+      </ul>
+    </div>
   </div>
+
+  <p>
+    You can also turn the formula around to judge a running job. An MFU of 0.30 on this GPU means
+    0.30 × 312 × 10¹² / (6 × 17.1M) ≈ 912,000 tokens per second, which is about 28 optimizer steps per second.
+    If your log shows a third of that, your MFU is about 0.10 and the run takes three times as long.
+  </p>
 
   <p>
     The code below is this formula as a function. It runs it twice, with an optimistic and a pessimistic MFU, to show how wide the range is.

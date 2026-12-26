@@ -110,6 +110,21 @@
       <b>In plain words:</b> keep the input and add the layer's result to it. Example with two numbers: the input is
       [1.0, 2.0] and the layer computes [0.1, −0.3]. The output is [1.1, 1.7]. Most of the input survives.
     </div>
+    <div class="knobs">
+      <b>Turn the knobs:</b>
+      <ul>
+        <li><b>Let the layer output 0.</b> Then <code class="fx">x_new = x</code>. The layer changes nothing, so a layer with nothing to add
+        does no harm. A plain layer that outputs 0 destroys its input.</li>
+        <li><b>Stack L of these.</b> Write the lines one under another and the x terms carry through: the final vector is the first x
+        plus the sum of all L corrections. No correction is ever overwritten. MiniLM has 6 blocks with 2 sub-layers each, so its
+        output is the embedding plus 12 corrections.</li>
+        <li><b>Shrink every layer's slope to 0.05.</b> Treat each slope as one number, as the text above does. Twenty plain layers scale the gradient by
+        <code class="fx">0.05²⁰</code>, about 10⁻²⁶. Twenty residual layers scale it by <code class="fx">1.05²⁰ ≈ 2.65</code>.
+        The weaker the layers, the closer the residual result is to 1, and the closer the plain result is to 0.</li>
+        <li><b>Raise every layer's slope to 0.5.</b> The plain result is the one millionth from above. The residual result is
+        <code class="fx">1.5²⁰ ≈ 3,325</code>. So the "+" protects the gradient against shrinking, not against growing.</li>
+      </ul>
+    </div>
   </div>
 
   <p>
@@ -119,6 +134,26 @@
     the total is the layer's slope alone, for example 0.5. With the residual it is 1.5 in the same example. The 1 is always there, however small the
     layer's slope becomes.
   </p>
+  <details class="optional">
+    <summary>Optional: where the direct route comes from, with two layers</summary>
+    <p>
+      Take two residual layers and one number, so that each layer's slope is a single number: s₁ and s₂. The gradient
+      is multiplied by <code class="fx">1 + s₁</code> in one layer and by <code class="fx">1 + s₂</code> in the other. Multiply the two out:
+    </p>
+    <p>
+      <code class="fx">(1 + s₁) × (1 + s₂) = 1 + s₁ + s₂ + s₁ × s₂</code>
+    </p>
+    <p>
+      Each of the four terms is one route back. The 1 is the route that passes through neither layer. The terms s₁ and s₂ pass
+      through one layer each. The last term passes through both, and it is the only route a plain network has.
+      With s₁ = s₂ = 0.5 the plain network keeps 0.25, and the residual network keeps 1 + 0.5 + 0.5 + 0.25 = 2.25.
+    </p>
+    <p>
+      With 20 layers the product has 2²⁰ = 1,048,576 terms, one for each choice of "through the layer" or "past it" at every layer.
+      One of them is always the plain 1. However small the slopes become, that term stays.
+    </p>
+  </details>
+
   <p>
     A common wrong reading is that the residual lets data "skip" a layer. Nothing is skipped. The layer always runs. The
     input travels on two routes at once, the direct one and the one through the layer, and the two results are added.
@@ -242,8 +277,33 @@
       the root-mean-square (square the numbers, average them, take the square root). It is cheaper, about as stable, and the default in Llama-family
       models.
     </div>
+    <div class="knobs">
+      <b>Turn the knobs:</b> here γ = 1 and β = 0, so that only steps 1 and 2 act.
+      <ul>
+        <li><b>Multiply every number by 100.</b> Nothing changes. μ and σ both become 100 times larger, and the factor cancels in the
+        fraction. That is the [200, 400, 600] example above.</li>
+        <li><b>Add 100 to every number.</b> Nothing changes either. μ also rises by 100, so <code class="fx">x − μ</code> is the same, and σ
+        does not move. [102, 104, 106] gives [−1.22, 0, 1.22] again. LayerNorm removes exactly two things: the overall size and the overall offset.</li>
+        <li><b>Make one number huge.</b> [0, 0, 0, 0, 1000] becomes [−0.5, −0.5, −0.5, −0.5, 2]. The outlier reaches 2 and can go no higher:
+        among d numbers, no result can pass <code class="fx">√(d − 1)</code>, which is √4 = 2 here and about 19.6 for 384 numbers.
+        One runaway number cannot grow without limit. As it grows, the other results are squeezed toward one common value.</li>
+        <li><b>Make all numbers equal.</b> Then σ = 0, and the formula divides 0 by 0. Real code adds a tiny constant ε to the spread
+        before it divides, so the result is all zeros.</li>
+      </ul>
+    </div>
   </div>
 
+  <p>
+    There is a picture for steps 1 and 2. Square the results and add them up, and you always get d, the number of entries.
+    For [−1.22, 0, 1.22] the sum is 1.5 + 0 + 1.5 = 3. So every vector leaves steps 1 and 2 with the same length, √d: 1.73 for three
+    numbers and about 19.6 for 384. Think of all token vectors placed on one sphere. The length of a vector is gone. What is left is its direction, after the mean was removed.
+    The same picture links the two norms in the box. For a vector whose mean is already 0, σ and the root-mean-square are the same number,
+    so LayerNorm (before γ and β) and RMSNorm (before its learned scale) give the same result.
+  </p>
+  <p>
+    Why divide by σ, and not by the largest number in the vector? The largest number depends on a single entry, so one outlier
+    would set the scale for all the others. σ is built from all the entries.
+  </p>
   <p>
     Why step 3, if steps 1 and 2 already give a standard range? Because mean 0 and spread 1 may not be the best range for the
     next layer. With γ and β the network can choose another range during training. With γ = 1 and β = 0, step 3 changes nothing.
@@ -531,7 +591,33 @@
       each match (the "values") as 384 numbers. b₁ and b₂ are learned constants (biases). This runs for every token
       in every layer.
     </div>
+    <div class="knobs">
+      <b>Turn the knobs:</b>
+      <ul>
+        <li><b>Remove GELU.</b> The formula becomes <code class="fx">W₂ · (W₁·x + b₁) + b₂ = (W₂·W₁)·x + (W₂·b₁ + b₂)</code>.
+        That is one matrix of 384 × 384 numbers and one bias. The 1,536 numbers in the middle would buy nothing.</li>
+        <li><b>Give one detector a clear mismatch.</b> If its number before GELU is −4, GELU returns about −0.0001, and its column of W₂
+        is added with almost no weight. A match of +4 passes almost unchanged, as 3.9999. A strong match writes its full content, and a strong mismatch writes almost nothing.</li>
+        <li><b>Look for the lowest value GELU can return.</b> It is about −0.17, near an input of −0.75. From there it rises back toward 0 as the
+        input falls further. So a detector can subtract a little of its content, but never much.</li>
+        <li><b>Change the expansion from 4x to 2x.</b> The two matrices then hold <code class="fx">2 × 2 × d² = 4d²</code> weights, the same
+        as the four attention matrices. At 4x they hold <code class="fx">8d²</code>: 1,179,648 for d = 384, which is the 1.18M in the box below.</li>
+      </ul>
+    </div>
   </div>
+
+  <p>
+    The formula has the same shape as attention, and comparing the two shows what is different. Write k<sub>j</sub> for row j of W₁
+    and v<sub>j</sub> for column j of W₂. Then the FFN is a weighted sum of 1,536 fixed value vectors:
+    <code class="fx">FFN(x) = Σⱼ GELU(kⱼ · x + b₁ⱼ) × vⱼ + b₂</code>. Attention is also a weighted sum of values, with weights from a dot product.
+    There are two differences. In attention the keys and values come from the other tokens of the sentence. In the FFN they are stored in the
+    weights and are the same for every sentence. And attention's weights go through softmax, so they sum to 1 and compete.
+    The FFN's weights do not: each detector fires or stays quiet on its own, and ten can fire at once at full strength.
+  </p>
+  <p>
+    This is also why the FFN can leave the range that attention cannot leave. An average of values stays between them.
+    A sum whose weights need not add up to 1 is not held to that range.
+  </p>
 
   <div class="realnum callout">
     <div class="co-head">Real numbers: where MiniLM's parameters are</div>

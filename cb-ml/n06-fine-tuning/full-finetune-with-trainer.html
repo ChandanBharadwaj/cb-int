@@ -529,6 +529,15 @@ print(clf(["I was charged twice for the same order"], truncation=True, max_lengt
       <li><code class="fx">activations</code> the intermediate results of one batch; they grow with batch size and text length</li>
     </ul>
     <div class="plain"><b>In plain words:</b> the model fixes the first part, and your batch fixes the second. Example: 150&nbsp;M parameters × 16 bytes = 2.4&nbsp;GB before any text is processed. A model with 400&nbsp;M parameters needs 6.4&nbsp;GB for the same part.</div>
+    <div class="knobs">
+      <b>Turn the knobs:</b>
+      <ul>
+        <li><b>Only run the model (inference).</b> Three of the four values disappear, and 4 bytes per parameter are left: 150&nbsp;M × 4 bytes = 0.6&nbsp;GB. Training costs four times the model file before the first batch.</li>
+        <li><b>Double the batch size.</b> The first part does not move. Only the activations grow. This is why a smaller batch is the first fix for an out-of-memory error.</li>
+        <li><b>Store AdamW's two averages in 8 bits.</b> They shrink from 8 bytes to 2 bytes per parameter, so 16 bytes become 10: 150&nbsp;M × 10 bytes = 1.5&nbsp;GB. The table in "Small GPUs" below lists this as <code>adamw_bnb_8bit</code>.</li>
+        <li><b>Freeze a weight.</b> A frozen weight needs no gradient and no averages, so it costs 4 bytes instead of 16. <a href="lora-for-llms-on-text-tasks.html">LoRA &amp; QLoRA for Text Tasks (N6.2)</a> builds on this.</li>
+      </ul>
+    </div>
   </div>
 
   <table class="libs">
@@ -698,6 +707,15 @@ val, test = zip(*results)
 print(f"val  {statistics.mean(val):.3f} ± {statistics.stdev(val):.3f}")
 print(f"test {statistics.mean(test):.3f} ± {statistics.stdev(test):.3f}  (n=5 seeds)")</code></pre>
 
+  <p>
+    How far can you trust a mean over five seeds? The mean has its own uncertainty, the standard error:
+    <code class="fx">standard error ≈ standard deviation / √n</code>, for n independent runs. With a standard deviation of 0.010 and
+    5 seeds, that is 0.010 / √5 ≈ 0.0045 (illustrative). Two configurations whose means differ by 0.003 are therefore not separated.
+    The square root sets the price of more certainty. To halve the standard error you need four times the runs: 20 seeds give
+    0.010 / √20 ≈ 0.0022. <a href="../rm-math/sampling-and-confidence.html">Samples, Confidence Intervals &amp; the Bootstrap (RM.6)</a>
+    explains where the square root comes from.
+  </p>
+
   <h2>Small GPUs: accumulation, checkpointing and other memory savers</h2>
 
   <p>
@@ -744,6 +762,13 @@ print(torch.allclose(big_batch_grad, tiny.weight.grad, atol=1e-6))
       <li><code class="fx">GPUs</code> the number of GPUs that train together</li>
     </ul>
     <div class="plain"><b>In plain words:</b> multiply the three numbers to get the texts behind one update. Example: 8 × 4 × 1 = 32, the same as 32 × 1 × 1. Four GPUs with a batch of 8 each and no accumulation also give 8 × 1 × 4 = 32.</div>
+    <div class="knobs">
+      <b>Turn the knobs:</b>
+      <ul>
+        <li><b>Keep the product, change the factors.</b> 32 × 1, 16 × 2 and 8 × 4 all put 32 texts behind one update. Memory follows only the first factor, because only one small batch is in memory at a time. Time per epoch stays about the same, because the model still processes every text once.</li>
+        <li><b>Multiply the effective batch by 4.</b> Each update averages over 4 times as many texts. If the texts are drawn at random, the random part of the gradient shrinks by about √4 = 2. The epoch also has 4 times fewer updates: this page's 16,000 texts give 500 updates at 32 and 125 at 128. That is why a new effective batch usually needs a new learning rate.</li>
+      </ul>
+    </div>
   </div>
 
   <table class="libs">
@@ -803,7 +828,22 @@ print(torch.allclose(big_batch_grad, tiny.weight.grad, atol=1e-6))
       <li><code class="fx">k</code> how many layers the layer lies below the head; the head has k = 0</li>
     </ul>
     <div class="plain"><b>In plain words:</b> every step down from the head multiplies the rate by the same factor. Example with a base LR of 5e-5 and a decay of 0.85: the top encoder layer (k = 1) trains at 4.25e-5. The layer with k = 5 trains at 5e-5 × 0.85⁵ ≈ 5e-5 × 0.44 = 2.2e-5.</div>
+    <div class="knobs">
+      <b>Turn the knobs:</b>
+      <ul>
+        <li><b>Set decay to 1.</b> Every power of 1 is 1, so all layers train at the base LR. That is ordinary fine-tuning. The closer the decay is to 1, the less the layers differ.</li>
+        <li><b>Go to the bottom of a 12-layer encoder.</b> In the code below, the embeddings have k = 13. With a decay of 0.85 they train at 0.85<sup>13</sup> ≈ 12% of the base LR.</li>
+        <li><b>Keep the decay, use a deeper model.</b> ModernBERT-base has 22 layers, so its embeddings have k = 23. With 0.85 they train at 0.85<sup>23</sup> ≈ 2.4% of the base LR: 5e-5 becomes 1.2e-6, which is close to frozen. With 0.95 they keep 0.95<sup>23</sup> ≈ 31%. Deeper models need a decay nearer to 1.</li>
+      </ul>
+    </div>
   </div>
+
+  <p>
+    Why multiply by a factor at each layer, and not subtract a fixed amount? A subtraction can reach zero or go below it before the
+    bottom layer. A factor never does. It also keeps the same ratio between any two neighboring layers, top or bottom:
+    each layer always trains at 85% of the rate of the layer above it. The price is the fast shrinking that the knobs show.
+    A power falls quickly as k grows, so check the rate of the lowest layer before you train.
+  </p>
 
 <pre><code>import re
 from torch.optim import AdamW

@@ -155,6 +155,20 @@
       Example: the real vectors are (1, 1) and (3, 1), and two padding vectors are (9, 9). The masked mean is
       (1 + 3) / 2 = 2 and (1 + 1) / 2 = 1. The plain mean over all four would be (5.5, 5.0).
     </div>
+    <div class="knobs">
+      <b>Turn the knobs:</b>
+      <ul>
+        <li><b>Add more padding.</b> Nothing changes. With 2 padding vectors or with 20, the masked mean stays (2, 1), because every
+        padding term is multiplied by 0 on top and adds 0 to the count on the bottom. The plain mean with 20 padding vectors
+        would be about (8.4, 8.3), almost the padding value.</li>
+        <li><b>Set every mask value to 1.</b> The bottom becomes the number of positions, and the formula is the plain mean.
+        The masked mean is the plain mean of a text that has no padding.</li>
+        <li><b>Keep the mask on top, but divide by all 4 positions.</b> The result is (1, 0.5), half of the correct (2, 1).
+        The direction is right, but the length now depends on the amount of padding. That is why the bottom counts only real tokens.</li>
+        <li><b>Make the text longer.</b> Each real token has a share of 1/n in the result: 0.5 with 2 tokens, 0.01 with 100.
+        One unusual word moves the pooled vector less in a long text.</li>
+      </ul>
+    </div>
   </div>
 
   <p>
@@ -173,7 +187,10 @@ print("masked mean:", ((h * m).sum(dim=0) / m.sum()).tolist())
 #> masked mean: [2.0, 1.0]</code></pre>
 
   <p>
-    The plain mean is pulled toward the meaningless padding vectors. The function <code>masked_mean</code> below does
+    The plain mean is pulled toward the meaningless padding vectors. As a picture, a mean is a
+    balance point: put an equal weight on each vector, and the mean is where they balance. The two real vectors balance at (2, 1),
+    halfway between them. The plain mean also puts weights on the two (9, 9) points, so its balance point moves far out to (5.5, 5.0).
+    The mask takes those two weights off. The function <code>masked_mean</code> below does
     the same as the second calculation, for a whole batch.
   </p>
 
@@ -383,7 +400,24 @@ def sst2_loaders(tokenizer, batch_size: int = 32, max_length: int = 128):
       <b>In plain words:</b> count how many steps a group lies below the head, and multiply the base rate by the factor once per step.
       Example: block 3 lies 6 + 1 − 3 = 4 steps below the head, so it gets 1e-4 × 0.85⁴ ≈ 5.2e-5.
     </div>
+    <div class="knobs">
+      <b>Turn the knobs:</b>
+      <ul>
+        <li><b>Set decay to 1.</b> Every power of 1 is 1, so every group gets the base rate. This is ordinary fine-tuning with one learning rate.</li>
+        <li><b>Go to the head, k = N + 1.</b> The exponent is 0, and any number to the power 0 is 1. The head always gets the base rate, whatever the decay.</li>
+        <li><b>Change the decay.</b> What matters is the ratio between head and embeddings, <code class="fx">1 / decay<sup>N + 1</sup></code>.
+        With 6 blocks, a decay of 0.95 gives 1.4, 0.85 gives 3.1 and 0.8 gives 4.8. A small change of the factor is a large change at the bottom, because it is applied 7 times.</li>
+        <li><b>Double the depth to 12 blocks.</b> With the same decay of 0.85, the head now moves 8.3 times as fast as the embeddings
+        (<code class="fx">1 / 0.85¹³</code>). For a deeper model, people usually pick a decay closer to 1.</li>
+      </ul>
+    </div>
   </div>
+  <p>
+    Why multiply by a factor at each layer, and not subtract a fixed amount? Subtracting 1.5e-5 per layer would give the top block the same 8.5e-5,
+    but the embeddings would get <code class="fx">1e-4 − 7 × 1.5e-5 = −5e-6</code>, a negative rate. A product of positive factors can never
+    reach zero or go below it. It also keeps the same ratio between any two neighbors: each layer moves 0.85 times as fast as the one above it,
+    at the top and at the bottom of the model. On a chart with a log scale for the rate, the groups would lie on a straight line.
+  </p>
   <p>
     <em>Freezing</em> goes further: the embeddings or the first k layers get no updates at
     all. It saves memory. With little data, it also helps against overfitting, where a model learns the
@@ -870,6 +904,19 @@ print(np.abs(onnx_logits - torch_logits).max())       # expect ~1e-5 or smaller<
       <b>In plain words:</b> turning both vectors is the same as turning only the key by the difference of the two angles.
       Example: positions 0 and 2 give a difference of 2 × 0.5 = 1 radian. Positions 10 and 12 give the same 1 radian, so the same score.
     </div>
+    <div class="knobs">
+      <b>Turn the knobs:</b>
+      <ul>
+        <li><b>Put query and key at the same position.</b> The difference is 0, nothing is turned, and the score is the plain dot product.
+        For the vectors in the code below, q = (1, 0.2) and k = (0.5, 1), that is 1 × 0.5 + 0.2 × 1 = 0.7.</li>
+        <li><b>Move both tokens by the same number of positions.</b> Nothing changes, because the two extra turns cancel.
+        This is the reason for the whole design: a pattern such as "the word two places back" works at position 2 and at position 2,000.</li>
+        <li><b>Swap the order.</b> The sign of j − i flips, so the key turns the other way. With the key 2 positions after the query the score is −0.379.
+        With the key 2 positions before it, the score is 1.136. With these vectors the model can tell "before" from "after".</li>
+        <li><b>Make the distance very large.</b> The score never leaves the range from −1.14 to +1.14, the product of the two lengths
+        (<code class="fx">√1.04 × √1.25 ≈ 1.14</code>). Turning changes the angle between the vectors and never their lengths.</li>
+      </ul>
+    </div>
   </div>
 
   <p>The code checks this with three pairs of positions. Compare the first two printed scores:</p>
@@ -892,7 +939,14 @@ for i, j in [(0, 2), (10, 12), (10, 15)]:
   <p>
     The first two scores are equal, because the distance is 2 in both cases. Only the third one differs, with a distance of 5.
     So the score depends on the distance between two tokens, not on where they are in the text.
+    You can read each printed score as a length times a length times the cosine of an angle
+    (<a href="../m01-math/dot-product-similarity.html">dot product, M1.2</a>). Here the angle from q to k is 52°, and each position of distance adds 0.5 radians, about 29°.
+    At distance 2 the angle is <code class="fx">52° + 57° = 109°</code>, and <code class="fx">1.14 × cos(109°) ≈ −0.379</code>, the first printed score.
+    So as the distance grows, the score moves up and down like a wave. With 0.5 radians per position, one full turn takes
+    <code class="fx">2π / 0.5 ≈ 12.6</code> positions, and then the wave starts again. One pair of numbers measures distance
+    the way a clock hand measures time: it cannot say how many full turns have passed.
     A real model splits each vector into many such pairs and turns every pair at a different speed.
+    The fast pairs separate near neighbors, and the slow pairs separate distances of thousands of tokens.
   </p>
   <p>
     The next code shows a full block. <code>apply_rope</code> turns the vectors, <code>GeGLU</code> is the gated layer,

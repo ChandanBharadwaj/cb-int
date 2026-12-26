@@ -315,7 +315,24 @@ optimizer.optimize(save_dir="./onnx/ticket-intent-o2", optimization_config=confi
       Example: range ±6.35 gives a scale of 0.05. The value 1.23 becomes step 25 and reads back as 25 × 0.05 = 1.25. The error is 0.02,
       and it can never be larger than half a step.
     </div>
+    <div class="knobs">
+      <b>Turn the knobs:</b>
+      <ul>
+        <li><b>Add one outlier of 63.5.</b> The range is ten times wider, so the scale is 63.5 / 127 = 0.5. The value 1.23 becomes step 2 and reads back as 1.0.
+        Its error grows from 0.02 to 0.23, and the largest possible error grows from 0.025 to 0.25. One rare value makes every other value ten times coarser.</li>
+        <li><b>Store a small value.</b> With a scale of 0.05, the value 0.02 gives 0.02 / 0.05 = 0.4, which rounds to step 0. It reads back as 0 and is lost.
+        The error limit is a fixed amount (half a step), not a percentage. So large values keep their shape and values below half a step vanish.</li>
+        <li><b>Store exactly 0.</b> It becomes step 0 and reads back as exactly 0. This holds for every scale, because the ruler is centered on zero.</li>
+        <li><b>Take away bits.</b> Each bit less roughly halves the number of steps and doubles the step size. With 4 bits there are 7 steps on each side, so the scale is 6.35 / 7 ≈ 0.91.
+        The value 1.23 becomes step 1 and reads back as 0.91.</li>
+      </ul>
+    </div>
   </div>
+
+  <p>
+    Why divide by 127 and not by 128? A signed 8-bit integer runs from −128 to 127. Using −127 to 127 gives the same number of steps on both sides.
+    Then a value and its negative get the same step number with the opposite sign, and zero sits exactly on a mark.
+  </p>
 
   <p>
     This shows why the range matters. A wider range means bigger steps and so bigger rounding errors for every value. One rare
@@ -501,7 +518,25 @@ def run_batch(input_ids: np.ndarray, attention_mask: np.ndarray) -&gt; np.ndarra
       128 tokens give 2 × 110,000,000 × 128 ≈ 28 billion operations. It is a rough estimate. It leaves out the part of attention
       that grows with the square of the length.
     </div>
+    <div class="knobs">
+      <b>Turn the knobs:</b>
+      <ul>
+        <li><b>Pad a short text.</b> Padding tokens count like real ones. A 32-token text needs 2 × 110,000,000 × 32 ≈ 7 billion operations.
+        Padded to 256 tokens it needs about 56 billion, so 8 times the work for the same answer.</li>
+        <li><b>Batch 32 texts.</b> The count is 32 times as large. The work per text stays the same. Batching saves time because it keeps the hardware busy,
+        not because it does less math.</li>
+        <li><b>Quantize to int8.</b> The count does not change, because the model does the same multiplications and additions. Each one is cheaper.
+        So this formula measures work, not time. For time you need the measured throughput.</li>
+      </ul>
+    </div>
   </div>
+
+  <p>
+    The picture behind the formula is one weight matrix and one token. A layer with 768 inputs and 768 outputs has 768 × 768 = 589,824 weights.
+    For one token it multiplies each weight by one input number and adds each product to a running total. That is about 2 × 589,824 ≈ 1.18 million operations.
+    The next token repeats all of it with the same weights. Add up all layers, and “2 × parameters” is the work per token.
+    One part of the model does not fit this picture: the table that turns token ids into vectors is read, not multiplied. Its weights are counted anyway, so the estimate runs a little high there.
+  </p>
 
   <p>
     An encoder forward pass costs roughly <strong>2 × parameters × tokens</strong> floating-point
@@ -526,7 +561,23 @@ def run_batch(input_ids: np.ndarray, attention_mask: np.ndarray) -&gt; np.ndarra
       by the hourly price. Example (illustrative): a $0.40 pod that can do 150 rps runs at 30%, so it serves 45 rps. A million
       requests take 1,000,000 / 45 ≈ 22,200 seconds, or 6.17 hours. 6.17 × $0.40 ≈ $2.47.
     </div>
+    <div class="knobs">
+      <b>Turn the knobs:</b>
+      <ul>
+        <li><b>Halve the utilization.</b> The cost doubles, because utilization is in the denominator. The same pod at 15% costs $4.94 per million, and at 5% it costs $14.81.
+        The curve is steepest at the low end: going from 5% to 10% saves $7.41, and going from 80% to 90% saves $0.10.</li>
+        <li><b>Set the utilization to 1.</b> This is the floor: $0.74 for the CPU pod and $0.10 for the GPU. No real service reaches it, because traffic spikes need spare capacity.</li>
+        <li><b>Fix the traffic, not the utilization.</b> <code class="fx">rps × utilization</code> is your real traffic. For one machine the capacity cancels, and only price divided by traffic is left.
+        At 45 requests per second, the CPU pod costs $2.47 per million. One GPU at the same traffic runs at 1.8% and costs 0.90 × 1,000,000 / (45 × 3,600) ≈ $5.56.</li>
+      </ul>
+    </div>
   </div>
+
+  <p>
+    The third knob is the one that decides between the two machines. The output below compares them at the same utilization, and there the GPU wins by 0.40 / 150 against 0.90 / 2,500, about 7.4 times.
+    Your traffic does not grow because you bought a faster machine, so compare at the same traffic. One GPU at $0.90 an hour is cheaper than CPU pods at $0.40 only when you need three or more pods.
+    If every pod ran full, that would be above 300 requests per second.
+  </p>
 
 <pre data-run><code># Cost per million requests: CPU pod vs GPU node (all inputs illustrative, measure your own)
 def cost_per_million(price_per_hour, sustained_rps, utilisation):
@@ -605,6 +656,17 @@ for util in (0.05, 0.3, 0.8):
     <div class="plain">
       <b>In plain words:</b> a slow request waits for the batch to fill, waits for earlier batches, and then runs with the
       slowest possible batch. Example: 5 ms wait + 20 ms batch = 25 ms. With a 50 ms target, 25 ms remain for queueing.
+    </div>
+    <div class="knobs">
+      <b>Turn the knobs:</b>
+      <ul>
+        <li><b>Raise <code>max_wait_ms</code> from 5 to 20.</b> The fixed part is 20 + 20 = 40 ms, and only 10 ms of the 50 remain for queueing.
+        Every millisecond of waiting is taken one for one from the queueing budget.</li>
+        <li><b>Raise the traffic.</b> The batcher starts a batch as soon as 32 requests have joined, so at high traffic the wait is shorter than <code>max_wait_ms</code>.
+        The queue term grows in its place. At low traffic the wait is the larger term, and at high traffic the queue is.</li>
+        <li><b>Go past the capacity.</b> If the batches run one after another, one batch of 32 every 20 ms is 32 / 0.020 = 1,600 texts per second. If requests arrive faster than that for long,
+        the queue grows without limit, and the formula no longer holds. That is why the service below has a limited queue and answers 503 when it is full.</li>
+      </ul>
     </div>
   </div>
 

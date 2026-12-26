@@ -300,6 +300,19 @@ class Embeddings(nn.Module):
     The new vector for "bank" is then 9% of the value of "the", 24% of its own value and 67% of the value of "river".
   </p>
   <p>
+    Two parts of the score need a reason. First, why a dot product? Picture the query and the key as two arrows.
+    Their dot product is the length of one, times the length of the other, times the cosine of the angle between them.
+    Arrows that point the same way give a large positive score. Arrows at a right angle give 0. Opposite arrows give a negative score.
+    So "the key matches the query" becomes "the two arrows point in a similar direction".
+  </p>
+  <p>
+    Second, why divide by √Dh? A dot product adds up Dh small products, one per number in the vectors. Suppose the numbers
+    in q and k are random, independent, with mean 0 and a spread (standard deviation) of 1. Then the typical size of the sum grows with the square root
+    of the number of terms: about 4 for Dh = 16, about 8 for Dh = 64, about 16 for Dh = 256. Scores of that size are too large
+    for softmax. Multiply the scores 0, 1 and 2 by 8 and the weights change from 0.09, 0.24 and 0.67 to 0.0000001, 0.0003 and 0.9997.
+    The token would read one other token only. Dividing by √64 = 8 brings the typical score back to about 1, whatever the head size.
+  </p>
+  <p>
     The code does not loop over tokens. It stacks all queries into one matrix Q, all keys into K and all values into V.
     One matrix product then compares every query with every key at once:
   </p>
@@ -317,7 +330,40 @@ class Embeddings(nn.Module):
       these weights. Example: the row for "bank" holds the scores 0, 1 and 2. Softmax gives 0.09, 0.24 and 0.67.
       The output row for "bank" is 0.09 × v("the") + 0.24 × v("bank") + 0.67 × v("river").
     </div>
+    <div class="knobs">
+      <b>Turn the knobs:</b>
+      <ul>
+        <li><b>Make all scores in a row equal.</b> Each of the L tokens gets the weight 1/L, here 1/3. The output is the plain average
+        of all values. This is attention with no preference.</li>
+        <li><b>Add the same number to every score in a row.</b> Nothing changes. The scores 5, 6 and 7 give 0.09, 0.24 and 0.67 again,
+        because softmax only reads the gaps between scores. A query cannot raise all its scores to "read more".</li>
+        <li><b>Let one score run far ahead.</b> With the scores 0, 1 and 10, "river" gets the weight 0.9998. The output is almost a copy of
+        one value. So attention can act anywhere between an average over all tokens and a lookup of one token.</li>
+        <li><b>Look at the range of the output.</b> The weights are positive and add up to 1, so each number in the output lies between the
+        smallest and the largest matching number among the values. The formula mixes what is there and creates nothing new.
+        The feed-forward network below does that part.</li>
+      </ul>
+    </div>
   </div>
+
+  <p>
+    Why the square root, and not Dh itself? Dividing by Dh = 64 would push the typical score down to about 1/8. The scores 0, 1 and 2 would
+    become 0, 0.125 and 0.25, and softmax would return 0.29, 0.33 and 0.38. That is close to a plain average, so every token
+    would read every other token almost equally. The square root is the divisor that keeps the typical score near 1.
+  </p>
+
+  <details class="optional">
+    <summary>Optional: where √Dh comes from</summary>
+    <p>
+      Start with the smallest head, Dh = 1. The score is one product, <code class="fx">q × k</code>. If q and k are independent,
+      each with mean 0 and variance 1, the product also has mean 0 and variance 1. Variance is the average squared distance from the mean.
+    </p>
+    <p>
+      Now take Dh numbers per vector. The dot product is a sum of Dh such products. For independent terms, the variances add,
+      so the sum has variance Dh. The standard deviation is the square root of the variance: √Dh. Dividing the sum by √Dh
+      divides its standard deviation by √Dh, which gives 1 again. Trained vectors are not random, so this is a starting point and not a guarantee.
+    </p>
+  </details>
   <p>
     The model does this in H parallel copies (heads), each with vectors of size Dh. Each head can learn
     a different relation, such as which noun a pronoun refers to. The math and intuition are on
@@ -493,6 +539,14 @@ class EncoderBlock(nn.Module):
     <tr><td>Extra parts</td><td>None</td><td>A final LayerNorm after the last block</td></tr>
   </table>
 
+  <p>
+    Apply the pre-norm formula six times and a pattern appears. Each block adds two results to x: one from attention and one
+    from the FFN. So the vector that leaves the last block is the embedding output plus 12 results, one after the other.
+    The stack computes a sum. In a sum, a small change to any term changes the total by the same amount. That is the
+    "direct path": the correction signal reaches the first block's term as easily as the last one's. In post-norm, every
+    LayerNorm rescales the running total, so the signal from the output passes through all 12 LayerNorms on its way to the first block.
+  </p>
+
   <h2>Stacking: the Encoder</h2>
 
   <p>
@@ -611,6 +665,12 @@ class EncoderForMLM(nn.Module):
     the sum grows with depth. To balance this, GPT-2 multiplies the starting weights of the layers that
     produce those results by <code class="fx">1/√(2N)</code>. With N = 6 that is <code class="fx">1/√12 ≈ 0.29</code>, so these layers start with a standard deviation of about 0.006.
   </p>
+  <p>
+    The 2N is the number of terms in the sum from the block section: two per block, 12 here. The square root is the same
+    rule as √Dh in attention. If 12 results are independent and have the same spread, their sum has √12 ≈ 3.46 times that spread.
+    A layer's output is proportional to its weights while the biases are zero. So multiplying the weights of each of these layers
+    by 1/√12 brings the spread of the whole sum back to that of one unscaled result.
+  </p>
 
 <pre data-run><code># model.py: Weight initialization
 def init_weights(model: nn.Module, cfg: EncoderConfig, scale_residual: bool = True) -&gt; None:
@@ -652,6 +712,19 @@ def init_weights(model: nn.Module, cfg: EncoderConfig, scale_residual: bool = Tr
     <div class="plain">
       <b>In plain words:</b> multiply inputs by outputs, then add one bias per output. Example: a layer from 384 to 384
       has 384 × 384 + 384 = 147,840 parameters. An embedding table has no bias, so it has rows × columns.
+    </div>
+    <div class="knobs">
+      <b>Turn the knobs:</b>
+      <ul>
+        <li><b>See it as a grid.</b> Draw m rows, one per output, and n columns, one per input. Each cell is one weight. The biases are
+        one extra column. The area of the grid is the count.</li>
+        <li><b>Double both n and m.</b> The weights grow 4 times and the biases only 2 times. A layer from 768 to 768 has 590,592 parameters,
+        almost exactly 4 × 147,840. This is why BERT-base, at twice our width, has about 4 times the parameters per layer.</li>
+        <li><b>Drop the biases.</b> The count falls by m = 384, which is 0.26% of 147,840. Biases hardly matter for the size of a model.
+        The products of two widths do.</li>
+        <li><b>Double only m.</b> The count doubles. The FFN uses this: its middle width is 4 × d, so each of its two matrices has
+        4 times the weights of one d × d attention matrix. Two such matrices against four d × d matrices give the FFN two thirds of a block.</li>
+      </ul>
     </div>
   </div>
 
