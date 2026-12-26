@@ -59,6 +59,32 @@
     </ul>
   </aside>
 
+  <h2>The idea: decide where the answer may come from</h2>
+
+  <p>
+    A language model always produces a fluent answer, whether it knows the fact or not. For "How long do card refunds take?" it can
+    write "5 to 7 working days" with full confidence, and your policy may say 3 to 5. The user cannot tell a remembered fact from an
+    invented one. A QA system exists to remove that doubt.
+  </p>
+  <p>
+    The design question is therefore not "which model answers best?". It is "where is the answer allowed to come from?". There are three sources,
+    ordered from safest to most flexible:
+  </p>
+  <ol>
+    <li><strong>A prepared answer</strong> that a person wrote and approved (FAQ matching). The system only chooses one.</li>
+    <li><strong>The exact words of a document</strong> (extractive QA). The system only points at them.</li>
+    <li><strong>New text written from documents</strong> (generative QA). The system writes, so it can also write something wrong.</li>
+  </ol>
+  <p>
+    Each step down the list answers more kinds of question and gives the model more room for error. That is why the pipeline below tries
+    them in this order.
+  </p>
+  <p>
+    Every reader also has to answer a second question that is easy to forget: is there an answer at all? The usual first guess is that
+    a model says "I don't know" when the text does not help. In practice it rarely does, unless you build that exit and measure it. The abstain
+    check near the end of the pipeline is that exit.
+  </p>
+
   <h2>Pipeline at a glance</h2>
 
   <p>
@@ -105,6 +131,11 @@
 
   <h2>The variants of QA</h2>
 
+  <p>
+    The variants differ in two things: what the system receives besides the question, and whether the answer is copied or written.
+    The table lists them. The sections after it explain each one.
+  </p>
+
   <table class="libs">
     <tr><th>Variant</th><th>Input</th><th>Output</th><th>Typical model</th></tr>
     <tr><td>Extractive</td><td>Question + passage</td><td>A span copied from the passage, or no answer</td><td>Encoder that scores where the answer starts and ends (RoBERTa or DeBERTa fine-tuned on the Stanford Question Answering Dataset (SQuAD) 2.0)</td></tr>
@@ -138,6 +169,14 @@
   <h2>Extractive QA with an encoder</h2>
 
   <p>
+    How can a model answer without writing? Turn the task into pointing. If the answer is somewhere in the passage, the model only has to
+    say where it begins and where it ends. That is a scoring task over the tokens of the passage, and encoders are good at scoring tokens.
+  </p>
+  <p>
+    A first design would give every token one label, "part of the answer" or "not". That can mark scattered words that form no
+    answer. Two scores per token avoid this. One start and one end always describe one unbroken stretch of text.
+  </p>
+  <p>
     An extractive reader does not write text. It marks where the answer is in the passage. It is an encoder model
     (<a href="../m06-model-families/encoder-only-models.html">encoder-only models, M6.6</a>) with a small output layer
     (a linear head) that gives two numbers per token, a word or word piece. The input contains the question and the passage
@@ -154,6 +193,22 @@
     null score plus a threshold. For example, a best span with score 14.9 and a null score of -3.1 is a sure answer.
   </p>
 
+  <div class="formula">
+    <div class="math">score(i, j) = start[i] + end[j] &nbsp;&nbsp; with i ≤ j</div>
+    <ul class="where">
+      <li><code class="fx">i, j</code> the positions of the first and the last token of a candidate span</li>
+      <li><code class="fx">start[i]</code> the start logit of token i</li>
+      <li><code class="fx">end[j]</code> the end logit of token j</li>
+      <li><code class="fx">score(i, j)</code> the score of the span; the highest one wins</li>
+    </ul>
+    <div class="plain"><b>In plain words:</b> pick the best place to begin and the best place to stop, as long as the stop does not come before the beginning. In "Card refunds take 3 to 5 working days", suppose "3" has start logit 7.9 and "days" has end logit 7.0. The span "3 to 5 working days" then scores 14.9 (illustrative).</div>
+  </div>
+  <p>
+    Why add the two numbers? A logit works like the logarithm of a probability, and adding logarithms multiplies the probabilities.
+    So the sum stands for "this start <em>and</em> this end". The same idea gives the "no answer" rule:
+    <code class="fx">best span score &gt; null score + threshold</code>. The first token is never part of the passage, so training can
+    use it as the place to point at when nothing fits.
+  </p>
   <p>
     Encoders read at most 512 tokens, and 384 is the usual training length. So longer contexts are
     cut into <strong>overlapping windows</strong>. Each window holds the full question plus a slice
@@ -162,6 +217,11 @@
     window. You pick the best span across all windows.
   </p>
 
+  <p>
+    An example with round numbers: each window holds 300 passage tokens and the stride is 128. The windows then start at tokens
+    0, 172 and 344. Tokens 172 to 299 appear in both of the first two windows. An answer of up to 128 tokens that crosses the end of
+    window one lies whole inside window two (illustrative sizes).
+  </p>
   <p>
     A window without the answer gives a high null score, and that is normal. The answer may be in another window.
     So the code uses the lowest null score of all windows. The passage counts as unanswerable only if every window prefers "no answer" over the best span.
@@ -227,6 +287,10 @@ print(answer_extractive("Can I get a refund in cash?", ctx)["has_answer"])
 # False   (illustrative scores)</code></pre>
 
   <p>
+    Read the two results. For the first question, the best span scores 14.9 and "no answer" scores −3.1, so the model is sure. For the second,
+    the passage never mentions cash. Every span scores below the null score, and the function abstains.
+  </p>
+  <p>
     Tune <code>null_threshold</code> on a development (dev) set that contains unanswerable
     questions. If you raise it, the system answers less often, but more of its answers are right (higher precision). If you lower it, it answers more of the questions that
     have an answer (higher recall), but makes more mistakes. The scores of two different models are not on the same scale, so set the threshold again for each model.
@@ -247,6 +311,11 @@ print(answer_extractive("Can I get a refund in cash?", ctx)["has_answer"])
   <h2>Generative QA over provided context</h2>
 
   <p>
+    An extractive reader can only copy one stretch of text. Many real answers are not in the text as one stretch: "Yes, but only for card
+    payments", or a list collected from three paragraphs. A generative reader can write such answers. The price is that it can also write
+    what the passages do not say. The rules and the structured response below are the counterweight.
+  </p>
+  <p>
     A generative reader is an LLM that gets numbered passages and three strict rules:
   </p>
   <ul>
@@ -258,6 +327,11 @@ print(answer_extractive("Can I get a refund in cash?", ctx)["has_answer"])
     Ask for a structured response with an <code>answerable</code> flag and a supporting
     quote. Your code can then see whether the model abstained, and check that the quote really is in the passage. With a plain text answer, code cannot
     check this.
+  </p>
+
+  <p>
+    The quote is the important field. "This answer is supported" is a claim that code cannot test. "This exact text appears in passage 2"
+    is a substring test. The code after the model call runs that test and treats a failed test as "no answer".
   </p>
 
 <pre><code>from openai import OpenAI
@@ -306,6 +380,12 @@ def answer_generative(question: str, passages: list[str]) -&gt; GroundedAnswer:
 
   <h2>Open-domain QA: retrieve, then read</h2>
 
+  <p>
+    So far, someone handed the reader the right passage. In open-domain QA the system must find it first, in a collection far too
+    large to read. A reader handles a few thousand tokens per call, and a corpus holds millions. The diagram shows the stages. Watch the
+    numbers shrink from left to right: each stage is more accurate than the one before, and more expensive per passage.
+  </p>
+
   <div class="flow-title">Open-domain QA</div>
   <div class="flow" role="list" aria-label="Retrieve then read">
     <div class="stage in" role="listitem"><span class="st-name">Question</span><span class="st-lib">rewrite if needed</span><span class="st-note">standalone query</span></div>
@@ -339,6 +419,11 @@ def answer_generative(question: str, passages: list[str]) -&gt; GroundedAnswer:
     <li>If none is similar enough, use RAG instead.</li>
   </ol>
   <p>
+    Why match the question to stored <em>questions</em>, and not to the answers? A user question is worded like other questions.
+    "When will I get my money back?" and "How long does a refund take?" are close in wording and intent. The answer "Card refunds take 3 to 5 working days"
+    is a different kind of sentence. Comparing like with like is the easier job for an embedding model.
+  </p>
+  <p>
     The answers are pre-approved, so the model cannot invent anything. Matching runs in milliseconds
     on a Central Processing Unit (CPU). The unmatched questions tell you which FAQs to write next.
   </p>
@@ -346,6 +431,11 @@ def answer_generative(question: str, passages: list[str]) -&gt; GroundedAnswer:
   <p>
     The code has two thresholds. Above 0.80, it answers directly, but only if the best FAQ scores at least 0.05 more than the second best. Above 0.65, it shows
     up to three FAQs to choose from. Below that, it uses RAG.
+  </p>
+
+  <p>
+    The margin rule covers a case that one threshold misses. If two FAQs score 0.84 and 0.83, the model cannot tell which one the
+    user means. A direct answer would be a coin flip, so the code shows both as suggestions.
   </p>
 
 <pre><code>from sentence_transformers import SentenceTransformer, util
@@ -412,8 +502,14 @@ print(faq_answer("my refund still hasn't arrived"))
   <p>
     A multi-hop question needs facts from more than one place. "Which team owns the service that
     raised last night's top-priority (P1) incident?" needs the incident record first, then the
-    service catalog. A single retrieval step usually finds only the first fact (hop). Two patterns
-    work:
+    service catalog. A single retrieval step usually finds only the first fact (hop).
+  </p>
+  <p>
+    The reason is in the wording of the query. It mentions an incident and a team. It cannot mention the name of the service,
+    because nobody knows that name until the incident record is read. The second search needs a word that only the first answer provides.
+  </p>
+  <p>
+    Two patterns work:
   </p>
   <ul>
     <li><strong>Decompose.</strong> An LLM splits the question into sub-questions and answers them
@@ -481,6 +577,19 @@ print(standalone_question(history, "and for PayPal?"))
     <li><strong>Token F1</strong>: how many words the prediction and the gold answer share, from 0 to 1. If there are several
       gold answers, the best score counts. F1 combines two shares: how many of the predicted words are right (precision), and how many of the gold words were found (recall).</li>
   </ul>
+  <p>
+    The two metrics answer different questions. Exact match is all or nothing, so one extra word turns a right answer into a zero.
+    Token F1 gives partial credit for partly right answers.
+  </p>
+  <div class="formula">
+    <div class="math">F1 = 2 × P × R / (P + R)</div>
+    <ul class="where">
+      <li><code class="fx">P</code> precision: shared words ÷ words in the prediction</li>
+      <li><code class="fx">R</code> recall: shared words ÷ words in the gold answer</li>
+      <li><code class="fx">F1</code> one score from 0 to 1 that is high only when both P and R are high</li>
+    </ul>
+    <div class="plain"><b>In plain words:</b> if the prediction has 3 words, the gold answer has 5 and they share 2, then P = 2/3 and R = 2/5. F1 = 2 × 0.667 × 0.4 / (0.667 + 0.4) = 0.5. The code below reproduces this case.</div>
+  </div>
   <p>
     An unanswerable question counts as correct only when the system abstains. Generative answers
     are rarely worded like the reference, so EM and F1 score them too low. Instead, have an
@@ -638,5 +747,6 @@ print(round(token_f1("3-5 working days", ["3 to 5 working days"]), 2))
 </main>
 <script src="../assets/js/manifest.js"></script>
 <script src="../assets/js/site.js"></script>
+<script defer src="../assets/js/highlight.js"></script>
 </body>
 </html>

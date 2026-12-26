@@ -51,7 +51,41 @@
     </dl>
   </div>
 
+  <h2>The task, and the idea behind the baseline</h2>
+
+  <p>
+    The task is text classification: read one support ticket and choose one label from a fixed list.
+    A person does this by understanding the message. A program cannot, because to a program a ticket is a string of characters.
+    Two strings that mean the same thing can share almost no characters.
+  </p>
+  <p>
+    The usual first guess is a list of keyword rules, such as "if the text contains 'refund', answer <code>refund_request</code>".
+    Rules fail in three ways. Someone has to write and maintain hundreds of them.
+    They contradict each other when a ticket matches two rules.
+    And they give no measure of how sure the answer is.
+  </p>
+  <p>
+    The baseline keeps the keyword idea and lets the data write the rules. It does so in two steps:
+  </p>
+  <ol>
+    <li><strong>Count the evidence.</strong> TF-IDF turns each ticket into numbers: one number per word or phrase, larger when that phrase is
+    present and unusual. No learning of labels happens here. It only measures which phrases a ticket contains.</li>
+    <li><strong>Weigh the evidence.</strong> The linear classifier learns, from labeled tickets, how much each phrase counts for or against each
+    class. To classify, it adds up the evidence for every class and picks the class with the largest total.</li>
+  </ol>
+  <p>
+    So the model is a large set of soft keyword rules, learned at once and combined by addition.
+    This works because many intents show themselves through a few typical phrases.
+    It does not work when the meaning sits in word order, negation or wording the model never saw, because the model has no idea what words mean.
+    Each stage below serves one of these two steps, or checks the result before you trust it.
+  </p>
+
   <h2>Pipeline at a glance</h2>
+
+  <p>
+    The diagram reads from left to right. Each box names a stage, the library classes that do the work, and what the stage produces.
+    The rest of the page follows the same order.
+  </p>
 
   <div class="flow" role="list" aria-label="TF-IDF plus linear classifier pipeline">
     <div class="stage in" role="listitem">
@@ -109,10 +143,30 @@
   </p>
 
   <p>
+    The whole model is one sum per class. For each class, multiply every TF-IDF value of the ticket by the weight that class learned
+    for that n-gram, and add the products:
+  </p>
+
+  <div class="formula">
+    <div class="math">score(class) = Σᵢ xᵢ × w<sub>class,i</sub> + b<sub>class</sub></div>
+    <ul class="where">
+      <li><code class="fx">xᵢ</code> the TF-IDF value of n-gram i in this ticket; 0 when the ticket does not contain it</li>
+      <li><code class="fx">w<sub>class,i</sub></code> the weight (coefficient) the class learned for n-gram i; positive pushes towards the class, negative pushes away</li>
+      <li><code class="fx">b<sub>class</sub></code> a learned starting value per class (the bias or intercept); the example below leaves it out</li>
+      <li><code class="fx">Σᵢ</code> "add up over all n-grams i"; only the n-grams present in the ticket add anything</li>
+    </ul>
+    <div class="plain">
+      <b>In plain words:</b> every phrase in the ticket votes for or against each class, and the strength of the vote is value times weight.
+      The class with the highest total wins. Logistic regression then turns the totals into probabilities with softmax
+      (<a href="../m03-neural-nets/softmax-and-cross-entropy.html">Softmax &amp; Cross-Entropy, M3.2</a>).
+    </div>
+  </div>
+
+  <p>
     Here is one score by hand, with illustrative numbers.
     A ticket contains "charged twice" with a TF-IDF value of 0.6 and "refund" with a value of 0.3.
-    For the class <code>double_charge</code>, the learned weights are 5.0 and 0.5, so the score is 0.6 &times; 5.0 + 0.3 &times; 0.5 = 3.15.
-    For <code>refund_request</code>, the weights are 0.4 and 4.0, so the score is 0.6 &times; 0.4 + 0.3 &times; 4.0 = 1.44.
+    For the class <code>double_charge</code>, the learned weights are 5.0 and 0.5, so the score is <code class="fx">0.6 &times; 5.0 + 0.3 &times; 0.5 = 3.15</code>.
+    For <code>refund_request</code>, the weights are 0.4 and 4.0, so the score is <code class="fx">0.6 &times; 0.4 + 0.3 &times; 4.0 = 1.44</code>.
     The higher score wins, and the model answers <code>double_charge</code>.
     Every n-gram the model never saw in training adds nothing, which is the main weakness of this approach.
   </p>
@@ -120,6 +174,8 @@
   <h2>Load splits</h2>
 
   <p>
+    A model must be judged on tickets it never saw. Otherwise a high score may only mean that it memorized its training data.
+    That is why the data was cut into separate files before any modeling.
     Load the four files made in N2.1. Training (train) and validation (val) data are joined here, because the tuning step below makes its own splits.
     The two test files stay untouched until the end.
   </p>
@@ -142,13 +198,26 @@ print(len(dev), len(test), len(test_recent))
   <h2>Vectorize and classify</h2>
 
   <p>
+    Word features alone have one blind spot: a word must match exactly.
+    Real tickets contain typos, plurals and order numbers, and each of those is a new, unknown word to a word vocabulary.
+    The fix is a second set of features made of short character pieces, because a misspelled word still shares most of its pieces with the correct one.
+  </p>
+
+  <p>
     Two vectorizers run side by side in a <code>FeatureUnion</code>, which joins their outputs into one longer vector.
     Single words and word pairs (unigrams and bigrams) capture phrases.
     Character n-grams inside word boundaries (<code>char_wb</code>) catch what the word vocabulary misses.
     That includes misspellings, word endings and product codes, such as "refnd", "refunded" and "A-4471".
     For example, "refnd" is not in the word vocabulary, but it shares the pieces "ref" and "nd" with "refund".
-    <code>sublinear_tf</code> replaces each raw count with 1 + log(count), which grows slowly.
+    <code>sublinear_tf</code> replaces each raw count with <code class="fx">1 + log(count)</code>, which grows slowly.
     A word repeated ten times then counts about 3 times as much as a word used once, not 10 times.
+    The reasoning: the second mention of "refund" adds far less information than the first.
+  </p>
+
+  <p>
+    The code wraps both vectorizers and the classifier in one <code>Pipeline</code> object.
+    A pipeline runs its steps in order and behaves as one model: <code>fit</code> learns the vocabulary and the weights together, and <code>predict</code> takes raw text.
+    Read the two <code>TfidfVectorizer</code> lines first. <code>min_df</code> drops n-grams seen in too few tickets, and <code>max_df=0.9</code> drops words that appear in more than 90% of them.
   </p>
 
 <pre><code>from sklearn.pipeline import Pipeline, FeatureUnion
@@ -186,15 +255,40 @@ print("word features:", n_word)
   </p>
 
   <p>
+    Training lowers the total error over all tickets. A class that is 2% of the tickets adds little to that total,
+    so the model can ignore it almost for free.
     <code>class_weight="balanced"</code> makes mistakes on rare classes cost more in training: the rarer the class, the higher the cost.
     The weight is 1 / (number of classes &times; class share).
-    That is 1 / (11 &times; 0.020) = 4.5 for <code>double_charge</code> and 1 / (11 &times; 0.214) = 0.42 for <code>delivery_late</code>.
+  </p>
+
+  <div class="formula">
+    <div class="math">weight(class) = 1 / (K × share(class))</div>
+    <ul class="where">
+      <li><code class="fx">weight(class)</code> the factor that multiplies the training error of every ticket of this class</li>
+      <li><code class="fx">K</code> the number of classes, here 11</li>
+      <li><code class="fx">share(class)</code> the fraction of training tickets with this class, between 0 and 1</li>
+    </ul>
+    <div class="plain">
+      <b>In plain words:</b> a class with exactly its fair share, 1 / K of the tickets, gets weight 1. A class with half its fair share gets weight 2.
+      After weighting, every class has the same total weight in the training error.
+    </div>
+  </div>
+
+  <p>
+    That is <code class="fx">1 / (11 &times; 0.020) = 4.5</code> for <code>double_charge</code> and <code class="fx">1 / (11 &times; 0.214) = 0.42</code> for <code>delivery_late</code>.
     So one mistake on a double charge costs about 11 times as much as one on a late delivery.
     The model then finds more of the real <code>double_charge</code> tickets (higher recall). It also raises more false alarms (lower precision).
     The lesson on imbalance (<a href="imbalance-thresholds-calibration.html">N2.6</a>) compares ways to handle class imbalance.
   </p>
 
   <h2>Tune</h2>
+
+  <p>
+    The pipeline above used settings picked by hand, such as <code>C=4.0</code>. Nothing says those are the best values for this data.
+    You cannot choose them by looking at the test score either. A setting chosen because it does well on the test set has learned something about the test set,
+    and the test score stops being an honest estimate.
+    So the choice must be made inside the development data.
+  </p>
 
   <p>
     Hyperparameters are settings you choose before training. A few of them matter, so try several values of each (a grid search).
@@ -206,14 +300,22 @@ print("word features:", n_word)
     Score with <strong>macro-F1</strong>: the plain average of the per-class F1 scores.
     F1 is one number that is high only when both precision and recall are high.
     With macro-F1, small classes count as much as big ones.
-    Suppose one class has an F1 of 0.40 and the other ten have 0.90. The macro-F1 is then 0.85, even if the weak class is only 2% of the tickets.
+    Suppose one class has an F1 of 0.40 and the other ten have 0.90. The macro-F1 is then <code class="fx">(0.40 + 10 &times; 0.90) / 11 ≈ 0.85</code>, even if the weak class is only 2% of the tickets.
+    Accuracy would barely move in the same situation, which is why it hides weak rare classes.
   </p>
 
   <p>
     The setting <code>C</code> matters most. A small <code>C</code> keeps the weights small, which prevents the model from memorizing the training data (regularization).
+    The reason is the number of features. With tens of thousands of n-grams and a few thousand tickets, some n-gram appears in only one class by chance.
+    Without a limit, the model gives it a huge weight and is then wrong on new tickets. A large <code>C</code> allows large weights, so the model fits the training data more closely.
     N-gram ranges come second.
     From version 1.10, scikit-learn wants <code>alpha</code> = 1 / C for <code>LogisticRegression</code>. There, <code>C</code> still works but prints a warning, and version 1.14 removes it.
     <code>LinearSVC</code> keeps <code>C</code>.
+  </p>
+
+  <p>
+    The grid below has two parts, one per classifier. Each part lists the values to try, so the search trains 12 settings per classifier, 5 times each.
+    The last lines print the best score and the top five settings with their spread across folds.
   </p>
 
 <pre><code>from sklearn.model_selection import GridSearchCV, StratifiedKFold
@@ -257,6 +359,12 @@ best = search.best_estimator_</code></pre>
   </div>
 
   <h2>Evaluate &amp; analyze</h2>
+
+  <p>
+    The cross-validation score chose the model, so it is slightly optimistic: it is the best of 24 tries.
+    The test set gives the honest number, because no decision so far has used it.
+    The recent-weeks set answers a different question: does the model still work on the tickets customers write now?
+  </p>
 
   <p>
     Evaluate once on the held-out test set and once on the recent-weeks set.
@@ -354,12 +462,18 @@ top_features(best)
   <h3>What the baseline tells you</h3>
 
   <p>
+    The last question is what to do next: collect more labels, fix the labels, or move to a bigger model.
+    Each costs days or weeks, and the baseline can tell you which one is worth it.
+  </p>
+
+  <p>
     A learning curve plots the score against training-set size.
     It helps you decide what to do next.
     If the curve still rises steeply at the right edge, more labels will help, so label more.
     If it is flat, more of the same data will not help.
     Better labels, better features or a stronger model might.
     The code trains the best model on 10%, 25%, 50%, 75% and 100% of the training data.
+    In the output, compare the gain between the last two rows with the gain between the first two.
   </p>
 
 <pre><code>from sklearn.model_selection import learning_curve
@@ -376,6 +490,11 @@ for n, s in zip(sizes, val_scores.mean(1)):
 #   5688  macro-F1=0.829
 #   7584  macro-F1=0.840     still rising slowly: more data helps a little   (illustrative)</code></pre>
 
+  <p>
+    The table below turns the baseline score into a decision. "Human agreement" is how often two people give the same ticket the same label
+    (<a href="framing-and-labelling.html">N2.1</a>). No model can be expected to score above it.
+  </p>
+
   <table class="libs">
     <tr><th>Baseline result</th><th>What it usually means</th><th>Next step</th></tr>
     <tr><td>Macro-F1 above about 0.95</td><td>The words used separate the classes</td><td>Ship it, or check for leakage if it seems too good</td></tr>
@@ -386,6 +505,13 @@ for n, s in zip(sizes, val_scores.mean(1)):
   </table>
 
   <h2>Calibrate</h2>
+
+  <p>
+    So far only the winning label mattered. In production the score next to the label matters too, because routing rules use it.
+    A rule such as "send to a person below 0.7" assumes that 0.7 means something.
+    Most models rank tickets well and still report scores that are too high or too low, and nothing in training corrects that.
+    Calibration is the separate step that does.
+  </p>
 
   <p>
     A model is <strong>calibrated</strong> when its scores match reality.
@@ -402,7 +528,8 @@ for n, s in zip(sizes, val_scores.mean(1)):
   <p>
     The code calibrates the SVM and prints two scores.
     Log loss and Brier score both measure how far the predicted probabilities are from what really happened. Lower is better for both.
-    The Brier score is the average squared gap. If the model says 0.9 and the ticket is a double charge, the gap is 0.1 and adds 0.01. If it is not, the gap is 0.9 and adds 0.81.
+    Log loss is the average of <code class="fx">−log(p)</code>, where p is the probability given to the true class. It punishes confident wrong answers hard.
+    The Brier score is the average squared gap, <code class="fx">(p − y)<sup>2</sup></code>, where y is 1 if the ticket has the class and 0 if not. If the model says 0.9 and the ticket is a double charge, the gap is 0.1 and adds 0.01. If it is not, the gap is 0.9 and adds 0.81.
   </p>
 
 <pre><code>from sklearn.metrics import log_loss, brier_score_loss
@@ -419,6 +546,11 @@ print("Brier (double_charge vs rest):", round(brier_score_loss(y_idx == k, p[:, 
 # log loss: 0.512   Brier: 0.0121   (illustrative; compare against the uncalibrated model)</code></pre>
 
   <h2>Persist &amp; serve</h2>
+
+  <p>
+    A trained model lives in the memory of the Python process that trained it. To use it in a service, write it to a file and load it there.
+    The risk is a mismatch: a vectorizer from one training run with a classifier from another gives wrong answers and raises no error.
+  </p>
 
   <p>
     Save the whole trained pipeline as one file (an artifact), so the vectorizer and the model always stay together.
@@ -630,5 +762,6 @@ def classify(req: ClassifyIn) -&gt; ClassifyOut:
 </main>
 <script src="../assets/js/manifest.js"></script>
 <script src="../assets/js/site.js"></script>
+<script defer src="../assets/js/highlight.js"></script>
 </body>
 </html>

@@ -60,6 +60,35 @@
     </ul>
   </aside>
 
+  <h2>The problem: an entity is a span, but a model works token by token</h2>
+
+  <p>
+    Look at what the task asks for. The input is a sentence. The output is a list of entities, and each entity has three parts:
+    where it starts, where it ends and what type it is. The number of entities is not known in advance. A sentence can hold
+    none or ten.
+  </p>
+  <p>
+    A text classifier cannot produce that. It reads the whole sentence and returns one label, such as "spam" or "not spam".
+    One label cannot say where a name starts or how many names there are.
+  </p>
+  <p>
+    The classic solution turns the hard question into many easy ones. Do not ask "where are the entities?". Ask, for each token,
+    "what is your role?". Every token gets exactly one label, so the output always has the same length as the input. A model
+    with a small output layer can do that. The entities are then read off the row of labels.
+  </p>
+  <p>
+    The rest of the page follows that idea through four steps:
+  </p>
+  <ol>
+    <li><strong>Label every token</strong> with a tag that carries both the type and the position inside the entity (BIO tags).</li>
+    <li><strong>Convert the labels back</strong> to character positions in the original text (offset mapping).</li>
+    <li><strong>Repair label rows that cannot be right</strong>, such as an entity that continues without a beginning.</li>
+    <li><strong>Score the result</strong> on whole entities, not on single tokens (exact-match F1).</li>
+  </ol>
+  <p>
+    The last section shows the price of this design: the list of types is fixed when you train.
+  </p>
+
   <h2>The classic recipe: a label for every token</h2>
 
   <p>
@@ -72,14 +101,32 @@
   <p>
     Then add a classification head, a small output
     layer (<a href="../m08-fine-tuning/transfer-learning-and-heads.html">heads, M8.1</a>). It runs at <strong>every position</strong> and turns each token's
-    vector into one label from a fixed set. An entity can have several tokens, so the labels must also show where it
-    starts. The <strong>BIO scheme</strong> (Begin, Inside, Outside) does that:
+    vector into one label from a fixed set.
+  </p>
+  <p>
+    The first idea for that label set is one label per type: PER, ORG, LOC, and "nothing". It fails on a simple case. In
+    "visited Paris Berlin and Rome", the tokens "Paris" and "Berlin" would both get LOC. Nothing in the row LOC LOC says whether
+    this is one two-word place or two places. A type alone marks <em>what</em> a token is, not <em>where</em> an entity starts.
+  </p>
+  <p>
+    An entity can have several tokens, so the labels must also show where it
+    starts. The <strong>BIO scheme</strong> (Begin, Inside, Outside) does that. It splits every type into two labels, one for
+    the first token of an entity and one for the tokens after it:
   </p>
   <ul>
     <li><code>B-TYPE</code>: this token begins an entity of TYPE;</li>
     <li><code>I-TYPE</code>: this token is inside, continuing, an entity of TYPE;</li>
     <li><code>O</code>: this token is outside any entity (plain text).</li>
   </ul>
+  <p>
+    To read the entities off a row of tags, walk from left to right. Every <code>B-</code> opens a new entity. Every
+    <code>I-</code> of the same type extends it. Anything else closes it. So B-LOC B-LOC means two places, and B-LOC I-LOC means
+    one place of two tokens.
+  </p>
+  <p>
+    The animation below tags the example sentence token by token. Watch three things: how "Google India" becomes one entity
+    through B-ORG then I-ORG, why the B- prefix is needed, and what happens when the tokenizer splits one word into pieces.
+  </p>
 
   <figure class="anim" id="fig-bio">
     <div class="fig-title">Animation · Giving each token a BIO tag</div>
@@ -154,8 +201,17 @@
     });
   </script>
 
+  <p>
+    You should have seen that the model never outputs an entity directly. It outputs one tag per token, and the entities are
+    rebuilt from the tags. That rebuilding step is the subject of the next section.
+  </p>
+
   <h2>From token labels back to positions in the text</h2>
 
+  <p>
+    The tags from the last section are attached to tokens. The original text is a string of characters, and people
+    label whole words. These are three different coordinate systems, and three parties each use their own. Somebody has to translate between them.
+  </p>
   <p>
     Tutorials often skip a step that production code must handle. People label
     <em>words</em>. The model works on <em>subtokens</em>. The program that uses the result needs
@@ -163,6 +219,12 @@
     link or black out (redact) the entity. The tokenizer's <strong>offset mapping</strong> provides
     the way back. It gives every token its (start, end) character position in the original
     string. With it, you turn predicted token labels into exact pieces of the source text.
+  </p>
+  <p>
+    A common wrong first guess is to skip the offsets and glue the token strings back together. That fails because tokenization
+    loses information. The tokenizer may lowercase the text, drop extra spaces or add markers such as ##. The glued string is
+    then not the same as the source text, so a search for it can miss or hit the wrong place. Offsets always point into the
+    original string, so they do not have this problem.
   </p>
   <p>
     Example: in "Obama visited Berlin", the word "Obama" may be split into <code>Ob</code> and <code>##ama</code>. (The ## marks a piece
@@ -175,6 +237,12 @@
     error message. An entity that is off by one character counts as wrong when you score the model. It also
     gives wrong data to every program that uses it. So when results look wrong, check for
     <strong>alignment bugs</strong> before you change the model. These are labels and text positions that do not line up.
+  </p>
+
+  <p>
+    The animation below follows one labeled word through the whole round trip: from a label on a word, to labels on subtokens,
+    and back to character positions. Watch the label row in step 3, where the second piece gets −100. Then watch the last
+    steps, where a span that is one character short scores zero.
   </p>
 
   <figure class="anim" id="fig-subword">
@@ -236,8 +304,18 @@
     });
   </script>
 
+  <p>
+    The round trip has two directions. Before training, word labels go down to subtokens. After prediction, token labels go
+    back up to characters through the offsets. A mistake in either direction produces no error message, only wrong spans.
+  </p>
+
   <h2>Avoiding impossible label sequences, with or without a CRF</h2>
 
+  <p>
+    BIO tags have a grammar. An <code>I-PER</code> only makes sense after a <code>B-PER</code> or another <code>I-PER</code>,
+    because "continue a person" needs a person to continue. The classification head does not know this grammar. It makes one
+    separate decision per token.
+  </p>
   <p>
     The model chooses the highest-scoring label for each token (argmax), without looking at
     the labels it chose for the others. So it
@@ -247,11 +325,18 @@
   </p>
   <ul>
     <li><strong>Constrained decoding</strong> forbids label pairs that cannot follow each other, at prediction
-      time. It is cheap and needs no training change.</li>
+      time. It is cheap and needs no training change. Example: if the previous label is <code>O</code>, the decoder removes
+      every <code>I-</code> label from the choices for the current token and picks the best of the rest.</li>
     <li>A <strong>Conditional Random Field (CRF) layer</strong> sits on top of the
       head's scores (logits). It <em>learns</em> how likely each label is to follow another. It then finds the
       best label sequence for the whole sentence with the Viterbi algorithm, which finds the best path without trying every one.</li>
   </ul>
+  <p>
+    The difference between the two is where the knowledge comes from. Constrained decoding uses rules that you write, and it
+    only says "allowed" or "forbidden". A CRF learns a score for every pair of neighboring labels from the training data. It
+    can therefore also prefer likely pairs over unlikely ones, not only block the impossible ones. It pays for that with extra
+    parameters and slower training.
+  </p>
   <p>
     CRFs were standard with BiLSTM encoders, an older kind of model, and added 1–2 points of F1 (the usual NER score, explained next). On strong
     transformer encoders the gain shrank to a few tenths of a point. There, every
@@ -262,6 +347,15 @@
 
   <h2>Evaluation: only exact matches count</h2>
 
+  <p>
+    The model labels tokens, so the first idea is to score tokens: count how many tags are right. That number misleads for two
+    reasons. First, most tokens in normal text are <code>O</code>. A model that tags everything <code>O</code> finds no entity
+    at all and still gets most tags right. Second, the program that uses the output does not want tags. It wants entities. Half
+    a company name is the wrong database key, even when one of its two tags is right.
+  </p>
+  <p>
+    So NER counts entities, not tags. Each entity is one unit, and it is either fully right or wrong.
+  </p>
   <p>
     NER uses precision, recall and F1 (<a href="../m03-neural-nets/measuring-models.html">measuring models, M3.6</a>). Precision is the
     share of the predicted entities that are right. Recall is the share of the real entities that the model
@@ -280,16 +374,27 @@
 
   <div class="formula">
     <div class="math">P = correct spans / predicted spans &nbsp;·&nbsp; R = correct spans / gold spans &nbsp;·&nbsp; F1 = 2PR/(P+R)</div>
+    <ul class="where">
+      <li><code class="fx">P</code> precision: of the spans the model predicted, the share that is right</li>
+      <li><code class="fx">R</code> recall: of the spans in the gold answer, the share the model found</li>
+      <li><code class="fx">correct spans</code> predicted spans whose start, end and type all equal a gold span</li>
+      <li><code class="fx">predicted spans</code> all spans the model output; <code class="fx">gold spans</code> all spans in the correct answer</li>
+      <li><code class="fx">F1</code> the harmonic mean of P and R; it is high only when both are high</li>
+    </ul>
     <div class="plain">
       <b>In plain words:</b> P is precision and R is recall. The unit you count is a
       whole span. "Correct" means the boundaries AND the type both match the gold answer
       exactly. An almost-right span counts as two errors: one false positive and one false
       negative. That is why much of the work in NER goes into getting the boundaries right.
+      Example: the gold answer has 3 spans, the model predicts 3 spans, and 2 of them match exactly. Then P = 2 / 3 ≈ 0.67,
+      R = 2 / 3 ≈ 0.67 and F1 = 2 × 0.67 × 0.67 / (0.67 + 0.67) ≈ 0.67.
     </div>
   </div>
 
   <p>
-    The code below turns BIO tags into spans and scores them. The prediction misses only one tag, the <code>I-ORG</code> on
+    The code below turns BIO tags into spans and scores them. The <code>spans</code> function does the left-to-right walk
+    described above: a <code>B-</code> opens a span, and the first tag that is not an <code>I-</code> closes it. The prediction
+    misses only one tag, the <code>I-ORG</code> on
     "India":
   </p>
 
@@ -319,14 +424,20 @@ print(f"P {P:.2f}  R {R:.2f}  F1 {2 * P * R / (P + R):.2f}")
 </code></pre>
   <p>
     Six of seven tags are right (86%), but F1 is only 0.67. "Google" instead of "Google India" costs one of the three spans.
+    The wrong span "Google" lowers precision, and the missed span "Google India" lowers recall. One wrong tag is charged twice.
   </p>
 
   <h2>The limit: every new entity type means new training</h2>
 
   <p>
+    Everything so far assumed a fixed set of tags. To see why that set cannot change later, look at how the head stores it.
+  </p>
+  <p>
     Here is the main limitation of classic NER. The head is one matrix. It turns each token's
-    vector (768 numbers for BERT-base) into 2 × num_types + 1 scores: a B and an I score for each type, plus
-    one for O. So the label set is
+    vector (768 numbers for BERT-base) into <code class="fx">2 × num_types + 1</code> scores: a B and an I score for each type, plus
+    one for O. With the four types PER, ORG, LOC and DATE that is <code class="fx">2 × 4 + 1 = 9</code> scores per token, so
+    the matrix has 9 rows of 768 weights. Each row is the learned detector for one tag. A fifth type needs two more rows, and
+    no training has ever set their weights. So the label set is
     part of the <strong>architecture</strong>. You choose it before training, and it is
     fixed in the head's shape. Suppose you need a new entity type, such as "medication",
     "SKU" or "clause reference". The full cost:
@@ -446,6 +557,7 @@ for e in ner(text):
 </main>
 <script src="../assets/js/manifest.js"></script>
 <script src="../assets/js/site.js"></script>
+<script defer src="../assets/js/highlight.js"></script>
 <script src="../assets/js/stepplayer.js"></script>
 </body>
 </html>

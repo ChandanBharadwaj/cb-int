@@ -43,6 +43,35 @@
     </dl>
   </div>
 
+  <h2>The task, and the idea behind distillation</h2>
+
+  <p>
+    The task: an LLM with a good prompt already sorts your tickets into classes. It works, but every request pays for
+    an LLM call and waits for it. At a million requests a day, that call is the largest cost of the feature.
+  </p>
+  <p>
+    A small encoder classifier would do the same job in milliseconds, for a fraction of the cost. It has one
+    problem. It needs thousands of labeled examples, and you have none. Labeling that many by hand is slow and
+    expensive.
+  </p>
+  <p>
+    Distillation connects the two. The LLM is slow per request, but it can label a large batch of texts overnight.
+    So you let it label logged production texts once, offline. The small model then trains on those labels. You
+    pay the LLM once per training example, not once per request.
+  </p>
+  <p>
+    Why can a small model keep up? The LLM knows far more than this task needs. Sorting tickets into six classes
+    uses a narrow part of that knowledge. A small model has enough capacity for that part, if it sees enough
+    examples.
+  </p>
+  <p>
+    A common wrong picture is that the student receives the teacher's knowledge or weights. It does not. The student
+    sees only texts and the teacher's answers. Two consequences shape the pipeline. First, the student copies the
+    teacher's mistakes too. So the labels pass quality checks, and both models are scored against human labels.
+    Second, the student stays weaker on unusual inputs. So the LLM remains as a fallback for requests where the
+    student is unsure.
+  </p>
+
   <h2>Pipeline at a glance</h2>
 
   <div class="flow-title">Build the student (offline)</div>
@@ -195,6 +224,11 @@ def near_dup_mask(new_texts, ref_texts, thr=0.9):
   <h2>Teacher label</h2>
 
   <p>
+    The teacher's job here differs from its job in production. Speed does not matter, because labeling runs offline.
+    Quality matters more, because each label becomes training data. So the prompt asks for more than a label.
+  </p>
+
+  <p>
     Give the teacher the same label definitions your annotators use, including boundary cases. Constrain the output
     with a JSON schema. Ask for a short <strong>reason (rationale) before the label</strong>. The model then has to
     look at the evidence before it decides, which often improves the label. It also lets a human check the label quickly.
@@ -267,6 +301,13 @@ print(label_one("Charged twice for #A-4471, refund the extra please"))
     both teachers agree, and then asks cleanlab for likely errors in what is left.
   </p>
 
+  <p>
+    The third gate needs a short explanation. A cheap model trains on four fifths of the data and predicts the
+    remaining fifth. This repeats five times, so every item gets a prediction from a model that never saw its
+    label. If that model is very sure of another class, the label is suspect. It is not proof, because the cheap
+    model can be wrong. A person reviews the list.
+  </p>
+
 <pre><code># Stage: Quality gates
 import numpy as np
 from sklearn.metrics import cohen_kappa_score, classification_report
@@ -292,6 +333,12 @@ print(len(clean), "kept;", len(suspects), "flagged for review")       # review t
 clean.drop(index=suspects[:300]).to_parquet("labels/train_clean.parquet")</code></pre>
 
   <h2>Train student</h2>
+
+  <p>
+    A hard label throws information away. If the teacher's votes were 3 to 2 between two classes, the hard label
+    hides how close the vote was. The student then learns to be sure where the teacher was not. A soft label keeps
+    that information.
+  </p>
 
   <p>
     For a label task, the default student is a fine-tuned encoder classifier. Train it exactly as in
@@ -335,7 +382,16 @@ print(soften(torch.tensor([0.9, 0.1]), T=2))
 
   <div class="formula">
     <div class="math">L = α · CE(y, softmax(z<sub>s</sub>)) + (1 − α) · T² · KL( p<sub>t</sub><sup>(T)</sup> ‖ softmax(z<sub>s</sub> / T) )</div>
-    <div class="plain"><b>In plain words:</b> α sets how much the hard label counts, and 1 − α how much the teacher's probabilities count. <b>y</b> is the hard label. <b>z<sub>s</sub></b> are the student's raw scores (logits), and softmax turns them into probabilities. <b>p<sub>t</sub><sup>(T)</sup></b> is the teacher distribution, evened out by T. For an LLM teacher without logits, raise each probability to the power 1/T, then divide by their sum. A higher T makes the KL term's training signal smaller, and <b>T²</b> corrects for that. Start with <b>α</b> around 0.5 and T around 2.</div>
+    <ul class="where">
+      <li><code class="fx">L</code> the loss that the student's training reduces</li>
+      <li><code class="fx">α</code> the weight of the hard-label term, between 0 and 1</li>
+      <li><code class="fx">CE(y, ·)</code> cross-entropy: minus the logarithm of the probability given to the hard label y</li>
+      <li><code class="fx">z<sub>s</sub></code> the student's raw scores (logits), one per class</li>
+      <li><code class="fx">T</code> the temperature; values above 1 make the probabilities more even</li>
+      <li><code class="fx">p<sub>t</sub><sup>(T)</sup></code> the teacher's probabilities, evened out by T</li>
+      <li><code class="fx">KL( p ‖ q )</code> the KL divergence: 0 when the student's probabilities q equal the teacher's p, and larger the more they differ</li>
+    </ul>
+    <div class="plain"><b>In plain words:</b> α sets how much the hard label counts, and 1 − α how much the teacher's probabilities count. <b>y</b> is the hard label. <b>z<sub>s</sub></b> are the student's raw scores (logits), and softmax turns them into probabilities. <b>p<sub>t</sub><sup>(T)</sup></b> is the teacher distribution, evened out by T. For an LLM teacher without logits, raise each probability to the power 1/T, then divide by their sum. A higher T makes the KL term's training signal smaller, and <b>T²</b> corrects for that. Start with <b>α</b> around 0.5 and T around 2. Example with the two students above, α = 0.5 and T = 1: student A gets 0.5 × 0.02 + 0.5 × 0.30 = 0.16. Student B gets 0.5 × 0.22 + 0.5 × 0 = 0.11, so training now prefers B.</div>
   </div>
 
 <p>
@@ -395,6 +451,10 @@ trainer.save_model("models/student")             # weights, config with label na
 
   <h3>Other student shapes</h3>
 
+  <p>
+    Distillation is not limited to labels. The type of student follows the shape of the output.
+  </p>
+
   <table class="libs">
     <tr><th>Task shape</th><th>Student</th><th>What the teacher produces</th></tr>
     <tr><td>Label (intent, topic, moderation)</td><td>Encoder classifier (ModernBERT, DeBERTa-v3), or SetFit, a method for very small training sets</td><td>A label, optionally with a vote distribution</td></tr>
@@ -403,6 +463,11 @@ trainer.save_model("models/student")             # weights, config with label na
   </table>
 
   <h2>Evaluate</h2>
+
+  <p>
+    Three questions need separate answers. How good is the teacher? How good is the student? On which share of the
+    requests can you trust the student? Only human labels can answer the first two.
+  </p>
 
   <p>
     Score both teacher and student against the human gold set, never against teacher labels alone. Agreement with
@@ -436,6 +501,11 @@ for thr in [0.5, 0.7, 0.8, 0.9, 0.95]:
   <h2>Shadow deploy and Cascade</h2>
 
   <p>
+    A good offline score is not yet a reason to switch. The gold set is a sample from the past, and live traffic
+    keeps changing. The rollout therefore takes two careful steps.
+  </p>
+
+  <p>
     In <strong>shadow mode</strong>, the teacher still answers every request. The system logs the student's
     prediction next to it, but users never see it. One or two weeks of shadow traffic show live agreement per class
     and per source. That includes inputs that did not exist when you built the gold set. Then switch to a
@@ -446,6 +516,10 @@ for thr in [0.5, 0.7, 0.8, 0.9, 0.95]:
     <li>Otherwise the request goes to the teacher.</li>
     <li>The system logs the teacher's answer as a new training label.</li>
   </ul>
+  <p>
+    The cascade rests on one assumption: the student is wrong mostly where it is unsure. A text that it rates 0.99
+    "refund" is rarely wrong. A text that it rates 0.55 often is. The threshold separates the two groups.
+  </p>
   <p>
     Calibrate the student first (<a href="../n02-classification/imbalance-thresholds-calibration.html">Class Imbalance, Thresholds &amp; Calibration, N2.6</a>), so
     that a probability of 0.9 really means about 90% correct. <a href="../p3-end-to-end-systems/intent-router-with-llm-fallback.html">Intent Router with LLM Fallback (P3.7)</a>
@@ -520,19 +594,39 @@ def classify(text):
     provider's current rates.
   </p>
 
+  <p>
+    An LLM bills per token, and input and output tokens have different prices. A self-hosted student costs the same
+    per hour, however many requests it answers. The formula covers the LLM side.
+  </p>
+
+  <div class="formula">
+    <div class="math">cost per 1&nbsp;M requests = input tokens × input price + output tokens × output price</div>
+    <ul class="where">
+      <li><code class="fx">input tokens</code> the tokens you send with one request, prompt included (500 here)</li>
+      <li><code class="fx">output tokens</code> the tokens of one answer (20 here)</li>
+      <li><code class="fx">input price</code>, <code class="fx">output price</code> dollars per million tokens</li>
+    </ul>
+    <div class="plain"><b>In plain words:</b> prices are quoted per million tokens. So tokens per request times price gives the cost of a million requests directly. Example with the teacher's illustrative rates: 500 × $2.50 + 20 × $10 = $1,450.</div>
+  </div>
+
   <table class="libs">
     <tr><th>Option</th><th>Assumption</th><th>Per 1&nbsp;M requests</th><th>Per month</th></tr>
-    <tr><td>Large hosted LLM (teacher)</td><td>$2.50 / M input, $10 / M output tokens</td><td>500 × 2.5 + 20 × 10 = $1,450</td><td>~$43,500</td></tr>
-    <tr><td>Small hosted LLM</td><td>$0.15 / M input, $0.60 / M output</td><td>75 + 12 = $87</td><td>~$2,600</td></tr>
+    <tr><td>Large hosted LLM (teacher)</td><td>$2.50 / M input, $10 / M output tokens</td><td><code class="fx">500 × 2.5 + 20 × 10 = $1,450</code></td><td>~$43,500</td></tr>
+    <tr><td>Small hosted LLM</td><td>$0.15 / M input, $0.60 / M output</td><td><code class="fx">75 + 12 = $87</code></td><td>~$2,600</td></tr>
     <tr><td>Student encoder, self-hosted</td><td>2 × L4-class GPU always on (for redundancy), ~$0.80/h each</td><td>~$40</td><td>~$1,200</td></tr>
-    <tr><td>Cascade, 9% to teacher</td><td>student + 0.09 × teacher</td><td>~$170</td><td>~$5,100</td></tr>
+    <tr><td>Cascade, 9% to teacher</td><td><code class="fx">student + 0.09 × teacher</code></td><td>~$170</td><td>~$5,100</td></tr>
   </table>
+
+  <p>
+    The cascade row adds two parts. The student runs for every request, and the teacher answers the 9% that the
+    student passes on: <code class="fx">40 + 0.09 × 1,450 ≈ $170</code> per million requests.
+  </p>
 
   <p>
     Then add the one-off costs:
   </p>
   <ul>
-    <li>Teacher labeling of 50k items with a rationale (~800 input and ~80 output tokens each) costs 50,000 × (800 × 2.5 + 80 × 10) / 1M ≈ $140 at the teacher rates. Asking five times per item (self-consistency) raises that to at most about $700. It costs less where the provider bills the prompt once per request.</li>
+    <li>Teacher labeling of 50k items with a rationale (~800 input and ~80 output tokens each) costs <code class="fx">50,000 × (800 × 2.5 + 80 × 10) / 1M ≈ $140</code> at the teacher rates. Asking five times per item (self-consistency) raises that to at most about $700. It costs less where the provider bills the prompt once per request.</li>
     <li>A human gold set of 1,000 items, at about a minute each, takes roughly two person-days.</li>
     <li>Engineering time costs more than both.</li>
   </ul>
@@ -542,6 +636,11 @@ def classify(text):
   </p>
 
   <h2>When the student matches the teacher, and when it will not</h2>
+
+  <p>
+    How close the student gets depends on the task more than on the training script. The table shows which
+    conditions help and which hurt.
+  </p>
 
   <table class="libs">
     <tr><th>Student usually gets within a point or two</th><th>Student will be noticeably worse</th></tr>
@@ -666,5 +765,6 @@ def classify(text):
 </main>
 <script src="../assets/js/manifest.js"></script>
 <script src="../assets/js/site.js"></script>
+<script defer src="../assets/js/highlight.js"></script>
 </body>
 </html>

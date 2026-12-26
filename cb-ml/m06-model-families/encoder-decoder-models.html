@@ -57,7 +57,40 @@
     </ul>
   </aside>
 
+  <h2>The idea: read everything first, then write</h2>
+
+  <p>
+    Some tasks give you a complete text and ask for another text that says the same thing in a different form. Translation is the
+    clearest case. The input is finished before the work starts. The output has a different length and a different word order.
+    German puts the verb at the end of many clauses, so the word that the translator needs first may stand last in the source.
+  </p>
+  <p>
+    Neither single-stack family is built for this. An encoder alone cannot do it, because it returns one vector per input token.
+    It has no way to produce an output of a different length. A decoder alone can do it, but it treats input and
+    output as one long text and reads the input only from left to right.
+  </p>
+  <p>
+    An encoder-decoder splits the work as a human translator does. First read the whole source sentence and understand it. Then write
+    the translation word by word, and look back at the source before each word. Reading is the encoder: one pass, in both directions,
+    one vector per input token. Writing is the decoder: one pass per output token. The two parts have separate weights, so each
+    can have the size that its job needs.
+  </p>
+  <p>
+    The usual wrong first guess is that the encoder hands the decoder one summary of the input. Early seq2seq models did that, and
+    they forgot details of long sentences. Here the decoder gets all encoder vectors and chooses, for every output word, which input
+    tokens to look at. That choice is cross-attention, explained below.
+  </p>
+  <p>
+    This split also explains the cost, and cost is the reason to pick this family. The encoder runs once per request, however long
+    the output is. Only the decoder repeats. If the decoder is small, each output token is cheap.
+  </p>
+
   <h2>Pipeline at a glance</h2>
+
+  <p>
+    The five boxes below follow one request from left to right. Note which steps run once and which repeat. "Tokenize source" and
+    "Encode once" run a single time. "Cross-attend" and "Decode" repeat for every output token.
+  </p>
 
   <div class="flow" role="list" aria-label="Encoder-decoder inference pipeline">
     <div class="stage in" role="listitem">
@@ -115,6 +148,15 @@
   <h2>The family</h2>
 
   <p>
+    The models in this family differ in three ways, and these explain almost every row of the table. The first is the pretraining task:
+    which kind of damaged or missing text the model learned to write back. The second is the purpose: a general model that you fine-tune,
+    or a model trained for one job, such as translation. The third is the language coverage: one pair, 50 languages or several hundred.
+  </p>
+  <p>
+    A general model (T5, FLAN-T5, BART) knows no task well until you fine-tune it or instruct it. A translation model
+    (MarianMT, NLLB, MADLAD) works as downloaded, but it does nothing else.
+  </p>
+  <p>
     Use this table as a reference. "Max input" is the longest text in tokens. "512 trained" means that the model accepts longer
     texts, but it saw only texts up to 512 tokens in training.
   </p>
@@ -155,6 +197,17 @@
 
   <h2>Where seq2seq is still better, and where LLMs replaced it</h2>
 
+  <p>
+    A decoder-only LLM can do every task on this page from a prompt. So the question is not what a seq2seq model can do
+    that an LLM cannot. The question is when the smaller, narrower model is the better deal.
+  </p>
+  <p>
+    Two properties of the task decide it. The first is how fixed the job is. A seq2seq model is trained for one conversion and
+    cannot take new instructions at run time. The second is volume. A small model costs work up front, for training data and fine-tuning,
+    and then little per request. An LLM costs nothing up front and more per request. With a fixed job and many requests a day,
+    the small model wins. With a changing job or few requests, the LLM wins. Each row of the table applies these two tests to one task.
+  </p>
+
   <table class="libs">
     <tr><th>Task</th><th>Seq2seq is the better default when…</th><th>A decoder-only LLM is the better default when…</th></tr>
     <tr><td>Translation</td><td>Volume is high, language pairs are known, input is sentence-level, and cost or on-premises hosting matters (OPUS-MT, MADLAD; NLLB for non-commercial use)</td><td>You need document-level context, terminology and tone instructions, mixed-language input, or corrections to an existing translation (post-editing). Translation-tuned decoders such as TranslateGemma (Jan 2026, Gemma 3-based, 4B/12B/27B) belong here too.</td></tr>
@@ -191,6 +244,11 @@
   <h2>Which Auto class</h2>
 
   <p>
+    Loading is the easy part in this family, because every model uses the same class. The part that goes wrong is different.
+    One model can often do several jobs or write several languages, so you must tell it which one you want. Each model family
+    has its own convention for that, and a model that gets no such signal does not fail. It writes something else.
+  </p>
+  <p>
     An Auto class in <code>transformers</code> loads the right model code from a model name. All models here use the
     same class. They differ in how you tell them the task or the target language. BOS in <code>forced_bos_token_id</code>
     means beginning of sequence: you choose the first token the decoder writes.
@@ -220,6 +278,11 @@
 
   <h3>Translation with NLLB-200 (and the same code for MarianMT)</h3>
 
+  <p>
+    NLLB is one model for 200 languages. Its weights hold no setting for "translate into French". The model decides the output
+    language from the first token of the output. If that token is the code for French, the most likely continuation is a French sentence.
+    So you control the language by fixing this one token yourself, instead of letting the model choose it.
+  </p>
   <p>
     NLLB needs two language codes. You set the source language on the tokenizer. You then force the first
     output token to be the target language code. A code names the language and the script: <code>eng_Latn</code> is English in Latin letters,
@@ -261,6 +324,10 @@ print(tok.batch_decode(out, skip_special_tokens=True))
   <h3>Summarization and instruction-style rewriting with FLAN-T5</h3>
 
   <p>
+    FLAN-T5 has no separate channel for instructions. The encoder reads one text, so the instruction and the content go into that
+    text together. This works because FLAN-T5 was trained on many tasks written in exactly this way.
+  </p>
+  <p>
     FLAN-T5 takes the instruction as part of the input text. The settings of <code>generate()</code> below control
     how it searches for the best output. The text after the code explains beam search.
   </p>
@@ -286,6 +353,33 @@ out = model.generate(**ids,
 print(tok.decode(out[0], skip_special_tokens=True))
 # Tom received the wrong color kettle for order B-1182 and wants an exchange.</code></pre>
 
+  <p>
+    The decoder does not output a sentence. At each step it outputs a probability for every token in the vocabulary. Something
+    must turn these lists of probabilities into one sentence. This step is called decoding, and the choice of method changes the result.
+  </p>
+  <p>
+    The goal is the sentence with the highest total probability. The probability of a sentence is the product of the probabilities
+    of its words, each given the words before it:
+  </p>
+
+  <div class="formula">
+    <div class="math">P(sentence) = P(w₁) × P(w₂ | w₁) × P(w₃ | w₁, w₂) × …</div>
+    <ul class="where">
+      <li><code class="fx">P(sentence)</code> the probability the model gives to the whole output</li>
+      <li><code class="fx">w₁, w₂, w₃</code> the first, second and third output token</li>
+      <li><code class="fx">P(w₂ | w₁)</code> the probability of the second token, given that the first one is w₁</li>
+    </ul>
+    <div class="plain">
+      <b>In plain words:</b> multiply the probability of each word, taken at the moment it was written. Example (illustrative):
+      the first word "A" has probability 0.4, and after "A" the word "parcel" has 0.9. The two-word output "A parcel" then has
+      0.4 × 0.9 = 0.36.
+    </div>
+  </div>
+
+  <p>
+    You cannot check all sentences, because their number grows with every step. A vocabulary of 32,000 tokens (illustrative) allows
+    <code class="fx">32,000² ≈ 1 billion</code> two-token outputs. So every method checks only a few. The simplest keeps one candidate. Beam search keeps several.
+  </p>
   <p>
     Beam search keeps several candidate outputs at each step and returns the best-scoring one. It is the usual choice
     for seq2seq tasks with one roughly right answer, such as translation and correction. The alternative is greedy search: always
@@ -320,7 +414,16 @@ print("beam 2:", a, b, round(score, 2))
   <h2>Fine-tune on your own pairs</h2>
 
   <p>
+    A pretrained seq2seq model knows language, but not your job. It does not know that your ticket summaries have one sentence,
+    name the order number and leave out the greeting. You cannot write all such rules down. You can show them. Fine-tuning continues
+    the training on your own examples, so the model learns the conversion from them.
+  </p>
+  <p>
     To fine-tune, you need pairs: an input text and the output you want for it.
+  </p>
+  <p>
+    The flow below shows the five steps. The last box differs from encoder fine-tuning. A classifier is scored on its labels.
+    Here the model must write complete outputs for the test inputs, and you score those texts.
   </p>
 
   <div class="flow-title">Training</div>
@@ -352,6 +455,11 @@ print("beam 2:", a, b, round(score, 2))
     </div>
   </div>
 
+  <p>
+    Training has a problem that inference does not have. At inference the decoder writes a word, then reads its own word and writes
+    the next. Early in training its words are nearly random. If it had to continue from its own wrong words, every later position would
+    learn from a broken start. Training would also need one pass per word.
+  </p>
   <p>
     The decoder trains with <em>teacher forcing</em>. For each position it gets the correct words before it, not its
     own guesses, and predicts the next word. One early mistake then does not spoil the rest, and all positions train at
@@ -409,6 +517,25 @@ Seq2SeqTrainer(model=model, args=args, train_dataset=ds["train"],
   </p>
 
   <h2>Serving cost compared</h2>
+
+  <p>
+    To compare options, you need a rough model of where the compute goes. A request has two parts. Reading the input is one pass.
+    Writing the output is one pass per output token:
+  </p>
+
+  <div class="formula">
+    <div class="math">cost ≈ encoder pass + T × decoder step</div>
+    <ul class="where">
+      <li><code class="fx">encoder pass</code> the work to read the input, done once</li>
+      <li><code class="fx">T</code> the number of output tokens</li>
+      <li><code class="fx">decoder step</code> the work to write one output token; it grows with the size of the decoder</li>
+    </ul>
+    <div class="plain">
+      <b>In plain words:</b> you pay once for reading and once per written token. Example (illustrative): a 40-token translation costs
+      1 encoder pass and 40 decoder steps. Beam search with 4 beams makes that about 4 × 40 = 160 decoder steps. A decoder-only LLM
+      follows the same rule, but each of its steps runs through a model that is many times larger.
+    </div>
+  </div>
 
   <p>
     Most of the cost comes from writing the output, because the decoder runs once per output token. A seq2seq
@@ -570,5 +697,6 @@ print(translate(["Your parcel is on its way."]))
 </main>
 <script src="../assets/js/manifest.js"></script>
 <script src="../assets/js/site.js"></script>
+<script defer src="../assets/js/highlight.js"></script>
 </body>
 </html>

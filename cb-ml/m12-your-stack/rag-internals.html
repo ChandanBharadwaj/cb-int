@@ -67,8 +67,37 @@
     </ul>
   </aside>
 
+  <h2>The idea: turn a knowledge problem into a search problem</h2>
+
+  <p>
+    An LLM that lacks a fact does not say so. It writes the most likely continuation, which can be an invented answer.
+    You could paste all your documents into every prompt, but a handbook of 500 pages does not fit, and you would pay for
+    every page on every question. So the real task is selection: out of thousands of pages, find the few paragraphs that
+    this one question needs.
+  </p>
+  <p>
+    RAG splits the work between two components that are each good at one thing. A search component finds text. It is fast and cheap,
+    and it cannot write. An LLM reads and writes. It is slow and costly, and it should read as little as possible.
+    The search hands the LLM a few paragraphs, and the LLM turns them into an answer.
+  </p>
+  <p>
+    The search has one difficulty. Users do not use the words of your documents. They ask "how do I get my money back?", and the handbook says
+    "refund policy". A search for matching words finds nothing. So RAG usually searches by meaning. A model turns every piece of text
+    into a list of numbers (a vector), so that texts with similar meaning get similar vectors. Searching then means: find the stored
+    vectors closest to the vector of the question.
+  </p>
+  <p>
+    Keep one consequence in mind for the whole page. The LLM can only use what the search returns. If the right paragraph is not
+    among the results, the best LLM cannot give the right answer from your documents. Most of this page is therefore about the search side:
+    how to cut documents into pieces, how to find the closest vectors fast, and what to add when vectors alone miss something.
+  </p>
+
   <h2>When RAG is the right tool, and when it is not</h2>
 
+  <p>
+    RAG is often suggested for every problem with an LLM. It solves one kind. Before you build it, check that your problem is that kind.
+    The table below compares RAG with the three tools that are most often confused with it.
+  </p>
   <p>
     RAG fixes one kind of problem: the model does not <em>know</em> something.
     Typical cases are internal documents, data that changes, and answers that must show their source.
@@ -104,6 +133,12 @@
   <h2>The whole pipeline, step by step</h2>
 
   <p>
+    Turning text into vectors is the slow part of a search by meaning. A model must read every piece of text.
+    Doing that for all documents on every question would take minutes. But the vector of a document piece does not depend
+    on the question. So you can compute all of them once, ahead of time, and store them. At question time, only the question
+    itself needs a vector. That observation gives the pipeline its shape.
+  </p>
+  <p>
     RAG has two phases.
   </p>
   <ol>
@@ -120,6 +155,30 @@
     </li>
   </ol>
   <p>
+    Why the same model in both phases? A vector has no meaning on its own. Its numbers only mean something relative to other
+    vectors from the same model. Two models place "refund" at unrelated positions, so a distance between their vectors says nothing.
+  </p>
+  <p>
+    "Closest" needs a definition too. Cosine similarity asks whether two vectors point in the same direction, and ignores how long they are:
+  </p>
+
+  <div class="formula">
+    <div class="math">cos(q, c) = (q · c) / (‖q‖ × ‖c‖)</div>
+    <ul class="where">
+      <li><code class="fx">q</code> the vector of the question</li>
+      <li><code class="fx">c</code> the vector of one chunk</li>
+      <li><code class="fx">q · c</code> the dot product: multiply the two vectors number by number and add up the results</li>
+      <li><code class="fx">‖q‖</code>, <code class="fx">‖c‖</code> the lengths of the two vectors</li>
+    </ul>
+    <div class="plain">
+      <b>In plain words:</b> the result is 1 when the two vectors point the same way, about 0 when they are unrelated, and negative when they point in opposite directions.
+      Example with two numbers per vector: q = (0.6, 0.8) and c = (0.8, 0.6). Both have length 1, because 0.36 + 0.64 = 1.
+      The dot product is 0.6 × 0.8 + 0.8 × 0.6 = 0.96, so the cosine is 0.96: a close match.
+      If you scale all stored vectors to length 1 once, the division disappears and the search is one dot product per chunk.
+    </div>
+  </div>
+
+  <p>
     Seen as software, the offline phase is an ordinary batch job of the Extract-Transform-Load (ETL) kind.
     It reads documents, transforms them into chunks and vectors, and loads them into a store.
     The online phase is a service call that must answer fast.
@@ -134,6 +193,11 @@
     <li>the search by cosine: if all vectors have length 1, the cosine is a simple dot product (M1.2);</li>
     <li>the answer: how the LLM generates it, and how to protect it against invented facts and against attacks hidden in documents (<a href="../m11-llm-era/safety-and-guardrails.html">safety and guardrails (M11.6)</a>).</li>
   </ul>
+  <p>
+    The animation draws both phases. The top row is the offline phase and the bottom row is the online phase.
+    Watch the dashed line that joins them: the online search reads the index that the offline phase built. The two rows share
+    nothing else except the embedding model.
+  </p>
 
   <figure class="anim" id="fig-pipe">
     <div class="fig-title">Animation · The RAG pipeline, with the module that explains each step</div>
@@ -220,8 +284,19 @@
     });
   </script>
 
+  <p>
+    The question never touched the documents themselves. It met only their vectors, and those were ready before the question arrived.
+    So everything that decides what can be found was fixed during indexing. The first of those decisions is how to cut the documents.
+  </p>
+
   <h2>Chunking: how you split documents limits the quality</h2>
 
+  <p>
+    Why split documents at all? Two reasons. First, the embedding model writes one vector per text. One vector for a 40-page
+    handbook would have to stand for refunds, shipping and passwords at once, and it would match no specific question well.
+    Second, the search result goes into the prompt. A question about refunds needs the refund paragraph, not 40 pages.
+    So the unit you embed and retrieve must be small: about one idea.
+  </p>
   <p>
     Chunking means splitting documents into the pieces you embed and retrieve.
     Many people give it little thought, but if the split is bad, no later step can fully repair it. Both extremes cause problems:
@@ -248,6 +323,11 @@
     <li><strong>structure-aware (recursive)</strong>: split at headings first, then at paragraphs or code blocks, and by length only when a piece is still too long. Each chunk then holds one complete idea;</li>
     <li><strong>semantic</strong>: split where the topic changes. To find these places, compare the vectors of neighboring sentences. A big difference means a new topic.</li>
   </ol>
+  <p>
+    Overlap needs a word of explanation. A hard cut can fall in the middle of a fact: "Refunds take" ends one chunk and "14 days" starts the next.
+    Neither chunk alone answers "how long do refunds take?". With overlap, the end of one chunk is repeated at the start of the next, so the whole fact
+    sits inside at least one of them. The price is some duplicate text in the index.
+  </p>
   <p>
     Start with ~200–500-token chunks and ~10–20% overlap.
     The right size also depends on the questions. Short fact lookups work better with smaller chunks, and broad questions with larger ones.
@@ -286,8 +366,29 @@ for c in chunk(text, size=4, overlap=1):
 </code></pre>
 
   <p>
+    The overlap worked as intended. "14 days." closes the first chunk, and "days." opens the second, so a fact that crosses the border is not cut off from both sides.
+  </p>
+  <p>
     The number of chunks follows from the settings.
     With 400 tokens per chunk and 60 tokens of overlap, each new chunk starts 340 tokens after the last one. A document of 2,000 tokens then gives 6 chunks.
+  </p>
+
+  <div class="formula">
+    <div class="math">chunks = ⌈ (length − overlap) / (size − overlap) ⌉</div>
+    <ul class="where">
+      <li><code class="fx">length</code> the length of the document in tokens</li>
+      <li><code class="fx">size</code> the length of one chunk in tokens</li>
+      <li><code class="fx">overlap</code> the tokens that a chunk repeats from the chunk before it</li>
+      <li><code class="fx">size − overlap</code> the step: how far the start of each new chunk moves on</li>
+      <li><code class="fx">⌈ ⌉</code> round up to the next whole number</li>
+    </ul>
+    <div class="plain">
+      <b>In plain words:</b> count how many steps fit into the document. Example: (2,000 − 60) / (400 − 60) = 1,940 / 340 ≈ 5.7, rounded up to 6 chunks.
+      More overlap means a smaller step, so more chunks and a larger index. With an overlap of 200, the same document gives 1,800 / 200 = 9 chunks.
+    </div>
+  </div>
+
+  <p>
     The code checks this with the same function, counting one word as one token, and sizes the index for 1,000 such documents.
     It assumes an embedding model that reads at least 400 tokens and writes 384 numbers of 4 bytes per chunk:
   </p>
@@ -309,6 +410,12 @@ print(total, "chunks,", round(megabytes, 1), "MB of vectors")
   <h2>Indexing: compare with every vector, or use a graph (HNSW)</h2>
 
   <p>
+    Now the chunks are vectors, and a question arrives as one more vector. The task is to find the k stored vectors that are closest to it.
+    A database developer's first idea is an ordinary index, such as the sorted tree behind a SQL index. That does not work here.
+    A sorted index needs one order, and a vector with 384 numbers has no single order. Two vectors can be close in one number and far apart in the others.
+    So there are two options: compare with everything, or build a structure made for closeness.
+  </p>
+  <p>
     The simplest way to find the closest chunks is a loop.
     Compute the cosine between the query and all N chunk vectors, sort, and take the k best.
     This is called <strong>brute-force (flat) search</strong>.
@@ -321,6 +428,16 @@ print(total, "chunks,", round(megabytes, 1), "MB of vectors")
     It links each vector to some of its nearest neighbors, like a road network, and follows the links toward the query.
   </p>
   <p>
+    The idea behind the graph: if you stand at a point that is fairly close to the query, the closest points are probably among its neighbors.
+    So the search never looks at the whole collection. It looks at the neighbors of the current point, moves to the one nearest to the query, and repeats
+    until no neighbor is nearer. With short links only, this walk would take many steps across a large collection. HNSW therefore adds upper layers that hold a
+    few points with long links. The search crosses the collection quickly up there, and then refines in the lower layers.
+  </p>
+  <p>
+    This is also where "approximate" comes from. The walk follows links, and it can stop at a point whose neighbors are all farther away while the true best match
+    sits in a part of the graph it never visited.
+  </p>
+  <p>
     When should you switch? A simple guide for vectors with a few hundred numbers:
   </p>
   <ul>
@@ -328,6 +445,10 @@ print(total, "chunks,", round(megabytes, 1), "MB of vectors")
     <li><strong>~100k to 1M chunks</strong>: it depends. Brute force can still be fine for a few queries per second. With many users at once, use HNSW;</li>
     <li><strong>above ~1M chunks</strong>: use HNSW or another ANN index.</li>
   </ul>
+  <p>
+    The animation puts both methods side by side. On the left, brute force touches every point. On the right, an HNSW search walks down three layers.
+    Watch how few points the right side touches, and how the links get shorter from layer to layer.
+  </p>
 
   <figure class="anim" id="fig-hnsw">
     <div class="fig-title">Animation · HNSW: first long jumps, then short steps</div>
@@ -386,8 +507,18 @@ print(total, "chunks,", round(megabytes, 1), "MB of vectors")
     });
   </script>
 
+  <p>
+    The HNSW search touched a handful of points on its way down, and brute force touched all of them. That difference grows with the collection:
+    doubling N doubles the work of brute force, but adds only a few more steps to the walk.
+  </p>
+
   <h2>Metadata filters and hybrid search: two cheap improvements</h2>
 
+  <p>
+    A vector stands for meaning, and that is both its strength and its limit. It does not know facts <em>about</em> a chunk, such as its date or its owner.
+    And it blurs exact strings: to an embedding model, "error E-4021" and "error E-4012" mean almost the same thing.
+    Each of the two additions below fixes one of these limits.
+  </p>
   <p>
     Vector search alone has weak points. Two additions help a lot.
   </p>
@@ -408,12 +539,20 @@ print(total, "chunks,", round(megabytes, 1), "MB of vectors")
     </li>
   </ul>
   <p>
+    Why does BM25 succeed where the vector fails? It does not interpret anything. It checks whether the string "E-4021" occurs in a chunk, and it gives
+    a rare string more weight than a common word such as "error". A code that appears in three chunks out of 10,000 is strong evidence. A word that appears in half of them is not.
+  </p>
+  <p>
     So classical text search is not out of date.
     In many production systems, BM25 runs next to the vector search.
   </p>
 
   <h2>Design decisions that a first version leaves open</h2>
 
+  <p>
+    A demo has one user, one set of documents and no history. Production has many users with different rights, documents that change, and people who ask
+    where an answer came from. None of this changes the pipeline. It changes what you store with each chunk and how you filter.
+  </p>
   <p>
     The pipeline so far is enough for a demo. A system for real users needs a few more decisions:
   </p>
@@ -613,6 +752,7 @@ print(rag("Do you offer a free trial?"))   # ask something your documents do not
 </main>
 <script src="../assets/js/manifest.js"></script>
 <script src="../assets/js/site.js"></script>
+<script defer src="../assets/js/highlight.js"></script>
 <script src="../assets/js/stepplayer.js"></script>
 </body>
 </html>

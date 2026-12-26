@@ -53,11 +53,39 @@
     </div>
   </div>
 
+  <h2>The idea: select what matters, fit it into the model, then check it</h2>
+
+  <p>
+    A summary is a lossy compression, and the loss is the point. A 40-page report becomes ten lines, so most of the content
+    must go. The real question is which part stays, and that depends on the reader. An on-call engineer and a lawyer need
+    different ten lines from the same incident report. A summarizer therefore always has a reader and a goal, stated or not.
+  </p>
+  <p>
+    The usual first guess is one call: paste the document into an LLM and ask for a summary. For a two-page email that is the
+    right design. It breaks in two ways as soon as documents get longer or the stakes get higher:
+  </p>
+  <ul>
+    <li><strong>The text does not fit.</strong> A model reads a limited number of tokens per call. A longer document is cut
+      off or rejected, and a cut-off document still produces a confident summary of its first part.</li>
+    <li><strong>The summary says more than the source.</strong> The model writes fluent new sentences. Nothing in the
+      generation step ties a sentence to the text it came from, so a wrong number looks exactly like a right one.</li>
+  </ul>
+  <p>
+    The approach on this page answers both. For size, split the document into pieces, summarize the pieces, and combine the
+    results, like a team where each member reads one chapter and reports to an editor. For truth, give every piece an id and
+    make each summary sentence name the piece it came from. A separate check can then compare each sentence with its source.
+  </p>
+
   <h2>Pipeline at a glance</h2>
 
   <p>
     A chunk is a piece of the document that is small enough for the model. The strategy names in the
     diagram (stuff, map-reduce, refine, hierarchical) are ways to combine the chunks, and each one has a section below.
+  </p>
+
+  <p>
+    Read the diagram from left to right. The third stage is a decision, not a model call: it counts tokens and picks the
+    cheapest strategy that fits. The fifth stage, Verify, is the truth check from the previous section.
   </p>
 
   <div class="flow" role="list" aria-label="Summarization pipeline">
@@ -96,6 +124,12 @@
   <h2>Extractive vs abstractive</h2>
 
   <p>
+    There are two ways to shorten a text, and a person uses both. One is to take a highlighter and mark the most important
+    sentences. The other is to close the document and retell it in your own words. The first cannot say anything the author
+    did not say. The second reads better and can be wrong. This choice comes before any choice of model.
+  </p>
+
+  <p>
     <strong>Extractive</strong> summarization picks sentences from the source and returns them word
     for word. <strong>Abstractive</strong> summarization writes new sentences. Each has a clear
     trade-off:
@@ -110,6 +144,11 @@
     <li>Every abstractive sentence is a new claim, so every sentence can be wrong.</li>
   </ul>
 
+  <p>
+    The abstractive side has two kinds of model, so the table has three rows. Read the last column first: it says in which
+    situation each approach is the right one.
+  </p>
+
   <table class="libs">
     <tr><th>Approach</th><th>Typical tools</th><th>Right choice when</th></tr>
     <tr><td>Extractive (graph or embedding)</td><td>TextRank, Maximal Marginal Relevance (MMR) over sentence embeddings, <code>sumy</code></td><td>Legal, medical or audit settings that need the exact original words; preview snippets; a cheap first pass before a Large Language Model (LLM); no Graphics Processing Unit (GPU)</td></tr>
@@ -118,6 +157,12 @@
   </table>
 
   <h3>Extractive: TextRank and MMR over embeddings</h3>
+
+  <p>
+    Extractive summarization is a selection problem: give every sentence a score and keep the best few. The hard part is the
+    score, because nobody has labeled which sentences matter. Both methods below use the same trick. They define "important"
+    through similarity between sentences, which a model can compute without any labels.
+  </p>
 
   <p>
     <strong>TextRank</strong> scores each sentence by how central it is. It builds a graph with one
@@ -129,7 +174,29 @@
   <p>
     <strong>MMR</strong> (Maximal Marginal Relevance) picks sentences one at a time. It rewards a
     sentence for being close to the document's average embedding (its centroid) or to a query. It
-    penalizes a sentence for being close to sentences already chosen. The penalty removes repetition. The code implements both methods and returns the chosen sentences in their original order.
+    penalizes a sentence for being close to sentences already chosen. The penalty removes repetition.
+  </p>
+  <p>
+    The penalty is the reason MMR exists. A plain "top 5 by relevance" tends to return five versions of the main point, because
+    the sentences closest to the average are also close to each other.
+  </p>
+
+  <div class="formula">
+    <div class="math">score(s) = λ × relevance(s) − (1 − λ) × redundancy(s)</div>
+    <ul class="where">
+      <li><code class="fx">s</code> a sentence that is not chosen yet</li>
+      <li><code class="fx">relevance(s)</code> the cosine similarity between the sentence and the target (the centroid or the query)</li>
+      <li><code class="fx">redundancy(s)</code> the highest similarity between the sentence and any sentence already chosen; 0 for the first pick</li>
+      <li><code class="fx">λ</code> a weight between 0 and 1, called <code>lam</code> in the code; 1 means relevance only</li>
+    </ul>
+    <div class="plain">
+      <b>In plain words:</b> reward closeness to the topic, subtract closeness to what you already have, and pick the sentence
+      with the highest result. Repeat until you have k sentences. The paragraph after the code works through an example with λ = 0.7.
+    </div>
+  </div>
+
+  <p>
+    The code implements both methods and returns the chosen sentences in their original order.
   </p>
 
 <pre><code>import numpy as np
@@ -167,8 +234,8 @@ def mmr(text: str, k: int = 5, lam: float = 0.7, query: str | None = None) -&gt;
 
   <p>
     <code>lam</code> sets the balance between relevance and diversity. Values from 0.6 to 0.8 are
-    common. Take <code>lam</code> = 0.7. Sentence A has relevance 0.80 and similarity 0.90 to a chosen sentence. Its score is 0.7 × 0.80 - 0.3 × 0.90 = 0.29.
-    Sentence B has relevance 0.65 and similarity 0.20, so its score is 0.40. MMR picks B, because A would repeat what is already there.
+    common. Take <code>lam</code> = 0.7. Sentence A has relevance 0.80 and similarity 0.90 to a chosen sentence. Its score is <code class="fx">0.7 × 0.80 − 0.3 × 0.90 = 0.29</code>.
+    Sentence B has relevance 0.65 and similarity 0.20, so its score is <code class="fx">0.7 × 0.65 − 0.3 × 0.20 ≈ 0.40</code>. MMR picks B, because A would repeat what is already there.
   </p>
   <p>
     For a simple version without embeddings, the Python library <code>sumy</code> includes TextRank, LexRank and Latent
@@ -177,6 +244,12 @@ def mmr(text: str, k: int = 5, lam: float = 0.7, query: str | None = None) -&gt;
   </p>
 
   <h3>Abstractive with a seq2seq model</h3>
+
+  <p>
+    To write new sentences, you need a model that generates text. The smaller of the two options is a model built for exactly
+    one job: text in, shorter text out. It learned that job from hundreds of thousands of pairs of an article and its
+    human-written summary.
+  </p>
 
   <p>
     An encoder-decoder model reads the whole input first (encoder), then writes new text (decoder).
@@ -230,6 +303,12 @@ def summarize_seq2seq(text: str) -&gt; str:
   <h3>Abstractive with an LLM</h3>
 
   <p>
+    A seq2seq summarizer has one behavior, fixed at training time. An LLM takes the behavior as an instruction at request
+    time. The same model writes five bullets for a manager, one line for a ticket list, or a summary of the termination
+    clauses only. You pay for that flexibility with a larger model and a higher cost per call.
+  </p>
+
+  <p>
     The LLM route uses the OpenAI-compatible chat API. vLLM, most gateways and most hosted providers
     accept it, so swapping the model is a config change. Keep the temperature (the sampling
     randomness setting) low for summaries. You want the model to stay close to the source, not to be creative.
@@ -278,6 +357,12 @@ def summarize_llm(text: str, audience: str = "an engineering manager",
   </div>
 
   <h2>Chunking: by structure, then by tokens</h2>
+
+  <p>
+    Every model has a fixed input limit, and documents do not respect it. The simplest split is every N characters. It cuts
+    sentences in half and separates a heading from its paragraph, and the model then summarizes fragments. A good split
+    follows the seams the author already made, and only falls back to size where a section is too long.
+  </p>
 
   <p>
     Any input longer than the model's usable context must be split into pieces (chunks). Do it in
@@ -362,7 +447,18 @@ def chunk_document(md: str, budget: int = 3000) -&gt; list[Chunk]:
     300 tokens.
   </p>
 
+  <p>
+    The four strategies differ in one thing: how information from different chunks meets. In stuff, the model sees
+    everything at once. In map-reduce, chunks meet only as short summaries. In refine, each chunk meets a running summary of
+    everything before it. Hierarchical is map-reduce repeated in levels. Each section below starts with a diagram of the
+    calls. Count the calls and the sequential rounds in its last stage, because they decide cost and waiting time.
+  </p>
+
   <h3>Stuff</h3>
+
+  <p>
+    The first strategy is the single call from the top of the page. Do not split at all when the document fits.
+  </p>
 
   <div class="flow-title">Stuff: one call</div>
   <div class="flow" role="list" aria-label="Stuff strategy">
@@ -386,6 +482,12 @@ def chunk_document(md: str, budget: int = 3000) -&gt; list[Chunk]:
 
   <h3>Map-reduce</h3>
 
+  <p>
+    When the document does not fit, the natural move is to divide the reading. Give each chunk to a separate call, collect the
+    short results, and let one last call write the final summary from them. The name comes from data processing: "map" applies
+    one function to every item, and "reduce" combines the results into one.
+  </p>
+
   <div class="flow-title">Map-reduce: parallel then combine</div>
   <div class="flow" role="list" aria-label="Map-reduce strategy">
     <div class="stage in" role="listitem"><span class="st-name">Chunks</span><span class="st-lib">chunk_document</span><span class="st-note">15 × 8k tokens</span></div>
@@ -400,7 +502,7 @@ def chunk_document(md: str, budget: int = 3000) -&gt; list[Chunk]:
     final call (reduce). The numbers for the example:
   </p>
   <ul>
-    <li>Map: 15 calls × (8,000 + ~200 prompt tokens) ≈ 123k input tokens and 4.5k output tokens.</li>
+    <li>Map: 15 calls × (8,000 + ~200 prompt tokens) ≈ 123k input tokens and 4.5k output tokens. The output is <code class="fx">15 × 300 = 4,500</code> tokens, one partial summary per chunk.</li>
     <li>Reduce: ~4.7k input tokens and ~800 output tokens.</li>
     <li>Total: ≈ 128k input and 5.3k output. Wall-clock time is about two calls, because the map
       calls run in parallel.</li>
@@ -446,6 +548,12 @@ async def map_reduce(chunks: list, goal: str, words: int = 250) -&gt; str:
 
   <h3>Refine (iterative)</h3>
 
+  <p>
+    Map-reduce reads the chunks as if they were unrelated. For a story or a meeting, that loses the thread: who "she" is, and
+    what was agreed ten minutes earlier. Refine reads the way a person takes notes. It goes through the chunks in order and
+    carries its notes so far into each next step.
+  </p>
+
   <div class="flow-title">Refine: a running summary</div>
   <div class="flow" role="list" aria-label="Refine strategy">
     <div class="stage in" role="listitem"><span class="st-name">Chunk 1</span><span class="st-lib">first call</span><span class="st-note">initial summary</span></div>
@@ -456,7 +564,7 @@ async def map_reduce(chunks: list, goal: str, words: int = 250) -&gt; str:
 
   <p>
     Refine keeps one running summary and updates it chunk by chunk. Each call sees the summary so
-    far (~800 tokens) plus the next chunk: 15 × 8.8k ≈ 132k input tokens. Cost is close to
+    far (~800 tokens) plus the next chunk: <code class="fx">15 × 8.8k ≈ 132k</code> input tokens. Cost is close to
     map-reduce. The calls must run one after another, so latency is 15 round trips. Refine keeps the
     story in order, which suits transcripts and stories. The catch: the model
     rewrites the summary 15 times under a length limit. Each time, new points can push out earlier ones, so the end of the document
@@ -478,6 +586,12 @@ async def refine(chunks: list, goal: str, words: int = 250) -&gt; str:
 
   <h3>Hierarchical</h3>
 
+  <p>
+    Map-reduce assumes that all partial summaries fit into one final call. With enough chunks, they do not. The answer is to
+    apply the same idea again: summarize the summaries in groups, then summarize those, until one call can hold what is left.
+    The result is a tree, like a book with sections, chapters and one abstract.
+  </p>
+
   <div class="flow-title">Hierarchical: a tree of reduces</div>
   <div class="flow" role="list" aria-label="Hierarchical strategy">
     <div class="stage in" role="listitem"><span class="st-name">Chunks</span><span class="st-lib">by section</span><span class="st-note">hundreds of leaves</span></div>
@@ -490,7 +604,7 @@ async def refine(chunks: list, goal: str, words: int = 250) -&gt; str:
   <p>
     Sometimes even the joined partial summaries do not fit, for example a 300-page filing or a year
     of tickets. Then reduce in groups and repeat. The group size is the fan-in. With 150 chunks and
-    a fan-in of 6, you make 150 leaf calls, then 25, then 5, then 1. That is 181 calls in four
+    a fan-in of 6, you make 150 leaf calls, then 25, then 5, then 1. That is <code class="fx">150 + 25 + 5 + 1 = 181</code> calls in four
     sequential rounds. Group by the document's own structure, such as chapters, months or customers.
     The middle-level summaries are then useful on their own. The user can read the top (root)
     summary and drill down into a chapter.
@@ -508,6 +622,12 @@ async def refine(chunks: list, goal: str, words: int = 250) -&gt; str:
                  max_tokens=words * 2) for g in groups])
     return await call(REDUCE_PROMPT.format(goal=goal, words=words,    # Root summary
                                            partials="\n\n".join(level)), max_tokens=words * 2)</code></pre>
+
+  <p>
+    The table puts the four strategies side by side for the 120,000-token example. In the last row, N is the number of chunks
+    and f is the fan-in. Compare the "Sequential rounds" column with the "Input tokens" column: the rounds differ by a factor
+    of 15, the tokens by about 10%.
+  </p>
 
   <table class="libs">
     <tr><th>Strategy</th><th>Calls (example)</th><th>Sequential rounds</th><th>Input tokens</th><th>Main failure</th></tr>
@@ -533,6 +653,12 @@ async def refine(chunks: list, goal: str, words: int = 250) -&gt; str:
   </div>
 
   <h2>Query-focused and structured summaries</h2>
+
+  <p>
+    So far the summary was generic: "what is in this document?". Two common needs go further. Sometimes the reader has a
+    specific question and wants only the parts that answer it. Sometimes the reader is a program, which cannot use a paragraph
+    of prose and needs fields.
+  </p>
 
   <p>
     A <strong>query-focused</strong> summary answers a request such as "summarize what this contract
@@ -593,6 +719,12 @@ def structured_summary(chunks: list) -&gt; MeetingSummary:
 
   <h2>Controlling length, style and audience</h2>
 
+  <p>
+    "Summarize this" leaves three things open: how long, in what form, and for whom. If you do not decide them, the model
+    does, and it decides differently from one request to the next. Each of the three has its own control, and the controls
+    are not the ones most people try first.
+  </p>
+
   <ul>
     <li><strong>Length.</strong> <code>max_tokens</code> (or <code>max_new_tokens</code>) is a hard cut, not a target. When the model hits it, the summary stops mid-sentence. Put the target in the prompt, such as "about 120 words" or "exactly 5 bullets". Set the ceiling at about twice the target. Check for <code>finish_reason == "length"</code>, which means the output was cut. Models follow counts of bullets or sentences better than word counts. Seq2seq models use <code>min_new_tokens</code>, <code>max_new_tokens</code> and <code>length_penalty</code>.</li>
     <li><strong>Style.</strong> Specify the format (bullets, headline plus paragraph, or a one-line "too long; didn't read" (TL;DR) summary). Also specify tense and voice. Two or three example summaries in the prompt work better than words such as "concise" or "professional".</li>
@@ -601,6 +733,12 @@ def structured_summary(chunks: list) -&gt; MeetingSummary:
   </ul>
 
   <h2>Faithfulness: find and reduce made-up claims</h2>
+
+  <p>
+    A summary is only useful if the reader can act on it without reading the source. That makes an invented detail worse here
+    than in most other tasks: the reader has, by design, not read the original and cannot notice the error. A language model
+    writes the most likely next words. Likely words are usually, but not always, the ones the source supports.
+  </p>
 
   <p>
     An <strong>unfaithful</strong> summary states something the source does not support. There are
@@ -614,6 +752,12 @@ def structured_summary(chunks: list) -&gt; MeetingSummary:
   <p>
     Abstractive models of every size make both kinds. Fluent wording makes the errors hard to spot.
     Design the pipeline so you can trace and check every claim.
+  </p>
+
+  <p>
+    You cannot make the model stop making mistakes. You can make each mistake findable. The idea is the same as in a
+    cited article: every sentence points to its source, so a checker knows exactly where to look. The diagram shows the
+    order. The first two stages generate text with ids. The two warning stages check, first the ids and then the meaning.
   </p>
 
   <div class="flow-title">Grounded summarization</div>
@@ -675,6 +819,11 @@ def check_summary(summary: str, chunks_by_id: dict[str, str], min_entail: float 
   <h2>Multi-document summarization</h2>
 
   <p>
+    Until now the input was one document with one author and one line of thought. Many small documents about the same subject
+    behave differently, and the chunking strategies above do not handle that on their own.
+  </p>
+
+  <p>
     Summarizing 200 reviews or 50 incident reports is a different job. The sources overlap, they
     disagree, and some are more reliable than others. A pattern that works:
   </p>
@@ -721,6 +870,12 @@ def stream_summary(text: str) -&gt; Iterator[str]:
   <h2>How to evaluate summaries</h2>
 
   <p>
+    Two good summaries of the same text can share almost no words. So there is no single correct answer to compare with, and
+    an exact-match score is useless. Evaluation has to ask several separate questions: does the summary cover the main points,
+    is every statement true to the source, and is it the right length and tone for the reader?
+  </p>
+
+  <p>
     Use several scores, because no single metric measures quality.
     The lessons on generation metrics (<a href="../n07-evaluation/generation-metrics.html">N7.4</a>) and on LLM judges and human evaluation
     (<a href="../n07-evaluation/llm-judges-faithfulness-human-eval.html">N7.5</a>) give details. A reference summary is a good summary
@@ -733,6 +888,25 @@ def stream_summary(text: str) -&gt; Iterator[str]:
     <li><strong>Faithfulness</strong>: NLI checks as above, or an LLM-as-a-judge that lists unsupported claims per summary. Track the share of summaries with zero unsupported claims.</li>
     <li><strong>Human scoring guide (rubric)</strong>: reviewers score coverage of key points, faithfulness, brevity and fit for the audience. Each uses a 1 to 5 scale, on 50 to 200 items per release.</li>
   </ul>
+
+  <div class="formula">
+    <div class="math">ROUGE-1 recall = matching words / words in the reference</div>
+    <div class="math">ROUGE-1 precision = matching words / words in the summary</div>
+    <ul class="where">
+      <li><code class="fx">matching words</code> words that appear in both the summary and the reference</li>
+      <li><code class="fx">reference</code> the human-written summary used for comparison</li>
+    </ul>
+    <div class="plain">
+      <b>In plain words:</b> recall asks how much of the reference the summary covers. Precision asks how much of the summary
+      is in the reference. Example from the list above: 3 matching words, 4 words in each text, so both are 3 / 4 = 0.75.
+      Libraries usually report the F1 score, which combines the two. ROUGE-2 does the same with pairs of neighboring words,
+      and ROUGE-L with the longest sequence of words that both texts share in the same order.
+    </div>
+  </div>
+
+  <p>
+    The code computes ROUGE and BERTScore for a list of summaries against their references.
+  </p>
 
 <pre><code>import evaluate
 
@@ -761,6 +935,11 @@ print(sum(bs["f1"]) / len(bs["f1"]))
   </table>
 
   <h2>In production</h2>
+
+  <p>
+    In operation, the same two problems return in a different form. Size becomes latency and cost. Truth becomes the question
+    of what changed between two versions. The points below cover both.
+  </p>
 
   <ul>
     <li><strong>Route by length.</strong> Count tokens first. If the document is under the budget, use stuff. If it is over, pick by input type:
@@ -853,5 +1032,6 @@ print(sum(bs["f1"]) / len(bs["f1"]))
 </main>
 <script src="../assets/js/manifest.js"></script>
 <script src="../assets/js/site.js"></script>
+<script defer src="../assets/js/highlight.js"></script>
 </body>
 </html>

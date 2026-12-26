@@ -48,6 +48,33 @@
     </ul>
   </aside>
 
+  <h2>Why one score is not enough, and how the metrics fit together</h2>
+
+  <p>
+    Suppose users complain that your document chatbot gives wrong answers. The first idea is to count: 60 of 100 test answers
+    are correct, so "accuracy is 60%". That number tells you the system is bad. It does not tell you what to change.
+  </p>
+  <p>
+    The reason is the shape of the system. A RAG system is a pipeline of two programs, and the second one depends on the first.
+    The search hands a few chunks (pieces of documents) to the LLM. The LLM can only work with what it receives.
+    A single end score mixes two questions that have different owners and different fixes:
+  </p>
+  <ol>
+    <li><strong>Did the right text reach the LLM?</strong> The retrieval metrics answer this: context recall, context precision, hit rate and MRR.
+    They compare the retrieved chunks with the chunks that were needed. They never look at the answer.</li>
+    <li><strong>Did the LLM use that text correctly?</strong> The generation metrics answer this: faithfulness and answer relevance.
+    They compare the answer with the chunks and with the question.</li>
+  </ol>
+  <p>
+    A developer comparison helps here. A failing end-to-end test tells you that something broke. Unit tests for each component tell
+    you where. The metrics on this page are the unit tests of a RAG system.
+  </p>
+  <p>
+    The page follows this order. First a manual check that sorts one wrong answer into one of the two kinds. Then the numbers
+    for the search step, and the numbers for the answer step. Then how a second LLM can do the scoring, so that you can run
+    the whole test after every change.
+  </p>
+
   <h2>First find out which step failed: retrieval or generation</h2>
 
   <p>
@@ -73,6 +100,15 @@
     Take a wrong answer and look at the chunks that were retrieved for it.
     If they contain the right information, the generation step failed.
     If they do not, the retrieval step failed.
+  </p>
+  <p>
+    This works because the LLM in a RAG system is told to answer from the chunks in its prompt. If the needed fact is not in
+    those chunks, the model has two options: say that it does not know, or fill the gap from its training memory. Neither can
+    be repaired by wording the prompt differently. The missing text has to arrive first.
+  </p>
+  <p>
+    The animation below walks through this check for one wrong answer. Watch the two branches: each one names the failed step
+    and the things you can change. The last steps attach the metrics of this page to each branch.
   </p>
 
   <figure class="anim" id="fig-split">
@@ -139,7 +175,12 @@
   </script>
 
   <p>
+    The animation ended with one rule: the two branches lead to different fixes, so each branch gets its own metrics.
+  </p>
+  <p>
     For a retrieval failure you can look one step closer.
+    Retrieval is itself a small pipeline. Documents are cut into chunks, a search picks candidates, and often a second model
+    picks the best few of them. The right chunk can get lost at each of these stages.
     Take one wrong answer and follow the right chunk through the pipeline. The place where it disappears is the place to fix.
     The table uses the pipeline of M12.2. The search returns 50 candidates, and a re-ranker, a second model that sorts them again, puts the best 5 into the prompt.
     Recall@50 is the share of questions whose right chunk is among those 50.
@@ -158,6 +199,18 @@
   <h2>Retrieval metrics: does the right text reach the LLM?</h2>
 
   <p>
+    The manual check works for one answer. To compare two versions of a system you need a number over many questions.
+    For the search step, that number must answer: did the search hand the LLM what it needed?
+  </p>
+  <p>
+    A search can be wrong in two opposite ways. It can <em>miss</em> text that the answer needs. Or it can return the needed
+    text buried under text that does not help. One number cannot show both. A search that returns the whole document
+    collection misses nothing, and it is useless. A search that returns one perfect chunk is clean, and it may miss the second
+    chunk that the answer also needs. So retrieval has two basic metrics, one for each kind of error.
+  </p>
+  <p>
+    Both compare two lists of chunk IDs: the chunks the search returned (retrieved), and the chunks a person marked as needed
+    for this question (relevant). The overlap of the two lists is the set of needed chunks that were found.
     These two metrics look only at the chunks that the search returned. They do not look at the answer.
   </p>
   <ul>
@@ -174,7 +227,31 @@
     </li>
   </ul>
   <p>
-    Example: the answer needs 2 chunks. The search returns 5 chunks, and 1 of the 2 is among them. Then context recall is 1/2 and context precision is 1/5:
+    Both metrics have the same top part, the number of needed chunks that were found. They differ in what they divide by:
+  </p>
+
+  <div class="formula">
+    <div class="math">context recall = |retrieved ∩ relevant| / |relevant|</div>
+    <div class="math">context precision = |retrieved ∩ relevant| / |retrieved|</div>
+    <ul class="where">
+      <li><code class="fx">retrieved</code> the set of chunk IDs that the search returned</li>
+      <li><code class="fx">relevant</code> the set of chunk IDs that the answer needs</li>
+      <li><code class="fx">∩</code> the overlap: the IDs that are in both sets</li>
+      <li><code class="fx">| … |</code> the number of IDs in a set</li>
+    </ul>
+    <div class="plain">
+      <b>In plain words:</b> recall divides the found needed chunks by all needed chunks. Precision divides the same count by
+      all returned chunks. Example: the answer needs 2 chunks, the search returns 5, and 1 of the 2 is among them.
+      Recall is 1 / 2 = 0.5 and precision is 1 / 5 = 0.2.
+    </div>
+  </div>
+
+  <p>
+    The two metrics pull against each other. If you return more chunks, recall can only stay the same or rise, and precision
+    usually falls. That is why you report both, at a fixed number of returned chunks.
+  </p>
+  <p>
+    Example: the answer needs 2 chunks. The search returns 5 chunks, and 1 of the 2 is among them. Then context recall is <code class="fx">1/2</code> and context precision is <code class="fx">1/5</code>:
   </p>
 
 <pre data-run><code>def context_recall(retrieved, relevant):
@@ -193,7 +270,12 @@ print("context precision:", context_precision(retrieved, relevant))
 </code></pre>
   <p>
     A test set has many questions, so you report averages, and you cut the result list at a fixed number k.
-    The two metrics are then called recall@k and precision@k. Two more numbers are common in reports:
+    The two metrics are then called recall@k and precision@k. For example, recall@5 looks only at the first 5 results.
+  </p>
+  <p>
+    Recall and precision treat the top k as a bag: they ignore the order inside it. The order still matters. Many pipelines
+    pass only the first few results on, and an LLM uses text at the start of the prompt more reliably than text in the middle.
+    Two more numbers are common in reports. The first is a coarse yes or no per question. The second rewards a high position:
   </p>
   <ul>
     <li><strong>Hit rate</strong>: for how many questions is at least one needed chunk in the top k?</li>
@@ -202,8 +284,26 @@ print("context precision:", context_precision(retrieved, relevant))
       Place 1 gives 1, place 2 gives 1/2, place 3 gives 1/3, and a question with no needed chunk in the top k gives 0. Then take the average over all questions.
     </li>
   </ul>
+  <div class="formula">
+    <div class="math">MRR = (1 / N) × Σ<sub>q</sub> 1 / rank<sub>q</sub></div>
+    <ul class="where">
+      <li><code class="fx">N</code> the number of test questions</li>
+      <li><code class="fx">Σ<sub>q</sub></code> "add up over all questions q"</li>
+      <li><code class="fx">rank<sub>q</sub></code> the place of the first needed chunk in the results for question q; the term counts as 0 when no needed chunk is in the top k</li>
+    </ul>
+    <div class="plain">
+      <b>In plain words:</b> for each question take 1 divided by the place of the first needed chunk, then average.
+      Example with three questions: the first needed chunk stands at place 1, at place 3, and nowhere.
+      MRR = (1 + 1/3 + 0) / 3 ≈ 0.44.
+    </div>
+  </div>
+
   <p>
-    This example has three questions and k = 3. It reuses the two functions from above:
+    The reciprocal (1 divided by the place) makes the top places count most. Moving from place 2 to place 1 adds 0.5.
+    Moving from place 10 to place 9 adds about 0.01. MRR looks only at the <em>first</em> needed chunk, so it says nothing about a second one.
+  </p>
+  <p>
+    This example has three questions and <code class="fx">k = 3</code>. It reuses the two functions from above:
   </p>
 
 <pre data-run><code># What the search returned (best first), and which chunks a person marked as needed.
@@ -226,7 +326,9 @@ print(f"recall@3={recall/n:.2f}  precision@3={precision/n:.2f}  hit rate={hits/n
 </code></pre>
   <p>
     Question q1 has two needed chunks, 1 and 4, and only chunk 1 is in the top 3. So its recall is 0.5.
+    Its precision is 1/3, because one of the three results is needed.
     For q2 the needed chunk stands at place 3, which gives a reciprocal rank of 1/3. For q3 the search found nothing.
+    The hit rate is 2/3 ≈ 0.67, because two of the three questions have a needed chunk in the top 3.
     Of these four numbers, recall@k matters most for RAG: a chunk that is not retrieved cannot be used in the answer.
   </p>
   <p>
@@ -240,19 +342,54 @@ print(f"recall@3={recall/n:.2f}  precision@3={precision/n:.2f}  hit rate={hits/n
   <h2>Generation metrics: did the LLM use the text correctly?</h2>
 
   <p>
+    Good retrieval does not guarantee a good answer. The LLM is a text generator. It writes what is likely to come next,
+    and it has no built-in rule that keeps it inside the chunks. With the right text in the prompt it can still go wrong in two ways.
+    It can state things that the chunks do not say. Or it can write something correct that does not answer what the user asked.
+  </p>
+  <p>
+    Think of an answer as the third corner of a triangle. The other corners are the question and the retrieved chunks.
+    The generation metrics check the two sides that touch the answer. Faithfulness compares the answer with the chunks.
+    Answer relevance compares the answer with the question. Neither one asks whether the answer is true in the real world.
+    They ask whether the LLM did its job with the material it got.
+  </p>
+  <p>
     <strong>Faithfulness (groundedness)</strong> matters most for trust.
     It asks: is every claim in the answer supported by the retrieved context?
     It measures how much of the answer is invented (hallucination, M11.6).
     To compute it, split the answer into single claims and check each one against the chunks. The score is the share of claims that are supported.
-    For example, an answer makes 5 claims and the chunks support 3 of them. Then faithfulness is 3/5 = 0.6.
+    For example, an answer makes 5 claims and the chunks support 3 of them. Then faithfulness is <code class="fx">3/5 = 0.6</code>.
     Such an answer can still sound perfect.
     None of the other metrics on this page finds the two unsupported claims.
+  </p>
+
+  <div class="formula">
+    <div class="math">faithfulness = supported claims / all claims in the answer</div>
+    <ul class="where">
+      <li><code class="fx">claim</code> one single statement of fact, such as "the refund window is 30 days"</li>
+      <li><code class="fx">supported</code> a retrieved chunk says the same thing, or the claim follows directly from a chunk</li>
+    </ul>
+    <div class="plain">
+      <b>In plain words:</b> count the statements in the answer, count how many of them the chunks back up, and divide.
+      Example: 5 claims, 3 supported, faithfulness = 3 / 5 = 0.6. A score of 1 means the answer adds nothing of its own.
+    </div>
+  </div>
+
+  <p>
+    The split into claims is the important step. A whole answer is rarely all right or all wrong. One invented detail inside
+    four correct sentences would pass a yes-or-no check on the whole answer. Counted claim by claim, it lowers the score.
+    Note what faithfulness does not measure: a faithful answer repeats an error that is in your documents, and it still scores 1.
   </p>
   <p>
     <strong>Answer relevance</strong> asks: does the answer actually address the question?
     Suppose the question is "Can I return a sale item?" and the answer is "Returns are free within 30 days." This may be supported by the sources, but it does not answer the question.
     So you need both metrics.
     Faithfulness finds invented facts, and answer relevance finds answers that miss the question.
+    The opposite case also exists: "Yes, sale items can be returned for a year" addresses the question fully, and no chunk says it.
+  </p>
+  <p>
+    The animation below scores one complete example with three numbers. Two are the generation metrics from this section.
+    The third, context relevance, is a retrieval score close to context precision. Watch which of the three scores is low,
+    and what that tells you to change.
   </p>
 
   <figure class="anim" id="fig-triad">
@@ -313,8 +450,23 @@ print(f"recall@3={recall/n:.2f}  precision@3={precision/n:.2f}  hit rate={hits/n
     });
   </script>
 
+  <p>
+    In the animation, the search score and the answer relevance score were fine. Only groundedness was low, and it pointed at
+    one unsupported claim. That is the benefit of separate scores: the low one names the step to fix.
+  </p>
+
   <h2>Letting an LLM do the scoring (RAGAS)</h2>
 
+  <p>
+    The metrics so far need judgments that code cannot make with string comparison. "Does this chunk support this claim?" is a
+    reading task. So is "does this answer address this question?". A person can do it, but not for 100 questions after every change.
+  </p>
+  <p>
+    The idea is to give that reading task to a language model. You send it the question, the chunks and the answer, with a
+    narrow instruction such as "list the claims, and say for each one whether the context supports it". Your code then counts
+    the verdicts. For these two checks the judge does not need to know the right answer. It only compares two texts that are both in its prompt,
+    which is an easier task than answering the question.
+  </p>
   <p>
     It takes a lot of work to label the relevant chunks for every question by hand.
     So many teams let an LLM do the scoring (<a href="../m11-llm-era/llm-benchmarks-and-evaluation.html">LLM-as-a-judge (M11.4)</a>). The Python library RAGAS made this popular.
@@ -341,6 +493,8 @@ print(f"recall@3={recall/n:.2f}  precision@3={precision/n:.2f}  hit rate={hits/n
   </ul>
   <p>
     Even an automatic test with some errors is better than no test.
+    The reason is that you use it for comparison. If the judge is too generous by the same amount for both versions,
+    the difference between them still points in the right direction.
   </p>
 
   <div class="realnum callout">
@@ -471,6 +625,7 @@ print(f"faithfulness:     {sum(faith)/len(faith):.2f}")  # the answer step
 </main>
 <script src="../assets/js/manifest.js"></script>
 <script src="../assets/js/site.js"></script>
+<script defer src="../assets/js/highlight.js"></script>
 <script src="../assets/js/stepplayer.js"></script>
 </body>
 </html>

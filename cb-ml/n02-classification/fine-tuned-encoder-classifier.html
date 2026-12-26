@@ -54,6 +54,30 @@
     </dl>
   </div>
 
+  <h2>The task, and the idea behind the approach</h2>
+
+  <p>
+    The task is to give each support ticket one of 11 intents.
+    The cheaper approaches in this module keep the language model fixed and train only a small classifier on top.
+    That sets a ceiling. If the fixed model sees two intents as the same, no classifier on top can separate them.
+  </p>
+  <p>
+    Fine-tuning removes the ceiling by letting the language model itself change.
+    Think of hiring a fluent reader who has never seen your ticket categories. You do not teach this person to read.
+    You show a few thousand labeled tickets, and the person learns which details matter for your labels.
+    The pretrained encoder is that reader: it already knows grammar, word meaning and context. Training adjusts all of that knowledge slightly towards one question, "which intent is this?".
+  </p>
+  <p>
+    What goes in is a ticket as text. What comes out is one raw score per intent, which a last step turns into probabilities.
+    The usual wrong first guess is that fine-tuning means training a network from scratch, with millions of examples and days of compute.
+    It does not. The network starts from pretrained weights, so a few thousand labels and under an hour on one graphics card are enough.
+  </p>
+  <p>
+    The price is that every part of the model can now go wrong at once. The remaining decisions are about control:
+    what the model reads when a text is too long, what counts as an error during training, which saved version you keep, and where you put the cut-off.
+    Each section below is one of those decisions.
+  </p>
+
   <h2>Pipeline at a glance</h2>
 
   <p>
@@ -106,6 +130,7 @@
     Fine-tuning takes one vector that summarizes the whole sequence (a pooled representation).
     It attaches a small linear layer (the head) with random starting weights.
     It then trains everything together (end to end) with a small learning rate, which means each training step changes the weights only slightly.
+    The small steps matter. Large steps would overwrite what the encoder learned in pretraining, and that knowledge is the reason to use it.
     The encoder (the body) keeps most of what it learned before. The head changes a lot, because it starts from random values.
     <a href="../m08-fine-tuning/transfer-learning-and-heads.html">Transfer Learning &amp; Heads</a> explains why this works so well, and the options for freezing some layers.
     <a href="../m08-fine-tuning/the-finetune-recipe.html">The Fine-tune Recipe</a> covers the data-first recipe and which hyperparameters matter most.
@@ -115,6 +140,11 @@
   </p>
 
   <h2>Model + head</h2>
+
+  <p>
+    Two choices come first: which pretrained encoder to start from, and what shape the output has.
+    The encoder sets the limits for speed, text length and languages. The output shape depends on one question: can a ticket have more than one label?
+  </p>
 
   <p>
     In late 2026, most teams fine-tune one of two encoder families for English classification:
@@ -137,11 +167,32 @@
   </p>
 
   <p>
-    The multiclass model turns its raw scores (logits) into probabilities that sum to 1 with a softmax.
+    The head outputs one raw score per label, and the two task types read those scores differently.
+    In a multiclass task the labels compete: exactly one is correct, so raising one probability must lower the others.
+    In a multilabel task each label is its own yes/no question, and several can be "yes" at once.
+    The multiclass model turns its raw scores (logits) into probabilities that sum to 1 with a softmax
+    (<a href="../m03-neural-nets/softmax-and-cross-entropy.html">Softmax &amp; Cross-Entropy, M3.2</a>).
     For multilabel, set <code>problem_type="multi_label_classification"</code>.
     The model then gives each label its own yes/no probability (a sigmoid) and trains with binary cross-entropy (BCE, <code>BCEWithLogitsLoss</code> in PyTorch).
     Labels must now be lists with a 1.0 for each label that applies and 0.0 for the rest (multi-hot).
-    The code creates both versions.
+  </p>
+
+  <div class="formula">
+    <div class="math">σ(z) = 1 / (1 + e<sup>−z</sup>)</div>
+    <ul class="where">
+      <li><code class="fx">σ(z)</code> the sigmoid: the probability that this one label applies, between 0 and 1</li>
+      <li><code class="fx">z</code> the logit (raw score) of that label; any number, positive or negative</li>
+      <li><code class="fx">e</code> the constant 2.718…</li>
+    </ul>
+    <div class="plain">
+      <b>In plain words:</b> the sigmoid squeezes one score into the range 0 to 1 and looks at no other label.
+      A score of 0 gives 0.5. A score of 2 gives <code class="fx">1 / (1 + 0.135) ≈ 0.88</code>, and a score of −2 gives 0.12.
+      Two labels with scores 2 and 2 both get 0.88. A softmax would give each of them 0.5.
+    </div>
+  </div>
+
+  <p>
+    The code creates both versions. Only the last argument differs.
   </p>
 
 <pre><code>import torch
@@ -174,6 +225,12 @@ print(sum(p.numel() for p in model.parameters()) / 1e6)
 # about 150 (million parameters)</code></pre>
 
   <h2>Tokenize</h2>
+
+  <p>
+    The model does not read characters. A tokenizer first splits the text into tokens and replaces each by a number.
+    Two practical problems follow. The model has a fixed maximum number of tokens, and its cost grows with the length of the input.
+    So you must decide how much of each text the model sees, and which part to drop when a text is too long.
+  </p>
 
   <p>
     First check how long your texts are in tokens. Then choose <code>max_length</code>, the longest input the model will read.
@@ -233,12 +290,19 @@ collator = DataCollatorWithPadding(tok, pad_to_multiple_of=8)</code></pre>
   <h2>Evaluate</h2>
 
   <p>
+    Training runs for several passes over the data, and the model is not always best at the end. After a point it starts to memorize training tickets.
+    So you score the model on validation data after every pass and keep the best version.
+    That makes the choice of score important: the score you select on is the behavior you get.
+  </p>
+
+  <p>
     You write a function, <code>compute_metrics</code>, and the Trainer calls it after each evaluation.
     It receives the model's logits and the correct (gold) labels for the whole evaluation set, and returns a dict of scores.
     The Trainer logs the scores.
     With <code>metric_for_best_model</code> set, it also uses one of them to keep the best saved version of the model (checkpoint).
     Select on macro-F1 (the plain average of per-class F1 scores), not on loss or accuracy, so rare intents count as much as common ones.
     The metrics lesson (<a href="../n07-evaluation/classification-metrics.html">N7.2</a>) defines each score.
+    The first function below is for multiclass: it takes the highest logit per ticket as the prediction. The second is for multilabel: it applies the sigmoid and a threshold of 0.5.
   </p>
 
 <pre><code>from sklearn.metrics import f1_score, accuracy_score
@@ -263,9 +327,16 @@ def compute_metrics_multilabel(eval_pred, threshold=0.5):
   <h2>Loss</h2>
 
   <p>
+    A model learns exactly what its error score rewards. If that score ignores rare classes, so will the model.
+    This section changes the error score so that the tickets you care about count more.
+  </p>
+
+  <p>
     The loss is the error score that training tries to lower. The default is cross-entropy (CE), which is high when the model gives the correct class a low probability.
     Every ticket counts the same, so frequent classes make up most of the total.
     The model can lower the loss while still missing many tickets of rare classes (low recall).
+    Here is the size of the problem. In a batch of 32 tickets, about 7 are <code>delivery_late</code> and, on average, fewer than 1 is <code>double_charge</code>.
+    About half of the training steps therefore contain no double charge at all.
     Two changes are common:
   </p>
 
@@ -273,6 +344,41 @@ def compute_metrics_multilabel(eval_pred, threshold=0.5):
     <li><strong>Class weights</strong> multiply each example's loss by a weight for its class. Rarer classes get a higher weight, so mistakes on them cost more. A common weight is one divided by the class frequency. A square root on top keeps the weights from getting extreme. In our data, <code>double_charge</code> (2% of tickets) then gets a weight of 2.1 and <code>delivery_late</code> (21%) gets 0.65.</li>
     <li><strong>Focal loss</strong> multiplies each example's loss by (1 − p<sub>t</sub>)<sup>γ</sup>. Here p<sub>t</sub> is the probability the model gives the true class. With γ (gamma) = 2, an example the model already gets right with p<sub>t</sub> = 0.9 has its loss multiplied by 0.01. One with p<sub>t</sub> = 0.1 keeps 0.81 of its loss. Training then focuses on the hard examples. Start with γ = 2.</li>
   </ul>
+
+  <div class="formula">
+    <div class="math">w(class) = √( N / (K × n<sub>class</sub>) )</div>
+    <ul class="where">
+      <li><code class="fx">w(class)</code> the factor that multiplies the loss of every ticket of this class</li>
+      <li><code class="fx">N</code> the number of training tickets</li>
+      <li><code class="fx">K</code> the number of classes, here 11</li>
+      <li><code class="fx">n<sub>class</sub></code> the number of training tickets of this class, so <code class="fx">n<sub>class</sub> / N</code> is its share</li>
+    </ul>
+    <div class="plain">
+      <b>In plain words:</b> one divided by (number of classes times class share), then the square root.
+      For <code>double_charge</code> with a share of 0.02: <code class="fx">1 / (11 × 0.02) = 4.5</code> and <code class="fx">√4.5 ≈ 2.1</code>.
+      For <code>delivery_late</code> with a share of 0.214: <code class="fx">1 / (11 × 0.214) = 0.42</code> and <code class="fx">√0.42 ≈ 0.65</code>.
+    </div>
+  </div>
+
+  <p>
+    Focal loss starts from a different observation. Most tickets are easy, and after the first epoch the model gets them right with high confidence.
+    Each easy ticket still adds a small loss, and thousands of small losses outweigh the few large ones from hard tickets.
+    Focal loss shrinks the loss of an example by how confident the model already is. It does not look at the class at all.
+  </p>
+
+  <div class="formula">
+    <div class="math">focal loss = (1 − p<sub>t</sub>)<sup>γ</sup> × CE</div>
+    <ul class="where">
+      <li><code class="fx">p<sub>t</sub></code> the probability the model gives the true class of this example</li>
+      <li><code class="fx">1 − p<sub>t</sub></code> how far the model is from being sure of the right answer</li>
+      <li><code class="fx">γ</code> gamma, the strength of the effect; 0 switches it off and gives plain cross-entropy</li>
+      <li><code class="fx">CE</code> the cross-entropy of this example, <code class="fx">−log(p<sub>t</sub>)</code></li>
+    </ul>
+    <div class="plain">
+      <b>In plain words:</b> multiply the usual loss by a factor that is near 0 for examples the model already gets right and near 1 for examples it gets wrong.
+      With γ = 2: <code class="fx">(1 − 0.9)<sup>2</sup> = 0.01</code> and <code class="fx">(1 − 0.1)<sup>2</sup> = 0.81</code>.
+    </div>
+  </div>
 
   <p>
     Both go in a <code>Trainer</code> subclass that overrides <code>compute_loss</code>.
@@ -309,6 +415,13 @@ class ClassBalancedTrainer(Trainer):
         return (loss, outputs) if return_outputs else loss</code></pre>
 
   <h2>Train</h2>
+
+  <p>
+    Training repeats one step many times: take a batch of tickets, compute the loss, and move every weight a little in the direction that lowers it
+    (<a href="../m03-neural-nets/gradient-descent-training-loop.html">The Training Loop, M3.3</a>).
+    The settings below control how big those moves are and how long training runs.
+    Fine-tuning is sensitive to them because the starting point is valuable: too large a move destroys pretrained knowledge, and too small a move never adapts it.
+  </p>
 
   <p>
     These are typical starting points for base-size encoders on a few thousand short texts:
@@ -370,6 +483,12 @@ tok.save_pretrained("models/intent-modernbert-v1")</code></pre>
   <h2>Thresholds</h2>
 
   <p>
+    A probability is not yet a decision. Something must turn "0.34 for <code>double_charge</code>" into yes or no.
+    The cut-off you choose trades two errors against each other. A low cut-off finds more real cases and raises more false alarms. A high cut-off does the opposite.
+    No single value is right for every label, because labels differ in how rare they are and in what a miss costs.
+  </p>
+
+  <p>
     A multilabel model outputs an independent probability per label.
     You say "yes" to a label when its probability is above a cut-off, the threshold.
     A cut-off of 0.5 is rarely the best for every label.
@@ -404,6 +523,13 @@ json.dump(thresholds, open("models/intent-ml-v1/thresholds.json", "w"), indent=2
   <h2>Hierarchical labels</h2>
 
   <p>
+    A flat list of labels treats every mistake as equally bad. In a hierarchy that is not true.
+    Confusing a refund with a double charge still sends the ticket to Billing. Confusing it with a late delivery sends it to the wrong department.
+    A hierarchy also offers a fallback: when the model is unsure of the exact intent, the department may still be certain.
+    The question is how to make the model use this structure.
+  </p>
+
+  <p>
     Sometimes labels sit inside larger groups. Suppose each intent belongs to a department:
   </p>
 
@@ -429,6 +555,7 @@ json.dump(thresholds, open("models/intent-ml-v1/thresholds.json", "w"), indent=2
   <p>
     This code builds the second design.
     One encoder feeds a department head and an intent head. The two losses are added, and the department loss counts half.
+    Because both heads train the same encoder, the department signal also helps intents with few examples: the encoder learns "this is a billing ticket" from every billing ticket.
   </p>
 
 <pre><code>import torch.nn as nn
@@ -462,6 +589,11 @@ class TwoLevelClassifier(nn.Module):
         return {"loss": loss, "dept_logits": dept_logits, "intent_logits": intent_logits}</code></pre>
 
   <h2>Infer</h2>
+
+  <p>
+    Inference means running the trained model on new tickets. Nothing is learned here, so the only goals are correct output and speed.
+    Correct output depends on one rule: the model must see text prepared exactly as in training. Speed comes mostly from batching, which processes many tickets in one pass.
+  </p>
 
   <p>
     The <code>pipeline</code> is the quickest way to serve.
@@ -664,5 +796,6 @@ def classify_long(text: str, window: int = 512, stride: int = 64) -&gt; str:
 </main>
 <script src="../assets/js/manifest.js"></script>
 <script src="../assets/js/site.js"></script>
+<script defer src="../assets/js/highlight.js"></script>
 </body>
 </html>

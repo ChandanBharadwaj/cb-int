@@ -48,7 +48,42 @@
     </dl>
   </div>
 
+  <h2>The task and the idea behind the approach</h2>
+
+  <p>
+    The input is a pile of free text. The output is a small table of numbers that a person can read in a minute.
+    The first idea most teams have is one sentiment label per text, then an average per product. That hides the useful part.
+    A review that praises delivery and complains about quality averages to "neutral", and the product team learns nothing.
+  </p>
+  <p>
+    So the system works at a finer level. It splits every text into opinions, and each opinion has two parts: the thing it is
+    about (the aspect) and the direction (positive, neutral or negative). One review can give several opinions.
+    Counting opinions per product, aspect and day then gives sentences a team can act on, such as "quality complaints for the
+    jacket doubled this week".
+  </p>
+  <p>
+    Three ideas shape the rest of the page:
+  </p>
+  <ol>
+    <li><strong>Small models label everything.</strong> With millions of texts per night, the price of one prediction decides the
+    design. A small model that only reads text and outputs labels (an encoder) costs a tiny fraction of a large language model
+    (LLM) call. The LLM is used where its quality pays off: to suggest training labels and to check a nightly sample.</li>
+    <li><strong>The product is the total, not the single label.</strong> Nobody reads one prediction. People read counts and
+    shares. So a wrong label matters only when it shifts a total, and things that shift totals matter a lot: copies of the same
+    text, a rerun that counts a night twice, or a new model that scores differently.</li>
+    <li><strong>A fixed list finds only what you expected.</strong> The aspect list covers the known questions. A separate step
+    groups similar texts to find themes that nobody put on the list.</li>
+  </ol>
+  <p>
+    The data moves through three levels of tables. Raw texts land in bronze. Cleaned texts and the model's labels are in silver.
+    The counts for dashboards are in gold. Each level is stored per day, so one day can be computed again without touching the others.
+  </p>
+
   <h2>Scenario and requirements</h2>
+
+  <p>
+    The requirements below decide most of the design. Read the third column: each target rules some designs out.
+  </p>
 
   <div class="realnum callout">
     <div class="co-head">Illustrative numbers</div>
@@ -115,6 +150,13 @@
 
   <h2>Offline path</h2>
 
+  <p>
+    The nightly path above only applies models. It does not say where the models come from. Public models do not know your
+    aspect list or your customers' wording, so both models are trained on your own texts. Training needs labeled examples, and
+    labeling by hand in 15 languages is slow. The loop below shortens it: the expensive LLM labels a few thousand examples
+    once, and the cheap models copy that behavior for millions of texts every night.
+  </p>
+
   <p>This loop trains the two models. An LLM suggests labels, people correct them, and small models learn from the result. When a new model is better, it also processes the old texts again, so that charts stay comparable.</p>
 
   <div class="flow-title">Offline: data → labels → train → eval → deploy → monitor → retrain</div>
@@ -161,17 +203,26 @@
   <h3>Ingest, dedup and language ID</h3>
 
   <p>
+    This stage answers two questions before any model runs: is this text a copy, and which language is it?
+    Both come first because both are cheap, and both change what the later stages count.
+  </p>
+
+  <p>
     Raw feedback lands in the bronze table, with one partition per day. The table format is Delta Lake: files in a data lake with transactions, like a database table. Duplicates are common,
     and each copy is counted again. For example, one review is published on several sites, a survey answer is
     pasted twice, or a bot posts the same text many times.
   </p>
 
   <p>
+    A hash is a short fingerprint of a text. Equal texts always give equal fingerprints, so Spark can find copies by grouping
+    on the fingerprint. It does not need to compare every text with every other text.
     Exact duplicates have the same hash after lowercasing and cleaning spaces. The code below removes them. It must not remove too much, though. "Great product, thanks!" is written by many
     different customers, and each of them counts. So the code compares only texts about the same product. For short texts, it also requires the same author.
   </p>
 
   <p>
+    A hash finds only exact copies. One changed character gives a completely different hash, so a copy with an extra word
+    passes this check.
     For near-duplicates within the day, add MinHash locality-sensitive hashing (LSH). It finds texts
     that share most of their words without comparing every pair (<a href="../n05-similarity-search/semantic-similarity-and-dedup.html">Semantic Similarity &amp; Dedup, N5.1</a>).
   </p>
@@ -180,6 +231,13 @@
     Next, fastText, a small and fast text classifier, detects the language. It runs in a pandas user-defined function (UDF): your Python function, which gets many rows at once instead of one. The model
     loads once per Python worker, not once per row
     (<a href="../../atlas/spark/udfs.html">why pandas UDFs</a>).
+    The language is stored as a column. Later stages use it to report quality per language, and to notice when the mix of
+    languages changes.
+  </p>
+
+  <p>
+    In the code below, read the <code>silver</code> chain from top to bottom: normalize the text, drop very short texts,
+    hash, remove copies, then detect the language. The last line replaces only tonight's partition.
   </p>
 
 <pre><code>import pandas as pd
@@ -217,7 +275,14 @@ silver.write.format("delta").mode("overwrite").option("replaceWhere", f"ds = '{D
   <p>
     Aspect-based sentiment analysis (ABSA) answers "positive or negative <em>about what</em>". Take "Delivery
     was quick but the jacket's zip broke in a week". It is positive on delivery and negative on quality. If a
-    model gives one label for the whole text, it says "neutral" and you lose both facts. Two models run one after the other:
+    model gives one label for the whole text, it says "neutral" and you lose both facts.
+  </p>
+  <p>
+    The task has two different parts, so it uses two models. Finding the aspect is a search inside the text: which words name
+    something a customer can have an opinion about? Judging it is a classification: given the text and one aspect, which of
+    three labels fits? The second model reads the same sentence once per aspect. The aspect it gets as a second input tells it
+    which part of the sentence to judge. That is how one sentence can get "positive" for delivery and "negative" for quality.
+    Two models run one after the other:
   </p>
   <ol>
     <li>GLiNER is a small model that finds words of the types you name. Here the types are a fixed list of aspects (<a href="../n03-extraction/ner-and-gliner-pipelines.html">NER &amp; GLiNER Pipelines, N3.1</a>). In the example it finds "Delivery" (delivery) and "zip" (product quality).</li>
@@ -230,6 +295,12 @@ silver.write.format("delta").mode("overwrite").option("replaceWhere", f"ds = '{D
     To run this on many machines, the code uses Spark's <code>mapInPandas</code>. Spark splits the table into parts and starts one task per part. Loading a model takes far longer than one prediction, so the
     models load once at the start of the task. Then the task reads its rows in batches and sends each batch to the GPU. One review can give several output rows (one per aspect), and <code>mapInPandas</code> allows
     that. If your model gives exactly one output per row, Spark's <code>predict_batch_udf</code> is shorter.
+  </p>
+
+  <p>
+    The code has two functions. <code>absa_batch</code> holds the logic for one batch: find aspects, build one (text, aspect)
+    pair per aspect found, classify all pairs. <code>absa_partition</code> is the wrapper that Spark calls once per task. It loads the
+    models, then passes batch after batch to the first function.
   </p>
 
 <pre><code>from typing import Iterator
@@ -273,6 +344,11 @@ aspects.write.format("delta").mode("overwrite").option("replaceWhere", f"ds = '{
   <h3>Alternatives: Ray Data, or one machine</h3>
 
   <p>
+    Spark is not the only way to run a model over a large table. The job needs two things: split the rows over workers, and keep
+    a loaded model in each worker. Any tool that does both can run the same <code>absa_batch</code> function.
+  </p>
+
+  <p>
     Ray Data is a Python library for the same kind of job. It starts a pool of actors (long-lived worker
     processes). Each actor keeps the models on its GPU and processes one batch after another. If the data is
     already in Parquet files, this is often easier than setting up Spark for GPUs. The catch: a Delta table also consists of Parquet files, but its folder still holds old versions of the data.
@@ -280,9 +356,11 @@ aspects.write.format("delta").mode("overwrite").option("replaceWhere", f"ds = '{
   </p>
 
   <p>
-    But first calculate whether you need several machines at all. Each text needs one pass to find the aspects and about 2.5 passes for their sentiment. So 3M documents at 3.5 model passes each is about 10M passes. At an
+    But first calculate whether you need several machines at all. A pass is one run of a model over one input.
+    Each text needs one pass to find the aspects and about 2.5 passes for their sentiment, because an average text mentions about 2.5 aspects (illustrative). So 3M documents at 3.5 model passes each is about 10M passes. At an
     illustrative 1,500 passes per second on one GPU, that takes under two hours on one machine with Hugging
-    Face <code>datasets.map</code>. Several machines are worth the extra complexity for backfills, or when the
+    Face <code>datasets.map</code>. The arithmetic: <code class="fx">3M × 3.5 = 10.5M passes</code>, and
+    <code class="fx">10.5M / 1,500 per second = 7,000 seconds ≈ 1.9 hours</code>. Several machines are worth the extra complexity for backfills, or when the
     data and the other steps are already in Spark.
   </p>
 
@@ -313,7 +391,15 @@ out.write_parquet(f"s3://lake/export/aspect_sentiment/ds={DS}/")
   <h3>Topic discovery: themes nobody has a category for</h3>
 
   <p>
-    The fixed list of aspects finds only what you thought of in advance. Topic discovery looks for the rest, in three steps:
+    The fixed list of aspects finds only what you thought of in advance. A new kind of complaint, such as a login bug after
+    an app update, has no name on the list yet. The aspect models put it under a broad aspect or under <code>overall</code>,
+    and nobody sees that it is new.
+  </p>
+  <p>
+    Topic discovery needs no list. It relies on one fact: texts about the same problem use similar words and meanings, so
+    their embeddings are close together. Many texts close together form a group (a cluster), and a cluster is a candidate theme.
+    The remaining question is whether the theme is new. To answer it, the code compares the cluster with the themes it already knows.
+    Topic discovery looks for the rest, in three steps:
   </p>
   <ol>
     <li>Turn each negative text of tonight into an embedding, a vector that represents its meaning.</li>
@@ -325,6 +411,13 @@ out.write_parquet(f"s3://lake/export/aspect_sentiment/ds={DS}/")
     examples. An LLM can suggest a name for it. Clustering and topic models are
     covered in <a href="../n05-similarity-search/clustering-and-text-matching.html">Clustering &amp; Text Matching, N5.2</a> and
     <a href="../n03-extraction/relations-linking-and-topics.html">Relations, Entity Linking &amp; Topics, N3.4</a>.
+  </p>
+
+  <p>
+    In the code, the center of a cluster (the centroid) is the average of its vectors, scaled back to length 1. All vectors then have length 1, so the dot
+    product of two of them is their cosine similarity: 1 means the same direction, 0 means unrelated. A cluster counts as new
+    when its best similarity to any known theme is below <code>max_sim</code>. It must also hold at least
+    <code>min_size</code> texts, so that three similar complaints do not become a theme.
   </p>
 
 <pre><code>from bertopic import BERTopic
@@ -362,7 +455,31 @@ def emerging_themes(neg_docs: list[str], known_centroids: np.ndarray, min_size: 
   <p>
     Dashboards read the gold table, with one row per product, aspect, region and day. Each row holds
     the count as well as the net sentiment, so readers can see when a number comes from only twelve reviews. The SQL below computes it. In the code, positive counts as 1, neutral as 0 and negative as -1, and the average is the net sentiment.
-    Example: 5 positive, 2 neutral and 3 negative mentions give (5 - 3) / 10 = 0.2. The negative share is 3 / 10 = 30%.
+    Example: 5 positive, 2 neutral and 3 negative mentions give <code class="fx">(5 − 3) / 10 = 0.2</code>. The negative share is <code class="fx">3 / 10 = 30%</code>.
+  </p>
+
+  <div class="formula">
+    <div class="math">net sentiment = (positive − negative) / mentions</div>
+    <ul class="where">
+      <li><code class="fx">positive</code> the number of mentions labeled positive</li>
+      <li><code class="fx">negative</code> the number of mentions labeled negative</li>
+      <li><code class="fx">mentions</code> all mentions for this product, aspect, region and day, neutral ones included</li>
+    </ul>
+    <div class="plain">
+      <b>In plain words:</b> the share of positive mentions minus the share of negative mentions. The result is between −1
+      (all negative) and 1 (all positive). Example: 5 positive, 2 neutral and 3 negative give 0.5 − 0.3 = 0.2.
+    </div>
+  </div>
+
+  <p>
+    Net sentiment is good for a chart, but it hides one case. Extra praise can cancel extra complaints: 30 positive and 30 negative
+    mentions give 0, and so do 50 positive and 50 negative. So the table also stores the negative share on its own, and the alert below uses that.
+  </p>
+
+  <p>
+    An alert must answer "is today unusual for this product?". A fixed limit, such as "alert above 25% negative", does not
+    work. One product is always near 30% and would alert every night. Another is always near 5%, and a jump to 20% would pass
+    unnoticed. So each product and aspect is compared with its own recent past.
   </p>
 
   <p>
@@ -371,9 +488,34 @@ def emerging_themes(neg_docs: list[str], known_centroids: np.ndarray, min_size: 
     products would cause alerts every night by chance. Even with 30 mentions, a negative share of 20% has a margin of about 14 points.
   </p>
 
+  <div class="formula">
+    <div class="math">z = (today − mean) / std</div>
+    <ul class="where">
+      <li><code class="fx">today</code> today's negative share for one product, region and aspect</li>
+      <li><code class="fx">mean</code> the average negative share of the same series over the last 28 days</li>
+      <li><code class="fx">std</code> the standard deviation of those 28 values: how much the share normally moves from day to day</li>
+    </ul>
+    <div class="plain">
+      <b>In plain words:</b> how many "normal daily movements" today is away from the usual value. Example: the usual share is
+      0.12 and it normally moves by 0.03. Today it is 0.30. Then z = (0.30 − 0.12) / 0.03 = 6, far outside a normal day.
+    </div>
+  </div>
+
+  <p>
+    The 14 points come from the usual formula for the margin of a share:
+    <code class="fx">1.96 × √(0.2 × 0.8 / 30) ≈ 0.14</code>. With few mentions, the measured share itself is uncertain.
+  </p>
+
   <p>
     The catch is the number of tests. A z-score above 3 has a chance of about 0.135% on a normal day. But 5,000 products with 8 aspects are 40,000 tests per night, so about 54 false alerts are expected.
     So raise the limits for large catalogs, or send alerts only for products and aspects that a team watches.
+    The arithmetic: <code class="fx">5,000 × 8 = 40,000 tests</code> and <code class="fx">40,000 × 0.00135 ≈ 54</code>.
+  </p>
+
+  <p>
+    Two code blocks follow. The SQL builds tonight's rows of the gold table. The Python function then computes the z-score per
+    series and keeps the rows that pass both rules. Its test data has three products: one real spike, one small movement,
+    and one large share from very few mentions. Check which of them should alert before you read the output.
   </p>
 
 <pre data-lang="sql"><code>-- tonight's partition only; written to gold.aspect_daily with replaceWhere on ds
@@ -422,16 +564,20 @@ print(spike_alerts(daily, "2026-12-01").round(2).to_string(index=False))
   <h3>Streaming variant: Kafka and Structured Streaming</h3>
 
   <p>
-    Some signals cannot wait for the morning. An app release that breaks checkout produces a burst of
+    The nightly job answers "what changed yesterday?". Some signals cannot wait for the morning. An app release that breaks checkout produces a burst of
     one-star reviews within minutes. The streaming job reads new feedback from Kafka as it arrives. It collects a small batch every two minutes (a micro-batch) and runs the same
-    <code>absa_partition</code> function on it. To remove duplicates, Spark must remember the ids it has seen. The watermark limits this to one hour, so memory does not grow forever. The results go to a separate silver table for the stream. A small
+    <code>absa_partition</code> function on it. To remove duplicates, Spark must remember the ids it has seen. The watermark limits this to one hour, so memory does not grow forever.
+    A watermark is a time limit for late data: the job stops waiting for events that are older than the limit.
+    The results go to a separate silver table for the stream. A small
     alert job reads that table every few minutes
     (<a href="../../atlas/spark/structured-streaming.html">Structured Streaming</a>).
   </p>
 
   <p>
-    One detail matters for correct counts. The checkpoint stores how far the job has read. If the job crashes after writing a batch but before saving the checkpoint, Spark runs the same batch again.
-    A plain append would then write the rows twice. So <code>foreachBatch</code> alone gives at-least-once output. The two <code>txn</code> options fix this: Delta remembers the last batch number of this job and skips a batch it already has.
+    One detail matters for correct counts. A nightly job that fails is run again and overwrites its partition. A stream has
+    no such partition to overwrite: it appends all day. So the question "what happens after a crash?" needs its own answer.
+    The checkpoint stores how far the job has read. If the job crashes after writing a batch but before saving the checkpoint, Spark runs the same batch again.
+    A plain append would then write the rows twice. So <code>foreachBatch</code> alone gives at-least-once output: every row is written, but some may be written more than once. The two <code>txn</code> options fix this: Delta remembers the last batch number of this job and skips a batch it already has.
     Another way is a <code>MERGE</code> on <code>doc_id</code>, aspect and mention.
   </p>
 
@@ -462,6 +608,11 @@ def process(batch_df, batch_id: int) -&gt; None:
 
   <h2>Model choices</h2>
 
+  <p>
+    Each stage has a first choice and a simpler fallback. The pattern is the same in every row: prefer a small model that is
+    trained for one job, and keep a version that needs no training data for the first release.
+  </p>
+
   <table class="libs">
     <tr><th>Stage</th><th>First choice</th><th>Fallback</th><th>Why</th></tr>
     <tr><td>Aspect extraction</td><td>GLiNER fine-tuned on verified aspect spans</td><td>Zero-shot GLiNER with aspect names; keyword lists per aspect</td><td>To add an aspect, you add a name to the list. The model also returns the exact words, which dashboards can show as evidence.</td></tr>
@@ -472,6 +623,13 @@ def process(batch_df, batch_id: int) -&gt; None:
 
   <h2>Evaluation plan</h2>
 
+  <p>
+    The system can be wrong at two levels, and each needs its own test. A single label can be wrong, which the per-item metrics
+    measure. A total can be wrong even when most labels are right, because errors that all point the same way add up.
+    A third question is whether quality holds after release, when no human labels arrive. The plan below covers all three.
+    F1 is one score that combines how many found items are right (precision) and how many right items are found (recall).
+  </p>
+
   <ul>
     <li><strong>Gold set.</strong> 3,000 texts, with enough from each language and source. Two people mark the aspects and the sentiment per aspect (<a href="../n07-evaluation/eval-design-and-gold-sets.html">Designing an Evaluation &amp; Gold Sets, N7.1</a>).</li>
     <li><strong>Metrics per item.</strong> For aspect extraction: did the model find the right words (span F1) and the right category (<a href="../n07-evaluation/extraction-metrics.html">Extraction Metrics, N7.3</a>)? For sentiment: macro-F1 per aspect and per language (<a href="../n07-evaluation/classification-metrics.html">Classification Metrics, N7.2</a>). For both models together, an (aspect, sentiment) pair counts as right only if both parts are right.</li>
@@ -480,6 +638,12 @@ def process(batch_df, batch_id: int) -&gt; None:
   </ul>
 
   <h2>Cost and latency budget</h2>
+
+  <p>
+    The table compares two ways to label one million documents: small encoders on a GPU, or one LLM call per document.
+    For the encoders, the cost is GPU time, so the calculation is passes divided by passes per second. For the LLM, the cost is
+    tokens, so it is tokens multiplied by the price per token. Watch how the gap grows from the nightly run to the backfill.
+  </p>
 
   <table class="libs">
     <tr><th>Item</th><th>Per million documents (illustrative)</th></tr>
@@ -611,5 +775,6 @@ def process(batch_df, batch_id: int) -&gt; None:
 </main>
 <script src="../assets/js/manifest.js"></script>
 <script src="../assets/js/site.js"></script>
+<script defer src="../assets/js/highlight.js"></script>
 </body>
 </html>

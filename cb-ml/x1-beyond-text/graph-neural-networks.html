@@ -9,10 +9,9 @@
   <link rel="stylesheet" href="../assets/styles.css">
   <link rel="stylesheet" href="../assets/css/chrome.css">
   <link rel="stylesheet" href="../assets/viz/viz.css">
-  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/styles/github-dark.min.css">
-  <script defer src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js"></script>
   <script defer src="../assets/js/manifest.js"></script>
   <script defer src="../assets/js/site.js"></script>
+  <script defer src="../assets/js/highlight.js"></script>
   <script defer src="../assets/js/page.js"></script>
   <script src="../assets/viz/viz.js"></script>
 </head>
@@ -50,6 +49,7 @@
     <nav class="toc" aria-label="On this page">
       <div class="toc__title">On this page</div>
       <ol>
+        <li><a href="#map">The idea: a row plus its surroundings</a></li>
         <li><a href="#graphs">Graphs in your own database</a></li>
         <li><a href="#features">First step: graph columns with SQL</a></li>
         <li><a href="#message-passing">Message passing by hand</a></li>
@@ -62,8 +62,29 @@
       </ol>
     </nav>
 
+    <h2 id="map">The idea: a row plus its surroundings</h2>
+    <p>
+      Most models treat every row as if it stood alone. They look at the columns of one account and return a score. That works as long as the answer is in the columns.
+      It fails when the answer is in the company a row keeps. A fraud ring is the standard example: each account is built to look normal, and only the group gives it away.
+    </p>
+    <p>
+      Every method on this page does the same thing in a different way. It adds information about the neighbors to the row, so that a model can use it.
+    </p>
+    <ol>
+      <li><strong>Graph columns:</strong> you decide what to count about the neighbors, and SQL counts it. An ordinary model uses the new columns.</li>
+      <li><strong>Message passing:</strong> every node mixes its neighbors’ numbers into its own, and this is repeated to reach further.</li>
+      <li><strong>A graph neural network:</strong> message passing in which training decides how the numbers are mixed, so you do not have to know the pattern in advance.</li>
+    </ol>
+    <p>
+      The second half of the page is about testing. Connected rows influence each other, so the usual random split into training and test rows gives scores that are too good.
+    </p>
+
     <h2 id="graphs">Graphs in your own database</h2>
-    <p>You already have graphs. Every table with two foreign keys is one.</p>
+    <p>
+      A <strong>graph</strong> is a set of things (nodes) and a set of connections between pairs of them (edges). It is a way to look at data, not a special file format.
+      In a relational database, a row of a link table is an edge, and the two rows it points to are nodes.
+    </p>
+    <p>You already have graphs. Every table with two foreign keys is one. The table below shows four examples.</p>
     <div class="tablewrap">
       <table>
         <thead><tr><th>Data</th><th>Nodes</th><th>Edges</th><th>Typical question</th></tr></thead>
@@ -79,6 +100,9 @@
       Nodes have <strong>features</strong>, which are columns such as account age. Edges can have them too, such as the amount. An edge can have a direction (A paid B) or not (A and B share a device). If there are several kinds of nodes, such as
       users and devices, the graph is called heterogeneous.
     </p>
+    <p>
+      A model on a graph can answer three kinds of questions. They differ in what gets the label: a node, a pair of nodes, or the graph as a whole.
+    </p>
     <div class="ig" role="group" aria-label="Three kinds of graph tasks">
       <div class="ig-cards">
         <div class="ig-card t-1"><div class="ig-h"><i class="ig-i i-user" aria-hidden="true"></i>About a node</div><div class="ig-d">Is this account fraud? One answer per node.</div></div>
@@ -89,9 +113,14 @@
     <p>
       Why not give the graph to a normal network? A table row has a fixed number of columns in a fixed order. Neighbors have neither: one account has 2 partners, another has 5,000, and no order among them means anything.
       You need a method that accepts any number of neighbors in any order.
+      Operations such as count, sum, average and maximum have that property: they give the same result for any order and work for any number of inputs. The rest of the page is built on them.
     </p>
 
     <h2 id="features">First step: graph columns with SQL</h2>
+    <p>
+      Before any new kind of model, try the tools you already have. A <code>GROUP BY</code> over a join is exactly such an order-free summary of the neighbors.
+      Its result is one more column per account, and any model for tables can use it.
+    </p>
     <p>The simplest method is to turn the connections into ordinary columns and give them to boosted trees. Four that often help:</p>
     <ul>
       <li><strong>Degree:</strong> how many partners does the account have?</li>
@@ -99,6 +128,9 @@
       <li><strong>Triangles:</strong> how many of my partners also trade with each other? Rings have many, normal customers few.</li>
       <li><strong>PageRank:</strong> a node is important if important nodes point to it. It is calculated by repeating this rule until the numbers settle. Libraries such as NetworkX have it built in.</li>
     </ul>
+    <p>
+      The first query computes the second column of the list. It joins the login table with itself on the device, so each result row is a pair of accounts that used the same device.
+    </p>
     <div class="codewrap">
       <div class="codewrap__bar"><span class="codewrap__lang">sql</span><span>accounts that share a device</span><button class="copybtn" type="button">Copy</button></div>
 <pre data-lang="sql"><code class="language-sql">-- How many other accounts used the same device in the last 90 days?
@@ -118,6 +150,7 @@ GROUP  BY a.account_id;</code></pre>
     <p>
       Say accounts 1 and 2 share a phone, 2 and 3 share a tablet, and 3 and 4 share a laptop. Then accounts 2 and 3 each have 2 linked accounts, 1 and 4 have one. A
       <strong>recursive</strong> query goes further. It answers: how many hops is each account away from a confirmed fraud case?
+      It starts with the fraud accounts at 0 hops. Then it follows the links from everything found so far, one step per repetition, and stops after three steps.
     </p>
     <div class="codewrap">
       <div class="codewrap__bar"><span class="codewrap__lang">sql</span><span>distance to the nearest fraud case, up to 3 hops</span><button class="copybtn" type="button">Copy</button></div>
@@ -137,14 +170,34 @@ GROUP  BY account_id;</code></pre>
     </div>
     <p>
       If account 1 is confirmed fraud, the result is 1 → 0, 2 → 1, 3 → 2 and 4 → 3. Two catches. A device used by thousands (a library computer, a shared company address) links everyone with everyone: 10,000 users
-      give 100 million rows in the join. Leave out devices with too many users. And use only links and fraud reports that were known at the time of the prediction, as in every feature
+      give <code class="fx">10,000 × 10,000 = 100 million</code> rows in the join. Leave out devices with too many users. And use only links and fraud reports that were known at the time of the prediction, as in every feature
       (<a href="../c1-core-toolkit/feature-engineering.html">Feature Engineering</a>).
     </p>
 
     <h2 id="message-passing">Message passing by hand</h2>
     <p>
-      Hand-made columns only count what you thought of. A GNN learns what to collect. Its basic step is <strong>message passing</strong>: every node combines its own numbers with those of its neighbors. Here are five accounts with one number each, for
-      example how many complaints arrived. A trades with B and C, B with C, C with D, and D with E. We take the average of a node and its partners:
+      Hand-made columns only count what you thought of. If fraudsters change from rings to chains, the triangle column stops working, and somebody has to notice and write a new query.
+      A GNN learns what to collect. Its basic step is <strong>message passing</strong>: every node combines its own numbers with those of its neighbors.
+    </p>
+    <p>
+      Think of it as gossip with fixed rules. In each round, every node tells its direct neighbors its current number. Then every node replaces its number with a
+      summary of what it heard and what it had. Nobody talks to a node two steps away. But in the next round, the neighbor’s number already contains what the neighbor
+      heard, so information travels one step further per round. The simplest summary is the average:
+    </p>
+    <div class="formula">
+      <div class="math">new value = (own value + sum of the partners’ values) / (1 + number of partners)</div>
+      <ul class="where">
+        <li><code class="fx">own value</code> the node’s number before this round</li>
+        <li><code class="fx">partners</code> the nodes directly connected to it</li>
+        <li><code class="fx">1 + number of partners</code> how many numbers are averaged: the node itself and each partner</li>
+      </ul>
+      <div class="plain"><b>In plain words:</b> average your own number with those of your direct partners. All nodes do this at the same time, from the values of the round before.
+        Example: C has 0 and its partners A, B and D have 6, 6 and 0. Its new value is (0 + 6 + 6 + 0) / 4 = 3.</div>
+    </div>
+    <p>
+      Here are five accounts with one number each, for
+      example how many complaints arrived. A trades with B and C, B with C, C with D, and D with E. We take the average of a node and its partners.
+      Only A and B start with complaints. Follow how far their 6 has traveled after each round:
     </p>
     <div class="tablewrap">
       <table>
@@ -162,13 +215,26 @@ GROUP  BY account_id;</code></pre>
       C had no complaints, but after one round its number is 3, because both of its suspicious partners count. D hears about A and B only in round 2, through C. E needs three rounds. So <strong>the number of rounds is the number of hops</strong> a node can see. In a GNN one
       round is one <strong>layer</strong>.
     </p>
+    <p>
+      The chart runs the same five accounts. Press “Next round” three times and compare the circles with the table. Then switch “How to combine the numbers” to
+      sum or largest and start again. The same graph gives different numbers, so the choice of summary is part of the model.
+    </p>
     <div class="viz" id="passing" data-viz="passing"></div>
+    <p>
+      So far nothing was learned. The average is a fixed rule, like the SQL columns. It also throws information away: after one round, A cannot tell which part of its 4 was its own.
+    </p>
     <p>
       Two things turn this into a neural network. Each node has many numbers, not one. And in every layer the numbers are multiplied by a table of weights that training adjusts, followed by a ReLU, which replaces negative values by 0. The weights are the same for
       all nodes, so the model works for a graph of any size. After the last layer, each node has a vector that describes it <em>and</em> its surroundings. A normal last layer turns the vector into a prediction.
+      Training works as in any network. The prediction is compared with the known label, and the error adjusts the weights. Here the weights decide which of the
+      neighbors’ numbers matter and how they are combined. That is how the model finds a pattern nobody wrote a query for.
     </p>
 
     <h2 id="variants">GCN, GraphSAGE and GAT</h2>
+    <p>
+      The plain average has two weaknesses. A partner with thousands of connections counts as much as a close one. And every neighbor gets the same weight, relevant or not.
+      The three best-known GNN types are three answers to the question “how much should each neighbor count?”
+    </p>
     <p>The well-known variants differ in how a node combines the messages:</p>
     <div class="ig" role="group" aria-label="GCN, GraphSAGE and GAT compared">
       <div class="ig-cards">
@@ -178,8 +244,20 @@ GROUP  BY account_id;</code></pre>
       </div>
     </div>
     <p>
-      The GCN weight for a pair is 1 / √(size of i × size of j), where size is the number of partners plus one for the node itself. For C (size 4) and A (size 3) it is 1 / √12 = 0.29. A node with 10,000 partners sends only faint messages.
-      In a GAT, a small network scores each neighbor. The scores are turned into shares that add up to 1. With scores 2.0 and 0.5 the first neighbor gets 82% and the second 18%. This is the idea of attention from
+      The GCN weight for a pair is <code class="fx">1 / √(size of i × size of j)</code>, where size is the number of partners plus one for the node itself. For C (size 4) and A (size 3) it is <code class="fx">1 / √12 = 0.29</code>. A node with 10,000 partners sends only faint messages.
+    </p>
+    <div class="formula">
+      <div class="math">weight(i, j) = 1 / √(size(i) × size(j))</div>
+      <ul class="where">
+        <li><code class="fx">weight(i, j)</code> how much the value of node j counts in the new value of node i</li>
+        <li><code class="fx">size(i)</code> the number of partners of node i, plus 1 for the node itself</li>
+        <li><code class="fx">size(j)</code> the same for the sending node j</li>
+      </ul>
+      <div class="plain"><b>In plain words:</b> a message is weakened by the size of the receiver and by the size of the sender. The receiver’s part works like an average.
+        The sender’s part is new: a node that talks to everyone says little about any one of them. Example: C has size 4 and A has size 3, so the weight is 1 / √12 = 0.29.</div>
+    </div>
+    <p>
+      In a GAT, a small network scores each neighbor. The scores are turned into shares that add up to 1. With scores 2.0 and 0.5 the first neighbor gets 82% and the second 18%: <code class="fx">e<sup>2.0</sup> / (e<sup>2.0</sup> + e<sup>0.5</sup>) = 7.39 / 9.04 = 0.82</code>. This step is the softmax function. This is the idea of attention from
       <a href="../m05-transformer/recap-the-transformer.html">transformers</a>, limited to direct neighbors.
     </p>
     <p>
@@ -187,16 +265,25 @@ GROUP  BY account_id;</code></pre>
     </p>
     <h3>Why not many layers? Over-smoothing</h3>
     <p>
-      Press “Next round” about fifteen times in the chart. With averages, all five accounts approach the same value, 2.4. After enough rounds every node has mixed with everyone, and nothing tells them apart. This is
+      More layers let a node see further, so more layers look better. With message passing there is a limit, and the chart shows it.
+    </p>
+    <p>
+      Press “Next round” about fifteen times in the chart. With averages, all five accounts approach the same value, 2.4. Each round moves every node toward its neighbors, the way mixing evens out the temperature in a room. After enough rounds every node has mixed with everyone, and nothing tells them apart. This is
       <strong>over-smoothing</strong>. It is why many GNNs have only two to four layers. Residual connections (<a href="computer-vision.html#layers">Computer Vision</a>) and keeping the results of all layers allow more.
     </p>
     <h3>Large graphs: sample the neighbors</h3>
     <p>
-      If each account has 100 partners, two layers touch up to 100 × 100 = 10,000 accounts for one prediction. One popular shop in between can bring in millions. So take a random sample in training, such as 10 partners per node and layer. Then one
-      prediction needs at most 1 + 10 + 100 = 111 nodes. The model never sees all neighbors at once, but over many rounds it sees most of them.
+      The second limit is cost. To compute one node, a layer needs all of its neighbors. The layer before needs all of their neighbors, and so on.
+      If each account has 100 partners, two layers touch up to <code class="fx">100 × 100 = 10,000</code> accounts for one prediction. One popular shop in between can bring in millions. So take a random sample in training, such as 10 partners per node and layer. Then one
+      prediction needs at most <code class="fx">1 + 10 + 100 = 111</code> nodes. The model never sees all neighbors at once, but over many rounds it sees most of them.
     </p>
 
     <h2 id="split">Split the data without leakage</h2>
+    <p>
+      A test set must imitate the moment of real use: the model judges something it has not seen. With table rows, a random split does that. In a graph it does not.
+      A test node’s numbers flow into its neighbors during message passing, and those neighbors may be training nodes. So the model can learn about test nodes without ever seeing their labels.
+      Whether that is allowed depends on what the model will face in production.
+    </p>
     <p>Rows in a graph are not independent, so a random split needs care. First decide which situation you are in:</p>
     <ul>
       <li><strong>Transductive:</strong> all nodes are already in the graph, and only some labels are missing. Example: 50,000 known accounts, 2,000 of them checked by hand. The test nodes may pass messages in training, but their labels must stay hidden.</li>
@@ -209,8 +296,10 @@ GROUP  BY account_id;</code></pre>
 
     <h2 id="code">Code: finding fraud rings</h2>
     <p>
+      The experiment checks the claims of this page: do connections help, do more layers help, and how does a GNN compare with hand-made graph columns?
       Now a test with 3,000 simulated accounts. 150 are fraud, in 25 rings of six that trade with each other. Their own columns look almost normal. We score with average precision: 1.0 is a perfect ranking, and
       random guessing gives about the fraud share, 0.05.
+      The first block only builds the data: the account columns in <code>X</code>, and a table <code>A</code> that holds a 1 wherever two accounts traded.
     </p>
     <div class="codewrap">
       <div class="codewrap__bar"><span class="codewrap__lang">python</span><span>simulated accounts and payments</span><button class="copybtn" type="button">Copy</button></div>
@@ -249,7 +338,9 @@ def score(prediction, rows=test):                        # 1 is perfect, the fra
 print(f"fraud share in the test rows: {fraud[test].mean():.3f}")
 #&gt; fraud share in the test rows: 0.049</code></pre>
     </div>
-    <p>The GCN needs no special library. The table <code>mix</code> holds the GCN weight for each pair, so one multiplication does the message passing for all nodes at once.</p>
+    <p>The GCN needs no special library. The table <code>mix</code> holds the GCN weight for each pair, so one multiplication does the message passing for all nodes at once.
+      Row i of <code>mix</code> holds the weights of node i itself and of all its partners, and 0 everywhere else. Multiplying it by the table of node values gives the weighted sum for node i.
+      The code then trains GCNs with 2, 4 and 16 layers, and boosted trees with three sets of columns. Guess the order of the six scores before you read them.</p>
     <div class="codewrap">
       <div class="codewrap__bar"><span class="codewrap__lang">python</span><span>a GCN in plain torch against boosted trees</span><button class="copybtn" type="button">Copy</button></div>
 <pre data-run><code class="language-python">class GCN(nn.Module):
@@ -325,7 +416,9 @@ print(f"trees + triangles: {score(trees(np.hstack([X, partners, partner_mean, tr
       <li><strong>Deeper helped, then failed.</strong> Four layers beat two here, because messages keep going around inside a closed ring. With 16 plain layers the model learned nothing. Over-smoothing is one reason, and the training signal that fades in deep networks is another.</li>
       <li><strong>One good hand-made column won.</strong> We built the data, so we knew that rings make triangles. The GCN found much of the pattern without being told. In reality you may not know the pattern, and fraudsters change it.</li>
     </ul>
-    <p>The test so far was transductive. Now the harder case, with whole rings that appear only after training:</p>
+    <p>
+      The test so far was transductive: the test accounts were in the graph during training, and so were other members of their rings. Now the harder case, with whole rings that appear only after training.
+      The training graph is cut down to the accounts in <code>seen</code>, so no test account and none of its edges are in it:</p>
     <div class="codewrap">
       <div class="codewrap__bar"><span class="codewrap__lang">python</span><span>the honest test for new accounts</span><button class="copybtn" type="button">Copy</button></div>
 <pre data-run><code class="language-python"># Whole rings go to one side, and the training graph does not contain any test account.
@@ -339,6 +432,9 @@ print(f"GCN with 4 layers, new accounts and new rings: {score(predict(net, X, A)
     <p>The score falls from 0.78 to 0.65. In the first test, members of the same ring were in training, which helped. (The fraud share is also a little lower here, 0.04, which costs some points.) Report the number that matches your real use.</p>
 
     <h2 id="mistakes">Common mistakes</h2>
+    <p>
+      Most mistakes with graph models come from one fact: an edge carries information from one row to another. That can be information the model should not have, or information nobody can deliver in time.
+    </p>
     <div class="ig" role="group" aria-label="Common mistakes with graph models">
       <div class="ig-cards">
         <div class="ig-card t-bad"><div class="ig-h"><i class="ig-i i-x" aria-hidden="true"></i>No baseline with graph columns</div><div class="ig-d">Comparing a GNN only with a model that sees no connections makes it look better than it is.</div></div>
@@ -349,6 +445,9 @@ print(f"GCN with 4 layers, new accounts and new rings: {score(predict(net, X, A)
     </div>
 
     <h2 id="when">When a GNN is worth it</h2>
+    <p>
+      The experiment gave the rule of thumb. If you can name the pattern, a column for it is cheaper and often better. A GNN earns its cost when the pattern is unknown or keeps changing.
+    </p>
     <div class="ig" role="group" aria-label="When to use graph columns and when a graph neural network">
       <ul class="ig-decide">
         <li><div><div class="ig-h">You can describe the pattern</div><div class="ig-d">Shared devices, short loops, distance to fraud.</div></div><span class="ig-pick"><i class="ig-i i-data" aria-hidden="true"></i>SQL columns + boosted trees</span></li>

@@ -59,7 +59,39 @@
     </dl>
   </div>
 
+  <h2>The task, and the idea behind the approach</h2>
+
+  <p>
+    Every other approach in this module learns from labeled tickets. That fails in two situations.
+    On day one there are no labels yet, and collecting them takes weeks. And when the label list changes every week, each change makes the old training data partly wrong.
+  </p>
+  <p>
+    Zero-shot classification turns the problem around. A trained classifier learns what a label means from examples.
+    A zero-shot classifier is told what the label means, in words, at the moment it classifies.
+    This works because the label name is itself a piece of language. A model that understands language can compare "being charged twice" with the ticket, as a person would.
+  </p>
+  <p>
+    So no model on this page is trained on your tickets. Each one reuses a skill it learned elsewhere, and the methods differ in which skill:
+  </p>
+  <ul>
+    <li><strong>NLI</strong> reuses "does sentence B follow from sentence A?".</li>
+    <li><strong>Embedding similarity</strong> reuses "do these two texts mean the same?".</li>
+    <li><strong>GLiClass</strong> was trained directly to match a text against a list of label names.</li>
+    <li>An <strong>LLM</strong> reuses "read these instructions and follow them".</li>
+  </ul>
+  <p>
+    The usual wrong first guess is that zero-shot means zero work. The work moves from labeling to writing.
+    The label names, the descriptions and the rules for unclear cases now carry everything the model knows about your task.
+    You also still need a few hundred labeled tickets to measure the result, because an unmeasured classifier cannot be trusted.
+    The page moves from cheap and rough to expensive and accurate, and ends with the way back to a cheap model.
+  </p>
+
   <h2>Pipeline at a glance</h2>
+
+  <p>
+    The diagram reads from left to right. It starts with the label descriptions, which every method needs.
+    The encoder box is the cheap alternative path. The remaining boxes are the LLM path: classify, attach a confidence, control the cost, then collect the answers to train a small model.
+  </p>
 
   <div class="flow" role="list" aria-label="Zero-shot classification options and the production arc">
     <div class="stage in" role="listitem">
@@ -97,6 +129,12 @@
   <h2>NLI zero-shot</h2>
 
   <p>
+    A classifier has a fixed set of outputs, one per class it was trained on. It cannot answer for a label it has never seen.
+    The way around this is a model whose output does not depend on the labels at all: one that answers a yes/no question about two texts.
+    Then any label can be asked about, by writing it as a sentence.
+  </p>
+
+  <p>
     A <strong>natural language inference</strong> (NLI) model reads two texts: a premise and a hypothesis.
     It says whether the hypothesis follows from the premise (entailment), contradicts it, or is neutral.
     For example, "My card was billed 2x" entails "The customer was charged twice".
@@ -104,6 +142,7 @@
     The ticket is the premise.
     Each candidate label becomes a hypothesis through a template, such as "This support ticket is about {}."
     The entailment score of each hypothesis becomes that label's score.
+    So an 11-way classification becomes 11 yes/no questions of the form "does this ticket say it is about X?".
     For one label per ticket, a softmax turns the entailment scores into probabilities that sum to 1 over the labels.
     With <code>multi_label=True</code>, each label gets its own yes/no probability, so several labels can score high.
     The wording of the template and of the labels changes the scores, so try two or three wordings on a few labeled tickets.
@@ -174,6 +213,12 @@ print(nli_scores("Where is my parcel?? ordered 2 weeks ago", hyps).argmax().item
   <h2>Embedding similarity against label descriptions</h2>
 
   <p>
+    NLI reads the ticket once per label, which is slow with many labels. The cause is that ticket and label go through the model together.
+    The fix is to process them separately: turn the ticket into one vector and each label into one vector, then compare vectors.
+    The label vectors never change, so you compute them once.
+  </p>
+
+  <p>
     An embedding model turns a text into a vector, and texts with similar meaning get vectors that point the same way.
     So you embed each label's description once.
     You then embed the ticket and pick the label whose vector is closest in direction (cosine similarity).
@@ -183,6 +228,24 @@ print(nli_scores("Where is my parcel?? ordered 2 weeks ago", hyps).argmax().item
     It improves fast if you add a few example tickets per label as extra reference points (prototypes).
     At that point it becomes a k-nearest neighbors (kNN) classifier, which copies the label of the most similar examples (<a href="embeddings-plus-head-and-setfit.html">N2.3</a>).
   </p>
+
+  <p>
+    The similarities of the labels lie close together, for example 0.62 against 0.55. To get a score per label, the code applies a softmax with a small temperature:
+  </p>
+
+  <div class="formula">
+    <div class="math">p(label) = e<sup>s<sub>label</sub> / T</sup> / Σⱼ e<sup>sⱼ / T</sup></div>
+    <ul class="where">
+      <li><code class="fx">s<sub>label</sub></code> the cosine similarity between the ticket and this label's description</li>
+      <li><code class="fx">T</code> the temperature, here 0.05; a smaller value makes the best label stand out more</li>
+      <li><code class="fx">Σⱼ</code> "add up over all labels j", so the scores of all labels sum to 1</li>
+    </ul>
+    <div class="plain">
+      <b>In plain words:</b> divide each similarity by 0.05, raise e to it, and give each label its share of the total.
+      A gap of 0.07 in similarity becomes a factor of <code class="fx">e<sup>0.07 / 0.05</sup> = e<sup>1.4</sup> ≈ 4</code> between two labels (illustrative numbers).
+      The result ranks the labels. It is not a calibrated probability, as the comment in the code says.
+    </div>
+  </div>
 
 <pre><code>import numpy as np
 from sentence_transformers import SentenceTransformer
@@ -204,6 +267,12 @@ print(embed_zero_shot(["I can't log into my account after resetting my password"
 # [('account_access', 0.71)]   (illustrative)</code></pre>
 
   <h2>GLiClass-style models</h2>
+
+  <p>
+    The two methods above each give something up. NLI lets the model read ticket and label together, which is accurate but costs one pass per label.
+    Embeddings need one pass but never let ticket and label meet inside the model.
+    A third design reads the ticket and all labels together in one pass.
+  </p>
 
   <p>
     <strong>GLiClass</strong> (from the company Knowledgator) puts the text and all label names into one input. It scores all labels in a single pass.
@@ -230,6 +299,11 @@ print(inverse[best["label"]], round(best["score"], 3))
 # item_damaged 0.91   (illustrative)</code></pre>
 
   <h2>LLM classify</h2>
+
+  <p>
+    The encoder methods see only a short label phrase. They cannot use a rule such as "if the customer asks for money back, it is a refund request, even when the item is damaged".
+    Many real mistakes sit exactly in such borderline cases. To handle them, the model must read full definitions and follow them.
+  </p>
 
   <p>
     An LLM trained to follow instructions reads label definitions the way a new support agent would.
@@ -311,6 +385,11 @@ print(classify("I paid but the checkout said card declined, did it go through?")
   <h3>The same output format with instructor and outlines</h3>
 
   <p>
+    An LLM produces free text, and a program needs one value from a fixed list. Something must close that gap, because "The intent is probably a refund." breaks the code that reads the answer.
+    There are two ways: check the answer afterwards and ask again, or make a wrong answer impossible while the model writes.
+  </p>
+
+  <p>
     <code>instructor</code> is a Python library that wraps an OpenAI-compatible client, so you can pass the pydantic model directly.
     It validates the response.
     If parsing fails, it retries and sends the validation error back to the model.
@@ -345,6 +424,10 @@ print(label)                                           # account_access</code></
   <h2>Confidence</h2>
 
   <p>
+    An LLM answers every ticket in the same fluent way, right or wrong. The answer alone does not tell you when to trust it.
+  </p>
+
+  <p>
     To route tickets, you need a number that says how sure the model is. You can then send tickets below a cut-off (threshold) to a human (<a href="imbalance-thresholds-calibration.html">N2.6</a>).
     Asking the model to write "confidence: high" does not help much, because it says this for wrong answers too.
     Two sources work better:
@@ -354,6 +437,26 @@ print(label)                                           # account_access</code></
     <li><strong>Logprobs on the label token.</strong> Ask for a one-token answer, such as one letter per label. Request <code>logprobs</code> with <code>top_logprobs</code>. The API then also returns the probability of each likely token, as a logarithm. For example, a logprob of &minus;0.05 means a probability of e<sup>&minus;0.05</sup> = 0.95. Rescale the probabilities of the valid letters so they sum to 1 (renormalize). This costs one output token and gives a probability for every label. It needs a model and endpoint that return logprobs. Many reasoning models and some hosted APIs do not.</li>
     <li><strong>Self-consistency.</strong> Ask the same question several times with some randomness (a moderate temperature). If 4 of 5 answers agree, the confidence is 0.8. It works with any model. It multiplies cost by the number of samples, though, so use it only on tickets that look uncertain.</li>
   </ul>
+
+  <div class="formula">
+    <div class="math">p = e<sup>logprob</sup></div>
+    <ul class="where">
+      <li><code class="fx">logprob</code> the natural logarithm of a token's probability, as the API returns it; always 0 or negative</li>
+      <li><code class="fx">p</code> the probability of that token, between 0 and 1</li>
+      <li><code class="fx">e</code> the constant 2.718…</li>
+    </ul>
+    <div class="plain">
+      <b>In plain words:</b> raise e to the logprob to get the probability back. A logprob of 0 means certain, and more negative means less likely.
+      Example: the letters A and C get logprobs −0.05 and −3.5, so <code class="fx">e<sup>−0.05</sup> ≈ 0.95</code> and <code class="fx">e<sup>−3.5</sup> ≈ 0.03</code>.
+      Other tokens hold the small rest. Divide each by their sum to get the share per valid label (illustrative numbers).
+    </div>
+  </div>
+
+  <p>
+    Why does the first method work when asking for "confidence: high" does not? The logprob is not something the model says about itself.
+    It is the number the model computed to choose the token, read out directly. A ticket that fits two intents shows up as two letters with similar probabilities.
+    Self-consistency measures the same uncertainty from the outside: if the model is torn between two labels, repeated sampling lands on both.
+  </p>
 
   <p>
     Use both scores for ranking, but do not read them as exact probabilities.
@@ -409,8 +512,14 @@ print(classify_with_logprobs("charged twice??"))
   <h2>Batch &amp; cache</h2>
 
   <p>
+    Every ticket is a separate request, and every request carries the full instructions again.
+    That is the main difference from a trained classifier, which has the task stored in its weights.
+  </p>
+
+  <p>
     You pay for LLM classification mostly by input token.
     Definitions plus few-shot examples can be 600 to 1,500 tokens, against a 50-token ticket.
+    So more than 90% of what you pay for is the same text, repeated in every call.
     You can lower the cost in three ways:
   </p>
 
@@ -467,6 +576,12 @@ labels = asyncio.run(classify_many(test_texts))</code></pre>
   </p>
 
   <h2>Collect &amp; distill: from LLM to a small encoder</h2>
+
+  <p>
+    The LLM solves the day-one problem and creates a new one: it stays slow and costly for every ticket, forever.
+    Meanwhile it produces the one thing that was missing at the start, which is labeled tickets.
+    The diagram below shows how to use them. Read it left to right as a timeline of the project, not as one request.
+  </p>
 
   <div class="flow-title">From LLM zero-shot to a small encoder</div>
   <div class="flow" role="list" aria-label="LLM to encoder production arc">
@@ -658,5 +773,6 @@ def route(ticket: str, encoder_predict, threshold: float = 0.85) -&gt; tuple[str
 </main>
 <script src="../assets/js/manifest.js"></script>
 <script src="../assets/js/site.js"></script>
+<script defer src="../assets/js/highlight.js"></script>
 </body>
 </html>

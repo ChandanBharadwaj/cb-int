@@ -71,6 +71,36 @@
     </ol>
   </div>
 
+  <h2>The task: from raw text to batches a model can learn from</h2>
+
+  <p>
+    A neural network cannot read text. It multiplies and adds numbers, and it expects them in rectangular tables of a fixed size.
+    A corpus is the opposite: millions of lines of characters, of very different lengths, with markup left in and some
+    articles stored twice. Everything on this page closes that gap.
+  </p>
+  <p>
+    Three separate problems hide in it:
+  </p>
+  <ol>
+    <li><strong>Text must become numbers.</strong> The tokenizer does this. It splits text into pieces from a fixed list and
+    replaces each piece with its position in the list, an integer ID.</li>
+    <li><strong>Texts of any length must become rows of equal length.</strong> A batch is a table, and a table has no ragged rows.
+    Packing does this.</li>
+    <li><strong>The data must contain a question and its answer.</strong> Plain text has neither. The collator creates both:
+    it hides some tokens (the question) and keeps the originals as labels (the answer).</li>
+  </ol>
+  <p>
+    The idea behind the approach is to split the work by how often it must run. Cleaning, tokenizer training and packing give the
+    same result every time. So you run them once and save the result to disk. Masking must differ every time, because a new mask
+    gives the model a new question about the same text. So it runs during training, for every batch.
+  </p>
+  <p>
+    A common first guess is that the data code is the simple part and the model is the hard part. In practice, mistakes here
+    are the ones that cost the most. A wrong mask rate or a tokenizer with many unknown tokens raises no error. Training runs for
+    hours, and the model is worse for a reason that no log shows. That is why this page checks each stage with a small test
+    before the next one starts.
+  </p>
+
   <h2>Pipeline at a glance</h2>
 
   <p>Each box below is a section of this page. The offline stages live in <code>prepare_data.py</code>,
@@ -236,6 +266,12 @@ for row in stream.take(2):
   <h2>Clean</h2>
 
   <p>
+    The model learns whatever is in the text, including the mistakes of whoever prepared it. A formatting mark that appears
+    100,000 times looks like a common word to the tokenizer and to the model. An article stored twice is practiced twice.
+    Cleaning removes what you do not want the model to learn. Do it before the tokenizer is trained, because the tokenizer builds
+    its vocabulary from this text.
+  </p>
+  <p>
     WikiText-103 stores one line per row. So the first job is to rebuild whole articles: a top-level
     heading <code> = Title = </code> starts a new one. Its authors also split the text into words,
     which left artifacts such as <code>1 @,@ 000</code> and <code>state @-@ of @-@ the @-@ art</code>.
@@ -313,6 +349,17 @@ print(len(clean["train"]), clean["train"][0]["text"][:70])
   <h2>Train tokenizer</h2>
 
   <p>
+    The model needs a fixed list of pieces, because it learns one vector per piece and the number of vectors is set before training.
+    The question is what a piece should be. Whole words fail: the list would need millions of entries, and a new word would have no entry.
+    Single characters fail the other way: the list is tiny, but every text becomes very long and one character carries little meaning.
+    Subwords sit between the two. Frequent words stay whole, and a rare word is built from a few known parts, as in
+    "token" + "##ization".
+  </p>
+  <p>
+    Why train your own instead of loading BERT's? You could. But a vocabulary learned from your corpus spends its entries on the
+    words that this corpus uses. It also lets you choose a smaller size, which matters for a 17M-parameter model, as the next section shows.
+  </p>
+  <p>
     A tokenizer maps text to integer IDs from a fixed vocabulary. WordPiece and BPE (Byte-Pair
     Encoding) both learn that vocabulary from text. They start with single characters. Then they
     repeatedly join two neighboring pieces that often occur together. Common words end up as one piece
@@ -373,9 +420,42 @@ print(tokenizer.convert_ids_to_tokens(tokenizer("Tokenization is unavoidable.")[
   <h3>Choosing the vocabulary size and special tokens</h3>
 
   <p>
+    The vocabulary size is a trade between two costs, and you must fix it before training. The first cost is model size:
+  </p>
+
+  <div class="formula">
+    <div class="math">embedding parameters = V × d</div>
+    <ul class="where">
+      <li><code class="fx">V</code> the vocabulary size, the number of entries in the token list</li>
+      <li><code class="fx">d</code> the hidden size, the length of one token vector (384 here)</li>
+    </ul>
+    <div class="plain">
+      <b>In plain words:</b> the model stores one vector of d numbers for every entry of the vocabulary. Example: with
+      V = 16,384 and d = 384, the table holds 16,384 × 384 = 6,291,456 numbers, about 6.3M. Doubling the vocabulary doubles this table.
+    </div>
+  </div>
+
+  <p>
+    The second cost is text length, measured as fertility:
+  </p>
+
+  <div class="formula">
+    <div class="math">fertility = number of tokens / number of words</div>
+    <ul class="where">
+      <li><code class="fx">number of tokens</code> how many pieces the tokenizer produces for a text</li>
+      <li><code class="fx">number of words</code> how many whitespace-separated words the same text has</li>
+    </ul>
+    <div class="plain">
+      <b>In plain words:</b> how many pieces an average word is cut into. Example (illustrative): 1,000 words that become
+      1,300 tokens have a fertility of 1.3. A 128-token block then holds about 126 / 1.3 ≈ 97 words. At a fertility of 2.0
+      it would hold only 63.
+    </div>
+  </div>
+
+  <p>
     A bigger vocabulary keeps more words whole, so texts become shorter. But it also makes the model
     bigger. The reason is the embedding matrix, a table with one learned vector per vocabulary entry.
-    Ours has <code>16,384 × 384 ≈ 6.3M</code> parameters, about 36% of the model. At BERT's size of 30,522 it
+    Ours has <code class="fx">16,384 × 384 ≈ 6.3M</code> parameters, about 36% of the model. At BERT's size of 30,522 it
     would be 11.7M, more than all the other layers together. A smaller vocabulary means more tokens per
     word, a ratio called <em>fertility</em>. Higher fertility means each 128-token block holds less text.
     Keep the size a multiple of 64. GPUs (graphics processing units) multiply matrices of such sizes fastest.
@@ -413,6 +493,10 @@ print([tokenizer.convert_tokens_to_ids(t) for t in ["[PAD]", "[UNK]", "[CLS]", "
   <h2>Tokenize &amp; pack</h2>
 
   <p>
+    A batch is a table with B rows and L columns, so every row must have the same length. Articles do not: one has 80 tokens,
+    the next has 9,000. There are two obvious ways to force them into rows of 128. Both waste something.
+  </p>
+  <p>
     The model trains on fixed-length blocks of L = 128 tokens. Padding each article to 128 tokens
     would spend most of the compute on <code>[PAD]</code>. Truncating would throw text away. Instead
     we <em>pack</em> the text in four steps:
@@ -423,6 +507,11 @@ print([tokenizer.convert_tokens_to_ids(t) for t in ["[PAD]", "[UNK]", "[CLS]", "
     <li>Cut the stream into 126-token pieces.</li>
     <li>Wrap each piece in <code>[CLS] … [SEP]</code>.</li>
   </ol>
+  <p>
+    The idea is to stop treating an article as a unit. For MLM the model only needs a stretch of real text with context on both sides.
+    It does not matter where an article starts. So the whole corpus becomes one long ribbon of tokens, cut into equal lengths.
+    Every row is then full of real text.
+  </p>
   <p>
     The piece is 126 tokens long, because the two special tokens bring it to 128.
     The example below packs three tiny documents into blocks of 8 tokens. Each document is a list of ids:
@@ -497,10 +586,15 @@ assert all(len(x) == BLOCK for x in packed["train"][:100]["input_ids"])</code></
   <h2>Save</h2>
 
   <p>
+    The four stages above take minutes to hours and always give the same result. Training will run many times: after a crash,
+    with a new learning rate, for a longer schedule. So store the packed blocks once, in a format that opens fast and
+    does not need to fit in memory.
+  </p>
+  <p>
     <code>save_to_disk</code> writes Arrow files, and <code>load_from_disk</code> memory-maps them: it reads
     parts from disk only when they are needed. A multi-gigabyte dataset then opens in milliseconds.
     Several worker processes can also share one copy in memory (the operating system's page cache). Store IDs as uint16, because every ID
-    is below 65,536. That costs 2 bytes per token instead of 8. For our run, about 1 million blocks × 128 tokens × 2 bytes give 0.25 GB.
+    is below 65,536. That costs 2 bytes per token instead of 8. For our run, about <code class="fx">1 million blocks × 128 tokens × 2 bytes ≈ 0.25 GB</code>.
     With the usual 8 bytes it would be 1 GB. The training code turns the IDs back into 64-bit integers, because the embedding layer expects them.
     A larger vocabulary (above 65,536) does not fit in uint16. Its IDs would wrap around to wrong values, so use uint32 there.
     The second half of the code shows a simpler format for very large corpora: one flat file of numbers.
@@ -524,6 +618,11 @@ def write_memmap(split_ds, path: str):
 
   <h2>Dataset &amp; DataLoader</h2>
 
+  <p>
+    From here on, the code runs during training, once per step. The training loop asks for one thing: the next batch.
+    It should not know about files, shuffling or parallel loading. PyTorch splits this job into two classes, so that you write
+    only the part that is specific to your data.
+  </p>
   <p>
     A PyTorch <code>Dataset</code> answers two questions: how many items exist, and what item i is.
     The <code>DataLoader</code> handles the rest:
@@ -569,6 +668,16 @@ class PackedBlocks(Dataset):
   <h2>Dynamic masking</h2>
 
   <p>
+    The blocks on disk are plain text as IDs. They contain no task yet. A model can only learn from an example that has an input
+    and a correct answer, and nobody labeled this text. Masking creates the answer from the text itself. Remove a token from the
+    input, keep it as the label, and the model must work out what was removed from the tokens around it.
+    To do that well, it has to learn grammar and meaning.
+  </p>
+  <p>
+    The share of hidden tokens controls how hard the task is. If you hide too few tokens, the model gets few questions per block and learns slowly.
+    If you hide too many, too little context is left to answer from. BERT chose 15%.
+  </p>
+  <p>
     MLM hides a fraction of tokens and trains the model to predict them from context on both sides.
     <a href="../m06-model-families/bert-and-masked-lm.html">BERT &amp; Masked LM</a>
     explains the task in depth. The recipe for each batch:
@@ -584,6 +693,23 @@ class PackedBlocks(Dataset):
     With some random and some unchanged tokens, it cannot trust or ignore any visible token.
     It has to learn a useful vector for every position, not only for the masked ones.
   </p>
+  <p>
+    The two percentages multiply. The 80/10/10 split applies only to the selected 15%, not to all tokens:
+  </p>
+
+  <div class="formula">
+    <div class="math">share of all tokens = selection rate × share within the selection</div>
+    <ul class="where">
+      <li><code class="fx">selection rate</code> the fraction of tokens the model must predict, 0.15 here</li>
+      <li><code class="fx">share within the selection</code> 0.8 for <code>[MASK]</code>, 0.1 for a random token, 0.1 for unchanged</li>
+    </ul>
+    <div class="plain">
+      <b>In plain words:</b> multiply the two rates. Of all tokens, 0.15 × 0.8 = 12% become <code>[MASK]</code>,
+      0.15 × 0.1 = 1.5% become a random token, and 1.5% are selected but stay as they are. The other 85% are not selected.
+      In one 128-token block, about 0.15 × 126 ≈ 19 tokens are selected, and about 15 of them show <code>[MASK]</code>.
+    </div>
+  </div>
+
   <p>
     Here is what the model could get for one short sentence. Three of the nine words were selected:
   </p>
@@ -609,6 +735,12 @@ class PackedBlocks(Dataset):
     PyTorch's loss function <code>cross_entropy</code> skips positions labeled -100, so only the hidden tokens count. Doing this in the collator, fresh for
     every batch, is called <em>dynamic masking</em>. RoBERTa introduced it. BERT masked during
     preprocessing, so the model saw the same masks again in later epochs.
+  </p>
+
+  <p>
+    The flow below shows the order of the steps inside the collator. The order matters. Selection comes first and never touches
+    special tokens. The two replacements then work only inside the selection. The flow lists the labels last, because they are an output.
+    The code copies them before it replaces any token, so they always hold the original IDs.
   </p>
 
   <div class="flow-title">Inside MLMCollator.__call__</div>
@@ -639,6 +771,13 @@ class PackedBlocks(Dataset):
       <span class="st-note">original id at selected positions</span>
     </div>
   </div>
+
+  <p>
+    One line of the code below needs a calculation. Step 2 has already taken 80% of the selected tokens. Step 3 draws only from
+    the 20% that are left, and it must end up with 10% of the selection. So it takes half of the rest:
+    <code class="fx">0.1 / (1 − 0.8) = 0.5</code>. A draw with probability 0.1 here would turn only 2% of the selection into
+    random tokens. This is the most common bug in hand-written collators.
+  </p>
 
 <pre><code># data.py: Stage 7: Dynamic masking (hand-written collator)
 from dataclasses import dataclass
@@ -680,6 +819,10 @@ class MLMCollator:
         # 4. the remaining ~10% of selected keep their original token
         return {"input_ids": input_ids, "attention_mask": attention_mask, "labels": labels}</code></pre>
 
+  <p>
+    Masking is random, so you cannot check it by reading one batch. You can check its statistics. Over many tokens the measured
+    shares must come close to the configured ones.
+  </p>
   <p>A short test catches most collator bugs. It masks 512 blocks and checks that the shares come out near
     15%, 80% and 10%. It runs in under a second.</p>
 
@@ -800,7 +943,7 @@ if __name__ == "__main__":
       The embedding model in a semantic search, all-MiniLM-L6-v2, came out of a pipeline like this one.
       Its WordPiece vocabulary was fixed before training, and the model learned one vector per vocabulary ID.
       Two choices from this page reach your search system. The vocabulary size sets memory:
-      our table of 16,384 × 384 ≈ 6.3M parameters is about 36% of the model, and BERT's 30,522 entries would need 11.7M.
+      our table of <code class="fx">16,384 × 384 ≈ 6.3M</code> parameters is about 36% of the model, and BERT's 30,522 entries would need 11.7M.
       The vocabulary also sets how many tokens a word takes (fertility). Text with many rare words splits into more pieces,
       so a fixed block of 128 tokens holds less of it. In a search system the rest of a long passage is cut off before the model reads it,
       and the accuracy of the search drops for those passages.
@@ -884,5 +1027,6 @@ if __name__ == "__main__":
 </main>
 <script src="../assets/js/manifest.js"></script>
 <script src="../assets/js/site.js"></script>
+<script defer src="../assets/js/highlight.js"></script>
 </body>
 </html>

@@ -9,10 +9,9 @@
   <link rel="stylesheet" href="../assets/styles.css">
   <link rel="stylesheet" href="../assets/css/chrome.css">
   <link rel="stylesheet" href="../assets/viz/viz.css">
-  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/styles/github-dark.min.css">
-  <script defer src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js"></script>
   <script defer src="../assets/js/manifest.js"></script>
   <script defer src="../assets/js/site.js"></script>
+  <script defer src="../assets/js/highlight.js"></script>
   <script defer src="../assets/js/page.js"></script>
   <script src="../assets/viz/viz.js"></script>
 </head>
@@ -66,6 +65,11 @@
     </nav>
 
     <h2 id="why">Why explain a model?</h2>
+    <p>
+      A boosted-tree model can consist of a few hundred trees with thousands of yes/no questions. You can print all of them, and you still will not see why one customer got a risk of 74%.
+      The model gives a number and no reasons. An <strong>explanation</strong> is a short, true statement about how the model behaves, in terms a person can check: which columns it uses, in which direction, and how much each one moved this prediction.
+      An explanation is not a second opinion on whether the model is right. There are three reasons to produce one:
+    </p>
     <ul>
       <li><strong>To find mistakes.</strong> If the most important column is the invoice number, the model has learned something useless or has seen the answer. This is the most common
         reason, and it pays off before anybody else sees the model.</li>
@@ -78,6 +82,15 @@
       Explanations come in two sizes. A <strong>global</strong> one describes the whole model: “missed payments matter most”. A <strong>local</strong> one describes one
       row: “for you, the high debt matters most”. They can disagree, and both can be right.
     </p>
+    <p>
+      This page goes through four questions, from the whole model down to one person. Each has its own method, and each method works in the same way: change the input, and watch the output.
+    </p>
+    <ol>
+      <li><strong>Which columns does the model rely on?</strong> Permutation importance (global).</li>
+      <li><strong>In which direction does a column push?</strong> Partial dependence and ICE plots (global).</li>
+      <li><strong>Why did this row get this prediction?</strong> SHAP values (local).</li>
+      <li><strong>What would change the decision?</strong> A counterfactual (local).</li>
+    </ol>
     <p>
       The simplest way to an explanation is a simple model. In a linear model the coefficients already tell you the effect of each column, once the columns have the same scale
       (<a href="regression.html#many">Regression</a> shows how to read them). If such a model is almost as good as a complex one, use it. The rest of this page is for models that you cannot read
@@ -99,6 +112,22 @@
     <p>
       <strong>Permutation importance</strong> asks a direct question. Take the test rows and measure the score. Shuffle one column, so that its values land in the wrong rows. Measure the score again. The
       drop shows how much the model relies on this column. It works for every model.
+    </p>
+    <p>
+      Why shuffle, and not delete the column? A trained model expects all its columns, so deleting one would mean training a new model. Shuffling keeps the model as it is.
+      The column still holds realistic values, but each value now sits in the wrong row, so it carries no information about that row. If the model never used the column, nothing changes.
+    </p>
+    <div class="formula">
+      <div class="math">importance of a column = score with the real values − score with the column shuffled</div>
+      <ul class="where">
+        <li><code class="fx">score</code> any quality measure on test rows where higher is better, here the AUC</li>
+        <li><code class="fx">shuffled</code> the values of this one column in random order; all other columns stay as they are</li>
+      </ul>
+      <div class="plain"><b>In plain words:</b> the importance is the damage that shuffling does. Illustrative example: the AUC is 0.84 with the real values and 0.65 after shuffling missed payments, so the importance is 0.19.
+        Shuffle several times and average, because one shuffle is random.</div>
+    </div>
+    <p>
+      The two cards below show both rankings for the same random forest. Look for the bar “Random numbers” in each. That column is pure noise, so the right importance is zero.
     </p>
     <div class="ig" role="group" aria-label="Built-in importance compared with permutation importance">
       <p class="ig-title">The same random forest, two rankings</p>
@@ -133,10 +162,21 @@
     <p>
       Importance says that debt matters, not in which direction. A <strong>partial dependence plot (PDP)</strong> does. Set the debt of all test rows to 20% of their income and average
       the predictions. Do the same for 40%, 60% and 80%, and draw the line.
+      The other columns keep their real values. So the line shows what the model does when only debt changes, averaged over many kinds of customers.
     </p>
+    <div class="formula">
+      <div class="math">partial dependence at v = average over all rows of model(row with the column set to v)</div>
+      <ul class="where">
+        <li><code class="fx">v</code> the value you force into the column, such as a debt of 40%</li>
+        <li><code class="fx">model(…)</code> the prediction for one changed row</li>
+      </ul>
+      <div class="plain"><b>In plain words:</b> overwrite one column with the same value in every row, predict, and average. Illustrative example with three rows: with debt set to 40% the model predicts 4%, 8% and 18%.
+        The partial dependence at 40% is (4 + 8 + 18) / 3 = 10%.</div>
+    </div>
     <p>
       An average can hide opposite or uneven effects. An <strong>ICE plot</strong> (Individual Conditional Expectation) therefore draws one line per row. Here are the numbers for the boosted-tree model
-      from the code below. The ICE lines are summarized in two groups:
+      from the code below. The ICE lines are summarized in two groups.
+      The first row of the table is the partial dependence. Compare how fast the other two rows rise from left to right:
     </p>
     <div class="tablewrap">
       <table>
@@ -155,12 +195,31 @@
 
     <h2 id="shap">Why this prediction? SHAP by hand</h2>
     <p>
+      The global methods describe the model on average. A customer who was declined wants something else: the reasons for their own number.
+      For a linear model this is easy, because each column adds its own part and you can read the parts off. Trees and other complex models have interactions: the effect of one column depends on another.
+      Then “the part of one column” is no longer defined. The example below shows the problem and one fair way to solve it.
+    </p>
+    <p>
       Now one customer. The model below is tiny, so that you can check everything. It gives a risk in percent and has two features, each yes (1) or no (0):
     </p>
-    <p><code>risk = 10 + 20 × missed + 10 × high_debt + 20 × missed × high_debt</code></p>
+    <div class="formula">
+      <div class="math">risk = 10 + 20 × missed + 10 × high_debt + 20 × missed × high_debt</div>
+      <ul class="where">
+        <li><code class="fx">risk</code> the predicted risk in percent</li>
+        <li><code class="fx">missed</code> 1 if the customer missed a payment, otherwise 0</li>
+        <li><code class="fx">high_debt</code> 1 if the debt is high, otherwise 0</li>
+        <li><code class="fx">missed × high_debt</code> 1 only if both are 1</li>
+      </ul>
+      <div class="plain"><b>In plain words:</b> everyone starts at 10. A missed payment adds 20, a high debt adds 10, and both together add 20 more.
+        The four possible customers get 10 (neither), 30 (missed only), 20 (high debt only) and 60 (both).</div>
+    </div>
     <p>
       The last part is an interaction: both problems together add 20 extra. Our customer has both, so the risk is 60. We compare with four past customers, one of each kind, with
       risks 10, 20, 30 and 60. Their average is 30. This is the <strong>base value</strong>. So the question is: how do we divide the 30 extra points between the two features?
+    </p>
+    <p>
+      The first idea is to switch off one feature and see how far the risk falls. Without the missed payment, the risk falls from 60 to 20, so missed payments would get 40. Without the high debt, it falls from 60 to 30, so debt would get 30.
+      That makes 70 points. But switching off both features lowers the risk only from 60 to 10, which is 50 points. The 20 points of the interaction were counted for both features. A fair method must give each point to exactly one feature.
     </p>
     <p>
       The idea comes from game theory, from Lloyd Shapley in 1953. Several players win a prize together. How do you divide it fairly? Let the players enter the room one after another and write down
@@ -168,6 +227,7 @@
     </p>
     <p>
       A feature that has not entered yet is unknown. We fill it with the values of the comparison customers and average the predictions.
+      This gives a risk for every state of knowledge about the customer. The first table lists these four risks. The second table uses them to walk through both orders.
     </p>
     <div class="tablewrap">
       <table>
@@ -202,8 +262,20 @@
     <p>
       Now three features. The chart calculates the exact values: it goes through all 6 orders and fills unknown features from 200 simulated customers. The model has the same style as before:
     </p>
+    <div class="formula">
+      <div class="math">risk = 5 + 8 × missed payments + 0.25 × debt − 0.5 × account age + extra<br>extra = 15 if missed payments ≥ 1 and debt &gt; 40, otherwise 0</div>
+      <ul class="where">
+        <li><code class="fx">missed payments</code> the number of missed payments, 0 to 4</li>
+        <li><code class="fx">debt</code> the debt in percent of the income</li>
+        <li><code class="fx">account age</code> in years, counted up to 10; years above 10 do not lower the risk further</li>
+        <li><code class="fx">extra</code> the interaction: 15 points if there is a missed payment <em>and</em> the debt is above 40%</li>
+      </ul>
+      <div class="plain"><b>In plain words:</b> start at 5. Each missed payment adds 8, each percent of debt adds 0.25, and each account year (up to 10) takes off 0.5. A missed payment together with a debt above 40% adds 15 more.
+        Example: 2 missed payments, a debt of 65% and an account of 2 years give 5 + 16 + 16.25 − 1 + 15 = 51.25.</div>
+    </div>
     <p>
-      <code>risk = 5 + 8 × missed payments + 0.25 × debt − 0.5 × account age (up to 10 years)</code>, plus <code>15</code> if there is a missed payment <em>and</em> the debt is above 40%.
+      The chart draws the explanation as steps. The first bar is the average risk of the comparison customers, and the last bar is the risk of this customer.
+      The three bars between them are the contributions. Each one starts where the previous one ended, so you can see that they add up.
     </p>
     <div class="viz" id="shapley" data-viz="shapley"></div>
     <p>Three experiments:</p>
@@ -215,6 +287,9 @@
 
     <h2 id="treeshap">SHAP in practice: TreeSHAP, units, LIME</h2>
     <p>
+      The hand method has a cost problem. Every feature can be known or unknown, so the number of combinations doubles with each feature.
+    </p>
+    <p>
       With 3 features there are 8 combinations of known and unknown features. With 30 features there are about a billion. Two ways out:
     </p>
     <ul>
@@ -224,6 +299,19 @@
     </ul>
     <p>
       <strong>Watch the unit.</strong> For a yes/no target, TreeSHAP usually explains the <em>log-odds</em>, not the probability. Odds are “chance of yes divided by chance of no”, and log-odds are the logarithm of that. A log-odds value of 0 means 50%.
+      Boosted-tree models for yes/no targets add up their trees on this scale and convert the sum to a probability only at the end. So this is the scale on which contributions add up exactly.
+    </p>
+    <div class="formula">
+      <div class="math">log-odds = log( p / (1 − p) )<br>p = 1 / (1 + e<sup>−log-odds</sup>)</div>
+      <ul class="where">
+        <li><code class="fx">p</code> the probability of “yes”, between 0 and 1</li>
+        <li><code class="fx">p / (1 − p)</code> the odds: a probability of 0.8 gives odds of 4, read as “4 to 1”</li>
+        <li><code class="fx">log</code> the natural logarithm; <code class="fx">e</code> is the constant 2.718…</li>
+      </ul>
+      <div class="plain"><b>In plain words:</b> the first line turns a probability into log-odds, the second line turns it back. Example: p = 0.8 gives log(4) ≈ 1.39.
+        The same step means different things in different places: adding 1.4 moves a probability of 50% to 80%, but a probability of 1% only to about 4%.</div>
+    </div>
+    <p>
       A contribution of +1.4 is therefore not “140%” and not “1.4 percentage points”. For people, ask for probabilities (<code>model_output="probability"</code> together with background rows), or show only the order of the reasons.
     </p>
     <p>
@@ -235,6 +323,9 @@
     </p>
 
     <h2 id="counterfactual">What would have to change?</h2>
+    <p>
+      SHAP looks back: it says where the number came from. A person who was declined usually wants to look forward.
+    </p>
     <p>
       “Your debt added 24 points” does not help a customer much. “With a debt of 29% of your income and not 65%, the answer would have been yes” does. This is a <strong>counterfactual explanation</strong>: the smallest
       change that flips the decision. You can find one with a plain search: change one feature in small steps, ask the model each time, and stop at the first yes.
@@ -259,6 +350,7 @@
     <h2 id="code">Code: from importance to reasons for a user</h2>
     <p>
       First the global view. The loans are simulated, so we know the truth: missed payments, debt and account age matter, card use is a noisy copy of debt, and the last column is random.
+      The code trains a random forest twice and prints both importances each time: first with all five columns, then with the three useful ones only.
     </p>
     <div class="codewrap">
       <div class="codewrap__bar"><span class="codewrap__lang">python</span><span>built-in importance against permutation importance</span><button class="copybtn" type="button">Copy</button></div>
@@ -412,6 +504,7 @@ List&lt;String&gt; reasons = IntStream.range(0, c.length - 1)        // skip the
     <p><a href="../p1-ml-in-production/serving-from-java.html">Serving Models from Java &amp; Spring</a> shows the rest of such a service.</p>
 
     <h2 id="mistakes">Common mistakes</h2>
+    <p>Each of these mistakes produces an explanation that looks fine and misleads the person who reads it.</p>
     <div class="ig" role="group" aria-label="Common mistakes when explaining models">
       <div class="ig-cards">
         <div class="ig-card t-bad"><div class="ig-h"><i class="ig-i i-x" aria-hidden="true"></i>Trusting built-in importance</div><div class="ig-d">It can rank random numbers near the top. Use permutation importance on test rows.</div></div>
@@ -422,6 +515,7 @@ List&lt;String&gt; reasons = IntStream.range(0, c.length - 1)        // skip the
     </div>
 
     <h2 id="when">When to use which method</h2>
+    <p>Start from the question you were asked, not from the tool. The table repeats the four questions of this page and adds two that need something other than an explanation method.</p>
     <div class="tablewrap">
       <table>
         <thead><tr><th>Question</th><th>Use</th><th>The catch</th></tr></thead>

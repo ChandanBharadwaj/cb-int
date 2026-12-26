@@ -55,8 +55,39 @@
     </ul>
   </aside>
 
+  <h2>The problem, and how the three names relate</h2>
+
+  <p>
+    Training costs far more memory than running a model, and the reason is bookkeeping. To run a model, the GPU holds
+    the weights. To train it, the GPU also holds, for every weight that may change, a gradient and the optimizer's
+    running averages (<a href="../m07-compute-and-scale/model-memory-math.html">M7.2</a>). So the memory bill grows
+    with the number of <em>trainable</em> weights, not with the size of the model alone.
+  </p>
+  <p>
+    That points to the way out: keep the model, and make very few of its numbers trainable. A first idea is to freeze
+    most layers and train the last ones (<a href="transfer-learning-and-heads.html">M8.1</a>). That saves memory, but it
+    can only change the top of the model. LoRA takes another route. It lets every layer change, but only in a very
+    restricted way that needs few numbers to describe.
+  </p>
+  <p>
+    The page builds up in three steps:
+  </p>
+  <ol>
+    <li><strong>LoRA:</strong> why a restricted change is enough, and how two thin matrices express it.</li>
+    <li><strong>Settings and deployment:</strong> how wide the added path is, where it goes, and what you do with it after training.</li>
+    <li><strong>QLoRA:</strong> once the original weights are frozen, they can also be stored in fewer bits.</li>
+  </ol>
+  <p>
+    PEFT is the name of the whole family. LoRA is its most used member, and QLoRA is LoRA plus a compressed base.
+  </p>
+
   <h2>Why it works: the change in the weights is simple</h2>
 
+  <p>
+    Look at what fine-tuning produces. It starts with a weight matrix and ends with a slightly different one. All that
+    you learned is the difference between the two. If that difference could be stored compactly, you would train
+    the compact form and never touch the original.
+  </p>
   <p>
     Full fine-tuning changes every weight matrix W. Call the change ΔW ("delta W"): the
     new weights minus the original ones. LoRA assumes that <strong>ΔW is
@@ -81,9 +112,22 @@
     numbers, but six numbers describe it completely. The saving grows with size. A 4,096 × 4,096 table of rank 1 has
     16.8 million numbers, and 8,192 numbers describe it.
   </p>
+  <p>
+    With rank r you add up r such column-times-row tables. Stack the r rows into a matrix A and the r columns into a
+    matrix B. Their product <code class="fx">B·A</code> is the full table of changes. LoRA never builds that table during
+    training. It trains A and B and uses their product in place of ΔW:
+  </p>
 
   <div class="formula">
     <div class="math">W_effective = W_frozen + (α/r) · B·A &nbsp;&nbsp; A: r×d, B: d×r, r ≪ d</div>
+    <ul class="where">
+      <li><code class="fx">W_frozen</code> the pretrained d × d weight matrix; it does not train</li>
+      <li><code class="fx">A</code> a thin matrix with r rows and d columns; it trains</li>
+      <li><code class="fx">B</code> a thin matrix with d rows and r columns; it trains and starts at zero</li>
+      <li><code class="fx">B·A</code> their product, a d × d matrix of rank at most r; it plays the role of ΔW</li>
+      <li><code class="fx">r</code> the rank, such as 16; <code class="fx">α</code> (alpha) a scaling number you choose</li>
+      <li><code class="fx">W_effective</code> the matrix the model behaves as if it had</li>
+    </ul>
     <div class="plain">
       <b>In plain words:</b> leave the large pretrained W untouched. Add a thin side path
       next to it. Matrix A compresses the input from d numbers to r numbers, and matrix B expands it back to d.
@@ -94,6 +138,16 @@
       connection, <a href="../m05-transformer/residuals-layernorm-ffn.html">M5.5</a>), the model keeps its original behavior unless training changes A and B.
     </div>
   </div>
+
+  <p>
+    The count in the example follows from the shapes. A has r × d numbers and B has d × r, so together they hold
+    <code class="fx">2 × r × d = 2 × 16 × 4,096 = 131,072</code>. Double d and the full matrix grows 4 times, while the
+    side path only doubles.
+  </p>
+  <p>
+    The animation draws one weight matrix and its side path. Watch the input take both routes and the two results
+    being added. Then compare the two parameter counts, and see what that does to training memory.
+  </p>
 
   <figure class="anim" id="fig-lora">
     <div class="fig-title">Animation · The frozen matrix and the trainable side path</div>
@@ -152,8 +206,17 @@
     });
   </script>
 
+  <p>
+    The picture to keep: a large block that never changes, and a thin trainable path beside it. Gradients and
+    optimizer state exist only for the thin path, which is where the memory saving comes from.
+  </p>
+
   <h2>LoRA's settings, deployment options, and QLoRA</h2>
 
+  <p>
+    The formula leaves three choices open: how wide the side path is, how strongly it counts, and which of the model's
+    many matrices get one. Each choice trades adapter size against how much the model can change.
+  </p>
   <p>
     LoRA has three main settings:
   </p>
@@ -224,10 +287,14 @@ print("merged gives the same:", torch.allclose(with_lora(x), x @ merged.T, atol=
 #> merged gives the same: True
 </code></pre>
   <p>
+    The two lines that print True follow from the formula. B starts at zero, so <code class="fx">B·A = 0</code> and the model begins
+    exactly as the original. And because the side path is added, W and the scaled product can be summed into one matrix.
+  </p>
+  <p>
     <strong>Deployment options.</strong> After training you have two choices:
   </p>
   <ul>
-    <li><strong>Merge</strong> the adapter (the trained A and B) into the base (the original model): W' = W + (α/r)·BA. You compute the sum once
+    <li><strong>Merge</strong> the adapter (the trained A and B) into the base (the original model): <code class="fx">W' = W + (α/r)·BA</code>. You compute the sum once
       and save it. Running the model then costs nothing extra. In <code>peft</code> this is
       <code>merge_and_unload()</code>. The catch: merging into a base stored in 4-bit (see
       QLoRA below) loses accuracy.
@@ -251,8 +318,14 @@ print("merged gives the same:", torch.allclose(with_lora(x), x @ merged.T, atol=
     is simple and can be merged.
   </p>
   <p>
+    After LoRA, one large item is left in memory: the frozen base itself, 16 GB for an 8B model in 16-bit. The gradients
+    and optimizer state are nearly gone, so the base is now most of the bill.
+  </p>
+  <p>
     <strong>QLoRA</strong> adds one more idea. The base is frozen, so it never needs tiny,
-    exact updates. So you can store it <strong>quantized to 4-bit</strong>: each weight is rounded to one of 16 values. It uses a 4-bit format called NormalFloat (NF4),
+    exact updates. Training in few bits normally fails, because a typical update is smaller than the gap between two
+    4-bit values and would be rounded away. A frozen weight gets no updates, so this problem does not arise.
+    So you can store it <strong>quantized to 4-bit</strong>: each weight is rounded to one of 16 values. It uses a 4-bit format called NormalFloat (NF4),
     covered in <a href="../m11-llm-era/quantization-and-inference-stack.html">quantization, M11.3</a>. Only the LoRA math stays in 16-bit.
   </p>
   <p>
@@ -270,6 +343,11 @@ print("merged gives the same:", torch.allclose(with_lora(x), x @ merged.T, atol=
     step is slower than with a 16-bit base, because the 4-bit weights are turned back into 16-bit numbers
     for every calculation. Many hobbyists and
     startups fine-tune this way: a 4-bit frozen base plus LoRA.
+  </p>
+
+  <p>
+    The animation shows the training memory as one bar and shrinks it step by step. For each step, note which part of
+    the bar gets smaller: the optimizer's share, the base weights, or the short peaks.
   </p>
 
   <figure class="anim" id="fig-qlora">
@@ -324,6 +402,11 @@ print("merged gives the same:", torch.allclose(with_lora(x), x @ merged.T, atol=
       });
     });
   </script>
+
+  <p>
+    Each step removed a different part of the bar. LoRA removed the gradients and optimizer state, and 4-bit storage
+    shrank the frozen weights. That is why the two combine so well.
+  </p>
 
   <div class="realnum callout">
     <div class="co-head">Real numbers</div>
@@ -487,6 +570,7 @@ model.save_pretrained("my-adapter")      # a few tens of MB = your entire fine-t
 </main>
 <script src="../assets/js/manifest.js"></script>
 <script src="../assets/js/site.js"></script>
+<script defer src="../assets/js/highlight.js"></script>
 <script src="../assets/js/stepplayer.js"></script>
 </body>
 </html>

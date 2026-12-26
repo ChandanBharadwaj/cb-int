@@ -59,7 +59,34 @@
     </dl>
   </div>
 
+  <h2>How the five methods fit together</h2>
+
+  <p>
+    NER gives you strings with a type: "Globex" is a company, "Initech" is a company. That tells you who is in the text. It
+    does not tell you what happened between them, and it does not tell you which real company each string stands for. A
+    database cannot answer "what did Globex buy?" from a list of names.
+  </p>
+  <p>
+    Three of the five methods repair this, and they depend on each other. Think of turning a news article into rows of a
+    table. <strong>Relation extraction</strong> produces the row: who, did what, to whom. <strong>Entity linking</strong> turns
+    each name in the row into a key of your database, so that rows from different articles about the same company join.
+    <strong>Coreference</strong> makes sure that a sentence starting with "It also bought" still counts for the company that
+    "it" stands for. The usual wrong first guess is to run relation extraction alone. The result is a graph where "Globex",
+    "Globex Corp." and "the company" are three separate nodes.
+  </p>
+  <p>
+    The other two methods answer a different question: not "what facts does the text state?" but "what is the text about?".
+    <strong>Keyphrases</strong> answer it for one document. <strong>Topics</strong> answer it for a whole collection, without
+    anyone defining the categories first. They share tools with the first half of the page (embeddings, and optionally an
+    LLM), but they do not feed the graph.
+  </p>
+
   <h2>Pipeline at a glance</h2>
+
+  <p>
+    The diagram shows the first three methods as one flow for a single document. Read it from left to right. Note the order:
+    coreference and linking run before relation extraction, so that every relation connects two database ids.
+  </p>
 
   <div class="flow" role="list" aria-label="From entities to a knowledge graph">
     <div class="stage in" role="listitem">
@@ -99,6 +126,17 @@
   <h2>Relation extraction</h2>
 
   <p>
+    Two entities in one sentence can be connected in many ways, or not at all. "Globex acquired Initech", "Globex sued
+    Initech" and "Globex and Initech both declined to comment" contain the same two names. Only the words around the names
+    say which connection holds. So relation extraction is a reading task: given two entities and their sentence, decide which
+    relation the sentence states, if any.
+  </p>
+  <p>
+    Two things make it harder than it sounds. Direction matters: "Globex acquired Initech" is not "Initech acquired Globex".
+    And most pairs of entities in a text have no relation at all, so the method must be able to answer "none".
+  </p>
+
+  <p>
     Relation extraction (RE) classifies how two entities in the same text are related, for example
     <code>(Globex, acquired, Initech)</code>. Such a result is called a triple: head entity, relation, tail entity. There are three families of methods:
   </p>
@@ -108,6 +146,12 @@
     <li>A <strong>joint</strong> model finds entities and relations together. GLiNER is a small encoder that finds entities for any label names you pass in. GLiREL applies the same idea to pairs: it scores relation labels for given entities, zero-shot (with no training examples). REBEL is a sequence-to-sequence (seq2seq) model: it reads the text and writes the triples as new text.</li>
     <li>A <strong>Large Language Model (LLM) with a triples schema</strong> writes triples in a fixed format. It handles new or subtle relations with no training data.</li>
   </ul>
+
+  <p>
+    The families differ in what they need from you. The pipeline needs labeled examples. GLiREL and the LLM need
+    only the names of your relations. REBEL needs nothing from you, but it knows only its own fixed list of relations. The diagram shows the pipeline path on the main line and the "write the triples
+    directly" path as the alternative stage.
+  </p>
 
   <div class="flow-title">Relation extraction</div>
   <div class="flow" role="list" aria-label="Relation extraction flow">
@@ -141,8 +185,11 @@
   <h3>Pipeline: candidate pairs and a pair classifier</h3>
 
   <p>
-    The number of pairs grows with the square of the number of entities. For example, 20 entities
-    give 380 ordered pairs. Classifying all of them is slow, so remove impossible pairs first. Keep only type pairs that can have a relation, such as person and company, and only
+    The pipeline treats relation extraction as text classification. Each pair of entities becomes one input, and the classes are
+    your relation names plus "no relation". The cost of this approach is the number of pairs.
+    The number of pairs grows with the square of the number of entities: <code class="fx">n</code> entities give
+    <code class="fx">n × (n − 1)</code> ordered pairs. For example, 20 entities
+    give <code class="fx">20 × 19 = 380</code> ordered pairs. They are ordered because (Globex, Initech) and (Initech, Globex) are different questions. Classifying all of them is slow, so remove impossible pairs first. Keep only type pairs that can have a relation, such as person and company, and only
     pairs that are close together in the text. Then insert entity markers, so the classifier knows
     which two spans to look at: "[H] Globex [/H] has acquired [T] Initech [/T]". A fine-tuned encoder with markers is the strongest option when you
     have labeled pairs. It is an <code>AutoModelForSequenceClassification</code>, trained like any
@@ -180,6 +227,12 @@ def classify_pairs(text: str, ents: list[dict], min_score: float = 0.6) -&gt; li
             if p[0]["label"] != "no_relation" and p[0]["score"] &gt;= min_score]</code></pre>
 
   <h3>Joint and zero-shot: GLiREL and REBEL</h3>
+
+  <p>
+    The pair classifier needs labeled pairs, and on day one you have none. Zero-shot models remove that requirement. You give
+    the model the relation names as plain text, and it compares each entity pair with each name. The model was trained on many
+    different relations, so it has learned what the words "acquired" or "ceo of" look like in a sentence.
+  </p>
 
   <p>
     GLiREL (<code>pip install glirel</code>) takes three inputs. They are the words of the text (tokens), the first and last word number of
@@ -269,6 +322,13 @@ print(parse_rebel(rtok.batch_decode(gen, skip_special_tokens=False)[0]))
   <h3>LLM with a triples schema</h3>
 
   <p>
+    Some relations are too subtle for a small model, or are spread over several sentences. "After the deal closed, Initech's
+    founder took over the combined firm" states an acquisition and a new role without using either word. An LLM reads such
+    text well. The risk is the opposite of the small model's risk: it rarely misses a relation, but it may state one that the
+    text does not contain.
+  </p>
+
+  <p>
     If you need your own relation types and have no labeled data, the fastest start is an LLM. A JSON
     schema limits its output to triples. <a href="structured-extraction-with-llms.html">N3.2</a> explains how this works.
     Allow only a fixed list of relations (an enum). Ask for an evidence quote per triple. Then check that the quote and
@@ -305,6 +365,12 @@ triples = [t for t in Triples.model_validate_json(r.choices[0].message.content).
            if t.evidence in text and t.head in text and t.tail in text]      # grounding</code></pre>
 
   <h3>Build a small knowledge graph</h3>
+
+  <p>
+    A triple alone is a fact from one sentence. The value comes from combining many of them. In a graph, each entity is one
+    node and each triple is one arrow between two nodes. A question such as "who runs the company that bought Initech?" then
+    becomes a walk along two arrows.
+  </p>
 
   <p>
     First link both ends of each triple to canonical ids (see Entity linking below). Otherwise "Globex" and
@@ -372,6 +438,17 @@ CREATE INDEX ON kg_edge (tail_id, relation);</code></pre>
   <h2>Entity linking</h2>
 
   <p>
+    Text uses many names for one thing, and one name for many things. "MSFT", "Microsoft" and "Microsoft Corp." are one
+    company. "Apple" is a phone maker in one sentence and a juice brand in the next. Until each name is tied to a record, you
+    cannot count, join or deduplicate anything. Entity linking does that. It is the text version of resolving a foreign key.
+  </p>
+  <p>
+    The wrong first guess is an exact lookup in a table of names. It fails in both directions. A new spelling finds no row.
+    An ambiguous name finds two rows, and the lookup cannot choose. So linking splits into a wide search followed by a
+    careful choice.
+  </p>
+
+  <p>
     A mention is a name as it appears in the text. Entity linking (also called normalization or resolution) maps a mention to one record in
     your knowledge base (KB), a table of known entities. If the entity is not in the KB, it returns NIL, meaning "no match". It
     has two stages:
@@ -387,6 +464,11 @@ CREATE INDEX ON kg_edge (tail_id, relation);</code></pre>
     fruit-juice brand that you sell. The first block below finds the candidates, and the second picks one of them.
     The name alone cannot decide, because "Apple" is an alias of both records.
     So the second step scores the whole sentence against each description. "Laptop" and "charge" fit "makes the iPhone, iPad and Mac computers" better than "fruit juice brand".
+  </p>
+
+  <p>
+    The diagram shows the two stages with their inputs and outputs. Watch the "NIL" stage: the linker has an explicit way to
+    answer "none of these", and that answer goes to a queue where people can add the missing record.
   </p>
 
   <div class="flow-title">Entity linking</div>
@@ -493,6 +575,12 @@ print(link("Apple", "The Apple multipack was leaking and the cartons were sticky
   <h2>Coreference</h2>
 
   <p>
+    Writers avoid repeating a name. After "Globex" comes "the company", then "it". A person reads through this without
+    noticing. An extractor that works sentence by sentence sees "It also bought a stake in Hooli" and has a buyer called
+    "It". The facts in that sentence are then lost or attached to nothing.
+  </p>
+
+  <p>
     Coreference resolution groups mentions that refer to the same thing, such as "Globex", "the
     company" and "it". It matters here for two reasons. Relations are often stated through pronouns,
     as in "It also bought a stake in Hooli". And when you hide personal data (PII, Personally Identifiable Information,
@@ -505,6 +593,11 @@ print(link("Apple", "The Apple multipack was leaking and the cartons were sticky
   <p>
     The output is a list of clusters: groups of mentions that mean the same thing.
     If one mention in a cluster is linked to an id, copy that id to all the others, as the code does.
+  </p>
+
+  <p>
+    The diagram shows how a cluster becomes useful. The model only groups mentions. Your code then picks the mention that is
+    a real name and gives its id to the pronouns in the same group.
   </p>
 
   <div class="flow-title">Coreference</div>
@@ -554,6 +647,17 @@ print(offset_to_id)
   <h2>Keyphrase extraction</h2>
 
   <p>
+    The second half of the page starts here. The question changes from "which facts?" to "what is this about?". A reader
+    skims a review and sums it up as "battery life, small trackpad, loud fan". Keyphrase extraction produces that kind of
+    short list automatically, so that thousands of documents can be tagged, filtered and counted.
+  </p>
+  <p>
+    Every method follows the same two moves. First collect candidate phrases from the document. Then score each candidate for
+    how well it represents the whole text. The methods differ in the score: counting, similarity of meaning, or an LLM's
+    judgment.
+  </p>
+
+  <p>
     Keyphrases are the few phrases that best describe one document. They are used for tagging,
     search filters (facets) and quick triage. Three common methods:
   </p>
@@ -563,6 +667,11 @@ print(offset_to_id)
     <li><strong>KeyBERT</strong> turns the document and many short word sequences from it (n-grams) into vectors with an embedding model. It picks the sequences whose vectors are closest to the document. Maximal Marginal Relevance (MMR) then avoids near-duplicates: a phrase loses points if it is similar to one already picked.</li>
     <li>An <strong>LLM</strong> produces the most readable phrases. It can also write phrases that are not in the text (abstractive). That helps tagging but is a risk for search, where a phrase must match the text.</li>
   </ul>
+
+  <p>
+    The diagram shows these moves, plus a third one that is easy to forget. Without the "Diversify" stage, the top results are
+    variations of one phrase, such as "battery life", "battery" and "life on this laptop".
+  </p>
 
   <div class="flow-title">Keyphrases</div>
   <div class="flow" role="list" aria-label="Keyphrase extraction flow">
@@ -592,6 +701,10 @@ print(offset_to_id)
       <span class="st-note">tags, facets</span>
     </div>
   </div>
+
+  <p>
+    The code runs YAKE and KeyBERT on the same review, so you can compare what each one ranks first.
+  </p>
 
 <pre><code>import yake
 from keybert import KeyBERT
@@ -623,10 +736,22 @@ print(kb.extract_keywords(review, keyphrase_ngram_range=(1, 3), stop_words="engl
   <h2>Topic modeling</h2>
 
   <p>
+    Suppose you have 200,000 reviews and no categories. You cannot train a classifier, because nobody has decided what the
+    classes are, and you may not know what customers write about. Topic modeling works the other way around. It groups similar
+    documents first, and then describes each group, so the categories come out of the data.
+  </p>
+
+  <p>
     Topic modeling finds the themes in a collection of documents without any labels. The older method is LDA (Latent Dirichlet Allocation).
     It treats each document as a mix of topics, and each topic as a list of words with probabilities.
     It uses only word counts. LDA is fast, and its topics are easy to read. But it ignores word order and
     meaning. Short texts such as reviews and tickets contain few words to count, so it does poorly on them.
+  </p>
+
+  <p>
+    The newer idea is to group by meaning instead of by shared words. An embedding model turns each document into a vector, and
+    documents with similar meaning get vectors that are close together. "Battery dies by noon" and "does not hold a charge"
+    share no word, but their vectors are neighbors. Dense regions of vectors are then the topics.
   </p>
 
   <p>
@@ -645,6 +770,12 @@ print(kb.extract_keywords(review, keyphrase_ngram_range=(1, 3), stop_words="engl
   <p>
     The clustering lesson (<a href="../n05-similarity-search/clustering-and-text-matching.html">N5.2</a>) covers the grouping step
     in detail. The code below configures each step separately and then runs them all with <code>fit_transform</code>.
+  </p>
+
+  <p>
+    The diagram shows the steps in order. Notice the split in the middle: the first three stages decide which documents
+    belong together, and they never look at individual words. Words come in only at "Describe", to explain to a person what
+    each group contains.
   </p>
 
   <div class="flow-title">BERTopic</div>
@@ -767,14 +898,48 @@ week_topics, _ = topic_model.transform(new_docs, emb_model.encode(new_docs, norm
   <h3>Evaluating topics</h3>
 
   <p>
+    A classifier has labels to check against. A topic model has none, because it invented its own categories. The model
+    often returns topics even when the text has no real themes. So the question is whether these topics are clean, distinct and
+    useful.
+  </p>
+
+  <p>
     There is no correct answer to compare with, so combine automatic scores with human review:
   </p>
 
   <ul>
     <li><strong>Coherence</strong> measures whether a topic's top words often appear in the same documents. "Battery" and "charger" do; "battery" and "refund" less so. Common measures are NPMI (normalized pointwise mutual information) and C_v. NPMI runs from -1 (the words never appear together) over 0 (as often as by chance) to 1 (always together).</li>
-    <li><strong>Diversity</strong> is the share of unique words across all topics' top words. Low diversity means several topics are about the same thing. With 50 topics of 10 words each, 405 different words give 405 / 500 = 0.81.</li>
+    <li><strong>Diversity</strong> is the share of unique words across all topics' top words. Low diversity means several topics are about the same thing. With 50 topics of 10 words each, 405 different words give <code class="fx">405 / 500 = 0.81</code>.</li>
     <li><strong>Outlier share</strong> tells you how many documents belong to no topic.</li>
   </ul>
+
+  <div class="formula">
+    <div class="math">NPMI(a, b) = log( P(a, b) / (P(a) × P(b)) ) / −log P(a, b)</div>
+    <ul class="where">
+      <li><code class="fx">P(a)</code>, <code class="fx">P(b)</code> the share of documents that contain word a, or word b</li>
+      <li><code class="fx">P(a, b)</code> the share of documents that contain both words</li>
+      <li><code class="fx">P(a) × P(b)</code> the share you would expect if the two words had nothing to do with each other</li>
+      <li><code class="fx">−log P(a, b)</code> scales the result so that it stays between −1 and 1</li>
+    </ul>
+    <div class="plain">
+      <b>In plain words:</b> compare how often two words really appear together with how often chance alone would put them
+      together. Example (illustrative): "battery" is in 10% of the documents, "charger" in 10%, and both in 5%. Chance would
+      give 0.10 × 0.10 = 1%. The ratio is 5, log 5 ≈ 1.61, and −log 0.05 ≈ 3.00, so NPMI ≈ 0.54. The coherence of a topic is
+      the average over the pairs of its top words.
+    </div>
+  </div>
+
+  <div class="formula">
+    <div class="math">diversity = unique top words / all top words</div>
+    <ul class="where">
+      <li><code class="fx">all top words</code> the number of topics times the words listed per topic</li>
+      <li><code class="fx">unique top words</code> how many different words that list contains</li>
+    </ul>
+    <div class="plain">
+      <b>In plain words:</b> count the different words among all top words, and divide by the length of the full list. A value of 1 means no topic shares
+      a top word with another. The example above gives 405 / 500 = 0.81.
+    </div>
+  </div>
 
   <p>
     None of these scores tells you whether the topics are useful. Only people can judge that. Read 10 to 20 documents per
@@ -818,6 +983,11 @@ print(f"NPMI={npmi:.3f}  diversity={diversity:.2f}  outliers={outlier_share:.1%}
   </table>
 
   <h2>In production</h2>
+
+  <p>
+    Each method on this page depends on something that changes over time: the documents, the knowledge base, or the themes
+    people write about. The points below say where the cost sits and what must be maintained.
+  </p>
 
   <ul>
     <li><strong>Relation extraction cost.</strong> Pair classification cost grows with the number of candidate pairs. So type and distance filters matter more than model size. LLM triples cost one call per chunk. Cache by document hash and re-extract only changed documents.</li>
@@ -904,5 +1074,6 @@ print(f"NPMI={npmi:.3f}  diversity={diversity:.2f}  outliers={outlier_share:.1%}
 </main>
 <script src="../assets/js/manifest.js"></script>
 <script src="../assets/js/site.js"></script>
+<script defer src="../assets/js/highlight.js"></script>
 </body>
 </html>

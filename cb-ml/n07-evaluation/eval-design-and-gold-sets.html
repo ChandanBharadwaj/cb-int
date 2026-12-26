@@ -66,6 +66,31 @@
     </ul>
   </aside>
 
+  <h2>Why a score can be wrong, and what each step protects against</h2>
+
+  <p>
+    A test score looks like a fact: "the model is 91% accurate". It is a measurement, and a measurement can be wrong
+    without anyone noticing. A wrong score is worse than no score, because people act on it. They ship a weak model,
+    or they reject a good one.
+  </p>
+  <p>
+    A school exam is a useful comparison. Its result means something only if five conditions hold. Each condition
+    has a counterpart on this page:
+  </p>
+  <ol>
+    <li><strong>The questions match what comes later.</strong> For a model: the test inputs are sampled like production traffic (Sample data).</li>
+    <li><strong>The answer key is correct.</strong> For a model: people agree on the labels (Write guidelines, Annotate, Measure agreement, Adjudicate).</li>
+    <li><strong>The student has not seen the questions.</strong> For a model: no test item, and no near-copy of one, was in the training data (Split &amp; leakage check).</li>
+    <li><strong>There are enough questions.</strong> Ten questions cannot separate a good student from a lucky one (How big does the test set need to be?).</li>
+    <li><strong>The exam is not retaken until the result is good.</strong> For a model: you do not tune against the test set again and again (the section on looking at the test score too often).</li>
+  </ol>
+  <p>
+    A common first guess is that evaluation means choosing a metric. The metric comes last. Every condition above is
+    decided before it, and each can move the score by more than a better model would. The page follows the order of
+    the work: define success, split, choose the size, sample, label, check agreement, freeze. Then it shows how to
+    read the result.
+  </p>
+
   <h2>Pipeline at a glance</h2>
 
   <p>Building the gold set is a pipeline of its own. Each stage below has its own section and code further down.</p>
@@ -136,6 +161,11 @@
   <h2>Define task &amp; success</h2>
 
   <p>
+    Without a written target, "good" gets defined after the results are in. Whatever the model scores then looks
+    acceptable. A spec that exists before the model prevents that.
+  </p>
+
+  <p>
     Write the evaluation spec before you build the model. It forces four decisions that are expensive to change later:
   </p>
   <ul>
@@ -167,6 +197,13 @@ owner: search-and-support-ml</code></pre>
   <h2>Train, validation and test: what each split is for</h2>
 
   <p>
+    A model can score well by memorizing its training examples. Only data it has never seen shows whether it
+    learned the task. There is a second, less obvious rule. Data also stops being "unseen" when you use it to make
+    a decision. Once you pick a threshold because it scored best on some data, that score is no longer neutral.
+    This is why there are three parts, not two.
+  </p>
+
+  <p>
     <a href="../s1-foundations/overfitting-and-generalization.html">Overfitting &amp; Generalization</a> covers the three-way split.
     The <strong>train</strong> split fits the weights. The <strong>validation</strong> (or dev) split helps you choose settings (hyperparameters),
     thresholds, prompts and which saved version of the model to keep. You touch the <strong>test</strong> split once per decision, to estimate
@@ -195,6 +232,16 @@ owner: search-and-support-ml</code></pre>
   </table>
 
   <p>The code below finds near-duplicates across splits with MinHash locality-sensitive hashing (LSH), a fast approximate way to find texts that share most of their word sequences. It cuts each text into runs of 5 words (shingles). It then compares the shingle sets with Jaccard similarity: shared shingles divided by all different shingles. LSH works with chance: a pair close to the threshold is often missed (<a href="../n05-similarity-search/semantic-similarity-and-dedup.html">Semantic Similarity &amp; Dedup, N5.1</a>, shows the numbers). So the code uses 0.7 to catch nearly all pairs with a similarity of 0.8 or more.</p>
+
+  <div class="formula">
+    <div class="math">J(A, B) = |A ∩ B| / |A ∪ B|</div>
+    <ul class="where">
+      <li><code class="fx">A</code>, <code class="fx">B</code> the sets of shingles of two texts</li>
+      <li><code class="fx">|A ∩ B|</code> the number of shingles that appear in both texts</li>
+      <li><code class="fx">|A ∪ B|</code> the number of different shingles that appear in at least one of them</li>
+    </ul>
+    <div class="plain"><b>In plain words:</b> the share of all shingles that the two texts have in common. 1 means the same set, and 0 means nothing shared. Example: two tickets have 10 different shingles between them, and 8 appear in both. Their similarity is 8 / 10 = 0.8.</div>
+  </div>
 
 <pre><code>import hashlib, re
 from datasketch import MinHash, MinHashLSH
@@ -235,6 +282,12 @@ print(f"exact leaks: {len(exact)}, near-dup leaks: {len(near)} of {len(test_text
   </p>
 
   <h3>Stratified, grouped and time-based splits</h3>
+
+  <p>
+    A random split treats every text as independent of all others. Real text data breaks that assumption in three
+    ways. Some classes are rare. Some texts belong together. And the data changes over time. Each case has its own
+    kind of split.
+  </p>
 
   <p>
     Cross-validation splits the data into several equal parts (folds) and uses each part once as the test set.
@@ -305,15 +358,49 @@ test = df[df.created_at &gt;= cut_test]</code></pre>
   <h2>How big does the test set need to be?</h2>
 
   <p>
+    Suppose model A scores 90% and model B scores 92% on 100 test items. Is B better? You cannot tell. On 100 items,
+    two points are two items, and two items easily go the other way by chance. The size of the test set decides how
+    small a difference you can trust.
+  </p>
+
+  <p>
     A test score is an estimate. If you drew another 1,000 tickets, the score would come out a little different, by chance alone. A 95%
     <strong>confidence interval</strong> (CI) is the range around your score that shows how much this chance matters. A score of 90% with
     an interval of ±2 points means the true value is probably between 88% and 92%. The ±2 is the half-width.
     For a metric that is a proportion, such as accuracy, recall on one class or pass rate, it is roughly:
   </p>
 
+  <p>
+    Why does the formula have this shape? Each test item is right or wrong, like a coin that lands heads with
+    probability p. The share of heads in n flips differs a little from one series of flips to the next. Its typical
+    spread, the standard error, is <code class="fx">√( p (1 − p) / n )</code>. In about 95% of all series, the
+    measured share lies within 1.96 standard errors of the true value.
+  </p>
+
   <div class="formula">
     <div class="math">half-width ≈ 1.96 · √( p (1 − p) / n )</div>
-    <div class="plain"><b>In plain words:</b> more test items give a narrower interval, but slowly. Four times the items only halve it. <b>p</b> is the observed proportion, <b>n</b> is the number of test items behind that metric, and 1.96 is the constant for 95%. To hit a target half-width h, solve for n: <b>n ≈ 1.96² · p(1 − p) / h²</b>.</div>
+    <ul class="where">
+      <li><code class="fx">half-width</code> the ± part of the interval, as a proportion; 0.02 means ±2 points</li>
+      <li><code class="fx">p</code> the observed proportion, such as 0.9 for 90% accuracy</li>
+      <li><code class="fx">n</code> the number of test items behind that metric</li>
+      <li><code class="fx">1.96</code> the constant for a 95% interval</li>
+    </ul>
+    <div class="plain"><b>In plain words:</b> more test items give a narrower interval, but slowly. Four times the items only halve it. <b>p</b> is the observed proportion, <b>n</b> is the number of test items behind that metric, and 1.96 is the constant for 95%. To hit a target half-width h, solve for n: <b>n ≈ 1.96² · p(1 − p) / h²</b>. Example: p = 0.9 and n = 1,000 give 1.96 × √(0.09 / 1,000) ≈ 0.019, which is ±1.9 points.</div>
+  </div>
+
+  <p>
+    To plan a test set, turn the formula around. Decide how narrow the interval must be, then compute the number of
+    items.
+  </p>
+
+  <div class="formula">
+    <div class="math">n ≈ 1.96² · p (1 − p) / h²</div>
+    <ul class="where">
+      <li><code class="fx">n</code> the number of test items you need</li>
+      <li><code class="fx">h</code> the half-width you want, as a proportion</li>
+      <li><code class="fx">p</code> the proportion you expect; if you do not know it, 0.5 gives the largest n</li>
+    </ul>
+    <div class="plain"><b>In plain words:</b> a narrower interval costs items by the square. Example: p = 0.9 and h = 0.02 give 3.84 × 0.09 / 0.0004 ≈ 864 items. Half the width, h = 0.01, needs four times as many: about 3,460.</div>
   </div>
 
   <p>Worked numbers for accuracy near 90%:</p>
@@ -370,6 +457,12 @@ print(round(n))   # items needed for +-2 points
     The code builds the first three strata. The weights at the end let you estimate production accuracy from the random part only.
   </p>
 
+  <p>
+    Why the weights? You picked the rare and hard strata on purpose, so the gold set holds far more of them than
+    production does. An average over the whole gold set would lean toward the hard cases. A weight of 0 keeps them
+    out of the production estimate. They still count in the reports per stratum.
+  </p>
+
 <pre><code>import numpy as np
 import pandas as pd
 
@@ -396,6 +489,12 @@ gold_candidates["weight"] = np.where(gold_candidates.stratum == "random", 1 / p_
 print(gold_candidates.stratum.value_counts())</code></pre>
 
   <h2>Write guidelines</h2>
+
+  <p>
+    A label looks obvious until two people apply it to the same 50 texts. Is "I was charged twice, give me my money
+    back" a billing dispute or a refund request? Without a written rule, each annotator decides alone, and the gold
+    set mixes both readings. The model is then scored against an answer key that contradicts itself.
+  </p>
 
   <p>
     Annotation guidelines are the specification of the task. Good guidelines contain:
@@ -443,46 +542,90 @@ Changelog:  v3 (2026-10-14) split "refund" into refund_request / billing_dispute
   <p><strong>Measures:</strong> the share of items on which two annotators chose the same label.</p>
   <div class="formula">
     <div class="math">p<sub>o</sub> = (items with identical labels) / (all items)</div>
+    <ul class="where">
+      <li><code class="fx">p<sub>o</sub></code> the observed agreement, between 0 and 1</li>
+    </ul>
+    <div class="plain"><b>In plain words:</b> count the items on which both annotators chose the same label, and divide by the number of items.</div>
   </div>
-  <p><strong>By hand:</strong> two annotators label 100 tickets as urgent or not urgent. Both say urgent on 40, both say not urgent on 30, and they differ on 30. p<sub>o</sub> = 70/100 = 0.70.</p>
+  <p><strong>By hand:</strong> two annotators label 100 tickets as urgent or not urgent. Both say urgent on 40, both say not urgent on 30, and they differ on 30. <code class="fx">p<sub>o</sub> = 70/100 = 0.70</code>.</p>
   <p><strong>Misleads when:</strong> classes are imbalanced. Suppose 95% of items are "not urgent". Two annotators who never say "urgent" agree 95% of the time, yet they agree on nothing useful.</p>
 
   <h3>Cohen's kappa (two annotators)</h3>
   <p><strong>Measures:</strong> how much two annotators agree beyond chance. Two people who label at random still agree sometimes. How often depends on how often each uses each label.</p>
+  <p>
+    The idea is to compare the observed agreement with the agreement of two annotators whose choices are unrelated.
+    Take the example above. A says "urgent" on 50% of the items and B on 60%. If their choices were unrelated, both
+    would say "urgent" on <code class="fx">0.5 × 0.6 = 0.30</code> of the items. Both would say "not urgent" on
+    <code class="fx">0.5 × 0.4 = 0.20</code>. So an agreement of 0.50 comes for free. Kappa asks how much of the
+    remaining 0.50 the annotators reached.
+  </p>
   <div class="formula">
     <div class="math">κ = (p<sub>o</sub> − p<sub>e</sub>) / (1 − p<sub>e</sub>),&nbsp;&nbsp; p<sub>e</sub> = Σ<sub>k</sub> p<sub>A</sub>(k) · p<sub>B</sub>(k)</div>
+    <ul class="where">
+      <li><code class="fx">κ</code> kappa, the agreement beyond chance</li>
+      <li><code class="fx">p<sub>o</sub></code> the observed agreement (percent agreement, above)</li>
+      <li><code class="fx">p<sub>e</sub></code> the agreement expected by chance</li>
+      <li><code class="fx">p<sub>A</sub>(k)</code>, <code class="fx">p<sub>B</sub>(k)</code> the share of items that annotator A, or B, put in class k</li>
+      <li><code class="fx">Σ<sub>k</sub></code> "add up over all classes k"</li>
+      <li><code class="fx">1 − p<sub>e</sub></code> the room that is left above chance</li>
+    </ul>
     <div class="plain"><b>In plain words:</b> of the agreement that luck alone would not give, how much did the annotators reach? <b>p<sub>o</sub></b> is the observed agreement and <b>p<sub>e</sub></b> the agreement expected by chance. <b>p<sub>A</sub>(k)</b> is the share of items annotator A put in class k. κ = 1 is perfect agreement, 0 is chance level, and below 0 is worse than chance.</div>
   </div>
   <p>
     <strong>By hand:</strong> in the example above, A said urgent on 50 items (40 + 10) and B on 60 (40 + 20).
-    p<sub>e</sub> = 0.5 × 0.6 + 0.5 × 0.4 = 0.50. κ = (0.70 − 0.50) / (1 − 0.50) = <strong>0.40</strong>. So 70% raw agreement is only "fair" once you remove chance.
+    <code class="fx">p<sub>e</sub> = 0.5 × 0.6 + 0.5 × 0.4 = 0.50</code>. <code class="fx">κ = (0.70 − 0.50) / (1 − 0.50) =</code> <strong>0.40</strong>. So 70% raw agreement is only "fair" once you remove chance.
     For ordinal labels, which have an order (severity 1 to 5), use <strong>weighted kappa</strong>, which gives partial credit for near misses (<code>weights="quadratic"</code>).
   </p>
   <p><strong>Misleads when:</strong> one class is extremely common. This is the "kappa paradox": agreement is high but κ is low, because p<sub>e</sub> is near 1. With many annotators, do not average κ over all pairs of people. Use one of the next two measures.</p>
 
   <h3>Fleiss' kappa (many annotators, each item rated by the same number)</h3>
   <p><strong>Measures:</strong> chance-corrected agreement when n annotators label each item. They need not be the same people for every item.</p>
+  <p>
+    With more than two annotators, there is no single pair to compare. Fleiss' kappa looks at all pairs of
+    annotators on one item and asks which share of these pairs agree. Three annotators form three pairs. If their
+    votes are 2 to 1, one of the three pairs agrees, so the item scores 1/3. The rest works as in Cohen's kappa:
+    subtract the agreement expected by chance.
+  </p>
   <div class="formula">
     <div class="math">P<sub>i</sub> = (Σ<sub>j</sub> n<sub>ij</sub>² − n) / (n(n − 1)),&nbsp; P̄ = mean P<sub>i</sub>,&nbsp; P<sub>e</sub> = Σ<sub>j</sub> p<sub>j</sub>²,&nbsp; κ = (P̄ − P<sub>e</sub>) / (1 − P<sub>e</sub>)</div>
+    <ul class="where">
+      <li><code class="fx">n</code> the number of annotators per item</li>
+      <li><code class="fx">n<sub>ij</sub></code> how many annotators put item i in category j</li>
+      <li><code class="fx">P<sub>i</sub></code> the share of annotator pairs that agree on item i</li>
+      <li><code class="fx">P̄</code> the average of P<sub>i</sub> over all items</li>
+      <li><code class="fx">p<sub>j</sub></code> category j's share of all votes</li>
+      <li><code class="fx">P<sub>e</sub></code> the agreement expected by chance</li>
+    </ul>
     <div class="plain"><b>In plain words:</b> <b>P<sub>i</sub></b> is the share of annotator pairs that agree on item i. <b>P̄</b> is the average over all items, and <b>P<sub>e</sub></b> is the agreement expected by chance. The last step is the same as in Cohen's kappa. <b>n<sub>ij</sub></b> is how many annotators put item i in category j. <b>p<sub>j</sub></b> is category j's share of all votes.</div>
   </div>
   <p>
     <strong>By hand:</strong> 3 annotators label 5 reviews as positive or negative. Votes (pos, neg) are (3,0), (2,1), (0,3), (3,0), (1,2).
-    P<sub>i</sub> = 1, 1/3, 1, 1, 1/3, so P̄ = 0.733. Positives are 9 of 15 votes, so p = (0.6, 0.4) and P<sub>e</sub> = 0.36 + 0.16 = 0.52.
-    κ = (0.733 − 0.52) / 0.48 = <strong>0.44</strong>.
+    P<sub>i</sub> = 1, 1/3, 1, 1, 1/3, so P̄ = 0.733. Positives are 9 of 15 votes, so p = (0.6, 0.4) and <code class="fx">P<sub>e</sub> = 0.36 + 0.16 = 0.52</code>.
+    <code class="fx">κ = (0.733 − 0.52) / 0.48 =</code> <strong>0.44</strong>.
   </p>
   <p><strong>Misleads when:</strong> items have different numbers of annotators or missing labels, because it assumes a fixed n. Like Cohen's kappa, it also comes out low when one class is extremely common.</p>
 
   <h3>Krippendorff's alpha (any number of annotators, missing data, any scale)</h3>
   <p><strong>Measures:</strong> how much less the annotators disagree than they would by chance. 1 is perfect, 0 is chance level. You also tell it how far apart two labels are. For plain categories (nominal), labels are either equal or different. For ordered labels (ordinal) or numbers (interval, ratio), 4 vs 5 counts as a smaller disagreement than 1 vs 5.</p>
+  <p>
+    Alpha turns the question around and counts disagreement. It compares two amounts. The first is the disagreement
+    inside the items, between labels that different annotators gave to the same item. The second is the
+    disagreement you would see if all labels were handed out to the items at random. Missing labels do no harm,
+    because alpha uses only the pairs of labels that exist.
+  </p>
   <div class="formula">
     <div class="math">α = 1 − D<sub>o</sub> / D<sub>e</sub></div>
-    <div class="plain"><b>D<sub>o</sub></b>: average disagreement between pairs of values given to the same item. <b>D<sub>e</sub></b>: average disagreement between all pairs of values in the data, ignoring which item they belong to. For nominal labels, distance is 0 if two values are equal and 1 otherwise.</div>
+    <ul class="where">
+      <li><code class="fx">α</code> alpha, the agreement beyond chance</li>
+      <li><code class="fx">D<sub>o</sub></code> the observed disagreement</li>
+      <li><code class="fx">D<sub>e</sub></code> the disagreement expected by chance</li>
+    </ul>
+    <div class="plain"><b>In plain words:</b> α is 1 when annotators never disagree. It is 0 when they disagree as much as randomly assigned labels would. <b>D<sub>o</sub></b>: average disagreement between pairs of values given to the same item. <b>D<sub>e</sub></b>: average disagreement between all pairs of values in the data, ignoring which item they belong to. For nominal labels, distance is 0 if two values are equal and 1 otherwise.</div>
   </div>
   <p>
     <strong>By hand:</strong> use the same 5 × 3 data and pair the values within each item. Items 2 and 5 each have
-    4 disagreeing ordered pairs (out of 6), where A-B and B-A count as two. The formula divides by the number of labels minus one, so the weight is 1/(3 − 1). Each item contributes 2, so D<sub>o</sub> = (2 + 2) / 15 = 0.267.
-    Across all 15 values (9 pos, 6 neg), D<sub>e</sub> = 2 × 9 × 6 / (15 × 14) = 0.514. α = 1 − 0.267/0.514 = <strong>0.48</strong>.
+    4 disagreeing ordered pairs (out of 6), where A-B and B-A count as two. The formula divides by the number of labels minus one, so the weight is 1/(3 − 1). Each item contributes 2, so <code class="fx">D<sub>o</sub> = (2 + 2) / 15 = 0.267</code>.
+    Across all 15 values (9 pos, 6 neg), <code class="fx">D<sub>e</sub> = 2 × 9 × 6 / (15 × 14) = 0.514</code>. <code class="fx">α = 1 − 0.267/0.514 =</code> <strong>0.48</strong>.
     That is close to Fleiss' κ, as expected when every item has every rating. Alpha's advantage is that it still works with gaps.
     Krippendorff suggests α ≥ 0.80 for reliable data, and 0.667 as the lowest value for tentative conclusions.
   </p>
@@ -543,6 +686,11 @@ print("alpha with gaps", round(krippendorff.alpha(reliability_data=sparse,
   <h2>Adjudicate</h2>
 
   <p>
+    After annotation, many items carry two or three labels that do not match. A metric needs exactly one correct
+    answer per item. How you settle the disagreements decides how good the answer key is.
+  </p>
+
+  <p>
     <strong>Adjudication</strong> turns several labels for one item into one gold label. The options, from cheapest to best:
   </p>
   <ul>
@@ -580,6 +728,11 @@ issues = find_label_issues(labels=y_train, pred_probs=pred_probs,
 print(f"{len(issues)} training items to re-review")</code></pre>
 
   <h2>Freeze &amp; version</h2>
+
+  <p>
+    A gold set that changes without notice makes every comparison meaningless. If someone corrects ten labels
+    between two model runs, the score moves, and nobody knows whether the model or the data caused it.
+  </p>
 
   <p>
     Treat a gold set like a software release. Freeze it with a version number, a content hash (it changes if anyone edits a row) and the date range of the source
@@ -701,6 +854,12 @@ rng = np.random.default_rng(0)
 scores = rng.binomial(n=500, p=0.80, size=50) / 500      # 50 versions, 500 items each
 print("average score:", round(scores.mean(), 3), " best score:", round(scores.max(), 3))
 #> average score: 0.8  best score: 0.846</code></pre>
+
+  <p>
+    Why does the best score overshoot? On 500 items, a single score moves by chance. Its standard error is
+    <code class="fx">√(0.8 × 0.2 / 500) ≈ 0.018</code>, so a typical chance movement is about 1.8 points (one standard error, not a 95% interval). Fifty scores scatter around 80%. If you
+    pick the highest, you pick the luckiest one.
+  </p>
 
   <p>
     The winner reports 84.6%, but no version is better than 80%. The extra 4.6 points are luck, and they disappear on new data. To avoid this:
@@ -829,5 +988,6 @@ print("average score:", round(scores.mean(), 3), " best score:", round(scores.ma
 </main>
 <script src="../assets/js/manifest.js"></script>
 <script src="../assets/js/site.js"></script>
+<script defer src="../assets/js/highlight.js"></script>
 </body>
 </html>

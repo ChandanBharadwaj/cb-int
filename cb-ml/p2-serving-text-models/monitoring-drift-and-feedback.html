@@ -49,7 +49,39 @@
     </ul>
   </aside>
 
+  <h2>The task, and the idea behind the approach</h2>
+
+  <p>
+    Ordinary code fails loudly. A bug throws an exception, a request returns 500, and an alert fires. A model fails quietly. It
+    returns a well-formed answer with status 200 whether that answer is right or wrong. To know that it was wrong, you need the
+    correct answer, and in production nobody supplies it at request time. The true label arrives days later, or never.
+  </p>
+
+  <p>
+    So the first instinct, "alert when accuracy drops", cannot work directly. You cannot compute accuracy on live traffic. The
+    approach on this page gets as close as possible with three kinds of evidence, ordered from fast and indirect to slow and direct:
+  </p>
+
+  <ul>
+    <li><strong>Compare distributions.</strong> A model was tested on data that looked a certain way. If today's inputs or
+      today's predictions look different from that, the test results may no longer apply. This needs no labels, and it is what drift detection means.</li>
+    <li><strong>Watch how people react.</strong> Corrections, escalations and thumbs-down arrive within hours and tend to move with real quality.</li>
+    <li><strong>Buy a few true labels.</strong> People check a small random sample every day. This is the only direct
+      measurement, and the checked examples also become training data.</li>
+  </ul>
+
+  <p>
+    The third kind closes the circle. The same reviewed examples that tell you the model got worse are what the next
+    version learns from. That is the feedback loop in the title.
+  </p>
+
   <h2>Pipeline at a glance</h2>
+
+  <p>
+    The two diagrams below show the two halves. Read each from left to right. The monitoring path turns every prediction into
+    signals, and signals into an alert with written steps. The feedback loop turns logged predictions into reviewed labels,
+    a retrained model and a new release.
+  </p>
 
   <div class="flow-title">Monitoring path</div>
   <div class="flow" role="list" aria-label="Monitoring pipeline">
@@ -127,6 +159,13 @@
   <h2>What to monitor: four levels</h2>
 
   <p>
+    A backend engineer already monitors latency, errors and load. For a model these are necessary and far from enough, because
+    they describe the server and not the answers. The other signals form a chain that follows a request: what came in, what the
+    model said, and what people did with it. The later a signal sits in that chain, the closer it is to real quality, and the longer
+    you wait for it.
+  </p>
+
+  <p>
     System metrics tell you the service is up. They do not tell you whether its answers are still
     <em>right</em>. For that you need the other three levels. Outcome metrics measure real quality, because they show how people react to the answers. But they arrive late. Data and model metrics
     arrive early, but a change in them does not always mean quality dropped.
@@ -185,15 +224,21 @@ async def predict_and_record(req_id: str, text: str):
   <h2>Drift types in text</h2>
 
   <p>
+    A model learns a mapping from texts to labels out of examples from one period. It keeps working only while the world
+    still matches those examples. "The world changed" can mean three different things, and the difference is practical. Each type shows
+    up in a different signal, and each needs a different fix. One of them cannot be seen in the inputs or the predictions at all.
+  </p>
+
+  <p>
     There are three types of drift. They differ in what changes: the inputs, how common each label is, or the correct answer itself.
     In the table, x is the input text, y is its correct label, and P means "how often".
   </p>
 
   <table class="libs">
     <tr><th>Type</th><th>What changes</th><th>Text example</th><th>Detectable without labels?</th></tr>
-    <tr><td>Covariate (data) drift</td><td>P(x): the inputs</td><td>A new product launches. Tickets mention "Pro Max" and new error codes. A new market adds Portuguese.</td><td>Yes: lengths, language, vocabulary, embeddings</td></tr>
-    <tr><td>Label (prior) drift</td><td>P(y): class frequencies</td><td>A billing outage makes "billing" 40% of tickets instead of 15%.</td><td>Partly: the predicted label distribution moves</td></tr>
-    <tr><td>Concept drift</td><td>P(y | x): the correct label for the same text</td><td>A new policy says "refund requests over $500 are urgent". The same text now has a different correct label.</td><td>No: you need fresh labels or outcome signals</td></tr>
+    <tr><td>Covariate (data) drift</td><td><code class="fx">P(x)</code>: the inputs</td><td>A new product launches. Tickets mention "Pro Max" and new error codes. A new market adds Portuguese.</td><td>Yes: lengths, language, vocabulary, embeddings</td></tr>
+    <tr><td>Label (prior) drift</td><td><code class="fx">P(y)</code>: class frequencies</td><td>A billing outage makes "billing" 40% of tickets instead of 15%.</td><td>Partly: the predicted label distribution moves</td></tr>
+    <tr><td>Concept drift</td><td><code class="fx">P(y | x)</code>: the correct label for the same text</td><td>A new policy says "refund requests over $500 are urgent". The same text now has a different correct label.</td><td>No: you need fresh labels or outcome signals</td></tr>
   </table>
 
   <div class="connect callout">
@@ -208,7 +253,19 @@ async def predict_and_record(req_id: str, text: str):
 
   <h2>Drift checks: comparing today with a good period</h2>
 
+  <p>
+    All drift checks share one design. Take a set of requests from a period when the model worked well: the reference. Take a
+    set from now. Describe both sets by the same property, and measure how far the two descriptions are apart. A single request
+    tells you nothing here. One long ticket is not drift. Drift is a property of the whole set, such as "a third of the tickets are
+    long now". The three subsections differ only in the property they compare: category shares, simple numbers about the text, and meaning.
+  </p>
+
   <h3>Categories: PSI, KL and JS divergence</h3>
+
+  <p>
+    The simplest property is a category. You could compare the shares by eye in a table, and you should. But an alert needs one number
+    with a limit, and the model may have fifty labels. A divergence score compresses the whole table into that number.
+  </p>
 
   <p>
     Start with values that fall into categories, such as predicted labels or
@@ -221,6 +278,25 @@ async def predict_and_record(req_id: str, text: str):
     <li><strong>Kullback-Leibler (KL) divergence</strong> gives a different value if you swap today and the reference (it is asymmetric). It becomes infinite when a category appears that the reference never had.</li>
     <li><strong>Jensen-Shannon (JS) divergence</strong> gives the same value in both directions, and it always lies between 0 and 1 (in base 2). That makes it easier to set a threshold.</li>
   </ul>
+
+  <div class="formula">
+    <div class="math">PSI = Σ (share today − share before) × ln(share today / share before)</div>
+    <ul class="where">
+      <li><code class="fx">Σ</code> add up over all categories</li>
+      <li><code class="fx">share today</code>, <code class="fx">share before</code> the fraction of requests in one category, now and in the reference period</li>
+      <li><code class="fx">ln</code> the natural logarithm; it is positive when the share grew and negative when it shrank</li>
+    </ul>
+    <div class="plain">
+      <b>In plain words:</b> for each category, multiply how much its share moved by how large that move is in relative terms. Both factors
+      have the same sign, so every category adds zero or more, and changes in opposite directions cannot cancel. Example: billing grows from 0.15 to 0.38.
+      The difference is 0.23, the ratio is 2.53, and ln(2.53) = 0.93. Billing adds 0.23 × 0.93 = 0.21 to the total.
+    </div>
+  </div>
+
+  <p>
+    The logarithm is why a category with a share of zero is a problem: <code class="fx">ln(0)</code> is not defined. The code below adds a tiny constant to
+    every share before it divides.
+  </p>
 
   <p>
     The code below compares 1,000 predictions from a good week with 1,000 from the last 24 hours. The numbers are illustrative: billing jumps from 15% to 38%.
@@ -261,6 +337,11 @@ print(pd.DataFrame({"ref": ref, "cur": cur}, index=CATS).round(2))   # always lo
   </p>
 
   <h3>Inputs: length, language and vocabulary</h3>
+
+  <p>
+    Predicted labels show drift only after it has passed through the model. The inputs show it earlier and more directly. Raw
+    text is not a category, so first turn each text into a few numbers that are cheap to compute and easy to explain to a colleague.
+  </p>
 
   <p>
     You can learn a lot about the inputs without any model. The code below computes simple numbers for two sets of texts: length, share of cut-off texts, tokens per word, unknown tokens and share of non-English texts.
@@ -312,6 +393,26 @@ print(describe(reference_texts)); print(describe(today_texts))
     <li><strong>Maximum Mean Discrepancy (MMD)</strong>: compare how similar vectors are inside each group with how similar they are across the two groups. MMD is near 0 when both groups look like they come from the same source. It also notices changes that leave the average unchanged.</li>
     <li><strong>Domain classifier</strong>: train a small model to tell old texts from new ones. If it can, the texts differ. Its score is the Area Under the Receiver Operating Characteristic curve (ROC AUC). That is the chance that it ranks a random new text above a random old one. An AUC of 0.5 is a coin flip: it cannot tell them apart. Well above 0.5 means the texts have changed.</li>
   </ul>
+
+  <div class="formula">
+    <div class="math">MMD² = mean k(old, old) + mean k(new, new) − 2 × mean k(old, new)</div>
+    <ul class="where">
+      <li><code class="fx">k(a, b)</code> a similarity between two vectors: 1 when they are equal, near 0 when they are far apart. The code uses <code class="fx">k = exp(−γ × distance²)</code></li>
+      <li><code class="fx">mean k(old, old)</code> the average similarity over all pairs of old texts; likewise for new with new, and old with new</li>
+      <li><code class="fx">γ</code> (gamma) sets which distance counts as "close"; the code derives it from the median distance</li>
+    </ul>
+    <div class="plain">
+      <b>In plain words:</b> if both groups come from the same source, a text is as similar to texts of the other group as to texts
+      of its own group. Then the three averages are equal and the result is 0. If the groups differ, similarity inside each group is
+      higher than across them, and the result is positive. Example (illustrative): averages of 0.30 inside the old group, 0.32 inside the new
+      group and 0.29 across give 0.30 + 0.32 − 2 × 0.29 = 0.04.
+    </div>
+  </div>
+
+  <p>
+    The domain classifier turns the question around. It does not measure a distance. It asks whether a model can learn the
+    difference. If old and new texts were alike, no model could beat guessing which is which.
+  </p>
 
   <p>
     The domain classifier also tells you <em>which</em> examples look most "new". Those are the examples a
@@ -377,6 +478,12 @@ result = Report([DataDriftPreset()]).run(current_data=cur, reference_data=ref)
 result.save_html("reports/drift_2026-12-02.html")      # attach to the drift ticket</code></pre>
 
   <h2>Monitoring LLM features: trace every call</h2>
+
+  <p>
+    A classifier returns one of a few labels, so you can count them and compare shares. An LLM returns free text, and
+    two good answers to the same question rarely match. Counting no longer works. An LLM feature is also seldom one call. It retrieves documents,
+    fills a prompt, calls a model and parses the result. A bad answer can come from any of these steps.
+  </p>
 
   <p>
     LLM features need everything above plus a trace for each call. A trace records every step of one
@@ -487,6 +594,20 @@ print(redact("Hi, I'm Priya, card ending 8812, mail priya@example.com"))
     harder than average, so mixing them into the estimate makes accuracy look worse than it is.
   </p>
 
+  <div class="formula">
+    <div class="math">margin ≈ 2 × √( accuracy × (1 − accuracy) / n )</div>
+    <ul class="where">
+      <li><code class="fx">margin</code> how far the measured accuracy usually lies from the true one, in about 95 of 100 samples</li>
+      <li><code class="fx">accuracy</code> the share of correct predictions, as a number between 0 and 1</li>
+      <li><code class="fx">n</code> the number of randomly chosen predictions that people checked</li>
+    </ul>
+    <div class="plain">
+      <b>In plain words:</b> the estimate gets more exact with the square root of the sample size, so four times the checks halve the margin.
+      Example: accuracy 0.9 and n = 100 give 2 × √(0.9 × 0.1 / 100) = 2 × 0.03 = 0.06, which is 6 points. With n = 700 it is
+      2 × √(0.09 / 700) ≈ 0.023, about 2 points.
+    </div>
+  </div>
+
   <p>
     How exact is the random sample? With 100 checked predictions and a true accuracy of 90%, the measured value usually lies within about 6 points of it.
     So one day says little. Seven days give 700 checks and about 2 points. Look at the weekly number, and do not react to one bad day.
@@ -517,7 +638,7 @@ push_to_review_queue(batch)        # e.g. Argilla dataset or Label Studio projec
   <p>
     <strong>Active learning</strong> goes one step further. It picks the unlabeled examples the
     model would learn the most from. The standard method is uncertainty sampling: pick examples where the top two classes have almost the
-    same probability (a small margin). For example, billing 0.41 against shipping 0.39. Add diversity too: cluster the embeddings and
+    same probability (a small margin). For example, billing 0.41 against shipping 0.39, a margin of <code class="fx">0.41 − 0.39 = 0.02</code>. A label for such a text tells the model something it does not know yet. A label for a text it scores at 0.99 mostly confirms what it already does. Add diversity too: cluster the embeddings and
     take a few examples from each cluster. Without diversity, you may label 50 near-duplicates of the same
     confusing ticket.
   </p>
@@ -539,6 +660,12 @@ def select_for_labelling(probs: np.ndarray, embeddings: np.ndarray, budget: int 
 
   <h2>Retrain: when to trigger</h2>
 
+  <p>
+    New labels improve nothing until a model is trained on them. Retraining costs compute, review time and a release, and
+    every release carries some risk. So the question is when it is worth it. There are four ways to decide, and most teams combine a
+    schedule with one of the others.
+  </p>
+
   <table class="libs">
     <tr><th>Trigger</th><th>How it works</th><th>Good for</th><th>Risk</th></tr>
     <tr><td>Schedule</td><td>Retrain monthly or weekly on a sliding window of fresh labels</td><td>Steady, slow drift and predictable operations</td><td>Retrains when nothing changed. Misses sudden shifts between runs.</td></tr>
@@ -553,6 +680,12 @@ def select_for_labelling(probs: np.ndarray, embeddings: np.ndarray, budget: int 
   </p>
 
   <h2>Alerts: what wakes someone up and what opens a ticket</h2>
+
+  <p>
+    A signal on a dashboard helps only if someone looks at it. An alert makes someone look, and that has a price. Each alert
+    that needed no action teaches the team to ignore the next one. So sort the signals by one question: must a person act within
+    the hour, or is tomorrow soon enough?
+  </p>
 
   <p>
     The Prometheus rules below use two severities. <code>page</code> wakes someone up. <code>ticket</code> waits for working hours. Slow responses and a jump in abstentions wake someone up. Drift and a rising override rate open a ticket.
@@ -588,6 +721,12 @@ groups:
 
   <h2>Runbook: "model quality dropped"</h2>
 
+  <p>
+    An alert at night reaches someone who may not have built the model. A runbook gives that person an order of steps that
+    works without deep knowledge. The order below goes from cheap checks to expensive fixes. It also stops the damage (step 5) before
+    it repairs the cause (step 6), because a retrain takes days and a rollback takes minutes.
+  </p>
+
   <ol>
     <li><strong>Confirm the signal.</strong> Is it a real quality drop (overrides, reviewed samples, judge score) or only drift? Look at the trend, not one data point.</li>
     <li><strong>Check what changed.</strong> List recent deploys of the model, the service and the systems that send it text. Check changes to the prompt alias or threshold config. For hosted LLMs, check provider model updates. The release manifest and registry audit log answer this in minutes.</li>
@@ -617,7 +756,7 @@ groups:
   <ul>
     <li><strong>Reference windows.</strong> Keep two. The training/validation data answers "did we leave the training distribution?". A recent known-good production window answers "did something change this week?".</li>
     <li><strong>Sample sizes.</strong> A drift score on 50 requests changes mostly by chance. Use at least a few hundred requests per window and per segment. For small tenants, widen the window.</li>
-    <li><strong>Cost.</strong> Embedding 2k sampled inputs per hour with a small encoder costs very little. Judging 2% of LLM outputs with a strong model can cost as much as the feature itself: if one judge call costs 50 times a normal call, 0.02 × 50 = 1, so the bill doubles. Judge only as many outputs as you need for a stable average.</li>
+    <li><strong>Cost.</strong> Embedding 2k sampled inputs per hour with a small encoder costs very little. Judging 2% of LLM outputs with a strong model can cost as much as the feature itself: if one judge call costs 50 times a normal call, <code class="fx">0.02 × 50 = 1</code>, so the bill doubles. Judge only as many outputs as you need for a stable average.</li>
     <li><strong>Review throughput.</strong> A reviewer labels on the order of a few hundred short texts per day. Match the daily batch to the team. Otherwise the queue grows faster than people can work through it.</li>
     <li><strong>Log the model version on every prediction.</strong> Without it, you cannot tell whether the data changed or your own release caused the change.</li>
   </ul>
@@ -697,5 +836,6 @@ groups:
 </main>
 <script src="../assets/js/manifest.js"></script>
 <script src="../assets/js/site.js"></script>
+<script defer src="../assets/js/highlight.js"></script>
 </body>
 </html>

@@ -51,6 +51,29 @@
     </ul>
   </aside>
 
+  <h2>The idea: the model drafts, the database decides</h2>
+
+  <p>
+    Two gaps separate a question from a correct, safe query. The first is a knowledge gap. The model knows SQL as a language,
+    but it has never seen your database. It does not know your table names, which column holds the country, or what "revenue" means in
+    your company. When it lacks a fact, it writes a plausible name, and plausible names are often wrong.
+  </p>
+  <p>
+    The second is a trust gap. The output is code that runs against real data. A fluent query can return wrong numbers, read another
+    customer's rows, or run for an hour. The usual first attempt is to paste the whole schema into the prompt and add "only write SELECT".
+    The schema is too large for that to work well, and an instruction is a request, not a control.
+  </p>
+  <p>
+    So the pipeline has two kinds of stage. The stages before generation close the knowledge gap: they put the right tables and solved
+    examples into the prompt. The stages after it close the trust gap: they treat the draft as untrusted until a parser and the database
+    have checked it. One rule runs through all of them. Put each guarantee in the layer that can enforce it. Permissions belong in the
+    database, structure belongs in a parser, and only wording belongs in the prompt.
+  </p>
+  <p>
+    The second half of the page generalizes one point. SQL is a strict output format, and a query should not vary from run to run. Decoding control
+    is the set of tools for both needs: a fixed format, and a chosen amount of randomness.
+  </p>
+
   <h2>Pipeline at a glance</h2>
 
   <p>
@@ -124,6 +147,11 @@
   </p>
 
   <p>
+    Why does this search work? Users ask in business words, such as "revenue" or "customers who left". Table and column names are often
+    short codes. The comments and sample values in each document carry the business words, so the question and the right table end up
+    with similar vectors.
+  </p>
+  <p>
     The SQL block reads the columns, the foreign keys and the common values from the catalog. The Python block builds the documents and searches them.
   </p>
 
@@ -191,6 +219,11 @@ class SchemaIndex:
     arrives in a named field instead of inside Markdown code fences.
   </p>
 
+  <p>
+    Retrieving by question similarity works because similar questions need similar query shapes. "Revenue by country last quarter" and
+    "revenue by channel last month" share the join, the date filter and the grouping. The model adapts a query it can see, which is easier than writing one from nothing.
+  </p>
+
 <pre><code>from openai import OpenAI
 from pydantic import BaseModel, Field
 
@@ -229,6 +262,10 @@ def generate_sql(question: str, schema: SchemaIndex, feedback: str = "") -&gt; S
   <h2>Validate</h2>
 
   <p>
+    The draft can be wrong in ways that matter before it ever runs. It can contain a second statement, change data, read a table the user
+    must not see, or call a function that reads files. The cause may be a model error or a user who asked for it on purpose. The check must not depend on which.
+  </p>
+  <p>
     Never trust generated SQL. Parse it with <code>sqlglot</code>, a Python library that reads
     Postgres SQL. The parser turns the query into a tree of its parts (the Abstract Syntax Tree, or AST). Check the rules on this tree,
     not with regexes on the text, because the same SQL can be written in many ways. The rules:
@@ -243,6 +280,12 @@ def generate_sql(question: str, schema: SchemaIndex, feedback: str = "") -&gt; S
     <li>no dangerous functions, such as those that read files, wait, or run SQL from a string;</li>
     <li>a row limit.</li>
   </ul>
+  <p>
+    A small example shows what the tree gives you. The parser turns <code>SELECT name FROM users WHERE id = 5</code> into a
+    <code>Select</code> node with three children: the column <code>name</code>, the table <code>users</code> and the condition
+    <code>id = 5</code>. The rule "only allowed tables" is then a walk over all table nodes. The case of keywords, comments, line breaks and
+    quoting no longer matter, because the walk reads names from nodes, not from the text.
+  </p>
   <p>
     Checking table names has a catch. A query can name a CTE after a forbidden table, as in
     <code>WITH users AS (SELECT * FROM users) SELECT * FROM users</code>. The inner <code>users</code> is the real table.
@@ -310,6 +353,10 @@ validate_sql("SELECT country, COUNT(*) FROM orders o JOIN customers c ON c.id = 
   <h2>Execute</h2>
 
   <p>
+    A validator is code that you wrote, and it judges a language with many rarely used features. The database is different. Its permission check runs
+    inside the engine, on the statement that is really executed. A query cannot talk its way past it.
+  </p>
+  <p>
     The validator can miss something, so it is only an extra layer of protection. The real guarantees come
     from Postgres itself:
   </p>
@@ -368,7 +415,7 @@ CREATE POLICY tenant_isolation ON analytics.orders FOR SELECT TO nl2sql_ro
     The model often gets a column name or a join wrong. When validation or execution fails, send the error message and the failed SQL back to the
     model. Retry at most twice. Postgres errors are precise, for example "column o.amount does not
     exist" with "HINT: Perhaps you meant to reference the column o.total_amount". Models fix most
-    of them in one attempt. Timeouts and too expensive queries are different: the same approach will fail
+    of them in one attempt, because the error is information the first attempt did not have. Timeouts and too expensive queries are different: the same approach will fail
     again. Ask for a simpler query or a narrower date range instead.
   </p>
   <p>
@@ -481,6 +528,10 @@ print(sql)
     Test data with unusual cases reduces that risk. The code below measures execution accuracy.
   </p>
   <p>
+    As a formula: <code class="fx">execution accuracy = questions with the same result rows ÷ all test questions</code>. If 83 of 100
+    generated queries return the same rows as their gold queries, execution accuracy is 0.83 (illustrative).
+  </p>
+  <p>
     Public benchmarks include:
   </p>
   <ul>
@@ -512,6 +563,16 @@ def execution_match(pred_sql: str, gold_sql: str, tenant_id: str, ordered: bool 
   <h2>Decoding control</h2>
 
   <p>
+    A language model does not output text. At each step it outputs one score for every token in its vocabulary, tens of thousands of
+    numbers. Something outside the network has to turn those scores into one chosen token. That step is called decoding, and it is ordinary
+    code with settings.
+  </p>
+  <p>
+    This matters because the same model and the same prompt can behave very differently. With one setting the model always writes the same
+    cautious sentence. With another it writes eight different headlines. Nothing in the model changed. Only the rule for choosing changed.
+    So "the model proposes, the decoder chooses" is the picture for the rest of the page.
+  </p>
+  <p>
     The rest of this page is about how a model picks its output, not only for SQL. Every text-to-text model in this module generates output with the same loop:
   </p>
   <ol>
@@ -529,6 +590,11 @@ def execution_match(pred_sql: str, gold_sql: str, tenant_id: str, ordered: bool 
     explains temperature and top-p step by step. This section shows how to use the settings in practice.
   </p>
 
+  <p>
+    The diagram shows one pass through the loop, from scores to a chosen token. Watch the order. Penalties and biases adjust the scores
+    first. Format rules then remove forbidden tokens. Temperature and the top-k, top-p and min-p filters reshape what is left. The choice comes last.
+  </p>
+
   <div class="flow-title">One decoding step</div>
   <div class="flow" role="list" aria-label="One decoding step">
     <div class="stage in" role="listitem"><span class="st-name">Logits</span><span class="st-lib">model forward</span><span class="st-note">one score per vocabulary token</span></div>
@@ -541,6 +607,12 @@ def execution_match(pred_sql: str, gold_sql: str, tenant_id: str, ordered: bool 
 
   <h3>Greedy, beam search and sampling</h3>
 
+  <p>
+    Three strategies answer the question "which token do we take?". Greedy takes the top one. It is easy to assume that this
+    gives the most likely sentence. It does not. The best token now can lead to a poor continuation, and greedy never goes back. Beam search
+    reduces that problem by keeping several partial sentences alive. Sampling does something else: it accepts a less likely token on purpose,
+    because the most likely text is often dull or repetitive.
+  </p>
   <ul>
     <li><strong>Greedy</strong> decoding takes the most likely token at each step. In principle, it gives the same output every time. It is good for extraction and short answers. In long text it tends to repeat itself.</li>
     <li><strong>Beam search</strong> keeps the <em>k</em> most likely partial sequences and returns the best complete one. It suits sequence-to-sequence (seq2seq) tasks with one right answer: translation, Grammatical Error Correction (GEC), or summarization with BART or T5. <code>length_penalty</code> shifts the preference toward longer or shorter outputs. Chat LLMs rarely use beam search.</li>
@@ -561,6 +633,23 @@ def execution_match(pred_sql: str, gold_sql: str, tenant_id: str, ordered: bool 
     <li><strong>Length and stopping:</strong> <code>max_new_tokens</code> (or <code>max_tokens</code>) is the maximum length, and the text is cut there. A stop sequence is a string, such as a blank line, that ends the generation when the model writes it. The stop sequence itself is usually left out of the output.</li>
   </ul>
 
+  <p>
+    Temperature is the one setting here with a formula worth knowing. It changes the softmax, the function that turns logits into
+    probabilities (<a href="../m03-neural-nets/softmax-and-cross-entropy.html">Softmax &amp; Cross-Entropy, M3.2</a>).
+  </p>
+  <div class="formula">
+    <div class="math">P(i) = e<sup>zᵢ / T</sup> / Σⱼ e<sup>zⱼ / T</sup></div>
+    <ul class="where">
+      <li><code class="fx">P(i)</code> the probability of token i after the temperature is applied</li>
+      <li><code class="fx">zᵢ</code> the logit (raw score) of token i</li>
+      <li><code class="fx">T</code> the temperature; T = 1 leaves the model unchanged</li>
+      <li><code class="fx">Σⱼ</code> "add up over all tokens j", so the probabilities sum to 1</li>
+    </ul>
+    <div class="plain"><b>In plain words:</b> divide every score by T, then apply the usual softmax. Dividing by a number below 1 makes the gaps between scores larger, so the top token wins more often. Logits 2, 1 and 0 at T = 0.5 become 4, 2 and 0, and the probabilities become 0.87, 0.12 and 0.02. At T = 2 the logits become 1, 0.5 and 0, and the gaps shrink.</div>
+  </div>
+  <p>
+    As T approaches 0, the top token gets a probability of almost 1. That is why <code>temperature=0</code> is treated as greedy decoding.
+  </p>
   <p>
     The code shows three setups with the transformers library: greedy, sampling with several candidates, and greedy with stop strings and banned words. The last lines
     print the probability of each generated token.
@@ -637,6 +726,10 @@ print(first.token, {t.token: round(math.exp(t.logprob), 3) for t in first.top_lo
   <h3>Constrained decoding</h3>
 
   <p>
+    A prompt can ask for JSON, and a good model returns valid JSON almost every time. "Almost" is the problem. At a million calls a day,
+    one broken output in a thousand is a thousand parser errors. An instruction changes what is likely. Only the decoder can change what is possible.
+  </p>
+  <p>
     <strong>Constrained decoding</strong> forces the output into a format that you define (a spec). At
     every step it blocks (masks) the tokens that would break the spec, so the output is guaranteed
     to match. For example, if the spec allows only "billing" or "shipping", the model cannot write anything else. The spec can be:
@@ -647,6 +740,10 @@ print(first.token, {t.token: round(math.exp(t.logprob), 3) for t in first.top_lo
     <li>a fixed list of choices;</li>
     <li>a Context-Free Grammar (CFG), a set of rules that describe a language, such as a small part of SQL.</li>
   </ul>
+  <p>
+    The mechanism is small. A blocked token gets a logit of minus infinity, so its probability becomes exactly 0. The decoder then picks among the
+    remaining tokens as usual. After <code>{"category": "</code>, for example, only tokens that can begin "billing" or "shipping" survive.
+  </p>
   <p>
     Before generation, the tool turns the spec into a state machine that knows which tokens are allowed next. vLLM uses libraries such as xgrammar
     and llguidance for this. The library <code>outlines</code> does the same inside your Python process. llama.cpp, an engine that runs models on ordinary computers, reads
@@ -730,6 +827,11 @@ label = om("Ticket: 'card charged twice'. Category:", Literal["billing", "shippi
     Yes/No or a label from a fixed list (the <code>choice</code> constraint above). The probability of the chosen token is a
     score, and you can send low scores to a person. First check on labeled data how often a given score is right (calibration,
     <a href="../n02-classification/imbalance-thresholds-calibration.html">N2.6</a>).
+  </p>
+  <p>
+    The two forms convert easily: <code class="fx">logprob = log(P)</code> and <code class="fx">P = e<sup>logprob</sup></code>. A probability
+    of 1 has logprob 0, and smaller probabilities have negative logprobs. A logprob of −0.21 is a probability of 0.81. APIs return logprobs because
+    the logprob of a whole text is the sum of its token logprobs, and sums are stable where products of many small numbers are not.
   </p>
   <p>
     For longer outputs, use the minimum token probability or the mean log-probability. Both
@@ -873,5 +975,6 @@ label = om("Ticket: 'card charged twice'. Category:", Literal["billing", "shippi
 </main>
 <script src="../assets/js/manifest.js"></script>
 <script src="../assets/js/site.js"></script>
+<script defer src="../assets/js/highlight.js"></script>
 </body>
 </html>

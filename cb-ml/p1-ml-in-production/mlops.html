@@ -9,10 +9,9 @@
   <link rel="stylesheet" href="../assets/styles.css">
   <link rel="stylesheet" href="../assets/css/chrome.css">
   <link rel="stylesheet" href="../assets/viz/viz.css">
-  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/styles/github-dark.min.css">
-  <script defer src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js"></script>
   <script defer src="../assets/js/manifest.js"></script>
   <script defer src="../assets/js/site.js"></script>
+  <script defer src="../assets/js/highlight.js"></script>
   <script defer src="../assets/js/page.js"></script>
   <script src="../assets/viz/viz.js"></script>
 </head>
@@ -59,6 +58,7 @@
     <nav class="toc" aria-label="On this page">
       <div class="toc__title">On this page</div>
       <ol>
+        <li><a href="#overview">How the parts fit together</a></li>
         <li><a href="#drift">Drift: the model didn’t change, the world did</a></li>
         <li><a href="#psi">Measure drift with one number: PSI</a></li>
         <li><a href="#monitor">What to monitor</a></li>
@@ -72,6 +72,28 @@
       </ol>
     </nav>
 
+    <h2 id="overview">How the parts fit together</h2>
+    <p>
+      Ordinary code behaves the same on the day of the release and one year later. When it breaks, an exception or a failed test tells you.
+      A model differs in two ways. Training read its rules off the data of one period, so the rules fit that period.
+      And when the rules stop fitting, the model still returns a well-formed number. No exception is thrown.
+    </p>
+    <p>
+      So the work on this page forms one loop around the model:
+    </p>
+    <ol>
+      <li><strong>Notice</strong> that the world has moved: drift, PSI and monitoring.</li>
+      <li><strong>Change</strong> the model without hurting users: shadow, canary and A/B test.</li>
+      <li><strong>Go back</strong> when a change was wrong: versioning and rollback.</li>
+      <li><strong>Renew</strong> the model when it is out of date: retraining.</li>
+      <li><strong>Limit the damage</strong> of a single bad answer: guardrails.</li>
+    </ol>
+    <p>
+      Keep the running example in mind. The shop’s model gives each payment a score from 0 to 1, and a high score flags the payment as risky.
+      The true answer, fraud or not, is the label. It arrives only when a card owner complains, often weeks later.
+      This delay shapes most of the decisions below.
+    </p>
+
     <!-- ===== Drift ===== -->
     <aside class="depths" aria-label="Where else the course teaches this topic">
       <p class="depths-title">Monitoring and drift across the course</p>
@@ -82,6 +104,10 @@
     </aside>
 
     <h2 id="drift">Drift: the model didn’t change, the world did</h2>
+    <p>
+      A model is a set of rules that training found in past rows. For the payment model these are rules such as: which amounts, hours and
+      countries went together with fraud last year. The rules are correct only while new payments resemble those rows.
+    </p>
     <p>
       Your model is frozen at training time, but reality keeps changing.
       That mismatch is <strong><a href="../glossary.html#drift">drift</a></strong>, and it lowers performance without any error message:
@@ -97,10 +123,19 @@
       error goes up.
     </p>
     <p>
+      One question tells the two apart: would a person who knows last year’s rules still label the new row correctly?
+      With data drift, yes. The rule still holds, but the model saw few rows of this kind and is unsure there.
+      With concept drift, no. The rule itself is out of date, so even a perfect copy of last year’s knowledge gives the wrong answer.
+    </p>
+    <p>
       That leads to the main difficulty, <strong>label lag</strong>: the labels arrive late. A stolen card is often reported weeks after the payment. Whether a customer left is known only after 90 days. So you cannot measure accuracy live,
       and you watch faster signals in the meantime: the inputs and the predictions. Both are only hints. Inputs can move without any harm to the result, for example when more customers buy socks.
     </p>
 
+    <p>
+      The figure below shows the usual result over time. Follow the curve from left to right: there is no release and no error, and
+      accuracy still falls until it crosses the dashed alert line.
+    </p>
     <div class="figure">
       <svg viewBox="0 0 420 170" role="img" aria-label="Model accuracy slowly declining over time as drift accumulates, crossing an alert threshold">
         <line x1="40" y1="20" x2="40" y2="140" stroke="var(--border,#2a3140)"/>
@@ -123,17 +158,46 @@
     <h2 id="psi">Measure drift with one number: PSI</h2>
     <p>
       A dashboard with 200 feature charts helps nobody. You want one number per feature that says how far it has moved. The <strong>Population Stability Index (<a href="../glossary.html#psi">PSI</a>)</strong> is a common choice.
+    </p>
+    <p>
+      The first idea most people have is to compare averages: the average payment was €50 and is €52 today. That misses a lot.
+      If cheap and expensive payments both become more frequent, the average can stay at €50 while the model sees very different rows.
+      A distribution has a shape, and one average cannot describe a shape.
+    </p>
+    <p>
+      PSI compares the shapes, in the way you would compare two histograms. For each range of values it asks two questions.
+      Which share of the rows fell into this range in training? Which share falls into it today? A range with equal shares adds nothing.
+      A range whose share changed adds a positive amount, and a larger change adds more.
+    </p>
+    <p>
       Split the values into ranges, called bins. Compare the share of rows in each bin in training and today. For each bin compute:
     </p>
-    <p><code>(share today − share in training) × ln(share today / share in training)</code></p>
-    <p>Here <code>ln</code> is the natural logarithm. PSI is the sum over all bins. Every bin adds zero or more, never less. An example with three bins for the payment amount:</p>
+    <div class="formula">
+      <div class="math">bin term = (share today − share in training) × ln(share today / share in training)<br>PSI = Σ bin terms</div>
+      <ul class="where">
+        <li><code class="fx">share today</code> the fraction of today’s rows that fall into this bin, such as 0.3 for 30%</li>
+        <li><code class="fx">share in training</code> the same fraction for the training rows</li>
+        <li><code class="fx">ln</code> the natural logarithm. It is 0 for a ratio of 1, positive above 1 and negative below 1</li>
+        <li><code class="fx">Σ</code> “add up over all bins”</li>
+      </ul>
+      <div class="plain"><b>In plain words:</b> multiply the change of the share by the logarithm of its ratio. When a bin grew, both factors are
+        positive. When it shrank, both are negative. So the product is never negative, and a bin that grew cannot cancel a bin that shrank.
+        Example: a bin goes from 20% to 40% of the rows. <code class="fx">(0.4 − 0.2) × ln(0.4 / 0.2) = 0.2 × 0.693 = 0.139</code>.</div>
+    </div>
+    <p>
+      The ratio makes PSI react to relative change. A bin that goes from 1% to 3% of the rows has tripled, and it adds
+      <code class="fx">0.02 × ln(3) = 0.022</code>. A bin that goes from 40% to 42% moved by the same 2 points, but it adds only
+      <code class="fx">0.02 × ln(1.05) = 0.001</code>. That is what you want: a rare kind of payment that became three times as frequent is
+      a bigger change for the model.
+    </p>
+    <p>Here <code class="fx">ln</code> is the natural logarithm. PSI is the sum over all bins. Every bin adds zero or more, never less. An example with three bins for the payment amount:</p>
     <div class="tablewrap">
       <table>
         <thead><tr><th>Payment</th><th>Training</th><th>Today</th><th>Adds to PSI</th></tr></thead>
         <tbody>
-          <tr><td>Below €20</td><td>50%</td><td>30%</td><td>(0.3 − 0.5) × ln(0.3 / 0.5) = 0.102</td></tr>
+          <tr><td>Below €20</td><td>50%</td><td>30%</td><td><code class="fx">(0.3 − 0.5) × ln(0.3 / 0.5) = 0.102</code></td></tr>
           <tr><td>€20 to €100</td><td>30%</td><td>30%</td><td>0</td></tr>
-          <tr><td>Above €100</td><td>20%</td><td>40%</td><td>(0.4 − 0.2) × ln(0.4 / 0.2) = 0.139</td></tr>
+          <tr><td>Above €100</td><td>20%</td><td>40%</td><td><code class="fx">(0.4 − 0.2) × ln(0.4 / 0.2) = 0.139</code></td></tr>
           <tr><td><strong>PSI</strong></td><td></td><td></td><td><strong>0.241</strong></td></tr>
         </tbody>
       </table>
@@ -142,7 +206,18 @@
       Many teams use the same warning levels: below 0.1 is stable, 0.1 to 0.25 is worth a look, above 0.25 is a large change. <strong>These levels are rules of thumb</strong>, not results of a proof.
       Try them in the chart. The bins are set so that each holds 10% of the training rows.
     </p>
+    <p>
+      Bins with equal training shares keep every training share well away from 0, which keeps the logarithm stable.
+      The chart draws 10,000 simulated training payments and a sample of today’s payments. The upper plot shows both histograms.
+      The lower plot shows the share of rows in each of the ten bins, and these twenty bars are all that PSI reads.
+      Move “Average today” and watch the bars of the outer bins grow apart while PSI rises.
+      Then set the average back to €50 and change only “Spread today”.
+    </p>
     <div class="viz" id="psi-live" data-viz="psi-live"></div>
+    <p>
+      You should have seen two things. A shift of about €4 already lifts PSI above 0.1. And PSI rises when only the spread changes,
+      although the average stays at €50. An alert on the average would miss that change.
+    </p>
     <p>Three catches:</p>
     <ul>
       <li><strong>Few rows give false alarms.</strong> Set both sliders to “no change” and lower the number of rows to 100. PSI jumps to 0.12, from chance alone. This is no rare case: we drew 100 rows without any drift 500 times, and 43% of the results were above 0.1. With 500 rows it was none.</li>
@@ -159,6 +234,11 @@
     <h2 id="monitor">What to monitor</h2>
     <p>
       Different signals arrive at different speeds. Combine a fast one that is only a hint with a slow one that you can trust.
+    </p>
+    <p>
+      Why not watch accuracy alone? Accuracy needs labels, and labels are late. Every faster signal is one step further away from the truth.
+      It shows that something changed. It does not show that the answers got worse. The timeline below puts the signals in the order
+      in which they react.
     </p>
     <div class="ig" role="group" aria-label="How soon each signal tells you about a problem">
       <p class="ig-title">A bad model goes live at 9:00. Who notices first?</p>
@@ -196,6 +276,14 @@
     <p>
       A new model can be worse than the old one in ways your test set does not show. So release it in stages. Each stage answers one question and puts more users at risk than the one before.
     </p>
+    <p>
+      Why does the test set not show it? A test set holds past rows with known answers. It does not contain next month’s payments.
+      It does not run the live feature code, so it cannot show a feature that arrives empty or in other units.
+      And it says nothing about response times under real load, or about how users react to the new answers.
+    </p>
+    <p>
+      In the diagram, read each stage as the question it answers and the number of users who are affected if the model is bad.
+    </p>
     <div class="ig" role="group" aria-label="Three release stages: shadow, canary, A/B test">
       <p class="ig-title">Three stages, three questions</p>
       <ol class="ig-flow">
@@ -225,6 +313,11 @@
     <!-- ===== Versioning ===== -->
     <h2 id="versioning">Versioning &amp; rollback</h2>
     <p>
+      In ordinary software, a commit identifies a release: the same code builds the same program.
+      A model is built from code <em>and</em> data <em>and</em> training settings. The same code, run on next month’s data, produces a different model.
+      So a commit hash alone cannot tell you what is running, and it cannot rebuild it.
+    </p>
+    <p>
       Reproducible ML means versioning more than code. Version all of these:
     </p>
     <ul>
@@ -232,6 +325,10 @@
       <li><strong>model artifacts</strong> and <strong>hyperparameters</strong></li>
       <li><strong>prompts</strong>, for GenAI</li>
     </ul>
+    <p>
+      A model artifact is the file that training produces. Hyperparameters are the settings chosen before training, such as the number of trees.
+      A prompt belongs on the list because it changes the behavior of an LLM system as much as new weights do.
+    </p>
     <p>
       A model registry (MLflow or similar) tracks versions and lineage (where each version came from).
       It answers “which data and code produced the model that served request X?”
@@ -252,6 +349,11 @@
     <p>
       Retraining means fitting the same kind of model again on newer data. It is the usual answer to real drift, but not to every alarm. Two ways to start it are common:
     </p>
+    <p>
+      Why does retraining help? Training reads its rules off the rows it gets. Recent rows contain the current rules: the ticket sales at night,
+      the higher amounts from Switzerland. A model trained on them learns the world as it is now.
+      Retraining does not help when the alarm came from a bug. A model trained on amounts in cents learns the bug.
+    </p>
     <ul>
       <li><strong>On a schedule</strong>, for example every month. Easy to plan and to explain. It reacts too late to a sudden change.</li>
       <li><strong>On a signal</strong>, for example when precision on new labels falls below 0.75, or PSI of an important feature stays above 0.25 for three days. Faster, but it needs signals you trust.</li>
@@ -266,6 +368,11 @@
 
     <!-- ===== Guardrails ===== -->
     <h2 id="guardrails">Guardrails, PII &amp; responsible AI</h2>
+    <p>
+      A model gives no guarantee about a single answer. Nobody can read its weights and prove that it will never repeat a card number,
+      or never follow an instruction hidden in a customer email. Ordinary code can give such guarantees.
+      So you put ordinary code in front of the model and behind it.
+    </p>
     <p>
       <a href="../glossary.html#guardrails">Guardrails</a> are the safety layer around a model.
       In short, code checks what goes into the model and what comes out. They matter most for an LLM that handles customer data:
@@ -289,6 +396,11 @@
     <h2 id="llmops">LLM-specific ops</h2>
     <p>
       LLMs add operational concerns beyond classic <a href="../glossary.html#mlops">MLOps</a>:
+    </p>
+    <p>
+      Three properties cause them. A hosted LLM is paid per token (a piece of a word), for the text you send and the text it writes.
+      Its behavior is set by a prompt as well as by weights, and a prompt is easy to change without a release.
+      And it can answer the same question differently on each call.
     </p>
     <ul>
       <li><strong>Cost and rate limiting:</strong> token spend can grow fast, so cap it per user or tenant. An example with illustrative prices: 10,000 requests a day with 2,000 tokens each are 20 million tokens. At €3 per million that is €60 a day. An agent that loops 10 times per request makes it €600.</li>

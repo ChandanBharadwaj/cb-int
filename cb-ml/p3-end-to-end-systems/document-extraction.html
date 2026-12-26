@@ -57,12 +57,46 @@
     </ul>
   </aside>
 
+  <h2>The task, and the idea behind the approach</h2>
+
+  <p>
+    Without this system, a clerk opens each invoice and types its values into a form. The work is slow and dull, and typing
+    mistakes end up in payments. The goal is to do the typing by software, and to keep a person only where the software is in doubt.
+  </p>
+  <p>
+    The usual first attempt is short: send the document to an LLM, ask for JSON, write the JSON to the database. It
+    produces well-formed rows from the first day, and that is the trap. An LLM writes the most plausible text, so it can return a due
+    date that looks right and is not in the document. Nothing in the JSON tells you which value is the invented one.
+  </p>
+  <p>
+    Small error rates also add up. Suppose each field is right 97% of the time, and an invoice has 11 fields (illustrative). If the
+    errors are independent, all 11 are right in only <code class="fx">0.97<sup>11</sup> ≈ 0.72</code> of the invoices. More than one
+    invoice in four holds a wrong value, and you would have to check all of them to find it.
+  </p>
+  <p>
+    So the real task is not "produce values". It is "produce values, and know which ones to trust". The pipeline does that in three layers:
+  </p>
+  <ol>
+    <li><strong>Choose the tool per field.</strong> A tool that can only copy text cannot invent a value. Use it wherever the value stands in the text. Keep the LLM for values that need reasoning.</li>
+    <li><strong>Demand proof.</strong> Every value comes with the quote it was taken from. Code checks that the quote is in the document and that the fields fit together.</li>
+    <li><strong>Decide per field.</strong> Each field is accepted or sent to a person, based on its proof and a confidence score. A person then looks at two or three fields and not at the whole document.</li>
+  </ol>
+  <p>
+    Text goes in. Rows come out, and each value carries its evidence, its source and a status that says whether a person saw it.
+  </p>
+
   <h2>Scenario and requirements</h2>
 
   <div class="realnum callout">
     <div class="co-head">Illustrative numbers</div>
     <p>All volumes, accuracy targets, latencies and prices below are examples that make the trade-offs concrete. They are not measurements.</p>
   </div>
+
+  <p>
+    In the table, the second column is the constraint and the third is the design decision it forces. Compare the accuracy and
+    automation rows. The first asks for almost no wrong values. The second asks that people check few documents. Only a system that
+    can tell its safe fields from its doubtful ones meets both.
+  </p>
 
   <table class="libs">
     <tr><th>Requirement</th><th>Target (illustrative)</th><th>Why it shapes the design</th></tr>
@@ -76,6 +110,11 @@
   <p>An upstream service converts scanned PDFs and photos to text, with page and line positions. It uses optical character recognition (OCR) and layout analysis. OCR is out of scope here, and this pipeline starts from text.</p>
 
   <h2>Pipeline at a glance</h2>
+
+  <p>
+    The diagram follows one document from text to database rows. The first half finds candidate values. The second half, from
+    "Validate + normalize" on, decides which of them to trust.
+  </p>
 
   <div class="flow-title">Online: serving path (asynchronous, per document)</div>
   <div class="flow" role="list" aria-label="Online document extraction path">
@@ -120,6 +159,11 @@
       <span class="st-note">values + evidence + versions</span>
     </div>
   </div>
+
+  <p>
+    Note the unit of work. Up to "Extract fields", the pipeline handles a whole document. From there on, it handles single
+    fields, and the review screen shows only the fields that failed a check.
+  </p>
 
   <h2>Offline path</h2>
 
@@ -166,6 +210,11 @@
       <span class="st-note">per field, per sender</span>
     </div>
   </div>
+
+  <p>
+    The step "Align to spans" has no counterpart in most retraining loops. A reviewer may only type the right value. The model
+    that copies text needs to know where in the text that value stands, so the loop must find the place first.
+  </p>
 
   <h2>Stage by stage</h2>
 
@@ -395,6 +444,24 @@ def extract_llm(text: str) -&gt; tuple[InvoiceLLM, list[str]]:
     nobody can tell from the text alone whether it means 1234 or 1.234.
   </p>
 
+  <p>
+    The two total rules in the code are plain arithmetic with a small tolerance for rounding:
+  </p>
+
+  <div class="formula">
+    <div class="math">| Σ line amounts − net total | ≤ 0.02<br>| net total + tax total − gross total | ≤ 0.02</div>
+    <ul class="where">
+      <li><code class="fx">Σ line amounts</code> the sum of the <code>amount</code> of every line item</li>
+      <li><code class="fx">| … |</code> the absolute value: the size of the difference, without its sign</li>
+      <li><code class="fx">0.02</code> the tolerance in currency units (illustrative), because each line may be rounded</li>
+    </ul>
+    <div class="plain">
+      <b>In plain words:</b> the lines must add up to the net total, and net plus tax must equal the gross total, give or take
+      two cents. Example: net 1,070.00 and tax 214.00 give 1,284.00. If the gross total was read as 1,248.00, the difference is
+      36.00, the rule fails, and all three totals go to review. The rule cannot say which of the three is wrong.
+    </div>
+  </div>
+
 <pre><code>import dateparser
 from price_parser import Price
 from stdnum import iban as iban_check
@@ -440,6 +507,19 @@ def cross_field_checks(inv: dict) -&gt; list[str]:
     required field is auto-accepted.
   </p>
 
+  <div class="formula">
+    <div class="math">STP rate = documents with every required field auto-accepted / all documents</div>
+    <ul class="where">
+      <li><code class="fx">STP rate</code> the straight-through processing rate, the share of documents nobody touches</li>
+      <li><code class="fx">required field</code> a field the schema marks as needed, such as the gross total</li>
+    </ul>
+    <div class="plain">
+      <b>In plain words:</b> one doubtful field is enough to send a document to a person. Illustrative example: of 20,000 documents,
+      14,000 pass with all fields auto-accepted, so the STP rate is 14,000 / 20,000 = 70%. This is why each field needs a high
+      auto-accept rate: the document passes only if all of them pass.
+    </div>
+  </div>
+
   <p>
     Where does the confidence come from? A regex match with a valid checksum can count as almost certain. GLiNER gives a score for each match. For an LLM field, use a
     signal such as the probability of the value's tokens (many servers return them as <code>logprobs</code>), or ask twice and see whether both answers agree. None of these numbers is a real
@@ -447,7 +527,27 @@ def cross_field_checks(inv: dict) -&gt; list[str]:
   </p>
 
   <p>
+    Calibration fixes this with data you already have. Take fields that reviewers checked. Group them by raw score. In each
+    group, count how many were right. That share is the honest confidence for the score:
+  </p>
+
+  <div class="formula">
+    <div class="math">calibrated confidence(s) = correct fields with score s / reviewed fields with score s</div>
+    <ul class="where">
+      <li><code class="fx">s</code> a raw score from the extractor, for example 0.90</li>
+      <li><code class="fx">reviewed fields with score s</code> all fields with that raw score that a reviewer checked</li>
+      <li><code class="fx">correct fields with score s</code> those of them where the reviewer agreed with the value</li>
+    </ul>
+    <div class="plain">
+      <b>In plain words:</b> replace the score the model claims with the success rate it really had. Example from the code below:
+      400 due dates had a raw score of 0.90, and reviewers agreed with 300. The calibrated confidence is 300 / 400 = 0.75.
+    </div>
+  </div>
+
+  <p>
     The example below uses 1,000 reviewed due dates with invented numbers. The method is isotonic regression: it learns a step-by-step curve from raw score to share of correct values, and the curve may only go up.
+    "Only up" encodes one assumption: a higher raw score never means a lower chance of being right. Where the counts say otherwise, the method averages the neighboring groups.
+    Watch the printed line: it gives the calibrated value for each of the four raw scores.
   </p>
 
 <pre data-run><code>import numpy as np
@@ -538,6 +638,8 @@ ON CONFLICT (doc_id, schema_version) DO UPDATE
   <h3>Corrections become training data</h3>
 
   <p>
+    A correction says what the right value is. It does not always say where that value stands in the document. The model
+    that copies text learns from positions, so a value without a position is of no use to it.
     The span model can only learn from a correction it can locate in the text. If the reviewer selected a
     span, use it. Otherwise, search for the corrected value. The code first looks for the exact text. Then it ignores punctuation and spaces, so <code>1284.00</code> matches
     <code>1,284.00</code>. Last, it allows a few wrong letters. If the
@@ -572,6 +674,11 @@ def align(text: str, corrected: str, hint: tuple[int, int] | None) -&gt; dict:
 
   <h2>Model choices</h2>
 
+  <p>
+    The table is ordered by field kind, from the most rigid format to the freest. The more rigid the format, the simpler and
+    cheaper the tool that can read it.
+  </p>
+
   <table class="libs">
     <tr><th>Field kind</th><th>First choice</th><th>Fallback</th><th>Why</th></tr>
     <tr><td>Formatted identifiers (IBAN, VAT, policy no.)</td><td>Regex + checksum (python-stdnum)</td><td>GLiNER with a descriptive label</td><td>Same result every time, and the check digits prove it</td></tr>
@@ -582,6 +689,11 @@ def align(text: str, corrected: str, hint: tuple[int, int] | None) -&gt; dict:
 
   <h2>Evaluation plan</h2>
 
+  <p>
+    Evaluation has to answer two questions. Are the extracted values right? And does the system know when they are not? The
+    second question is what the STP rate depends on, so the plan measures the confidence scores as carefully as the values.
+  </p>
+
   <ul>
     <li><strong>Gold set.</strong> 300 to 500 documents per type. This is your test set. Two people mark the value and its place for every field. Include many senders, because each has its own layout (template), and include long and messy documents (<a href="../n07-evaluation/eval-design-and-gold-sets.html">Designing an Evaluation &amp; Gold Sets, N7.1</a>).</li>
     <li><strong>Offline metrics.</strong> Per field: precision (how many extracted values are right), recall (how many existing values are found) and F1, which combines both. Per document: are all required fields correct? Evidence validity rate: the share of quotes found in the text. Also check that the confidence scores are honest (<a href="../n07-evaluation/extraction-metrics.html">Extraction Metrics, N7.3</a>).</li>
@@ -591,25 +703,34 @@ def align(text: str, corrected: str, hint: tuple[int, int] | None) -&gt; dict:
 
   <h2>Cost and latency budget</h2>
 
+  <p>
+    The table lists what each stage costs for one document, in machine time and in reviewer time. Compare the last row with
+    all the others: the units change from milliseconds to minutes.
+  </p>
+
   <table class="libs">
     <tr><th>Stage</th><th>Per document (illustrative, 3,000-token document)</th></tr>
     <tr><td>Type classification</td><td>20 ms CPU</td></tr>
     <tr><td>Chunking</td><td>5 ms</td></tr>
-    <tr><td>Regex + GLiNER over ~9 chunks</td><td>9 × 40 ms = 360 ms CPU</td></tr>
+    <tr><td>Regex + GLiNER over ~9 chunks</td><td><code class="fx">9 × 40 ms = 360 ms</code> CPU</td></tr>
     <tr><td>LLM extraction: 3,000 input + 400 output tokens</td><td>2 to 5 s on a shared GPU</td></tr>
     <tr><td>Validation, normalization, write</td><td>&lt; 20 ms</td></tr>
     <tr><td>Human review (30% of docs, ~3 fields × 20 s)</td><td>~1 minute of reviewer time per reviewed document</td></tr>
   </table>
 
   <p>
-    Daily LLM tokens, illustrative: 20,000 × 3,000 = 60M input and 20,000 × 400 = 8M output. On a hosted
-    model at an example $0.50 and $1.50 per million tokens, that is $30 + $12 = $42/day. Self-hosted, it is
-    a share of one or two GPUs. Review is 6,000 documents × 1 minute = 100 reviewer-hours/day. Review is by
+    Daily LLM tokens, illustrative: <code class="fx">20,000 × 3,000 = 60M</code> input and <code class="fx">20,000 × 400 = 8M</code> output. On a hosted
+    model at an example $0.50 and $1.50 per million tokens, that is <code class="fx">$30 + $12 = $42/day</code>. Self-hosted, it is
+    a share of one or two GPUs. Review is <code class="fx">6,000 documents × 1 minute = 100 reviewer-hours/day</code>. Review is by
     far the largest cost. One point more STP means 200 fewer documents to review, about 3 reviewer-hours a day. At most wages, that is worth more than halving the model bill. That is
     why the confidence and evidence checks deserve as much work as the extractor.
   </p>
 
   <h2>Libraries on this page</h2>
+
+  <p>
+    The table lists each library used in the code above, its job in this pipeline, and what you could use in its place.
+  </p>
 
   <table class="libs">
     <tr><th>Library</th><th>What it does here</th><th>Alternative</th></tr>
@@ -624,6 +745,11 @@ def align(text: str, corrected: str, hint: tuple[int, int] | None) -&gt; dict:
 
   <h2>In production: failure modes and guardrails</h2>
 
+  <p>
+    Each failure below is a way for a wrong value to reach the database, or for a right one to be lost. Each comes with the
+    check that stops it or makes it visible.
+  </p>
+
   <ul>
     <li><strong>Hallucinated values.</strong> An LLM returns a plausible due date that is not in the document. The quote check sends it to review. A field never auto-accepts without evidence.</li>
     <li><strong>New templates.</strong> When a new supplier uses a new invoice layout, accuracy drops for that sender only. The overall average hardly moves, so you do not see it. Track correction rate per sender, and alert on new senders with high correction rates.</li>
@@ -635,6 +761,11 @@ def align(text: str, corrected: str, hint: tuple[int, int] | None) -&gt; dict:
   </ul>
 
   <h2>How it evolves</h2>
+
+  <p>
+    Thresholds, calibration and the copying model all need reviewed examples, and on the first day there are none. So the first
+    version exists mainly to collect them, and automation grows as the data does.
+  </p>
 
   <ul>
     <li><strong>v1: LLM for every field, review everything.</strong> A strong LLM with a JSON schema and quotes, and a human reviews every document. This is slow. But it produces the gold set and shows which fields are easy.</li>
@@ -720,5 +851,6 @@ def align(text: str, corrected: str, hint: tuple[int, int] | None) -&gt; dict:
 </main>
 <script src="../assets/js/manifest.js"></script>
 <script src="../assets/js/site.js"></script>
+<script defer src="../assets/js/highlight.js"></script>
 </body>
 </html>

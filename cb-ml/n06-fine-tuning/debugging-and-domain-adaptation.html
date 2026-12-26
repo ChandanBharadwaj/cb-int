@@ -55,6 +55,32 @@
     </ul>
   </aside>
 
+  <h2>The idea: rule out causes with cheap tests</h2>
+
+  <p>
+    A failed training run rarely raises an error. It ends normally and reports a bad number. That number does not
+    say which part failed. Data loading, tokenization, the model, the optimizer and the evaluation code all sit
+    between your files and that number.
+  </p>
+  <p>
+    The usual first reaction is to change a setting and train again. Each such run costs hours and tests one guess.
+    If the cause is a bug in the data code, no setting will ever fix it.
+  </p>
+  <p>
+    This page works the way you debug software. You know what a healthy run looks like at a few points, and you
+    check those points with tests that take minutes. Ask three questions, in this order:
+  </p>
+  <ol>
+    <li>Are the inputs and labels right? Test: read a batch that was turned back into text.</li>
+    <li>Can the code learn at all? Test: train on one small batch until the model has memorized it.</li>
+    <li>Does what it learns carry over to new data? Test: compare training and validation curves, then scores per slice.</li>
+  </ol>
+  <p>
+    Domain adaptation, the second half of the page, handles a different situation. The pipeline works, but the
+    pretrained model has seen little text like yours. The fix is then more practice on your kind of text, not
+    debugging.
+  </p>
+
   <h2>Pipeline at a glance</h2>
 
   <div class="flow-title">Debugging loop</div>
@@ -123,6 +149,21 @@
     <li>the wrong column tokenized</li>
     <li>a tokenizer from a different model, so the token numbers mean different words</li>
   </ul>
+  <p>
+    Where does ln(C) come from? The loss of one example is minus the logarithm of the probability that the model
+    gave its true class. An untrained head gives every class the same probability.
+  </p>
+
+  <div class="formula">
+    <div class="math">starting loss ≈ −ln(1 / C) = ln(C)</div>
+    <ul class="where">
+      <li><code class="fx">C</code> the number of classes</li>
+      <li><code class="fx">1 / C</code> the probability that an untrained head gives each class, the true one included</li>
+      <li><code class="fx">ln</code> the natural logarithm</li>
+    </ul>
+    <div class="plain"><b>In plain words:</b> before training, the model spreads its belief evenly, and the loss depends only on the number of classes. Examples: 2 classes give 0.69, 6 classes give 1.79, and 100 classes give 4.61. Compute this value for your task before the first run.</div>
+  </div>
+
   <p>
     If loss falls and then stops at a high value, try the LR range test below.
   </p>
@@ -195,6 +236,11 @@ print(torch.tensor(70_000.0).half().item())                           # too larg
     Run these in the first ten minutes, before any job that takes longer than that. The first block checks the
     data. It turns a training batch back into text so you can read it, counts the labels, and prints the two numbers to
     beat: the score of always guessing the most common class, and the expected starting loss.
+  </p>
+
+  <p>
+    The majority baseline is the score of a model that ignores the text. A trained model that does not beat it has
+    learned nothing useful, however high its accuracy looks.
   </p>
 
 <pre><code># Stage: Sanity checks
@@ -286,6 +332,13 @@ print("frozen network ", overfit(y, frozen=True))
     records the loss. The loss first stays flat, then falls, then shoots up when the steps become too large.
   </p>
 
+  <p>
+    Each step multiplies the rate by the same factor. To go from 1e-7 to 1e-2 in 100 steps, that factor is
+    <code class="fx">(1e-2 / 1e-7)<sup>1/100</sup> ≈ 1.12</code>, so the rate grows by 12% per step. Do not pick
+    the rate with the lowest loss. At that point the steps are about to become unstable, and a real run would soon
+    overshoot. A rate about 10 times lower leaves a safety margin.
+  </p>
+
 <pre><code># LR range test: raise the LR exponentially for ~100 steps; note where loss falls fastest and where it explodes
 import copy, itertools
 
@@ -308,6 +361,12 @@ def lr_range_test(model, loader, lo=1e-7, hi=1e-2, steps=100):
 # Choose an LR about 10x below the point of lowest loss; for encoders this usually lands at 1e-5 to 1e-4.</code></pre>
 
   <h2>Train &amp; read curves</h2>
+
+  <p>
+    A final score hides how the run got there. Curves show the run over time, and each signal answers one question.
+    Training loss: is the model learning at all? Validation loss and metric: does that learning carry over to new
+    texts? Learning rate: is the schedule the one you configured? Gradient norm: are the updates stable?
+  </p>
 
   <p>
     A curve plots one of these numbers over the course of training. Log five signals: training loss, validation loss, the
@@ -335,6 +394,13 @@ def lr_range_test(model, loader, lo=1e-7, hi=1e-2, steps=100):
   <p>
     The tag counts decide the next action. If 30 of 50 are wrong labels, fix the labels first. The code below does all three
     steps and writes the 50 worst examples to a file.
+  </p>
+
+  <p>
+    Why sort by loss? The loss of one example is <code class="fx">−ln(p)</code>, where p is the probability that
+    the model gave the true label. For p = 0.9 the loss is 0.11. For p = 0.01 it is 4.6. The highest-loss rows are
+    therefore the ones where the model is sure of a different answer. Either the model has a real weakness
+    there, or the label is wrong. Both are worth reading.
   </p>
 
 <pre><code># Stage: Error analysis
@@ -384,6 +450,16 @@ df.sort_values("loss", ascending=False).head(50)[["text", "y", "p", "conf"]] \
   <p>
     A general model has read mostly web text. Clinical notes such as "pt c/o SOB, r/o PE" look foreign to it. Domain
     adaptation gives the model practice on your kind of text before you teach it your task. This first step needs no labels.
+  </p>
+
+  <p>
+    Why does practice without labels help? Fine-tuning must learn two things from your few labeled examples: your
+    kind of language and your task. Unlabeled text is usually plentiful. If the model first learns the language
+    from it, the labeled examples are left for the task alone.
+  </p>
+  <p>
+    The sections below start with the most common method, continued pretraining. Then come the special cases:
+    new vocabulary, other languages, long documents, augmentation and updates over time.
   </p>
 
   <div class="flow-title">Domain-adaptive pretraining, then fine-tune</div>
@@ -436,6 +512,15 @@ df.sort_values("loss", ascending=False).head(50)[["text", "y", "p", "conf"]] \
     The code joins all domain documents, cuts them into blocks of 512 tokens, hides 30% of the tokens and trains the
     model to fill them in. It prints a score before and after. The score is similar to perplexity, which measures how surprised the model is by the text. Lower is better.
   </p>
+
+  <div class="formula">
+    <div class="math">score = e<sup>MLM loss</sup></div>
+    <ul class="where">
+      <li><code class="fx">MLM loss</code> the average of −ln(probability of the correct token), over all hidden tokens</li>
+      <li><code class="fx">e</code> the constant 2.718…; raising e to the loss undoes the logarithm</li>
+    </ul>
+    <div class="plain"><b>In plain words:</b> the score says among how many equally likely tokens the model is choosing, on average, at each hidden position. Example (illustrative): a loss of 2.3 gives a score of about 10, and a loss of 1.6 gives about 5. After DAPT, the score on your domain text should be lower than before.</div>
+  </div>
 
 <pre><code># Stage: Continued MLM  (DAPT on in-domain text)
 import itertools, math
@@ -514,6 +599,13 @@ with torch.no_grad():
     languages, so part of what it learns in one language carries over to the others. These are your options:
   </p>
 
+  <p>
+    Why does anything carry over? The model uses one set of weights and one vocabulary of word pieces for all
+    languages. After pretraining, sentences with a similar meaning in different languages tend to get similar
+    vectors. A classifier trained on the English vectors therefore partly works on the German ones. The less two
+    languages have in common, the weaker this effect is.
+  </p>
+
   <table class="libs">
     <tr><th>Strategy</th><th>How</th><th>When</th></tr>
     <tr><td>Multilingual encoder</td><td>Fine-tune XLM-RoBERTa, mDeBERTa-v3-base or mmBERT (multilingual ModernBERT, 2025) on all your languages together</td><td>Default when traffic is multilingual</td></tr>
@@ -526,6 +618,12 @@ with torch.no_grad():
   <p>Whatever you choose, keep a gold set per language and report per-language metrics. An average can look fine while one language does badly.</p>
 
   <h3>Handling long documents</h3>
+
+  <p>
+    The length limit has a cost reason. Standard attention compares every token with every other token. Twice the
+    length therefore means about four times that work. A model is pretrained with a fixed maximum length and
+    cannot read past it.
+  </p>
 
   <p>
     Encoders have a maximum input length, often 512 tokens (about 350 to 400 English words). For longer documents, you have these options, cheapest first:
@@ -559,6 +657,12 @@ def classify_long(text, model, tok, max_length=512, stride=128, agg="mean"):
   <h3>Data augmentation: what actually helps</h3>
 
   <p>Data augmentation creates extra training examples by changing the ones you have, for example by rewording them. The label must stay correct.</p>
+
+  <p>
+    Augmentation can help when a class has few examples, because the model sees more ways to say the same thing.
+    It cannot add information that the original examples lack. Ten rewordings of one refund request still describe
+    one situation.
+  </p>
 
   <table class="libs">
     <tr><th>Method</th><th>Library</th><th>Verdict</th></tr>
@@ -605,6 +709,11 @@ aug = aug[same]                                                   # drop paraphr
 # keep augmented rows in TRAIN only, never in validation or test</code></pre>
 
   <h3>Continual learning and periodic retraining</h3>
+
+  <p>
+    A model goes stale. New products, new wording and new classes appear, so you retrain it. The risk lies in how
+    you retrain. The same weights serve old and new inputs, and nothing protects the part that handled the old ones.
+  </p>
 
   <p>
     If you fine-tune the current model only on new data, its weights move to fit that data, and it gets worse on older kinds of input. This is called
@@ -733,5 +842,6 @@ update_args = TrainingArguments(output_dir="runs/2026-11", learning_rate=1e-5,  
 </main>
 <script src="../assets/js/manifest.js"></script>
 <script src="../assets/js/site.js"></script>
+<script defer src="../assets/js/highlight.js"></script>
 </body>
 </html>

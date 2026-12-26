@@ -62,6 +62,29 @@
     </ul>
   </aside>
 
+  <h2>The task, and the idea behind the model</h2>
+
+  <p>
+    The task is to turn a text into numbers that carry its meaning. The hard part is context. The word "bank" means one
+    thing next to "river" and another next to "loan". A plain lookup table gives "bank" the same vector in both texts,
+    so a lookup alone is not enough.
+  </p>
+  <p>
+    The encoder solves this in layers. It starts with the lookup vector of each token. Then every block lets each token
+    read the other tokens and adjust its own vector. After six blocks, the vector of "bank" depends on the whole text.
+    Such a vector is called <strong>contextual</strong>.
+  </p>
+  <p>
+    How does the model learn to do this without labeled data? The MLM task supplies the labels. The data pipeline hides
+    some tokens, and the model must guess them from the rest of the text. To guess "river" in "the bank of the ___",
+    the model has to use the words around the gap. So training on this guessing game forces the vectors to become contextual.
+  </p>
+  <p>
+    One design choice keeps the code short. Every block takes a tensor of shape (B, L, d) and returns a tensor of the same
+    shape. Blocks are therefore interchangeable, and a deeper model is the same block repeated more often. Only the first step
+    (ids to vectors) and the last step (vectors to token scores) change the shape.
+  </p>
+
   <h2>Pipeline at a glance</h2>
 
   <p>The shape comments on this page use these letters:</p>
@@ -76,6 +99,11 @@
   <p>
     So <code>(B, L, d)</code> means: for each text in the batch, and for each token in it, one vector of d numbers.
     With a batch of 4 texts, the input ids have shape (4, 128) and the vectors have shape (4, 128, 384).
+  </p>
+  <p>
+    The two diagrams below are the map for the rest of the page. The first follows one batch through the whole model,
+    from token ids to the loss. Watch the shape in each box: it stays (B, L, d) until the head widens it to (B, L, V).
+    The second diagram opens one of the six blocks. Each box in it becomes one class or one line of code below.
   </p>
 
   <div class="flow-title">Forward pass of EncoderForMLM</div>
@@ -149,12 +177,17 @@
   <h2>Config</h2>
 
   <p>
+    A model has many sizes that must agree with each other: the width of the vectors, the number of blocks, the number of heads.
+    If each class kept its own copy, one mismatch would cause a shape error deep inside the model. So all sizes live in
+    one object, and every class reads from it.
+  </p>
+  <p>
     One dataclass holds every hyperparameter (a setting you choose before training). The field
     names match Hugging Face's <code>BertConfig</code> on purpose, for example <code>hidden_size</code>.
     A later lesson, heads and fine-tuning
     (<a href="heads-finetuning-and-modern-encoders.html">M6L.4</a>),
     wraps this model for the Hugging Face library and copies the fields across.
-    The head size is 384 / 6 = 64, the same as BERT-base. The feed-forward
+    The head size is <code class="fx">384 / 6 = 64</code>, the same as BERT-base. The feed-forward
     width is 4 × d, the usual choice. The sections below explain each part that a field belongs to.
   </p>
   <p>
@@ -199,6 +232,12 @@ class EncoderConfig:
   <h2>Embeddings</h2>
 
   <p>
+    A token id is a label, not a quantity. Id 900 is not "more" than id 450, and ids that are close together have nothing in common.
+    A network multiplies and adds its inputs, so it would treat the raw id as a size. The model therefore needs a first step
+    that replaces each id with a list of numbers it is allowed to do math on. Training can then move these numbers until
+    similar tokens have similar lists.
+  </p>
+  <p>
     An embedding is a table with one learned vector per row. The token table has one row per vocabulary
     entry, so a token id becomes a vector by a lookup. But the attention step that follows ignores word
     order: "dog bites man" and "man bites dog" would look the same to it. So a second table holds one
@@ -209,6 +248,16 @@ class EncoderConfig:
     Our data pipeline (<a href="data-and-tokenizer-pipeline.html">M6L.1</a>)
     does not use NSP, so this model has no segment embeddings.
   </p>
+  <p>
+    Why add the two vectors and not join them end to end? Adding keeps the size at d, so every later layer sees one
+    vector of 384 numbers per token. The model learns both tables together, so it learns token and position vectors that still
+    can be told apart after the sum. Three details in the code below:
+  </p>
+  <ul>
+    <li><code>padding_idx</code> marks the row of the filler token <code>[PAD]</code>. A lookup of this row sends no correction back to it, so padding in the input does not train the row.</li>
+    <li>The position vectors have shape (L, d) and the token vectors (B, L, d). PyTorch repeats the position vectors for every text in the batch (broadcasting).</li>
+    <li>A LayerNorm and dropout follow the sum, as in BERT. Both are explained in the block section below.</li>
+  </ul>
 
 <pre data-run><code># model.py: Embeddings
 class Embeddings(nn.Module):
@@ -229,12 +278,18 @@ class Embeddings(nn.Module):
   <h2>Self-attention</h2>
 
   <p>
+    After the embedding step, each vector knows its own token and its position, and nothing else. The vector for "bank" is
+    the same in every text. To fix that, tokens must exchange information. A fixed rule such as "look at the two neighbors"
+    is the usual first guess. It fails because the word that matters can be anywhere: the noun a pronoun refers to may sit
+    twenty tokens back. The model needs a way to let each token decide, per text, which other tokens to read.
+  </p>
+  <p>
     Self-attention lets each token collect information from the other tokens. In "the bank of the river",
     the vector for "bank" should take in something from "river". It works in three steps:
   </p>
   <ol>
     <li>Each token produces three vectors. The query says what it looks for. The key says what it offers. The value is the information it passes on.</li>
-    <li>The query of one token is compared with the key of every token by a dot product, <code>q·k / √Dh</code>.
+    <li>The query of one token is compared with the key of every token by a dot product, <code class="fx">q·k / √Dh</code>.
       A high score means a good match. Dividing by √Dh keeps the scores from growing with the vector size.
       Softmax then turns the scores into weights that add up to 1.</li>
     <li>The output for the token is the weighted sum of all the values.</li>
@@ -244,6 +299,25 @@ class Embeddings(nn.Module):
     Softmax turns them into the weights 0.09, 0.24 and 0.67.
     The new vector for "bank" is then 9% of the value of "the", 24% of its own value and 67% of the value of "river".
   </p>
+  <p>
+    The code does not loop over tokens. It stacks all queries into one matrix Q, all keys into K and all values into V.
+    One matrix product then compares every query with every key at once:
+  </p>
+
+  <div class="formula">
+    <div class="math">Attention(Q, K, V) = softmax(Q Kᵀ / √Dh) V</div>
+    <ul class="where">
+      <li><code class="fx">Q</code>, <code class="fx">K</code>, <code class="fx">V</code> the queries, keys and values, one row per token, each row of size Dh</li>
+      <li><code class="fx">Q Kᵀ</code> an L × L table of scores: row i, column j is the dot product of query i and key j</li>
+      <li><code class="fx">√Dh</code> the square root of the head size, here √64 = 8</li>
+      <li><code class="fx">softmax</code> runs on each row, so the weights of one query add up to 1</li>
+    </ul>
+    <div class="plain">
+      <b>In plain words:</b> score every pair of tokens, turn each row of scores into weights, then mix the values with
+      these weights. Example: the row for "bank" holds the scores 0, 1 and 2. Softmax gives 0.09, 0.24 and 0.67.
+      The output row for "bank" is 0.09 × v("the") + 0.24 × v("bank") + 0.67 × v("river").
+    </div>
+  </div>
   <p>
     The model does this in H parallel copies (heads), each with vectors of size Dh. Each head can learn
     a different relation, such as which noun a pronoun refers to. The math and intuition are on
@@ -269,6 +343,13 @@ def attention_explicit(q, k, v, mask=None, dropout_p: float = 0.0):
     never stored in GPU memory. PyTorch picks one of several implementations (backends) at runtime.
     The fastest one is usually FlashAttention. Others are memory-efficient attention, NVIDIA's cuDNN
     kernels and plain math as a fallback.
+  </p>
+  <p>
+    The module below adds two things around this function. First, it produces Q, K and V with one linear layer of
+    output size 3 × d and cuts the result into three parts. That is the same math as three separate layers, in one call.
+    Second, it splits each vector of size d into H pieces of size Dh, so that each head works on its own piece.
+    The <code>view</code> and <code>transpose</code> calls move the head axis next to the batch axis, which gives (B, H, L, Dh).
+    After attention, the code reverses this and glues the H pieces back into one vector of size d.
   </p>
   <p>
     One catch matters here. FlashAttention does not accept a custom <code>attn_mask</code>. If you pass
@@ -304,6 +385,12 @@ class MultiHeadSelfAttention(nn.Module):
   <h3>Padding mask handling</h3>
 
   <p>
+    A batch is one rectangular tensor, but texts have different lengths. The tokenizer fills short texts with the filler
+    token <code>[PAD]</code> up to the length of the batch. Without a mask, attention would treat these fillers as words. A real
+    token would then mix filler into its vector, and the result for a text would depend on how much padding its batch happened to need.
+    The mask removes the fillers from every weighted sum: their scores become a very large negative number, so softmax gives them weight 0.
+  </p>
+  <p>
     The tokenizer returns <code>attention_mask</code> with shape (B, L). It holds 1 for real tokens
     and 0 for padding. The code reshapes it to <code>(B, 1, 1, L)</code>. PyTorch then reuses the same row for every head
     and every query (broadcasting). Each query can look at every real key and at no padding key. Two
@@ -317,6 +404,11 @@ class MultiHeadSelfAttention(nn.Module):
   <h2>Feed-forward with GELU</h2>
 
   <p>
+    Attention only moves information between tokens: its output is a weighted sum of values. A sum can collect facts, but it
+    cannot work on them much. The block needs a second step that takes what a token collected and computes something
+    new from it. That step is a small two-layer network, applied to each token with the same weights.
+  </p>
+  <p>
     Attention lets tokens exchange information. The position-wise feed-forward network (FFN) then
     transforms each token on its own. It expands the vector to 4 × d, applies an activation, and
     shrinks it back to d. The activation is a small non-linear function. Without it, stacked linear
@@ -324,6 +416,7 @@ class MultiHeadSelfAttention(nn.Module):
     (Gaussian Error Linear Unit), a smooth version of ReLU (Rectified Linear Unit), which turns negative numbers into zero.
     BERT and GPT (Generative Pre-trained Transformer) models both use GELU. Large positive numbers pass almost unchanged, and negative ones
     end up near zero. For the inputs -2, 0 and 2, GELU returns about -0.05, 0 and 1.95.
+    The wide middle layer gives the network 1,536 intermediate values per token to compute with before it compresses the result back to 384.
     The FFN holds two thirds of each block's parameters. See
     <a href="../m05-transformer/residuals-layernorm-ffn.html">Residuals, LayerNorm &amp; FFN (M5.5)</a>.
   </p>
@@ -342,6 +435,13 @@ class FeedForward(nn.Module):
   <h2>The block: pre-norm vs post-norm</h2>
 
   <p>
+    Stacking six blocks creates a new problem. Each attention and each FFN changes the scale of the numbers a little, and
+    the changes multiply from block to block. The correction signal of training must also travel back through all of them.
+    Two small additions keep a deep stack trainable. The residual connection makes each step compute a <em>change</em> to
+    the vector and not a replacement: the output is the input plus that change. LayerNorm keeps the numbers that each
+    step receives at a standard size.
+  </p>
+  <p>
     A block runs attention, then the FFN. Each of the two sits inside a residual connection, which
     adds the input back to the output. Each also has a LayerNorm, which rescales every token vector
     to mean 0 and variance 1 (then applies a learned scale and shift). This keeps the numbers in a
@@ -358,6 +458,11 @@ class FeedForward(nn.Module):
     (how big each correction is) and to warmup (the first steps, where the learning rate rises
     from zero). Pre-norm needs one extra LayerNorm after the last block, because the vectors on the
     residual path were never normalized.
+  </p>
+  <p>
+    The code keeps both variants behind one flag, so you can compare them. In the formulas of the table below,
+    <code class="fx">x</code> is the input of a step, <code class="fx">f</code> is attention or the FFN, and <code class="fx">LN</code> is LayerNorm.
+    Look at where <code class="fx">x</code> stands. In pre-norm it is outside every function, so it reaches the output unchanged.
   </p>
 
 <pre data-run><code># model.py: EncoderBlock (both variants behind one flag)
@@ -381,7 +486,7 @@ class EncoderBlock(nn.Module):
 
   <table class="libs">
     <tr><th></th><th>Post-norm (BERT 2018)</th><th>Pre-norm (our default)</th></tr>
-    <tr><td>Formula</td><td><code>LN(x + f(x))</code></td><td><code>x + f(LN(x))</code></td></tr>
+    <tr><td>Formula</td><td><code class="fx">LN(x + f(x))</code></td><td><code class="fx">x + f(LN(x))</code></td></tr>
     <tr><td>Residual path</td><td>Passes through every LayerNorm</td><td>Direct path from input to output, nothing in between</td></tr>
     <tr><td>Training stability</td><td>Needs careful warmup. In deep models the loss can blow up early in training.</td><td>Tolerates higher learning rates and short warmup</td></tr>
     <tr><td>Final quality</td><td>Sometimes slightly better when it trains well</td><td>The modern default (ModernBERT, NeoBERT, GPT, Llama)</td></tr>
@@ -427,11 +532,17 @@ class Encoder(nn.Module):
   <h2>MLM head with weight tying</h2>
 
   <p>
+    The encoder ends with one vector of 384 numbers per token. The pretraining task asks a different question:
+    which of the 16,384 vocabulary entries belongs at this position? So the model needs a last step that turns a vector
+    into one score per entry. The idea is a comparison. Each vocabulary entry has its own vector, and the score of an entry
+    is the dot product of the token vector with it. An entry whose vector points the same way gets a high score.
+  </p>
+  <p>
     The MLM head turns each token vector back into a score for every vocabulary entry. BERT's head
     has two parts. First comes a "transform": a dense layer, GELU and LayerNorm. Then comes a decoder,
     a linear layer that maps d to V. <em>Weight tying</em> means the decoder shares its matrix with
     the input token embedding. Both matrices have shape <code>(V, d)</code>. The input side maps an ID
-    to a vector. The output side scores a vector against every ID. Tying saves 6.3M parameters here,
+    to a vector. The output side scores a vector against every ID. Tying saves <code class="fx">16,384 × 384 ≈ 6.3M</code> parameters here,
     over a quarter of the untied model. It usually helps small models, because each token's vector learns from two sides: when the token is
     read and when it is predicted. Only one extra number per token (the output bias) stays separate.
   </p>
@@ -484,7 +595,9 @@ class EncoderForMLM(nn.Module):
   <h2>Weight initialization</h2>
 
   <p>
-    Before training, the weights need random starting values. If they are too large, the numbers grow
+    Before training, the weights need random starting values. They cannot all be zero or all equal: units with the same
+    weights would compute the same output, receive the same correction and stay identical forever. Random values make each unit start differently.
+    The size of the values matters too. If they are too large, the numbers grow
     from layer to layer and training fails. PyTorch's default suits small networks, not deep
     models like this one. BERT's recipe has three rules:
   </p>
@@ -496,7 +609,7 @@ class EncoderForMLM(nn.Module):
   <p>
     GPT-2 adds an optional extra rule. Each of the N blocks adds two results onto the residual path, so
     the sum grows with depth. To balance this, GPT-2 multiplies the starting weights of the layers that
-    produce those results by <code>1/√(2N)</code>.
+    produce those results by <code class="fx">1/√(2N)</code>. With N = 6 that is <code class="fx">1/√12 ≈ 0.29</code>, so these layers start with a standard deviation of about 0.006.
   </p>
 
 <pre data-run><code># model.py: Weight initialization
@@ -524,11 +637,28 @@ def init_weights(model: nn.Module, cfg: EncoderConfig, scale_residual: bool = Tr
 
   <p>
     Counting parameters by hand is a standard interview exercise. It is also the best check that the
-    code matches the design. Each block contains:
+    code matches the design. One rule covers almost everything. A linear layer connects every input to every output,
+    and each output has one extra number, the bias:
   </p>
+
+  <div class="formula">
+    <div class="math">params(Linear) = n × m + m</div>
+    <ul class="where">
+      <li><code class="fx">n</code> the number of inputs of the layer</li>
+      <li><code class="fx">m</code> the number of outputs of the layer</li>
+      <li><code class="fx">n × m</code> the weights, one per connection</li>
+      <li><code class="fx">+ m</code> the biases, one per output</li>
+    </ul>
+    <div class="plain">
+      <b>In plain words:</b> multiply inputs by outputs, then add one bias per output. Example: a layer from 384 to 384
+      has 384 × 384 + 384 = 147,840 parameters. An embedding table has no bias, so it has rows × columns.
+    </div>
+  </div>
+
+  <p>Each block contains:</p>
   <ul>
-    <li>attention: four <code>d × d</code> matrices plus biases;</li>
-    <li>the FFN: two <code>d × 4d</code> matrices plus biases;</li>
+    <li>attention: four <code class="fx">d × d</code> matrices plus biases (query, key, value and output);</li>
+    <li>the FFN: two <code class="fx">d × 4d</code> matrices plus biases;</li>
     <li>two LayerNorms, each with a weight and a bias of size d.</li>
   </ul>
   <p>
@@ -575,10 +705,16 @@ print(expected_params(EncoderConfig()))
     Run a few quick checks (a smoke test) before you rent a GPU. They take seconds on a CPU (central processing unit) and
     catch most bugs:
   </p>
+  <p>
+    Each check targets one kind of bug that raises no error by itself. A model with a wrong mask or a wrong starting scale still
+    runs and still prints a loss. It only learns badly, and you find out hours later.
+  </p>
   <ul>
     <li>The output shapes are correct.</li>
     <li>The parameter count matches the formula.</li>
-    <li>The loss before training is close to <code>ln V</code>. That is the loss of a model that gives every vocabulary entry the same probability. An untrained model should do no better and no worse.</li>
+    <li>The loss before training is close to <code class="fx">ln V</code>. That is the loss of a model that gives every vocabulary entry the same probability. An untrained model should do no better and no worse.
+      The reason: cross-entropy is <code class="fx">−log P(correct token)</code>, and with equal shares each of the V entries gets <code class="fx">P = 1/V</code>.
+      So the loss is <code class="fx">−log(1/V) = ln V = ln 16,384 ≈ 9.70</code>. A much higher value points to starting weights that are too large.</li>
     <li>Our own attention code and SDPA give the same result.</li>
     <li>Padding does not change the outputs at real tokens.</li>
   </ul>
@@ -662,7 +798,7 @@ if __name__ == "__main__":
   <h2>In production</h2>
 
   <ul>
-    <li><strong>The parameters need little memory.</strong> The optimizer is the code that updates the weights. Training 17.3M parameters in fp32 (32-bit floats) with the common AdamW optimizer needs about 17.3M × 16 bytes ≈ 280&nbsp;MB. The 16 bytes are the weight, its gradient and two running averages that AdamW keeps (moments), at 4 bytes each. Most memory goes to activations, the intermediate results that training must keep for the backward pass. They scale with <code>B × L × d × N</code>. The explicit attention path also stores <code>B × H × L²</code> scores per layer, which SDPA avoids.</li>
+    <li><strong>The parameters need little memory.</strong> The optimizer is the code that updates the weights. Training 17.3M parameters in fp32 (32-bit floats) with the common AdamW optimizer needs about <code class="fx">17.3M × 16 bytes ≈ 280&nbsp;MB</code>. The 16 bytes are the weight, its gradient and two running averages that AdamW keeps (moments), at 4 bytes each. Most memory goes to activations, the intermediate results that training must keep for the backward pass. They scale with <code class="fx">B × L × d × N</code>. The explicit attention path also stores <code class="fx">B × H × L²</code> scores per layer, which SDPA avoids.</li>
     <li><strong>Attention cost grows with the square of sequence length.</strong> Every token is compared with every other token, so twice the length means four times the comparisons. At L = 128, attention scores are about 3% of the forward FLOPs in this model, by a rough count. At L = 8,192 they are about two thirds. That is why encoders for long texts let most layers look only at nearby tokens (local attention) and use Flash kernels (M6L.4).</li>
     <li><strong>Make dimensions GPU-friendly.</strong> Keep hidden size, FFN width and vocabulary at multiples of 64. GPUs work on blocks of fixed size. A dimension that is a multiple of 64 fills these blocks, so no computing time goes to empty space. That is why many recent models pick a vocabulary size that is a multiple of 64, unlike BERT's 30,522.</li>
     <li><strong>Inference cost per text</strong> for a 17M encoder is one forward pass. That takes a few milliseconds on a CPU for short inputs. The serving lesson (<a href="../p2-serving-text-models/serving-encoders.html">P2.1</a>) covers how to run it in production.</li>
@@ -715,14 +851,14 @@ if __name__ == "__main__":
     <details>
       <summary>Walk me through the tensor shapes in multi-head self-attention.</summary>
       <div>
-        <p>The input is <code>(B, L, d)</code>. One fused linear layer produces Q, K and V, each <code>(B, L, d)</code>. Each is reshaped to (B, L, H, Dh) and transposed to <code>(B, H, L, Dh)</code>, where d = H × Dh. The scores are <code>Q Kᵀ / √Dh</code>, with shape <code>(B, H, L, L)</code>. Masking and softmax run over the last axis. Multiplying by V gives <code>(B, H, L, Dh)</code>. To concatenate the heads, transpose back and reshape to <code>(B, L, d)</code>. The output projection keeps that shape. Because of the L × L score tensor, attention memory grows with the square of the sequence length. Fused kernels avoid storing it.</p>
+        <p>The input is <code>(B, L, d)</code>. One fused linear layer produces Q, K and V, each <code>(B, L, d)</code>. Each is reshaped to (B, L, H, Dh) and transposed to <code>(B, H, L, Dh)</code>, where d = H × Dh. The scores are <code class="fx">Q Kᵀ / √Dh</code>, with shape <code>(B, H, L, L)</code>. Masking and softmax run over the last axis. Multiplying by V gives <code>(B, H, L, Dh)</code>. To concatenate the heads, transpose back and reshape to <code>(B, L, d)</code>. The output projection keeps that shape. Because of the L × L score tensor, attention memory grows with the square of the sequence length. Fused kernels avoid storing it.</p>
       </div>
     </details>
 
     <details>
       <summary>What is the difference between pre-norm and post-norm, and why did the field move to pre-norm?</summary>
       <div>
-        <p>Post-norm applies LayerNorm after the residual addition: <code>LN(x + f(x))</code>. Pre-norm applies it to the sublayer input: <code>x + f(LN(x))</code>. In pre-norm, nothing changes the values on the residual path from input to output. Gradients flow straight to early layers, so training stays stable at higher learning rates with little warmup. Post-norm puts every LayerNorm on the residual path. In deep post-norm models, the loss tends to blow up early in training (diverge) unless warmup is careful. Pre-norm needs a final LayerNorm, and some studies find well-tuned post-norm slightly better. Most teams still choose stability: GPT-2 onward, Llama, ModernBERT and NeoBERT are all pre-norm.</p>
+        <p>Post-norm applies LayerNorm after the residual addition: <code class="fx">LN(x + f(x))</code>. Pre-norm applies it to the sublayer input: <code class="fx">x + f(LN(x))</code>. In pre-norm, nothing changes the values on the residual path from input to output. Gradients flow straight to early layers, so training stays stable at higher learning rates with little warmup. Post-norm puts every LayerNorm on the residual path. In deep post-norm models, the loss tends to blow up early in training (diverge) unless warmup is careful. Pre-norm needs a final LayerNorm, and some studies find well-tuned post-norm slightly better. Most teams still choose stability: GPT-2 onward, Llama, ModernBERT and NeoBERT are all pre-norm.</p>
       </div>
     </details>
 
@@ -758,5 +894,6 @@ if __name__ == "__main__":
 </main>
 <script src="../assets/js/manifest.js"></script>
 <script src="../assets/js/site.js"></script>
+<script defer src="../assets/js/highlight.js"></script>
 </body>
 </html>

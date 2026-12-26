@@ -69,6 +69,34 @@
     </ul>
   </aside>
 
+  <h2>The task, and the idea behind LoRA</h2>
+
+  <p>
+    The task: you want an LLM to behave in one fixed way on one job. An example is to return the same JSON fields
+    for every support ticket. A prompt gets close, but not close enough. More training would fix that, but the model
+    is too large to train in the usual way.
+  </p>
+  <p>
+    The numbers show why. Full fine-tuning keeps about 16 bytes per weight in GPU memory
+    (<a href="full-finetune-with-trainer.html">N6.1</a> explains where they go). For a 4&nbsp;B model that is
+    <code class="fx">4&nbsp;B × 16 bytes = 64&nbsp;GB</code>, before the model has processed any text. A 24&nbsp;GB GPU
+    cannot hold that.
+  </p>
+  <p>
+    Full fine-tuning replaces each weight matrix W by W plus a change. LoRA keeps W as it is and stores only the
+    change. It also assumes that the change for one narrow task is simple. A simple change can be written as the
+    product of two thin matrices, which together hold about 1% of the numbers. Only these two matrices train. The
+    frozen weights need no gradients and no optimizer values, and that is where the memory is saved.
+  </p>
+  <p>
+    QLoRA adds a second saving. Training only reads the frozen weights and never updates them. So they can be stored
+    in a coarser format, with 4 bits per weight instead of 16. The small trainable matrices keep their full precision.
+  </p>
+  <p>
+    One wrong first guess is that an adapter is a small model of its own. It is not. An adapter is a correction to one
+    specific base model. It does nothing without that base, and it does not fit another one.
+  </p>
+
   <h2>Pipeline at a glance</h2>
 
   <div class="flow" role="list" aria-label="QLoRA fine-tuning pipeline for a text task">
@@ -142,6 +170,12 @@
     does on it (the prompt-only baseline). Tune only if the baseline misses a target you can name, such as "95% of fields correct".
   </p>
 
+  <p>
+    Why is tuning a poor way to add facts? Training spreads a fact over many weights as a tendency. The model cannot
+    show where the fact came from, and it may still state an older version. To change the fact, you must train
+    again. A retrieved document can be replaced in seconds. The table lists the reasons for and against tuning.
+  </p>
+
   <table class="libs">
     <tr><th>Tuning is justified when</th><th>Tuning is not justified when</th></tr>
     <tr><td><strong>Consistent format or style</strong>: the output must always follow a schema, your company's writing style or a fixed template, and with prompting alone 2 to 5% of outputs still break the rule</td><td>The prompt-only baseline already meets the target, or would if you let the model produce only output that fits a schema (<a href="../n03-extraction/structured-extraction-with-llms.html">Structured Extraction with LLMs, N3.2</a>)</td></tr>
@@ -154,6 +188,13 @@
   <h2>Prepare data</h2>
 
   <p>
+    An LLM learns from text by predicting the next token. A training example is therefore a short conversation that
+    ends with the answer you want. During training, the model reads the conversation up to some point and must
+    predict the token that follows. After many examples, the wanted answer becomes the most likely continuation of
+    such a prompt.
+  </p>
+
+  <p>
     Store examples as JSON Lines (JSONL, one JSON object per line). Use TRL's <strong>conversational
     prompt-completion</strong> format. The prompt holds the system and user messages. The completion holds the
     assistant message. The loss is the error that training tries to reduce. With this format, TRL computes it on the completion only, by default. That is what
@@ -164,6 +205,11 @@
 <pre data-lang="json"><code>{"prompt": [{"role": "system", "content": "Extract the ticket fields as JSON with keys order_id, amount, currency, intent."},
             {"role": "user", "content": "Charged twice for #A-4471, please refund the extra £49.99"}],
  "completion": [{"role": "assistant", "content": "{\"order_id\": \"A-4471\", \"amount\": 49.99, \"currency\": \"GBP\", \"intent\": \"refund\"}"}]}</code></pre>
+
+  <p>
+    How many examples you need depends on how far the wanted behavior is from what the model already does. A new
+    output format is a small step. A new field of knowledge is a large one. The table gives rules of thumb.
+  </p>
 
   <table class="libs">
     <tr><th>Goal</th><th>Examples (rule of thumb)</th><th>Notes</th></tr>
@@ -250,6 +296,12 @@ print(tok.apply_chat_template(ex["prompt"], tokenize=False, add_generation_promp
   <h2>Load 4-bit, Attach LoRA, Train</h2>
 
   <p>
+    This stage puts the idea from the top of the page into code. The base model is loaded once, in 4 bits, and
+    frozen. Small trainable matrices are attached to its layers. Then a normal training loop runs, and only those
+    matrices change.
+  </p>
+
+  <p>
     Here is the full QLoRA script. Three objects do the work:
   </p>
   <ul>
@@ -323,6 +375,26 @@ assert (labels != -100).sum() &gt; 0, "completion fully truncated: raise max_len
     limited (low-rank) changes, but these are usually enough for one task.
   </p>
   <p>
+    What does the rank limit mean? With r = 16, every change the adapter makes passes through 16 numbers per layer.
+    The adapter can therefore change a layer's output in at most 16 independent directions. A full update could
+    use all 2,560. For one narrow task, a few directions are usually enough. That is an observation from practice,
+    not a guarantee, so r is a setting you can raise.
+  </p>
+
+  <div class="formula">
+    <div class="math">output = W·x + (alpha / r) · B·(A·x)</div>
+    <ul class="where">
+      <li><code class="fx">x</code> the input vector of the layer</li>
+      <li><code class="fx">W</code> the frozen weight matrix of the base model; it never changes</li>
+      <li><code class="fx">A</code> a trainable matrix with r rows; it reduces x to r numbers</li>
+      <li><code class="fx">B</code> a trainable matrix with r columns; it expands those r numbers to the full size again</li>
+      <li><code class="fx">r</code> the rank, the number of rows of A and of columns of B</li>
+      <li><code class="fx">alpha</code> a setting that scales the correction (<code>lora_alpha</code>); see below the code</li>
+    </ul>
+    <div class="plain"><b>In plain words:</b> the layer computes its normal result and adds a small learned correction. Example with a layer width of 2,560 and r = 16: A and B hold 2 × 16 × 2,560 = 81,920 trainable numbers. W holds 2,560 × 2,560 = 6,553,600 frozen ones.</div>
+  </div>
+
+  <p>
     B starts as all zeros, so B·A is zero too. Before the first training step, the model with its adapter gives
     exactly the same answers as the base model. The code builds one such layer by hand:
   </p>
@@ -349,10 +421,10 @@ merged = W + (alpha / r) * B @ A      # what merging computes, see "Ship" below
 print("merged gives the same output:", torch.allclose(lora_layer(x), merged @ x, atol=1e-5))
 #> merged gives the same output: True</code></pre>
   <p>
-    A second setting, alpha, controls how strongly the change counts. PEFT multiplies that product by <code>lora_alpha / r</code> before adding it. So
+    A second setting, alpha, controls how strongly the change counts. PEFT multiplies that product by <code class="fx">lora_alpha / r</code> before adding it. So
     with r = 16 and alpha = 32, the update is scaled by 2. If you double r and keep alpha fixed, each update is
     scaled down by half. Keeping the ratio fixed avoids that shift. PEFT also offers
-    <code>use_rslora=True</code> (rank-stabilized LoRA), which scales by alpha / √r instead.
+    <code>use_rslora=True</code> (rank-stabilized LoRA), which scales by <code class="fx">alpha / √r</code> instead.
   </p>
 
   <table class="libs">
@@ -368,6 +440,11 @@ print("merged gives the same output:", torch.allclose(lora_layer(x), merged @ x,
   </table>
 
   <h3>How much GPU memory (VRAM) you need</h3>
+
+  <p>
+    Memory decides which GPU you rent and which base model you can pick. With QLoRA, the base weights are often no
+    longer the largest part. The intermediate results of each batch are.
+  </p>
 
   <p>
     QLoRA memory is roughly the sum of three parts:
@@ -396,7 +473,7 @@ print("merged gives the same output:", torch.allclose(lora_layer(x), merged @ x,
   <div class="realnum callout">
     <div class="co-head">Time and cost, worked example (illustrative)</div>
     <p>
-      5,000 examples × ~400 tokens = 2&nbsp;M tokens per epoch. Two epochs make 4&nbsp;M training tokens. QLoRA on
+      <code class="fx">5,000 examples × ~400 tokens = 2&nbsp;M tokens</code> per epoch. Two epochs make 4&nbsp;M training tokens. QLoRA on
       a 4&nbsp;B model on one 24&nbsp;GB GPU typically processes a few thousand tokens per second. So expect well
       under an hour of compute, a few dollars at on-demand prices. Data work and evaluation runs cost more than the
       GPU. Measure your own throughput before you plan a hyperparameter sweep.
@@ -496,6 +573,11 @@ enc.print_trainable_parameters()                  # ≈ 1% trainable (illustrati
     <li>The <strong>tuned</strong> model.</li>
   </ul>
   <p>
+    Each comparison answers a different question. Tuned against base shows whether training changed anything. Tuned
+    against the prompt-only baseline shows whether tuning was worth the effort. If the tuned model does not beat
+    that baseline, keep the prompt.
+  </p>
+  <p>
     If the model will see anything outside the task, add a small general check: a few dozen unrelated
     instructions. It catches forgetting: the model loses skills it had before tuning. The gold set must not resemble the training data more closely than
     production traffic does, or the score will be too high.
@@ -536,6 +618,11 @@ print("tuned", score(llm.chat(convs, sp, lora_request=LoRARequest("extract", 1, 
   <h2>Ship</h2>
 
   <p>
+    Training leaves you with a small adapter file, not with a model. To answer requests, the adapter must be combined
+    with its base model. You can combine them once, ahead of time, or at every request.
+  </p>
+
+  <p>
     You can ship the adapter in three ways. Merge it into the base model, keep it separate and load it next to the base, or
     convert the result to a compact file for machines without a big GPU.
   </p>
@@ -565,7 +652,7 @@ print("tuned", score(llm.chat(convs, sp, lora_request=LoRARequest("extract", 1, 
   </div>
 
   <p>
-    Merging computes W + (alpha / r)·B·A once, where W is the original weight matrix. It writes the result into the base weights. The merged model is a
+    Merging computes <code class="fx">W + (alpha / r)·B·A</code> once, where W is the original weight matrix. It writes the result into the base weights. The merged model is a
     plain model with no adapter code at run time. Merge into a bf16 copy of the base, not the 4-bit one. Merging
     into 4-bit weights means rounding the result to 4 bits again. The LoRA update is small, and that rounding can erase part of it.
   </p>
@@ -649,6 +736,11 @@ llama-server -m qwen3-4b-Q4_K_M.gguf --lora extract-lora.gguf</code></pre>
   </table>
 
   <h2>Common failures</h2>
+
+  <p>
+    Most failures of a LoRA run are not about LoRA. They come from the data, the chat template or the evaluation.
+    Find your symptom in the first column.
+  </p>
 
   <table class="libs">
     <tr><th>Symptom</th><th>Likely cause</th><th>Fix</th></tr>
@@ -759,5 +851,6 @@ llama-server -m qwen3-4b-Q4_K_M.gguf --lora extract-lora.gguf</code></pre>
 </main>
 <script src="../assets/js/manifest.js"></script>
 <script src="../assets/js/site.js"></script>
+<script defer src="../assets/js/highlight.js"></script>
 </body>
 </html>

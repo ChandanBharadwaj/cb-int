@@ -54,14 +54,42 @@
     </ul>
   </aside>
 
+  <h2>One chain of cause and effect</h2>
+
+  <p>
+    The three questions look separate, but each answer causes the next problem. Follow the chain once before the details:
+  </p>
+  <ol>
+    <li>Attention compares every token with every other token. The number of comparisons grows much faster than the text.</li>
+    <li>The model writes one token at a time. Done naively, it would repeat all those comparisons for every new token.</li>
+    <li>So it stores the reusable part of the work, the keys and values, in the KV cache. Speed is bought with memory.</li>
+    <li>The cache must be filled before the first word can appear. That is the wait at the start.</li>
+    <li>The cache grows with every token and stays in GPU memory for the whole request. That is the cost of long chats.</li>
+  </ol>
+  <p>
+    The last two sections show how model builders shrink the cache, and why a text that fits the window is still not always
+    used well.
+  </p>
+
   <h2>Why context is limited: attention cost grows with n²</h2>
 
+  <p>
+    Think of a meeting where everyone shakes hands with everyone. With 4 people that is quick. With 400 people it takes all
+    day, although the room is only 100 times fuller. The number of pairs grows much faster than the number of people.
+    Attention has the same shape: the tokens are the people, and each comparison between two tokens is a handshake.
+  </p>
+  <p>
+    Why must it compare all pairs? Because the model does not know in advance which earlier token matters for the current
+    one. The word "it" may refer to a noun three tokens back or three thousand. So attention scores every candidate and lets
+    the scores decide.
+  </p>
   <p>
     In self-attention, every token looks at every other token (M5.3).
     That is its strength, and it is also its cost.
     A model has many layers, and each layer runs attention several times in parallel (the attention heads).
     With n tokens, each head in each layer builds an n×n table of scores (the attention matrix).
-    Double the text and the attention work goes up 4×.
+    The table has <code class="fx">n × n = n²</code> cells: 4 tokens give 16 scores, and 8 tokens give 64.
+    Double the text and the attention work goes up 4×, because <code class="fx">(2n)² = 4n²</code>.
     At 128k tokens, each of those tables has about 16 <em>billion</em> cells.
     So the limit is not an arbitrary number.
     Beyond some length, the compute and the memory for the cache (next section) cost too much to be useful.
@@ -70,6 +98,12 @@
     The strongest models in late 2026 advertise windows of roughly 200k to over 1M tokens.
     One thing that helps is better GPU code such as FlashAttention. It computes attention without storing the full table.
     Then memory grows only in proportion to the length, but the compute still grows with n².
+  </p>
+
+  <p>
+    The animation below draws the score table as a square for 4, 8 and 16 tokens. Watch the count under each square. Each
+    time the number of tokens doubles, the count goes up four times. The last steps give the same count for real context
+    sizes.
   </p>
 
   <figure class="anim" id="fig-quad">
@@ -134,8 +168,27 @@
     });
   </script>
 
+  <p>
+    The side of the square is the text length, and the cost is its area. That is why a window ten times longer costs about a
+    hundred times more attention work, not ten times more.
+  </p>
+
   <h2>The KV cache: store past results instead of computing them again</h2>
 
+  <p>
+    The n² cost would be paid once if the model read a text and stopped. A chat model does not stop. It writes an answer
+    token by token, and each new token needs the whole earlier text as input. Without a shortcut, the model would do the
+    full work again for every token it writes.
+  </p>
+  <p>
+    Count it for a short answer. To write token 1 it processes 1 token, for token 2 it processes 2, and so on. For 1,000
+    tokens that is <code class="fx">1 + 2 + … + 1,000 = 500,500</code> token passes. Only 1,000 of them handle a token for the
+    first time. All the others repeat work that was done before.
+  </p>
+  <p>
+    Developers know this pattern as memoization: when a function is called again with the same input, return the stored
+    result. The question is which results stay the same from step to step.
+  </p>
   <p>
     An LLM writes one token at a time (M5.7).
     It runs the whole network once (a forward pass), produces one new token, adds it to the text, and repeats.
@@ -152,6 +205,11 @@
     Without the cache, each new token would need the full n×n table again. With it, each new token needs only one row of n scores.
     Without it, chat would be too slow to use.
     The disadvantage is memory, as the next figure shows.
+  </p>
+  <p>
+    The animation below has two parts. In the first, watch what is computed for the new token "interest" and what is read
+    from the green cache box. In the second, watch the memory bars grow with the number of tokens, up to the size of the
+    model's own weights.
   </p>
 
   <figure class="anim" id="fig-kv">
@@ -223,6 +281,11 @@
   </script>
 
   <p>
+    The cache turned the work for each new token from a full table into one row. The price is that the K and V of every
+    token, in every layer, must stay in GPU memory until the request ends.
+  </p>
+
+  <p>
     So each request has two phases, and they feel very different to the user:
   </p>
   <ul>
@@ -231,14 +294,47 @@
     <li><strong>Decode</strong>: the model writes the answer, one token per pass, and reuses the cache.</li>
   </ul>
   <p>
+    Why is reading so much faster per token than writing? All prompt tokens are known from the start, so a GPU can process
+    them side by side in one pass. The answer's tokens are not known. Token 2 of the answer can only be computed after token 1
+    was chosen, so decode cannot run in parallel. It needs one full pass through the network per token.
+  </p>
+
+  <div class="formula">
+    <div class="math">time to first token ≈ prompt tokens / prefill speed &nbsp;·&nbsp; answer time ≈ answer tokens / decode speed</div>
+    <ul class="where">
+      <li><code class="fx">prompt tokens</code> the length of everything the model must read before it writes</li>
+      <li><code class="fx">prefill speed</code> prompt tokens the server reads per second</li>
+      <li><code class="fx">answer tokens</code> the length of the answer</li>
+      <li><code class="fx">decode speed</code> tokens the server writes per second</li>
+    </ul>
+    <div class="plain">
+      <b>In plain words:</b> the wait before the first word depends on the prompt length. The time for the rest depends on
+      the answer length. The estimate leaves out network and queueing time. The example below puts numbers in.
+    </div>
+  </div>
+  <p>
     An example with illustrative numbers: a server reads prompts at 5,000 tokens per second and writes 50 tokens per second.
-    With a 20,000-token prompt you wait 20,000 / 5,000 = 4 seconds for the first word.
-    A 300-token answer then takes 300 / 50 = 6 seconds.
+    With a 20,000-token prompt you wait <code class="fx">20,000 / 5,000 = 4</code> seconds for the first word.
+    A 300-token answer then takes <code class="fx">300 / 50 = 6</code> seconds.
     With a 500-token prompt, the first word comes after 0.1 seconds, and the answer still takes 6 seconds.
+  </p>
+
+  <p>
+    The other cost of the cache is memory, and you can compute it from a model's configuration. The cache is a pile of
+    numbers. To count them, multiply out what is stored: two vectors per token, in every layer, for every head that has its
+    own keys and values.
   </p>
 
   <div class="formula">
     <div class="math">KV bytes = 2 · layers · kv_heads · head_dim · 2 bytes · n_tokens</div>
+    <ul class="where">
+      <li><code class="fx">2</code> (first) one key vector and one value vector per token</li>
+      <li><code class="fx">layers</code> the number of transformer layers; each has its own K and V</li>
+      <li><code class="fx">kv_heads</code> the number of attention heads with their own K and V in each layer</li>
+      <li><code class="fx">head_dim</code> how many numbers one K or V vector holds</li>
+      <li><code class="fx">2 bytes</code> the size of one number in 16-bit floating point (fp16)</li>
+      <li><code class="fx">n_tokens</code> the tokens in the conversation so far, prompt and answer together</li>
+    </ul>
     <p class="plain">
       In words: the cache holds two vectors per token (K and V), which gives the first 2.
       It holds them for every layer and every KV head (an attention head with its own K and V).
@@ -260,7 +356,7 @@
   <p>
     Take the server from the example above, which reads 5,000 prompt tokens per second (illustrative).
     A system prompt has 3,000 tokens and the user's question has 200.
-    Without the stored cache, prefill reads 3,200 tokens in 3,200 / 5,000 = 0.64 seconds.
+    Without the stored cache, prefill reads 3,200 tokens in <code class="fx">3,200 / 5,000 = 0.64</code> seconds.
     With it, prefill reads only the 200 new tokens in 0.04 seconds.
   </p>
   <p>
@@ -273,6 +369,11 @@
 
   <h2>Four techniques that make long contexts possible</h2>
 
+  <p>
+    A long context runs into three separate limits: the memory of the cache, the n² attention work, and the positions the
+    model saw in training. Each technique below attacks one of them. For the cache, look back at the formula. The only
+    factors a model designer can lower without removing layers are <code>kv_heads</code> and the numbers stored per token.
+  </p>
   <p>
     The first two make the cache smaller. The third lets the model handle longer texts. The fourth reduces the attention work.
   </p>
@@ -307,6 +408,10 @@
 
   <h2>Lost in the middle: models can miss facts in long contexts</h2>
 
+  <p>
+    So far the page asked what a long context costs. A separate question is what it is worth. The window size says how much
+    text the model <em>accepts</em>. It does not say how well the model <em>uses</em> each part of that text.
+  </p>
   <p>
     A model that accepts a long text does not always use all of it well.
     Researchers check this with "needle in a haystack" tests. They hide one fact at different places in a long text and ask for it.
@@ -423,6 +528,7 @@ print(kv_cache_gb(80, 8, 128, 128_000))   # Llama-3.1-70B, 128k tokens
 </main>
 <script src="../assets/js/manifest.js"></script>
 <script src="../assets/js/site.js"></script>
+<script defer src="../assets/js/highlight.js"></script>
 <script src="../assets/js/stepplayer.js"></script>
 </body>
 </html>

@@ -54,12 +54,56 @@
     </div>
   </div>
 
+  <h2>The task, and the idea behind the approach</h2>
+
+  <p>
+    Start with the situation that has no triage. Every ticket lands in one shared inbox. A person opens it, reads it,
+    decides which team should handle it and forwards it. That takes a minute or two per ticket. Tickets wait for hours in the wrong
+    queue, and an outage report waits behind forty password resets, because nobody has read it yet.
+  </p>
+  <p>
+    The first idea most teams have is to send each ticket to a large language model (LLM) and ask "which queue?". That fails in
+    four ways. It is slow and costly at tens of thousands of tickets a day. Customer data leaves your systems. The answer comes
+    without a probability you can trust, so you cannot tell a safe answer from a guess. And every time a team renames a queue, you
+    must change the model's instructions.
+  </p>
+  <p>
+    The approach on this page splits the one big question into small ones. Each small question goes to the cheapest tool that can answer it:
+  </p>
+  <ul>
+    <li><strong>What does the customer want, and how urgent is it?</strong> A small classifier answers. It reads the text once and returns one probability per label.</li>
+    <li><strong>Which order or product is it about?</strong> A pattern match finds the id, and a database lookup confirms it.</li>
+    <li><strong>Has this problem been solved before?</strong> A similarity search finds past tickets with the same meaning.</li>
+    <li><strong>Where does the ticket go?</strong> No model answers this. A table of rules, written by the support team, maps the answers above to a queue.</li>
+  </ul>
+  <p>
+    The second half of the idea is that the system knows when it is unsure. Each classifier returns a probability with its label.
+    Above a limit (the confidence threshold), the system routes the ticket alone. Below it, a person decides and sees the
+    system's suggestions. So automation is partial by design. A stricter limit means fewer mistakes and fewer tickets routed alone.
+    Most of the design work on this page is about choosing that limit well.
+  </p>
+  <p>
+    The last piece closes the loop. Each time a person changes what the model suggested, the change is stored as a new label.
+    The next model is trained on those labels. Text goes in, one structured record comes out, and people's corrections flow back.
+  </p>
+
   <h2>Scenario and requirements</h2>
 
   <div class="realnum callout">
     <div class="co-head">Illustrative numbers</div>
     <p>Every number in this section and in the budgets below is an example. It makes the arithmetic concrete and is not a benchmark. Replace the numbers with your own volumes and prices.</p>
   </div>
+
+  <p>
+    Requirements come before models, because they decide which models are allowed. Read the table one row at a time. The second
+    column is the constraint, and the third column is the design decision that it forces.
+  </p>
+  <p>
+    The accuracy row holds three targets that pull against each other. <strong>Precision</strong> asks: of the tickets the system
+    routed alone, how many went to the right place? <strong>Coverage</strong> asks: how many tickets did it dare to route alone?
+    A stricter threshold raises precision and lowers coverage. <strong>Recall</strong> for P1 asks a different question: of all
+    real top-priority tickets, how many did the system flag?
+  </p>
 
   <table class="libs">
     <tr><th>Requirement</th><th>Target (illustrative)</th><th>Why it shapes the design</th></tr>
@@ -121,6 +165,12 @@
     </div>
   </div>
 
+  <p>
+    Notice where the decision is made. The stages from "Language ID" to "Retrieve similar" only produce facts about the ticket: a
+    language, three labels, verified ids and a list of neighbors. Only the "Route" stage decides, and it is ordinary code. The
+    draft sits after the decision, so a slow or failed LLM call cannot delay routing.
+  </p>
+
   <h2>Offline path: from corrections to the next model</h2>
 
   <p>
@@ -163,6 +213,12 @@
     </div>
   </div>
 
+  <p>
+    The loop passes through people twice. Agents correct the model during their normal work, and label quality assurance (QA)
+    checks a sample of those corrections. It also passes a fixed test, the gold set, before any new model reaches live tickets.
+    The sections below follow the online path first and return to this loop at the end.
+  </p>
+
   <h2>Stage by stage</h2>
 
   <h3>The data contract</h3>
@@ -172,6 +228,12 @@
     one record with a fixed set of fields. Every downstream consumer reads the same fields: the routing service, the agent user
     interface (UI) and the feedback log. Each prediction also carries the model version and the taxonomy
     version. So when an agent corrects a ticket later, you know which model made the mistake.
+  </p>
+
+  <p>
+    Three fields matter most when you read the code. <code>prob</code> is the probability that the label is correct, after
+    calibration (explained in the classify stage). <code>verified</code> says whether an extracted id exists in the database.
+    <code>reason</code> names the rule or threshold that produced the decision, so a person can later see why a ticket went where it did.
   </p>
 
 <pre><code>from datetime import datetime
@@ -215,6 +277,8 @@ class TriageResult(BaseModel):
   <h3>Clean + redact</h3>
 
   <p>
+    A classifier reads all the text you give it and cannot tell which part is new. In a long email thread, the new request may be
+    one line above forty lines of older messages. Without cleaning, the model would label the old conversation.
     Email tickets carry quoted history, signatures and legal footers. These hide the actual request, so the
     cleaner strips them first. Then Presidio, an open-source PII library from Microsoft, masks the PII
     (<a href="../n03-extraction/pii-detection-and-redaction.html">PII Detection &amp; Redaction, N3.3</a>). The order of the steps matters.
@@ -264,6 +328,8 @@ def redact(text: str, lang: str = "en") -&gt; str:
   <h3>Language ID</h3>
 
   <p>
+    Every later model was trained on certain languages. Given a ticket in another language, a classifier still returns a
+    label, and that label is not reliable. So the pipeline must know the language before it trusts any other output.
     Language identification (language ID, or LID) decides which redaction model, classifier and human queue
     apply to a ticket. This page uses a small model from Meta's No Language Left Behind (NLLB) project, built with the fastText library.
     It covers about 200 languages and runs in microseconds. It is unreliable on short tickets such as
@@ -290,6 +356,8 @@ def detect_language(text: str, account_locale: str) -&gt; tuple[str, float]:
   <h3>Classify: intent, urgency, sentiment</h3>
 
   <p>
+    A classifier turns a text into one probability per label. The label with the highest probability is the prediction, and the
+    probability says how sure the model is. The routing step needs both.
     Each ticket needs three answers: intent, urgency and sentiment. Two designs work.
     <strong>Separate models</strong> are easier to own, and you can retrain each one on its own.
     A <strong>multi-task model</strong> has one shared encoder and three small output layers (heads), one per question. The expensive part, reading the text, runs once
@@ -302,6 +370,19 @@ def detect_language(text: str, account_locale: str) -&gt; tuple[str, float]:
     The code below defines the model. The encoder gives one vector per token. The code averages them into one vector for the ticket (mean pooling), and each head turns that vector into scores.
     The loss measures how wrong the model is in training. Here it adds the errors of the three tasks and skips a task when the ticket has no label for it.
   </p>
+
+  <div class="formula">
+    <div class="math">loss = 1.0 × L<sub>intent</sub> + 2.0 × L<sub>urgency</sub> + 0.5 × L<sub>sentiment</sub></div>
+    <ul class="where">
+      <li><code class="fx">L<sub>intent</sub></code>, <code class="fx">L<sub>urgency</sub></code>, <code class="fx">L<sub>sentiment</sub></code> the cross-entropy error of each head: low when the head gives the correct label a high probability</li>
+      <li><code class="fx">1.0</code>, <code class="fx">2.0</code>, <code class="fx">0.5</code> the task weights (illustrative): how much each task counts in training</li>
+    </ul>
+    <div class="plain">
+      <b>In plain words:</b> training lowers one number, so the three errors are added into one. The weights set the priority.
+      Example: errors of 0.4, 0.9 and 0.6 give 0.4 + 1.8 + 0.3 = 2.5. Urgency supplies most of that, so training works hardest
+      on urgency. That matches the business: a missed P1 costs the most.
+    </div>
+  </div>
 
 <pre><code>import torch
 from torch import nn
@@ -344,6 +425,27 @@ def multitask_loss(logits, labels, weights=(1.0, 2.0, 0.5)):
     (<a href="../n02-classification/imbalance-thresholds-calibration.html">Class Imbalance, Thresholds &amp; Calibration, N2.6</a>).
   </p>
 
+  <p>
+    Why does dividing help? Softmax is the function that turns raw scores into probabilities that add up to 1. It reacts to the
+    gaps between scores: a larger gap gives the top label a larger share. Dividing all scores by a number above 1 shrinks every
+    gap, so the top probability falls. The order of the labels does not change, so the prediction stays the same. Only the stated
+    certainty changes.
+  </p>
+
+  <div class="formula">
+    <div class="math">p = softmax(z / T)</div>
+    <ul class="where">
+      <li><code class="fx">z</code> the raw scores (logits) of one head, one number per label</li>
+      <li><code class="fx">T</code> the temperature, one fixed number per head; above 1 it lowers confidence, below 1 it raises it</li>
+      <li><code class="fx">p</code> the calibrated probabilities, one per label, adding up to 1</li>
+    </ul>
+    <div class="plain">
+      <b>In plain words:</b> divide every score by T, then apply softmax. Example with three labels and scores 4, 1 and 0. Without
+      scaling, the top label gets 0.94. With T = 1.42, the scores become 2.82, 0.70 and 0, and the top label gets 0.85. The label
+      is the same, but it no longer passes a threshold of 0.90.
+    </div>
+  </div>
+
 <pre><code>import numpy as np
 import onnxruntime as ort
 from transformers import AutoTokenizer
@@ -373,6 +475,8 @@ def classify(text: str) -&gt; dict:
   <h3>Extract entities</h3>
 
   <p>
+    The labels say what the customer wants. To act on the ticket, an agent also needs to know which order and which product it concerns.
+    These are entities: short pieces of the text that name a specific thing.
     Order ids follow a fixed format, so a regex finds them with almost no false matches. Product names have
     no fixed format. GLiNER finds those. It is a small named entity recognition (NER) model that finds
     entity types you name at run time (<a href="../n03-extraction/ner-and-gliner-pipelines.html">NER &amp; GLiNER Pipelines, N3.1</a>).
@@ -413,6 +517,13 @@ def extract_entities(text: str, customer_id: str | None, conn: psycopg.Connectio
     rows is enough.
   </p>
 
+  <p>
+    Two vectors are close when they point in almost the same direction. In the SQL below, pgvector's <code>&lt;=&gt;</code>
+    operator returns the cosine distance, which is 0 for the same direction. The query reports
+    <code class="fx">sim = 1 − distance</code>, so 1 means the same meaning and values near 0 mean unrelated texts. The code keeps tickets
+    above 0.75 and articles above 0.6. Both limits are illustrative: tune them on your own data.
+  </p>
+
 <pre><code>from sentence_transformers import SentenceTransformer
 from pgvector.psycopg import register_vector
 
@@ -446,6 +557,30 @@ def retrieve_similar(text: str, lang: str, conn: psycopg.Connection, k: int = 5)
     because missing a P1 costs far more than a false alarm. The code assigns P1 as soon as its
     probability reaches 0.25, even if another level scores higher. Example: P1 0.30 and P3 0.55 gives P1. Words such as "outage", "data breach" or "legal action"
     also force P1, whatever the model says.
+  </p>
+
+  <p>
+    The threshold trades two numbers against each other, and it helps to write them down:
+  </p>
+
+  <div class="formula">
+    <div class="math">precision = correct auto-routed tickets / auto-routed tickets<br>coverage = auto-routed tickets / all tickets</div>
+    <ul class="where">
+      <li><code class="fx">auto-routed tickets</code> the tickets whose probability is at or above the threshold</li>
+      <li><code class="fx">correct auto-routed tickets</code> those of them where the predicted intent was right</li>
+      <li><code class="fx">all tickets</code> every ticket the model saw, routed alone or not</li>
+    </ul>
+    <div class="plain">
+      <b>In plain words:</b> precision is the quality of what the system does alone. Coverage is how much it does alone.
+      Illustrative example with 100 tickets: at a threshold of 0.85 the system routes 80 alone, and 78 of them are correct. Precision is
+      78 / 80 = 97.5% and coverage is 80 / 100 = 80%. A lower threshold raises coverage and lets in more mistakes.
+    </div>
+  </div>
+
+  <p>
+    The P1 rule looks odd at first, because it ignores the most likely level. The reasoning is about cost. Suppose a missed outage
+    costs twenty times as much as a false alarm (illustrative). Then even a ticket with a one in four chance of being an outage is worth
+    treating as one: the expected cost of ignoring it is far higher than the cost of one false alarm. So the P1 limit sits far below 0.5, and the system accepts extra false alarms as the price.
   </p>
 
 <pre><code>import yaml
@@ -499,6 +634,8 @@ public void onTicket(TicketCreated evt) {
   <h3>Draft reply (optional, async)</h3>
 
   <p>
+    Routing puts the ticket in front of the right agent. The draft saves that agent typing time. It is the only step where an
+    LLM writes text, and it runs after routing, so it can be switched off without harm.
     The draft worker consumes <code>triage.completed</code> events. It builds a prompt from three inputs: the
     <em>redacted</em> ticket, the top KB articles, and the macro of the most similar resolved ticket. Then it
     calls an LLM through the company gateway, a shared proxy for LLM calls. An agent always reads and approves the draft. The reason is that the ticket is untrusted input. A customer can write instructions aimed
@@ -531,6 +668,9 @@ def draft_reply(redacted_ticket: str, lang: str, articles: list[str], macro: str
   <h3>Feedback and retraining</h3>
 
   <p>
+    The model was trained on last quarter's tickets. Products, prices and problems change, so its accuracy falls unless it
+    keeps learning. Agents already produce the labels it needs: every correction says "the right answer was this".
+    The risk is that the log also contains wrong labels, so it cannot be used as it is.
     The agent UI records the final intent, urgency and queue. It also records whether the agent sent the
     draft unchanged, edited it or discarded it. Three filters turn this log into training data:
   </p>
@@ -596,6 +736,11 @@ print(pick_thresholds(y_true, probs))
 
   <h2>Model choices</h2>
 
+  <p>
+    Each stage has a first choice and a fallback. The fallback is what you use before you have labels, or when the first choice
+    is not available. The last column gives the reason for the first choice.
+  </p>
+
   <table class="libs">
     <tr><th>Stage</th><th>First choice</th><th>Fallback</th><th>Why</th></tr>
     <tr><td>Language ID</td><td>fastText NLLB LID</td><td>Account locale; <code>lingua</code> for short texts</td><td>Microseconds per call, about 200 languages</td></tr>
@@ -607,6 +752,12 @@ print(pick_thresholds(y_true, probs))
 
   <h2>Evaluation plan</h2>
 
+  <p>
+    Evaluation answers two separate questions. Offline: is the new model better than the old one on tickets with known answers?
+    Online: does the whole system help agents and customers? A model can win offline and still fail online, for example when
+    agents ignore its suggestions. So the plan measures both, starting with the test data.
+  </p>
+
   <ul>
     <li><strong>Gold set.</strong> 2,000 tickets labeled with care, used only for testing. They are picked so that every intent and language is represented (stratified). Two people label each ticket, following a written guide. The set does not change while the list of labels stays the same (<a href="../n07-evaluation/eval-design-and-gold-sets.html">Designing an Evaluation &amp; Gold Sets, N7.1</a>).</li>
     <li><strong>Offline metrics.</strong> For intent: F1 per class, a score that balances missed and wrong labels, and macro-F1, its average over all classes. For urgency: P1 recall, the share of real P1s that are caught. Collect several hundred P1 tickets for this. With only 50, a single miss already moves the result by 2 points. Coverage at 95% precision: the share of tickets the system could route alone while 95% of them are correct. Expected calibration error (ECE) per head: the gap between stated probability and real accuracy (<a href="../n07-evaluation/classification-metrics.html">N7.2</a>). For order ids: entity exact-match F1 (<a href="../n07-evaluation/extraction-metrics.html">N7.3</a>). For retrieval: Recall@5, meaning the macro that finally closed the ticket appears among the 5 similar tickets.</li>
@@ -615,6 +766,12 @@ print(pick_thresholds(y_true, probs))
   </ul>
 
   <h2>Cost and latency budget</h2>
+
+  <p>
+    A budget splits the 300 ms limit over the stages, so you can see which stage to speed up first. The table lists the p50,
+    the latency that half of the tickets stay under. The p95 from the requirements is the latency that 95% stay under, and it is
+    always higher. So the p50 total must sit well below the limit.
+  </p>
 
   <table class="libs">
     <tr><th>Stage</th><th>p50 latency (illustrative)</th><th>Runs on</th></tr>
@@ -629,15 +786,19 @@ print(pick_thresholds(y_true, probs))
   </table>
 
   <p>
-    LLM cost, illustrative: 40,000 drafts × 1,500 input tokens = 60M input tokens/day. Each draft also
-    produces 250 output tokens, so 40,000 × 250 = 10M output tokens/day. At an example price of $0.50 per
-    million input tokens and $1.50 per million output tokens, that is $30 + $15 = <strong>$45/day</strong>.
+    LLM cost, illustrative: <code class="fx">40,000 drafts × 1,500 input tokens = 60M input tokens/day</code>. Each draft also
+    produces 250 output tokens, so <code class="fx">40,000 × 250 = 10M output tokens/day</code>. At an example price of $0.50 per
+    million input tokens and $1.50 per million output tokens, that is <code class="fx">60 × $0.50 + 10 × $1.50 = $30 + $15</code> = <strong>$45/day</strong>.
     Two or three CPU pods run the encoders for less than that. The easiest saving is to draft only for
     queues where agents actually use the drafts
     (<a href="../p2-serving-text-models/serving-llms-and-cost-control.html">P2.2</a>).
   </p>
 
   <h2>Libraries on this page</h2>
+
+  <p>
+    The table lists each library used in the code above, its job in this pipeline, and what you could use in its place.
+  </p>
 
   <table class="libs">
     <tr><th>Library</th><th>What it does here</th><th>Alternative</th></tr>
@@ -654,6 +815,11 @@ print(pick_thresholds(y_true, probs))
 
   <h2>In production: failure modes and guardrails</h2>
 
+  <p>
+    The pipeline above describes a normal day. The cases below are the days when its assumptions break: the mix of tickets
+    changes, people stop checking, or a service is down. Each one comes with the guardrail that limits the damage.
+  </p>
+
   <ul>
     <li><strong>Many tickets about one outage.</strong> A payment outage can produce thousands of almost identical tickets in an hour. Group the tickets of the last hour by meaning, using their embeddings (clustering). When one group grows fast, attach its tickets to one incident and route them together (<a href="../n05-similarity-search/clustering-and-text-matching.html">N5.2</a>).</li>
     <li><strong>New products and new intents.</strong> A launch creates tickets the taxonomy does not cover. The model can only choose from known intents, so it picks the nearest one, usually with low confidence. Track the daily "other" rate and the low-confidence rate. A rising trend tells you to extend the taxonomy.</li>
@@ -664,6 +830,11 @@ print(pick_thresholds(y_true, probs))
   </ul>
 
   <h2>How it evolves</h2>
+
+  <p>
+    Nobody builds the full pipeline on the first day, because the classifier needs labeled tickets that do not exist yet. So
+    the system grows in three versions. Each version produces the data that the next one needs.
+  </p>
 
   <ul>
     <li><strong>v1: suggest, do not route.</strong> An LLM or a natural language inference (NLI) zero-shot classifier suggests intent and urgency in the agent UI (<a href="../n02-classification/zero-shot-nli-and-llm.html">N2.5</a>). Humans route everything. The main result of v1 is not automation. It is a few thousand labeled tickets and a list of intents that everyone agrees on.</li>
@@ -749,5 +920,6 @@ print(pick_thresholds(y_true, probs))
 </main>
 <script src="../assets/js/manifest.js"></script>
 <script src="../assets/js/site.js"></script>
+<script defer src="../assets/js/highlight.js"></script>
 </body>
 </html>

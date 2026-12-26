@@ -65,6 +65,36 @@
     <p class="ig-note">Modern models replace step 3 with learned vectors. Steps 1 and 2 stay.</p>
   </div>
 
+  <h2>Why text needs cleaning before a model reads it</h2>
+
+  <p>
+    A program compares text character by character. It does not see what a person sees on the screen.
+    Take the word <code>café</code>. It can be stored with one code for <code>é</code>, or with <code>e</code> plus a separate accent mark.
+    After a wrong decode it reads <code>cafÃ©</code>.
+    A person sees one word in three states. A model sees three unrelated words.
+  </p>
+  <p>
+    That costs twice.
+    In training, the examples of one word are spread over several variants, so the model learns each variant from fewer examples.
+    In production, a variant that never occurred in training is an unknown word, and the model ignores it or guesses.
+  </p>
+  <p>
+    Cleaning maps every variant of the same text to <strong>one stored form</strong>.
+    If you have written code that trims and lowercases an email address before a database lookup, you know the idea.
+    The difference is scale: text has many more ways to vary than an email address.
+  </p>
+  <p>
+    The usual first guess is that cleaning means "remove as much as possible": lowercase everything, strip punctuation, drop small words.
+    That removes information together with the damage.
+    The aim of this page is narrower. Undo what transport and storage did to the text, and keep what the author wrote.
+    Removal on purpose is a separate step, for one family of models only. The box after the pipeline explains it.
+  </p>
+  <p>
+    Cleaning has a second job: it decides which texts the model sees at all.
+    A text in a language you do not support has to go, and so does the 5,000th copy of an email footer.
+    That is why language detection and deduplication are among the last stages.
+  </p>
+
   <h2>Pipeline at a glance</h2>
 
   <p>Run the stages in this order. Each stage assumes the earlier ones have run.
@@ -136,6 +166,12 @@
     An encoding such as UTF-8 is the rule that maps bytes to code points.
     If you decode with the wrong encoding, the text comes out garbled (<strong>mojibake</strong>).
     For example, UTF-8 bytes read as Windows-1252 turn <code>café</code> into <code>cafÃ©</code>.
+  </p>
+  <p>
+    The cause is that bytes carry no note that says which encoding wrote them. The reader has to know it or guess it.
+    UTF-8 stores <code>é</code> as two bytes, C3 and A9.
+    Windows-1252 uses one byte per character, so it reads the same two bytes as two characters: <code>Ã</code> and <code>©</code>.
+    No error is raised, because both bytes are valid in Windows-1252. The damage shows only when a person reads the text.
     Mojibake is common in three places:
   </p>
   <ul>
@@ -144,7 +180,9 @@
     <li>emails that were re-encoded twice.</li>
   </ul>
   <p>
-    Two tools cover it.
+    There are two different situations, and each has its own tool.
+    In the first you still have the bytes and can decode them correctly.
+    In the second somebody already decoded them wrongly and stored the result, so you have a garbled <code>str</code>.
     <code>charset-normalizer</code> guesses the encoding of unknown bytes; the <code>requests</code> library uses it.
     <code>ftfy</code> ("fixes text for you") detects mojibake that has already happened and reverses it.
     It also makes small repairs, such as curly quotes, HTML entities left in plain text (<code>&amp;amp;</code>) and characters that were split into two broken halves (surrogate pairs).
@@ -197,6 +235,11 @@ print(ftfy.fix_text("â€œhiâ€\x9d", config=cfg))   # “hi”</code></pre>
 
   <p>
     Web pages, help-center articles and emails arrive as HTML.
+    A model reads every character you give it, so tags such as <code>&lt;div class="nav"&gt;</code> become input like any other word.
+    The text around the content is a bigger problem than the tags.
+    A crawled page repeats the same menu, footer and cookie banner on every URL of a site.
+    Two pages about different topics then share most of their words.
+    A classifier learns the site layout, and a search finds every page for the word "cookie".
     Two different jobs apply here:
   </p>
   <ul>
@@ -256,6 +299,8 @@ print(html.unescape("Tom &amp;amp; Jerry &amp;lt;3"))   # Tom &amp; Jerry &lt;3<
     For example, <code>é</code> can be one code point (U+00E9).
     It can also be <code>e</code> followed by a combining accent (U+0301).
     The two versions compare unequal, hash differently and tokenize differently.
+    A search for one form does not find text stored in the other form.
+    Both forms are correct Unicode, so this is not damage like mojibake. Unicode allows several spellings of one character.
     <strong>Unicode normalization</strong> rewrites every string into one standard form.
     There are four Normalization Forms (NF). They come from two choices:
   </p>
@@ -265,6 +310,8 @@ print(html.unescape("Tom &amp;amp; Jerry &amp;lt;3"))   # Tom &amp; Jerry &lt;3<
   </ul>
   <p>
     The letters in each name say which choices it makes. For most work you need only NFC and NFKC.
+    Read the table with one question in mind: does the form change what a reader sees?
+    NFC and NFD do not. NFKC and NFKD do, because they replace styled characters with plain ones.
   </p>
 
   <table class="libs">
@@ -361,10 +408,18 @@ print(bool(confusables.is_dangerous("paypal")))        # False</code></pre>
     A URL is noise for sentiment but a strong spam signal.
     An emoji is noise for invoice extraction but a strong sentiment signal.
     The usual move is to <strong>mask</strong> the span: replace it with a placeholder token.
+    Masking works because of how models learn. A model learns a word from seeing it many times.
+    Almost every URL occurs once in a corpus, so the model can learn nothing from the URL itself.
+    The fact that a URL is present occurs thousands of times, and that fact is what the placeholder keeps.
     The model then learns "a URL was here" without memorizing millions of distinct URLs.
     Masking also removes some personal data from training text.
     Full handling of Personally Identifiable Information (PII) is in the PII lesson
     (<a href="../n03-extraction/pii-detection-and-redaction.html">N3.3</a>).
+  </p>
+
+  <p>
+    The code has two functions. One collapses whitespace. The other masks URLs and emails and handles emoji in one of three ways.
+    Watch the order in the last line: masking runs first, because it can add spaces that the whitespace step then removes.
   </p>
 
 <pre><code>import re
@@ -411,6 +466,14 @@ print(normalise_whitespace(mask_spans(msg, emoji_mode="text")))   # mask first: 
     Language identification (LID) decides which model, tokenizer, stop-word list or translation step a text gets.
     It also lets you drop languages you do not support.
     It is a classification task with a tiny, fast model.
+  </p>
+  <p>
+    A language detector does not understand the text. It counts short runs of characters.
+    Runs such as "sch" and "ung" are frequent in German. Runs such as "the" and "ing" are frequent in English.
+    The detector adds up this evidence for every language and returns the language with the highest total, plus a confidence.
+    A paragraph holds hundreds of such runs, so the evidence is strong.
+    A search query of two words holds only a handful, and related languages share many of them.
+    That is why every detector is weaker on short text, and why a confidence threshold matters.
     Three libraries cover most needs:
   </p>
   <ul>
@@ -490,6 +553,8 @@ def route(text: str) -&gt; str:
     <li>cutting long text into passages for search, without breaking a sentence in the middle (chunking).</li>
   </ul>
   <p>
+    The difficulty is that a period has several jobs. It ends a sentence, marks an abbreviation and separates decimals.
+    A splitter must decide which job each period has.
     Splitting on <code>". "</code> fails on "Dr.", "e.g.", "3.5" and "U.S.".
     It also fails on text with no punctuation at all, such as chat and transcripts.
     The code tries three libraries: one with hand-written rules, one general pipeline and one small neural model.
@@ -542,6 +607,8 @@ print(sat.split("hi i was charged twice can you refund it thanks"))
   <p>
     Templates, auto-replies, forwarded emails and scraped mirrors make duplicates far more common than people expect.
     Remove them in two passes.
+    The first pass is cheap and finds copies that are equal after normalization.
+    The second pass finds copies that differ in a few words, such as the same shipping notice with another weekday.
   </p>
 
   <p>
@@ -549,11 +616,33 @@ print(sat.split("hi i was charged twice can you refund it thanks"))
     The key is the text after NFKC, case folding and whitespace collapsing.
   </p>
   <p>
+    The exact pass misses a copy that differs in one word. A hash changes completely when one character changes.
+    The second pass therefore needs a score that says <em>how much</em> two texts overlap.
+    Comparing the texts position by position does not give one, because one inserted word shifts everything after it.
+    The idea is to cut each text into small overlapping pieces and compare the two <em>sets</em> of pieces.
+    A set has no order, so an inserted word only changes the few pieces that touch it.
+  </p>
+  <p>
     <strong>Near-duplicate removal</strong> works on <strong>shingles</strong>: overlapping word or character n-grams.
     With 3-word shingles, "your order has shipped" gives "your order has" and "order has shipped".
-    Two texts are near-duplicates if their shingle sets A and B have high <strong>Jaccard similarity</strong>, |A ∩ B| / |A ∪ B|.
-    In words: the number of shingles they share, divided by the number of different shingles in both together.
-    Two equal sets score 1, and two sets with nothing in common score 0.
+    Two texts are near-duplicates if their shingle sets A and B have high <strong>Jaccard similarity</strong>:
+  </p>
+
+  <div class="formula">
+    <div class="math">J(A, B) = |A ∩ B| / |A ∪ B|</div>
+    <ul class="where">
+      <li><code class="fx">A</code>, <code class="fx">B</code> the shingle sets of the two texts</li>
+      <li><code class="fx">|A ∩ B|</code> how many shingles are in both sets</li>
+      <li><code class="fx">|A ∪ B|</code> how many different shingles the two sets hold together</li>
+    </ul>
+    <div class="plain">
+      <b>In plain words:</b> the number of shingles they share, divided by the number of different shingles in both together.
+      Two equal sets score 1, and two sets with nothing in common score 0.
+      Example: two texts share 5 shingles and hold 8 different ones together, so <code class="fx">J = 5 / 8 = 0.625</code>.
+    </div>
+  </div>
+
+  <p>
     The code below computes it for two order messages that differ in one word:
   </p>
 
@@ -575,7 +664,9 @@ print("Jaccard:", len(a &amp; b) / len(a | b))
   </p>
   <p>
     Comparing every pair takes O(n²) time, which is too slow for large corpora.
-    Two techniques fix that:
+    One million documents make about 500 billion pairs.
+    Each comparison also needs both full shingle sets in memory.
+    Two techniques fix that. The first makes one comparison cheap. The second avoids most comparisons.
   </p>
   <ul>
     <li><strong>MinHash</strong> builds a short signature (a fixed-length list of numbers) per document.
@@ -588,14 +679,48 @@ print("Jaccard:", len(a &amp; b) / len(a | b))
   </ul>
 
   <p>
+    Why does the smallest value say anything about similarity?
+    Hash every shingle of both texts with one hash function.
+    One shingle in the combined set gets the smallest value, and a good hash function makes every shingle equally likely to be that one.
+    The two texts have the same smallest value only if that shingle is in both of them.
+    The chance of that is the shared shingles divided by all different shingles, which is the Jaccard similarity.
+    One hash function gives a single yes or no. With 128 functions the share of matching slots is a usable estimate.
+    For example, 96 matching slots of 128 suggest a similarity near 0.75.
+  </p>
+
+  <p>
     LSH can miss real duplicates, because a pair is compared only if a whole band matches.
+    The chance of that follows from the similarity of the pair:
+  </p>
+
+  <div class="formula">
+    <div class="math">P(compared) = 1 − (1 − s<sup>r</sup>)<sup>b</sup></div>
+    <ul class="where">
+      <li><code class="fx">s</code> the Jaccard similarity of the pair, which is also the chance that one slot matches</li>
+      <li><code class="fx">r</code> the number of slots in one band</li>
+      <li><code class="fx">b</code> the number of bands</li>
+      <li><code class="fx">s<sup>r</sup></code> the chance that all slots of one band match</li>
+    </ul>
+    <div class="plain">
+      <b>In plain words:</b> a band matches only if every slot in it matches.
+      The pair is missed only if every band fails. One minus that chance is the chance that the pair gets compared.
+      Long bands make matches rare, and many bands give a pair more tries.
+    </div>
+  </div>
+
+  <p>
     The <code>datasketch</code> library picks the band size from the threshold you give it.
     Say you ask for 0.8 with 128 numbers. It uses 9 bands of 13 numbers each.
-    One band of a pair with similarity 0.8 matches with probability 0.8<sup>13</sup> ≈ 0.055.
-    The chance that at least one of the 9 bands matches is 1 − (1 − 0.055)<sup>9</sup> ≈ 0.40.
+    One band of a pair with similarity 0.8 matches with probability <code class="fx">0.8<sup>13</sup> ≈ 0.055</code>.
+    The chance that at least one of the 9 bands matches is <code class="fx">1 − (1 − 0.055)<sup>9</sup> ≈ 0.40</code>.
     So LSH finds only 40% of the pairs that sit exactly at the threshold.
     The fix is to build the index with a lower threshold, then check the real similarity.
     With 0.6, it uses 18 bands of 7 numbers and finds 99% of the pairs at 0.8.
+  </p>
+
+  <p>
+    The flow below puts the pieces in order. Read it as a funnel.
+    Each box makes the next comparison cheaper, and the exact Jaccard check near the end removes the pairs that LSH suggested by mistake.
   </p>
 
   <div class="flow-title">Near-duplicate removal</div>
@@ -683,6 +808,8 @@ print(dedup({"a": note, "b": note + " today", "c": note.upper() + " ", "d": "The
   <p>
     <strong>SimHash</strong> is the other classic method.
     Each document gets one 64-bit fingerprint.
+    To build it, hash every shingle to 64 bits. For each of the 64 bit positions, the shingles vote with their bit, and the majority wins.
+    Two texts that share most shingles cast mostly the same votes, so most positions end with the same bit.
     Near-duplicates differ in only a few bits. The number of differing bits is called the Hamming distance.
     The fingerprint is compact and fits a database column, so web crawlers use it.
     MinHash estimates Jaccard similarity more directly and is easier to tune.
@@ -740,6 +867,9 @@ for k in (3, 12):                                  # k = max Hamming distance
     Classic NLP tutorials lowercase, strip punctuation, remove stop words and stem.
     Stemming cuts words to a crude root, so "processed" becomes "process".
     Those steps come from bag-of-words models, where a smaller vocabulary (fewer different words) helps.
+    A bag-of-words model has one column per different word, and it learns each column separately.
+    Merging "Refund", "refund" and "refunds" into one column gives that column the examples of all three.
+    A transformer does not need this help. It reads the words in order and has already learned that these forms are related.
     A pretrained transformer learned from nearly raw text, so its tokenizer and weights expect raw text.
     Reduction harms it in three ways:
   </p>
@@ -799,6 +929,9 @@ print(reduce_for_classical("&lt;p&gt;The refund was NOT processed!!&lt;/p&gt;"))
   <p>
     <strong>Training-serving skew</strong> means production text goes through different processing than training text.
     It raises no error.
+    A model accepts any string and always returns a label and a score, so nothing in the code can notice the difference.
+    Suppose the training text had its HTML stripped and the production text has not.
+    The model then meets <code>&lt;br&gt;</code> and <code>&amp;amp;</code>, which it never saw, in every request.
     The model returns predictions as usual, but they are less accurate.
     The cause is nearly always two versions of "clean": one in a notebook and one in the API.
     The fix is routine engineering:
@@ -808,6 +941,11 @@ print(reduce_for_classical("&lt;p&gt;The refund was NOT processed!!&lt;/p&gt;"))
     <li>a version string saved in the dataset metadata and the model card (the model's description file),</li>
     <li>golden tests: fixed inputs with their expected outputs.</li>
   </ul>
+
+  <p>
+    The flow shows the path of the version string. Follow <code>clean_version</code> from the package to the dataset, to the registered model and to the service.
+    The service compares the two versions when it starts.
+  </p>
 
   <div class="flow-title">One cleaning function, two callers</div>
   <div class="flow" role="list" aria-label="Shared preprocessing for training and serving">
@@ -1063,5 +1201,6 @@ pairs.filter("datasetA.id &lt; datasetB.id").select("datasetA.id", "datasetB.id"
 </main>
 <script src="../assets/js/manifest.js"></script>
 <script src="../assets/js/site.js"></script>
+<script defer src="../assets/js/highlight.js"></script>
 </body>
 </html>

@@ -52,6 +52,28 @@
     </ul>
   </aside>
 
+  <h2>How the ideas on this page fit together</h2>
+
+  <p>
+    There are two ways to ask a model "how similar are these two texts?". You can show it both texts and let it answer.
+    Or you can ask it to describe each text alone, as a vector, and compare the descriptions afterwards. The first way
+    is a cross-encoder. The second is a bi-encoder. The whole page is about the trade between them.
+  </p>
+  <p>
+    A comparison from everyday software helps. A cross-encoder is like running a full diff between your query and every
+    file on disk. A bi-encoder is like computing one fingerprint per file in advance and comparing fingerprints. The
+    fingerprint is much faster to compare, but it must be made before anyone knows what the query will be.
+  </p>
+  <p>
+    The sections follow that story in order:
+  </p>
+  <ol>
+    <li>Why the pair-by-pair way cannot be used for search, and what the two-tower way changes.</li>
+    <li>How SBERT trained the two towers, so that their vectors became comparable.</li>
+    <li>What the two-tower way loses, and how a second, slower stage recovers most of it.</li>
+    <li>Why "similar" means different things for different search tasks.</li>
+  </ol>
+
   <h2>Why comparing texts pair by pair is too slow for search</h2>
 
   <p>
@@ -72,6 +94,26 @@
     <strong>1M full encoder passes per query</strong>. Grouping 10k sentences by similarity
     costs ~50M passes, one per pair. The accuracy is excellent, but it is far too slow and
     expensive for search.
+  </p>
+  <p>
+    Where does ~50M come from? Each of the 10,000 sentences must be paired with each of the other 9,999. That counts
+    every pair twice, so divide by 2: <code class="fx">10,000 × 9,999 / 2 ≈ 50,000,000</code>. The number of pairs grows
+    with the square of the number of sentences. Ten times more sentences means a hundred times more passes.
+  </p>
+  <p>
+    The cost has one root cause: the expensive step (the encoder) runs once per <em>pair</em>. The way out is to run the
+    encoder once per <em>text</em> and make the per-pair step cheap. That needs each text to have its own output that
+    does not depend on the other text. A vector is such an output. Comparing two vectors is a few hundred
+    multiplications, not a run of the whole network.
+  </p>
+  <p>
+    A <strong>siamese network</strong> does this. It uses the same encoder, with the same weights, for both texts. "Two
+    towers" is a way to draw it: in practice there is one model, called once per text. The usual wrong guess is that the
+    two towers are two different models. In a siamese network they are identical. Shared weights place both texts in the same vector space, so their vectors can be compared.
+  </p>
+  <p>
+    The animation below puts both designs side by side. Watch what each one outputs: one score for the pair on the left,
+    one reusable vector per text on the right. Then watch the count of encoder passes for a search over 1M chunks.
   </p>
 
   <figure class="anim" id="fig-towers">
@@ -129,11 +171,25 @@
     });
   </script>
 
+  <p>
+    You should have seen that the bi-encoder moves almost all the work to indexing time. At query time it runs the
+    encoder once. Everything else is dot products over vectors that already exist.
+  </p>
+
   <h2>How SBERT was trained: labeled sentence pairs</h2>
 
   <p>
     Two towers alone are not enough. Page 9.1 showed that plain BERT puts all sentence vectors in
     one narrow cone, so every pair looks similar. Two plain BERT towers have the same problem.
+  </p>
+  <p>
+    So the towers need training, and training needs a signal: examples that say "these two sentences belong together"
+    and "these two do not". In 2019 the largest clean source of such examples was data built for a different task.
+    That task asks whether one sentence follows from another. A pair where the second sentence follows from the first is
+    close in meaning. A pair where it contradicts the first is not. That is a usable similarity signal, even though
+    nobody collected it for that purpose.
+  </p>
+  <p>
     SBERT worked because of <em>what it trained the towers on</em>: <strong>Natural Language
     Inference (NLI)</strong> data, about one million labeled sentence pairs. Each pair has a first
     sentence (the premise) and a second one (the hypothesis). Take the premise "A man is playing
@@ -144,6 +200,11 @@
     <li><em>neutral</em>: it may or may not be true ("The man is famous");</li>
     <li><em>contradiction</em>: it cannot be true ("Nobody is making music").</li>
   </ul>
+  <p>
+    The model cannot learn from the label directly, because a tower outputs a vector, not a label. Something must turn
+    the two vectors into a guess for the label, so that the guess can be compared with the truth. SBERT adds a small
+    classifier for that. The classifier is a training aid only. After training it is thrown away, and the towers are kept.
+  </p>
   <p>
     Training works like this:
   </p>
@@ -169,8 +230,22 @@
     distances between vectors directly.
   </p>
 
+  <p>
+    The classifier used during training is one line of math. It is shown here so that you can see where the distance
+    between the two vectors enters the calculation:
+  </p>
+
   <div class="formula">
     <div class="math">o = softmax( W · [u ; v ; |u−v|] )</div>
+    <ul class="where">
+      <li><code class="fx">u</code>, <code class="fx">v</code> the sentence vectors of the premise and the hypothesis</li>
+      <li><code class="fx">|u−v|</code> the element-wise difference without signs: one number per dimension</li>
+      <li><code class="fx">[ a ; b ; c ]</code> the three vectors written one after the other as one long vector</li>
+      <li><code class="fx">W</code> a matrix of learned numbers with 3 rows, one per label</li>
+      <li><code class="fx">softmax</code> turns the 3 raw scores into 3 probabilities that sum to 1
+        (<a href="../m03-neural-nets/softmax-and-cross-entropy.html">Softmax &amp; Cross-Entropy, M3.2</a>)</li>
+      <li><code class="fx">o</code> the output: the probabilities of entailment, neutral and contradiction</li>
+    </ul>
     <div class="plain">
       <b>In plain words:</b> put the two sentence vectors and their element-wise
       difference one after the other. Multiply by one small matrix W of learned numbers. Softmax
@@ -182,6 +257,11 @@
       numbers, so it gets 3 × 768 = 2,304.
     </div>
   </div>
+
+  <p>
+    The animation below follows one NLI pair through this setup. Watch the last two steps. The error from the
+    classifier flows back into the towers, and that is the moment the towers learn where to place sentences.
+  </p>
 
   <figure class="anim" id="fig-sbertloss">
     <div class="fig-title">Animation · What the two towers learn from one NLI pair</div>
@@ -242,7 +322,18 @@
     });
   </script>
 
+  <p>
+    You should have seen that nothing in the training asks for "similar vectors" by name. The towers move sentences
+    because that is the easiest way to make the classifier correct. The trained towers are the product. The classifier
+    is discarded.
+  </p>
+
   <h2>What a bi-encoder loses, and how re-ranking recovers it</h2>
+
+  <p>
+    A speedup of this size is not free. The bi-encoder gave up the one thing that made the cross-encoder accurate: seeing
+    both texts at the same moment. This section says what that costs and how production systems limit the damage.
+  </p>
 
   <p>
     The two-tower model is called a <strong>bi-encoder</strong>. It pays for its speed. It embeds
@@ -259,6 +350,11 @@
       re-ranking (<a href="../m12-your-stack/reranking-and-retrieval-quality.html">reranking and retrieval quality (M12.2)</a>).</li>
   </ol>
   <p>
+    Why does this split work? The two stages have different jobs. The first stage only has to avoid losing the right
+    chunk, so a rough score is enough. The second stage has to put the right chunk on top, which needs a careful score.
+    A careful score is affordable for 50 texts and not for a million.
+  </p>
+  <p>
     This keeps most of the cross-encoder's accuracy at a fraction of its cost. The catch: the
     cross-encoder can only reorder what it receives. If the right chunk is not among the 50
     candidates, re-ranking cannot bring it back.
@@ -266,6 +362,11 @@
 
   <h2>Symmetric vs asymmetric search: use a model trained for your task</h2>
 
+  <p>
+    One more thing can go wrong even with a well-trained bi-encoder. A model learns the kind of closeness its training
+    pairs showed it. If the pairs were paraphrases, close means "says the same thing". If the pairs were questions and
+    their answers, close means "answers this". A question and its answer do not say the same thing, so the two notions differ.
+  </p>
   <p>
     What counts as "similar" depends on the task.
     <strong>Symmetric</strong> search matches like with like, such as duplicate questions
@@ -416,6 +517,7 @@ print("cross top hit:", docs[cross_scores.argmax()][:60])
 </main>
 <script src="../assets/js/manifest.js"></script>
 <script src="../assets/js/site.js"></script>
+<script defer src="../assets/js/highlight.js"></script>
 <script src="../assets/js/stepplayer.js"></script>
 </body>
 </html>

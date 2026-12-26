@@ -53,6 +53,30 @@
     <p class="ig-note">The numbers are rough guides. Always compare with the TF-IDF baseline.</p>
   </div>
 
+  <h2>Why these two decisions come before the model</h2>
+
+  <p>
+    A classifier is a function that somebody else writes for you: the training process.
+    You do not give it rules. You give it examples of input and correct output, and it finds a function that reproduces them.
+    Two things about that function are yours to decide, and training cannot repair either of them later.
+  </p>
+  <ul>
+    <li><strong>The return type.</strong> Does the function return one value from a fixed list, a set of values, or a number on a scale?
+      That is the framing. A model built to return one intent cannot return two, however well it is trained.</li>
+    <li><strong>The examples.</strong> The labels are the only description of "correct" that the model ever gets.
+      If two annotators label the same kind of ticket differently, the model is shown two answers for one question.
+      It will reproduce that mix.</li>
+  </ul>
+  <p>
+    The usual first guess is to pick the model first and collect labels for it afterwards.
+    The order on this page is the reverse, for a practical reason.
+    You can swap one model for another in an afternoon and keep every label.
+    When the label list changes, the labels made with the old list have to be checked again.
+  </p>
+  <p>
+    The amount of labeled data also decides which kind of model is worth trying. The box above gives the rough ranges.
+  </p>
+
   <h2>Pipeline at a glance</h2>
 
   <p>
@@ -152,6 +176,31 @@ print(df["intent"].value_counts(normalize=True).round(3).head(11))
     A <strong>sigmoid</strong> turns each logit into its own probability between 0 and 1. The labels do not affect each other, so any number of them can be "on".
   </p>
 
+  <div class="formula">
+    <div class="math">sigmoid(z) = 1 / (1 + e<sup>−z</sup>)</div>
+    <ul class="where">
+      <li><code class="fx">z</code> the logit of one class; it can be any number</li>
+      <li><code class="fx">e</code> the constant 2.718…</li>
+    </ul>
+    <div class="plain">
+      <b>In plain words:</b> a large positive logit gives a probability near 1, a large negative one gives a probability near 0, and a logit of 0 gives 0.5.
+      Example: <code class="fx">sigmoid(2) = 0.88</code> and <code class="fx">sigmoid(1) = 0.73</code>.
+    </div>
+  </div>
+
+  <p>
+    One example shows the difference.
+    A ticket says "the parcel arrived broken, I want my money back".
+    Suppose the model gives <code>refund_request</code> a logit of 2 and <code>item_damaged</code> a logit of 1, and all other classes very low logits.
+    Softmax returns about 0.73 and 0.27. The two labels have to share one whole, and the argmax keeps only <code>refund_request</code>.
+    Sigmoids return 0.88 and 0.73. Both are above 0.5, so both labels are on.
+    The logits are the same in both cases. Only the last step differs, and with it the kind of answer you can get.
+  </p>
+  <p>
+    Loss and metric follow from the same choice.
+    The loss must punish the mistakes that this output can make, and the metric must count them the way the product feels them.
+  </p>
+
   <p>These words appear in the table below:</p>
 
   <ul>
@@ -178,6 +227,7 @@ print(df["intent"].value_counts(normalize=True).round(3).head(11))
     This is true for any model that outputs logits.
     The class numbers follow the order of the label list in the next section: 0 is <code>refund_request</code> and 4 is <code>item_damaged</code>.
     A <em>multi-hot vector</em> is a row with one slot per class, 1 where the label applies and 0 elsewhere.
+    Compare the three target formats as you read: one class number per ticket, one row of 0s and 1s per ticket, and a row of yes/no answers for the scale.
   </p>
 
 <pre data-run><code>import torch
@@ -237,6 +287,8 @@ cum_targets = (urgency.unsqueeze(1) &gt; torch.arange(4)).float()   # urgency 4 
     Ordinal targets, such as urgency or star ratings, have an order.
     Plain multiclass throws that order away: predicting 1 for a true 5 costs the same as predicting 4.
     Use regression (predict a number) or cumulative targets ("above 1?", "above 2?" and so on) instead.
+    With cumulative targets, urgency 4 becomes the answers yes, yes, yes, no.
+    A prediction of 3 gets one of the four answers wrong, and a prediction of 1 gets three wrong. The loss therefore grows with the distance.
     Measure with MAE or quadratic weighted kappa, which both penalize far-off predictions more.
   </p>
 
@@ -244,6 +296,10 @@ cum_targets = (urgency.unsqueeze(1) &gt; torch.arange(4)).float()   # urgency 4 
 
   <p>
     A taxonomy is the list of labels plus a definition of each.
+    A label earns its place by passing two tests.
+    Two people who read the same ticket must choose it independently. If they cannot, the model cannot either.
+    And something different must happen because of it: another queue, another reply, another report.
+    A label that fails the first test produces noise. A label that fails the second costs labeling time and changes nothing.
     It is a product decision as much as a technical one.
     Two people own it together: whoever acts on the label (here, the support operations lead) and whoever trains the model.
     These rules work well in production:
@@ -307,6 +363,12 @@ id2label = {i: l for l, i in label2id.items()}</code></pre>
     Most teams combine cheaper label sources.
     A machine gives each ticket a draft label (a pre-label).
     People then spend their time on review and on the hard cases.
+    The reasoning is about cost. Confirming a correct suggestion takes a few seconds, and thinking up a label from eleven options takes much longer.
+    Most tickets are easy, so a cheap source gets most of them right.
+  </p>
+  <p>
+    The flow below orders the sources from cheap and noisy on the left to expensive and accurate on the right.
+    Each one hands its output to the next as a suggestion. The human review at the end has the last word.
   </p>
 
   <div class="flow-title">Labeling loop</div>
@@ -360,6 +422,9 @@ id2label = {i: l for l, i in label2id.items()}</code></pre>
     <strong>Weak supervision</strong> replaces hand labels with many cheap, noisy rules.
     Each rule is a labeling function (LF): a small function that votes for a label, or abstains (gives no vote).
     A <em>label model</em> then estimates each LF's accuracy from where the LFs agree and disagree.
+    It can do this without a single correct label.
+    If several rules that look at different things vote the same way on a ticket, they are probably all right.
+    A rule that often stands alone against the others is probably the less accurate one.
     An LF that often agrees with the others gets more weight.
     This only works if the LFs make different mistakes: two near-copies of one rule always agree, and get too much weight.
     The label model combines the votes into a probability per label for each example, such as 80% refund and 20% late delivery.
@@ -371,6 +436,9 @@ id2label = {i: l for l, i in label2id.items()}</code></pre>
     The code defines five LFs: four look for words, and one reads the queue the ticket was closed in.
     It prints how often each LF votes (coverage), how often another LF also votes (overlaps), and how often they disagree (conflicts).
     Last, the label model turns the votes into probabilities.
+    Take the ticket "I was charged twice and want a refund".
+    <code>lf_charged_twice</code> votes <code>double_charge</code>, <code>lf_refund_word</code> votes <code>refund_request</code>, and the other three abstain.
+    That is a conflict. The label model resolves it in favor of the LF it has found more accurate on the whole pool.
   </p>
 
 <pre><code>import re
@@ -494,10 +562,28 @@ print(json.dumps(record))
   <h3>Active learning: choose what humans label</h3>
 
   <p>
+    Labeling time is limited, and not every label is worth the same.
+    A ticket that the current model already classifies correctly with 0.97 teaches it almost nothing new.
+    A ticket on which the model hesitates between two intents shows it exactly where its border between them is wrong.
     <strong>Active learning</strong> picks the unlabeled items whose labels would teach the current model the most.
     The simplest strategy that works is <strong>uncertainty sampling</strong>.
     Train on the labels you have, then score the unlabeled pool.
     Send annotators the items with the smallest gap (margin) between the top two class probabilities.
+  </p>
+
+  <div class="formula">
+    <div class="math">margin = p<sub>top1</sub> − p<sub>top2</sub></div>
+    <ul class="where">
+      <li><code class="fx">p<sub>top1</sub></code> the highest class probability the model gives this ticket</li>
+      <li><code class="fx">p<sub>top2</sub></code> the second highest</li>
+    </ul>
+    <div class="plain">
+      <b>In plain words:</b> how far the favorite is ahead of the runner-up. A small margin means the model is undecided.
+      Example: <code class="fx">0.41 − 0.39 = 0.02</code> is undecided, and <code class="fx">0.93 − 0.04 = 0.89</code> is a confident prediction.
+    </div>
+  </div>
+
+  <p>
     A gap of 0.41 against 0.39 means the model cannot decide, so a human label helps there.
     Also mix in a random slice, for example 20%.
     Without it, the labeled set would hold only hard cases and would not look like real traffic.
@@ -583,19 +669,38 @@ ds.records.log([
     Before labeling at scale, have two or three people label the same 200 tickets.
     Then compute how often they agree (inter-annotator agreement).
     Raw agreement overstates quality, because annotators sometimes agree by chance.
+    Picture two people who do not read the tickets at all and answer "no" every time.
+    They agree on 100% of the tickets, and their labels are worthless.
+    The more one label dominates, the more agreement you get for free.
     Two statistics correct for chance. A value of 1 means perfect agreement, and 0 means no better than chance.
     <strong>Cohen's kappa</strong> works for two annotators.
     <strong>Krippendorff's alpha</strong> works for any number and tolerates missing labels.
   </p>
 
   <p>
-    Kappa is (observed agreement &minus; chance agreement) / (1 &minus; chance agreement).
+    Kappa is <code class="fx">(observed agreement &minus; chance agreement) / (1 &minus; chance agreement)</code>.
+  </p>
+
+  <div class="formula">
+    <div class="math">κ = (p<sub>o</sub> − p<sub>e</sub>) / (1 − p<sub>e</sub>)</div>
+    <ul class="where">
+      <li><code class="fx">κ</code> kappa, the agreement after the correction for chance</li>
+      <li><code class="fx">p<sub>o</sub></code> the observed agreement: the share of texts that both annotators gave the same label</li>
+      <li><code class="fx">p<sub>e</sub></code> the chance agreement: for each label, multiply the share of texts that annotator A gave it by the share that annotator B gave it, then add up over all labels</li>
+    </ul>
+    <div class="plain">
+      <b>In plain words:</b> the top is how far the annotators got above chance.
+      The bottom is how far above chance it is possible to get. Kappa is the share of that room they used.
+    </div>
+  </div>
+
+  <p>
     Suppose two people agree on 83% of our tickets.
     With our 11 classes, two people who pick labels at random, but as often as each label really occurs, would agree on about 12%.
-    Kappa is then (0.83 &minus; 0.12) / (1 &minus; 0.12) = 0.81, which is good.
+    Kappa is then <code class="fx">(0.83 &minus; 0.12) / (1 &minus; 0.12) = 0.81</code>, which is good.
     Now take a yes/no label that is "no" 95% of the time.
-    Chance agreement is 0.95 &times; 0.95 + 0.05 &times; 0.05 = 0.905.
-    Two people who agree on 92% of the texts get a kappa of only 0.16.
+    Chance agreement is <code class="fx">0.95 &times; 0.95 + 0.05 &times; 0.05 = 0.905</code>.
+    Two people who agree on 92% of the texts get a kappa of only <code class="fx">(0.92 &minus; 0.905) / (1 &minus; 0.905) = 0.16</code>.
     The raw 92% looked better than 83%, but it says almost nothing about the rare "yes" cases.
   </p>
 
@@ -632,6 +737,8 @@ print(cm.loc[["refund_request", "item_damaged"], ["refund_request", "item_damage
     Wrong labels hurt most in rare classes.
     <strong>Confident learning</strong> is a method that finds them. The Python library <code>cleanlab</code> implements it.
     The idea: if a model gives a ticket's own label a very low probability, that label may be wrong.
+    This works because most labels are right. The model learns the pattern of the majority, and a wrong label stands out against it.
+    The model must not have trained on the ticket it judges. Otherwise it may have memorized the wrong label and would confirm it.
     The method takes <em>out-of-sample</em> predicted probabilities, meaning predictions on examples the model did not train on.
     From these it estimates how often each class gets mislabeled as each other class.
     Then it flags the examples most likely to be wrong.
@@ -690,12 +797,16 @@ review[["ticket_id", "text", "intent", "suggested"]].to_parquet("relabel_queue.p
 
   <p>
     The answer depends on the approach. Each row in the table below has its own lesson in this module.
+    The rule behind the table: the more a model already knows about language before it sees your labels, the fewer labels it needs.
+    An LLM has read a large part of the web, so label definitions can be enough.
+    A TF-IDF model starts from nothing and must see every useful word in your own examples.
     The ranges below are working ranges for a task like ours, not guarantees.
     <a href="../m08-fine-tuning/the-finetune-recipe.html">The Fine-tune Recipe</a> shows the general curve of quality versus data.
     The test set is separate.
     It should hold at least 50 examples per class, and more for rare classes you care about.
     With fewer, a few lucky or unlucky examples change the F1 of that class more than the model does.
-    For our smallest class, <code>double_charge</code>, a 10% test split of 12,000 tickets holds only about 24.
+    For our smallest class, <code>double_charge</code>, a 10% test split of 12,000 tickets holds only about 24
+    (<code class="fx">12,000 × 0.10 × 0.02 = 24</code>).
     So label extra <code>double_charge</code> tickets for the test set, or make the test share larger.
   </p>
 
@@ -717,6 +828,9 @@ review[["ticket_id", "text", "intent", "suggested"]].to_parquet("relabel_queue.p
   <h2>Stratified split</h2>
 
   <p>
+    The test score is your estimate of how the model will do on tickets it has never seen.
+    The estimate is only honest if the test set looks like future traffic and shares nothing with the training set.
+    Two things break it: chance in how rare classes fall into the parts, and copies of training content in the test part.
     A <strong>stratified</strong> split keeps each class's share the same in train, validation and test.
     This matters when <code>double_charge</code> is 2% of 12,000 tickets.
     A random 10% test split could hold 15 of them or 35, so scores from two splits would not be comparable.
@@ -883,5 +997,6 @@ print(Y[test_idx].mean(0).round(3))                     # per-label rates should
 </main>
 <script src="../assets/js/manifest.js"></script>
 <script src="../assets/js/site.js"></script>
+<script defer src="../assets/js/highlight.js"></script>
 </body>
 </html>

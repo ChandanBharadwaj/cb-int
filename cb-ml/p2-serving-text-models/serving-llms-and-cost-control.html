@@ -52,7 +52,36 @@
     </ul>
   </aside>
 
+  <h2>The task, and the idea behind the approach</h2>
+
+  <p>
+    A normal backend call has a cost so small that nobody counts it, and it takes milliseconds. An LLM call breaks both habits.
+    Its price and its duration depend on how much text goes in and, even more, on how much text comes out. A feature that calls
+    a large model for every request can cost more than the rest of the service together, and it stops working when the
+    provider has a bad hour.
+  </p>
+
+  <p>
+    The usual first design is one line of code: send every request to the best model. It gives the best answers and the worst
+    bill. It also ties your uptime to one provider. This page replaces it with three ideas, and each later section belongs to one of them:
+  </p>
+
+  <ul>
+    <li><strong>Know what you pay for.</strong> A hosted API charges per token. Your own GPU charges per hour. Latency splits into
+      a wait for the first token and a time per further token. Once you can do these sums, you can predict a bill and a response time before you build.</li>
+    <li><strong>Spend the expensive model only where it is needed.</strong> Most requests in a real product are easy or repeated.
+      A cascade lets a rule, a cache or a small model answer those, and passes on only the rest.</li>
+    <li><strong>Assume the call can fail.</strong> Put timeouts, retries, limits and fallbacks around it, and keep them in one shared
+      place, the gateway, so every team gets the same protection.</li>
+  </ul>
+
   <h2>Pipeline at a glance</h2>
+
+  <p>
+    The two diagrams below show ideas two and three as request paths. Read each from left to right. In the first, a request
+    leaves the path as soon as one step can answer it, so few requests reach the boxes on the right. In the second, every
+    request passes all boxes, and each box is one protection.
+  </p>
 
   <p>
     The first diagram is a cascade: cheap steps answer what they can, and only hard cases reach the
@@ -140,8 +169,15 @@
   <h2>API or self-hosting: which one costs less?</h2>
 
   <p>
+    You can get LLM answers in two ways. You can rent them by the token from a provider, or you can rent GPUs by the hour and
+    run a downloaded model on them. The common first guess is that your own GPUs must be cheaper at scale, as your own servers
+    often are. The two prices are in different units, so you cannot compare them directly. You first have to convert both
+    to dollars per month at your traffic.
+  </p>
+
+  <p>
     A hosted API bills per token and costs nothing when idle. A self-hosted model bills per GPU-hour, busy
-    or not. So a GPU that is busy 5% of the time makes each token 20 times more expensive than a fully busy one. Compare the
+    or not. So a GPU that is busy 5% of the time makes each token 20 times more expensive than a fully busy one, because <code class="fx">1 / 0.05 = 20</code>: the same hourly price is spread over a twentieth of the tokens. Compare the
     <em>monthly bill at your real traffic</em>, not the advertised price per token. Add the cost of the engineers who run the servers.
   </p>
 
@@ -173,7 +209,7 @@ for m_out in (50, 500, 5_000):                          # million output tokens 
 
   <p>
     The self-hosting bill does not change, because two GPUs can handle all three traffic levels. With these placeholders, self-hosting is more expensive even at 5,000 million output tokens a month.
-    The API costs $1.20 per million output tokens, including the four million input tokens that go with them. So both bills are equal at 7,650 / 1.20 ≈ 6,400 million. For small models, self-hosting rarely wins on cost alone. Teams self-host for
+    The API costs $1.20 per million output tokens, including the four million input tokens that go with them. So both bills are equal at <code class="fx">7,650 / 1.20 ≈ 6,400</code> million. For small models, self-hosting rarely wins on cost alone. Teams self-host for
     other reasons:
   </p>
 
@@ -183,6 +219,21 @@ for m_out in (50, 500, 5_000):                          # million output tokens 
     <li>They want predictable latency without shared rate limits.</li>
     <li>They have very high, steady volume, and the API price for that model is high.</li>
   </ul>
+
+  <div class="formula">
+    <div class="math">break-even volume = self-hosting bill per month / API price per million output tokens</div>
+    <ul class="where">
+      <li><code class="fx">self-hosting bill per month</code> GPU hours × price per hour, plus the cost of operating the servers</li>
+      <li><code class="fx">API price per million output tokens</code> the output price plus the price of the input tokens that come with them</li>
+      <li><code class="fx">break-even volume</code> million output tokens per month at which both bills are equal</li>
+    </ul>
+    <div class="plain">
+      <b>In plain words:</b> the self-hosting bill is fixed until the GPUs are full, and the API bill grows with every token.
+      Divide the fixed bill by the API price to find where they meet. Example with the illustrative numbers above:
+      2 GPUs × 730 hours × $2.50 + $4,000 = $7,650. The API price is 0.60 + 4 × 0.15 = $1.20. 7,650 / 1.20 ≈ 6,400 million output tokens a month.
+      Below that volume the API is cheaper.
+    </div>
+  </div>
 
   <p>
     Output tokens cost more than input tokens because the model reads the whole input in one pass but writes the output one token at a time.
@@ -194,6 +245,13 @@ for m_out in (50, 500, 5_000):                          # million output tokens 
   </p>
 
   <h2>Self-hosting with vLLM</h2>
+
+  <p>
+    The break-even sum rests on one number: how many tokens per second a GPU produces for all users together. A simple
+    server that handles one request at a time wastes most of the GPU. Each step that writes one token uses only a small
+    part of what the GPU can calculate in that time, so it can write tokens for many requests in the same step at almost no extra time. The hard part is the bookkeeping. Requests arrive at
+    different moments, their answers have different lengths, and each one needs GPU memory that grows as it writes.
+  </p>
 
   <p>
     <strong>vLLM</strong> is the most common open-source LLM server. You give it a model, and it answers HTTP requests. It is fast because of two ideas:
@@ -292,9 +350,29 @@ print(triage, resp.usage.prompt_tokens, resp.usage.completion_tokens)
   <h2>Where latency comes from: first token, then every token</h2>
 
   <p>
+    "The LLM is slow" is not precise enough to fix. A user can wait a long time before anything appears, or the text
+    can appear at once and then crawl. These are two different problems with different causes and different fixes. So latency is split into two
+    numbers that you measure separately.
+  </p>
+
+  <p>
     An LLM answer has two phases. First the model reads the prompt. Then it writes the answer one token at a time. So:
     total latency ≈ <strong>TTFT</strong> (time to the first token) + <strong>output tokens × TPOT</strong> (time per output token).
   </p>
+
+  <div class="formula">
+    <div class="math">total latency ≈ TTFT + output tokens × TPOT</div>
+    <ul class="where">
+      <li><code class="fx">TTFT</code> time to first token: waiting in the queue plus reading the prompt</li>
+      <li><code class="fx">output tokens</code> the length of the answer</li>
+      <li><code class="fx">TPOT</code> time per output token, the inverse of the speed in tokens per second</li>
+    </ul>
+    <div class="plain">
+      <b>In plain words:</b> one fixed wait, then a constant time for every token of the answer. Example (illustrative):
+      a TTFT of 0.3 s and a TPOT of 25 ms, which is 40 tokens per second. A 300-token answer takes 0.3 + 300 × 0.025 = 7.8 s.
+      A 60-token answer takes 0.3 + 60 × 0.025 = 1.8 s.
+    </div>
+  </div>
 
   <ul>
     <li>Time to first token (TTFT) is the time spent waiting in a queue plus prefill, the phase that reads the whole prompt in one pass. It grows with prompt length. Its limit is how fast the GPU can calculate (compute-bound).</li>
@@ -336,6 +414,12 @@ print(f"TTFT {first - t0:.2f}s  TPOT {(total - (first - t0)) / max(n - 1, 1) * 1
   </p>
 
   <h3 id="percentiles">Set the latency target as a percentile, not as an average</h3>
+
+  <p>
+    Once you measure latency, you need one number to promise and to alert on. The average is the natural first choice, and it
+    misleads here. LLM latency is lopsided: most requests are quick and a few are very slow, because they queued or had
+    long answers. Those few are the ones users complain about, and an average dilutes them among the many fast ones.
+  </p>
 
   <p>
     A percentile is the time that a given share of requests stays under. p95 is the time that 95% of requests stay under, so the slowest 5% take longer.
@@ -380,6 +464,26 @@ for p in (50, 95, 99):
   </table>
 
   <h2>Ways to cut cost, largest saving first</h2>
+
+  <p>
+    The bill for a feature is a product of three things: how many calls you make, how many tokens each call uses, and the
+    price per token of the model. Every method below lowers one of the three. The order follows from that. A call you avoid
+    saves all its tokens. A cheaper model lowers the price of every remaining token. Trimming tokens saves a part of what is left.
+  </p>
+
+  <div class="formula">
+    <div class="math">cost = calls × (input tokens × input price + output tokens × output price)</div>
+    <ul class="where">
+      <li><code class="fx">calls</code> the number of requests that reach an LLM; methods 1 and 6 lower it, and method 9 removes repeat calls</li>
+      <li><code class="fx">input tokens</code>, <code class="fx">output tokens</code> per call; methods 4 and 8 lower them</li>
+      <li><code class="fx">input price</code>, <code class="fx">output price</code> per token; methods 2, 3, 5 and 7 lower them</li>
+    </ul>
+    <div class="plain">
+      <b>In plain words:</b> count the calls, count the tokens in each, and multiply by the price. Example (illustrative):
+      1 million calls with 800 input and 100 output tokens, at $0.15 and $0.60 per million tokens, cost
+      1,000,000 × (800 × 0.15 + 100 × 0.60) / 1,000,000 = $180.
+    </div>
+  </div>
 
   <p>
     Work down this list. The first methods avoid the LLM call or use a cheaper model. Most of the later ones make the
@@ -440,16 +544,23 @@ async def triage(text: str) -&gt; dict:
     <p>
       Assume the classifier answers 70% of traffic. The remaining 30% go to the small LLM, and 5% of all traffic
       goes on to the large LLM. The large model costs 20× the small one per call. Count one small call as 1 unit. The average cost is about
-      0.30 × 1 + 0.05 × 20 = 1.3 units per request. Sending everything to the large model costs
+      <code class="fx">0.30 × 1 + 0.05 × 20 = 1.3</code> units per request. Sending everything to the large model costs
       20 units. So the cascade is roughly 15× cheaper, even with the same prompts. The catch is the testing
       work. You must show that the classifier's confident answers are as good as the LLM's.
     </p>
   </div>
 
   <p>
+    An exact cache only helps when the same text arrives again, character for character. People rarely phrase a question the same way twice.
+    "How do I reset my password?" and "I forgot my password, what now?" need the same answer and share almost no words.
+    A semantic cache compares meaning. It turns each question into an embedding, a vector placed so that texts with similar
+    meaning are close together, and treats two questions as the same when their vectors are close enough.
+  </p>
+
+  <p>
     Next, a semantic cache (method 6) in Postgres with pgvector, an extension that stores and compares vectors. It looks for the most similar earlier question from the
     same tenant and the same prompt version. If the similarity is at least 0.95, it returns the stored answer.
-    In pgvector, <code>&lt;=&gt;</code> is the cosine distance, so 1 minus it is the similarity. The catch: "How do I cancel my order?" and
+    In pgvector, <code>&lt;=&gt;</code> is the cosine distance, so 1 minus it is the similarity: <code class="fx">similarity = 1 − distance</code>. A similarity of 1 means the two vectors point the same way. The catch: "How do I cancel my order?" and
     "Can I cancel my order after shipping?" can score very high, although they need different answers.
     So use the cache for general questions only. Do not store an answer that contains one user's personal data, because the next user with a similar question would receive it.
   </p>
@@ -488,6 +599,13 @@ async def answer_with_cache(question: str, tenant: str, prompt_version: str) -&g
   <h2>Reliability: timeouts, retries, limits and fallbacks</h2>
 
   <p>
+    Cost is one way an LLM feature fails. The other is that the call does not come back, comes back with an error, or
+    comes back with text you cannot use. A provider serves many customers on shared GPUs, so slow minutes and refused
+    calls are normal operation, not rare accidents. The goal of this section is that your feature degrades in a planned way: a
+    slower answer, a simpler answer or a clear error, and never a hung request.
+  </p>
+
+  <p>
     Treat the LLM like any remote service that can be slow, fail or refuse calls. The patterns are the same as for
     a payment provider. Two things differ. Limits count <em>tokens</em> per minute (TPM) as well as
     requests per minute (RPM). And a "success" response can still contain unusable output.
@@ -501,6 +619,14 @@ async def answer_with_cache(question: str, tenant: str, prompt_version: str) -&g
     <li><strong>Circuit breaker.</strong> After N failures in a window, stop calling for a cool-down period and go straight to the fallback. In Java, the Resilience4j library does this (<a href="../p1-ml-in-production/serving-from-java.html">Serving Models from Java &amp; Spring, P1.3</a>).</li>
     <li><strong>Idempotency.</strong> LLM output is not fully deterministic, even at temperature 0. So a retry can produce a different answer. Give each request an idempotency key: an id that stays the same across retries. Store the first accepted result under that key. Then actions such as sending an email or updating a ticket happen only once.</li>
   </ul>
+
+  <p>
+    The token bucket is worth a closer look, because it is the piece you are most likely to write yourself. Picture a bucket that
+    holds at most one minute of quota. It fills at a steady rate of <code class="fx">quota per minute / 60</code> tokens each second. A call
+    may start only if the bucket holds as many tokens as the call will use, and it takes them out. Example: with a quota of
+    200,000 tokens per minute, the bucket gains about 3,333 tokens per second. A call that needs 10,000 tokens from an empty bucket waits 3 seconds.
+    Short bursts pass at once, and the long-run rate can never exceed the quota.
+  </p>
 
   <p>
     The code below implements the token bucket, and retries with the <code>tenacity</code> library. Every attempt takes tokens from the bucket, because
@@ -547,6 +673,13 @@ async def reliable_chat(client, est_tokens: int, **kwargs):
             return await client.chat.completions.create(**kwargs)</code></pre>
 
   <h2>An LLM gateway: one shared proxy for all LLM calls</h2>
+
+  <p>
+    The reliability code above lives inside one service. When a second and a third team start calling LLMs, each one copies
+    it, with its own keys, its own limits and its own bugs. Nobody can then answer "what do we spend on LLMs?" or
+    "who is using up the shared quota?". The fix is the one backend teams already use for databases and outgoing HTTP:
+    move the shared concerns into one proxy.
+  </p>
 
   <p>
     A gateway is a proxy between your services and the LLM providers. Add one when more than one service calls LLMs. It is the one place for:
@@ -655,6 +788,12 @@ async def main(items: list[dict], done_ids: set[str]):
     print(f"done {len(todo) - len(failed)}, failed {len(failed)} (re-run to retry)")</code></pre>
 
   <h2>Token accounting per tenant and feature</h2>
+
+  <p>
+    The provider's invoice gives one total per model. It cannot tell you that a single customer, or one new feature, caused
+    half of it. Without that breakdown you cannot find the cause of a jump in cost, and you cannot charge it to anyone.
+    The provider returns the token counts with every response, so the fix is to store them with your own labels.
+  </p>
 
   <p>
     To control cost, you must know which tenant and which feature caused it. For every call, record the input, cached and output
@@ -796,5 +935,6 @@ GROUP BY 1, 2 ORDER BY usd DESC NULLS LAST;</code></pre>
 </main>
 <script src="../assets/js/manifest.js"></script>
 <script src="../assets/js/site.js"></script>
+<script defer src="../assets/js/highlight.js"></script>
 </body>
 </html>

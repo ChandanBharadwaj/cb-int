@@ -45,10 +45,41 @@
     </dl>
   </div>
 
+  <h2>The idea: the model translates sentences, your pipeline protects everything else</h2>
+
+  <p>
+    A translation model does one thing well: it reads a sentence in one language and writes a sentence with the same meaning
+    in another. The usual first guess is that this is the whole job. Call the model on every string and ship the result.
+  </p>
+  <p>
+    That fails because product text is not only prose. "Hi {first_name}, you have %d new messages" contains two parts that are
+    code. If the model translates <code>{first_name}</code>, the app can no longer fill in the name. Product text also carries
+    decisions that the model cannot know: your company calls the feature "workspace" and not "area", and it addresses
+    customers formally. A model that has never seen your product will choose differently on each sentence.
+  </p>
+  <p>
+    So the approach is to treat the model as one replaceable step and to build fixed steps around it. Think of how a
+    professional translator works. They receive the text with a term list and with the parts they must not touch
+    marked. They reuse sentences they translated before. Afterwards an editor checks the risky parts. The pipeline does the
+    same in code:
+  </p>
+  <ul>
+    <li><strong>Before the model:</strong> find out the language, cut the text into sentences, and hide everything that must
+      survive unchanged.</li>
+    <li><strong>The model:</strong> pick the engine that suits the language pair and the kind of content.</li>
+    <li><strong>After the model:</strong> put the hidden parts back, check them, score the result, and send doubtful
+      translations to a person.</li>
+  </ul>
+
   <h2>Pipeline at a glance</h2>
 
   <p>
     In the diagram, LID means language identification. The other terms are in the box above.
+  </p>
+
+  <p>
+    Read the diagram from left to right. Only the fourth stage calls a translation model. The three stages before it prepare
+    the text, and the three after it decide whether the output can be trusted.
   </p>
 
   <div class="flow" role="list" aria-label="Translation pipeline">
@@ -92,11 +123,22 @@
   <h2>Choosing an engine</h2>
 
   <p>
+    "Engine" here means whatever turns a source sentence into a target sentence. You have three kinds to choose from. They
+    differ in cost and speed, in how much of the surrounding text they use, and in how far you can steer them with
+    instructions. No single one wins on all three.
+  </p>
+
+  <p>
     Machine translation is the task that the encoder-decoder transformer was made for. The encoder reads the source sentence. The decoder writes
     the translation (the target). Attention lets the decoder look back at the source words while it writes
     (<a href="../m04-sequences-attention/attention-is-born.html">Attention: how a model looks back at the input</a>).
     Dedicated Neural Machine Translation (NMT) models still use that architecture. Today you choose
     between three families of engine. Many teams use all three, with code that picks one per request.
+  </p>
+
+  <p>
+    The table compares the three families. The split to remember: a dedicated model is cheap and predictable but takes no
+    instructions, an LLM takes instructions but costs more and varies, and a hosted API trades control for convenience.
   </p>
 
   <table class="libs">
@@ -109,9 +151,20 @@
   <h2>Dedicated NMT models</h2>
 
   <p>
+    A dedicated model was trained on one thing only: millions of sentence pairs, a sentence and its translation. That makes
+    it small and fast compared with an LLM. It also means the model has no prompt. The only way to tell it what you want is
+    the language code, and each family expects that code in a different place.
+  </p>
+
+  <p>
     Each model family has its own way to write language codes. A wrong code is the most
     common bug. The model raises no error. It translates into the wrong language or copies the input.
     The code <code>hin_Deva</code>, for example, means Hindi in the Devanagari script.
+  </p>
+
+  <p>
+    The table lists four families. Look at the "Language codes" column before you write any code, and at the license column
+    before you ship.
   </p>
 
   <table class="libs">
@@ -194,6 +247,12 @@ def translate_madlad(sentences: list[str], tgt: str) -&gt; list[str]:
   <h2>Fast inference with CTranslate2</h2>
 
   <p>
+    The models above run in PyTorch, a framework built for training. Training needs flexibility and high-precision numbers, usually 32-bit floats.
+    Serving needs neither. It needs the same fixed computation, repeated millions of times, as cheaply as possible. A runtime
+    that only serves can therefore take shortcuts that a training framework cannot.
+  </p>
+
+  <p>
     Inference means running a trained model. CTranslate2 is an engine that only does this, for transformer models such as Marian, NLLB, M2M-100 and T5.
     It speeds them up in three ways:
   </p>
@@ -235,6 +294,12 @@ print(nllb_tok.decode(nllb_tok.convert_tokens_to_ids(res[0].hypotheses[0][1:])))
 # Où est la gare ?</code></pre>
 
   <h2>LLM translation</h2>
+
+  <p>
+    Translating one sentence at a time loses information that sits in the neighboring sentences. English "you" can be formal
+    or informal in German. "It" needs a gender in French, and the gender depends on a noun two sentences back. A dedicated
+    model that sees one sentence has to guess. An LLM can read the whole paragraph, and it can also read instructions.
+  </p>
 
   <p>
     An LLM trained to follow instructions translates well between major languages. Most NMT models see one sentence at a time. An LLM
@@ -343,6 +408,12 @@ print(res.text)
 
   <h2>Document-level translation</h2>
 
+  <p>
+    A real input is a document, not a list of clean sentences. It has paragraphs, variables, tags, product terms and a
+    tone. Each subsection below handles one of these. All of them follow the same pattern: take something out of the model's
+    hands before translation, and check it afterwards.
+  </p>
+
   <h3>Sentence segmentation</h3>
 
   <p>
@@ -367,6 +438,10 @@ def translate_document(text: str, translate_fn, lang: str = "en") -&gt; str:
   <h3>Preserving markup, placeholders and variables</h3>
 
   <p>
+    To a translation model, everything in the input is text to translate. It has no notion that <code>{name}</code> is a
+    variable that code will fill in later. It may translate the word inside the braces, drop the braces, or move a tag.
+  </p>
+  <p>
     Software strings contain three kinds of markup that translation must not break:
   </p>
   <ul>
@@ -379,6 +454,12 @@ def translate_document(text: str, translate_fn, lang: str = "en") -&gt; str:
     If the translation renames a variable, the app crashes or shows <code>{name}</code> to the user. The fix has three
     steps. Before MT, replace each placeholder with a meaningless token such as <code>__PH0__</code>, which the engine should copy (masking). Put the originals back
     after MT. Reject any output where a placeholder is missing, new or repeated.
+  </p>
+
+  <p>
+    Masking works because a token such as <code>__PH0__</code> looks like no word in any language. The model has nothing to
+    translate it into, so it usually copies it. The check afterwards compares what went in with what came out, and catches the cases where it did not.
+    The code has one function for each of the three steps.
   </p>
 
 <pre data-run><code>import re
@@ -439,6 +520,12 @@ print(placeholders_ok(source, "Hallo {vorname}, Sie haben &lt;b&gt;%d&lt;/b&gt; 
   <h3>Glossaries and do-not-translate terms</h3>
 
   <p>
+    Most words have several correct translations. For ordinary prose any of them will do. For product terms that is a
+    problem: if the button says "Arbeitsbereich" and the help page says "Bereich", the user does not know they are the same
+    thing. The model cannot know which translation your company chose, so you have to tell it or check it.
+  </p>
+
+  <p>
     A <strong>glossary</strong> fixes how a term is translated: "workspace" is always
     "Arbeitsbereich". A <strong>do-not-translate</strong> (DNT) list keeps product names, code and
     commands unchanged. Each engine type takes them differently:
@@ -472,6 +559,12 @@ print(check_terms("Open the workspace in Acme Studio.", "Öffnen Sie den Bereich
   <h3>Translation memory</h3>
 
   <p>
+    Product text repeats. The same button label, error message and legal sentence come back in every release. Translating
+    them again costs money and, worse, can produce a slightly different wording each time. A translation memory is a cache
+    with a difference: its entries were approved by a person, so a hit is better than a fresh machine translation.
+  </p>
+
+  <p>
     A <strong>translation memory</strong> (TM) stores approved pairs of source and target text. If the same source text appears again, you reuse the approved translation without MT. That is consistent and free.
     If the text is only similar (a fuzzy match, for example 75
     to 99%), the old translation goes to a translator or to the LLM as a reference. In Postgres, the
@@ -479,6 +572,20 @@ print(check_terms("Open the workspace in Acme Studio.", "Öffnen Sie den Bereich
     can use an index. In Python, <code>rapidfuzz</code> does the same kind of fuzzy matching in memory. The query below returns the best match for one segment.
     The two scales differ: a trigram score of 0.6 is not a "60% match" in a translation tool. Look at real pairs before you set a limit.
   </p>
+
+  <div class="formula">
+    <div class="math">similarity(a, b) = shared trigrams / all distinct trigrams of a and b</div>
+    <ul class="where">
+      <li><code class="fx">trigram</code> a sequence of three characters; "seat" contains "sea" and "eat", plus trigrams with padding spaces at the word edges</li>
+      <li><code class="fx">shared trigrams</code> the distinct trigrams that occur in both texts</li>
+      <li><code class="fx">all distinct trigrams</code> the distinct trigrams that occur in at least one of the two texts</li>
+    </ul>
+    <div class="plain">
+      <b>In plain words:</b> the share of three-letter pieces that the two texts have in common. Identical texts score 1, texts
+      with no common piece score 0. Example (illustrative): text a has 20 distinct trigrams, text b has 22, and 15 are in both.
+      Together they have 20 + 22 − 15 = 27, so the similarity is 15 / 27 ≈ 0.56.
+    </div>
+  </div>
 
 <pre data-lang="sql"><code>CREATE EXTENSION IF NOT EXISTS pg_trgm;
 CREATE TABLE tm (
@@ -496,6 +603,11 @@ LIMIT 1;</code></pre>
   <h3>Formality</h3>
 
   <p>
+    English has one word for "you". Many languages force a choice that English never makes, so the source text does not
+    contain the answer. The choice is a product decision, like a color scheme, and it must be the same on every screen.
+  </p>
+
+  <p>
     Many languages use different words for "you", or different verb forms, in formal and informal text. Examples are German <em>Sie/du</em>, French
     <em>vous/tu</em>, Hindi <em>aap/tum</em> and Japanese politeness levels. Open NMT models pick
     whichever form their training data used most. They often switch forms within one page. How to
@@ -509,6 +621,12 @@ LIMIT 1;</code></pre>
   </ul>
 
   <h2>Language detection and routing</h2>
+
+  <p>
+    Every engine needs to know the source language, and a dedicated model fails quietly when told the wrong one. For your own
+    UI strings you know the language. For anything users type, you do not. A language detector is a small classifier: text
+    goes in, and a language with a confidence value comes out. The result then decides which engine gets the text.
+  </p>
 
   <p>
     Detect the source language before translating. User content may have the wrong language label, mix languages, or
@@ -537,6 +655,11 @@ def route(text: str, tgt: str, fallback_src: str) -&gt; tuple[str, str]:
     return src, ROUTES.get((src, tgt), "llm")           # pair not in the table: LLM</code></pre>
 
   <h2>Quality estimation without references</h2>
+
+  <p>
+    You cannot have a person read every translation, and you should not publish every translation unread. Something has to
+    decide which ones a person sees. The decision needs a quality score for each output, at the moment it is produced.
+  </p>
 
   <p>
     A reference is a correct translation written by a person. New content in production has none, so you cannot compare the output with it.
@@ -576,6 +699,13 @@ needs_post_edit([("Reset your password.", "Setzen Sie Ihr Passwort zurück."),
   <h2>Evaluation</h2>
 
   <p>
+    Quality estimation scores single outputs in production. Evaluation answers a different question, before you deploy: is
+    engine A better than engine B on my content? For that you can afford a test set with human translations, and you compare
+    each engine's output against them. The difficulty is that a sentence has many correct translations, so an output can
+    differ from the reference and still be right.
+  </p>
+
+  <p>
     When you have reference translations, report three metrics:
   </p>
   <ul>
@@ -609,6 +739,13 @@ print(round(out.system_score, 4))
 # BLEU = 31.2 ... | chrF2++ = 58.4 | COMET 0.84    (illustrative; compare systems on the same set)</code></pre>
 
   <h2>Indic and low-resource languages</h2>
+
+  <p>
+    A translation model is only as good as the amount of paired text it was trained on. For English and German there are
+    hundreds of millions of sentence pairs. For many languages there are very few. Those are called low-resource languages,
+    and the engine ranking from the top of the page changes for them: a model built specifically for the language group
+    often beats a much larger general model.
+  </p>
 
   <p>
     For Indian languages, IndicTrans2 from AI4Bharat covers English and the 22 scheduled languages
@@ -649,6 +786,12 @@ def translate_indic(sentences: list[str], tgt: str = "hin_Deva") -&gt; list[str]
     This flow translates the UI strings of an application before each release. It combines the steps from this page.
   </p>
 
+  <p>
+    Read the diagram as a loop. The translation memory is the second stage and is updated again in the last stage. Every
+    string a linguist approves in this release is a free, exact match in the next one, so the share of strings that need
+    machine translation or review shrinks over time.
+  </p>
+
   <div class="flow-title">Software localization, per release</div>
   <div class="flow" role="list" aria-label="Localization pipeline">
     <div class="stage in" role="listitem"><span class="st-name">Extract strings</span><span class="st-lib">gettext · ICU JSON · XLIFF</span><span class="st-note">new or changed keys, with dev notes</span></div>
@@ -686,6 +829,11 @@ def translate_indic(sentences: list[str], tgt: str = "hin_Deva") -&gt; list[str]
   </table>
 
   <h2>In production</h2>
+
+  <p>
+    Translation runs at high volume and on text that repeats. The operational work is therefore mostly about not translating:
+    reuse what exists, batch what remains, and keep the output stable between releases.
+  </p>
 
   <ul>
     <li><strong>Throughput.</strong> A Marian model under CTranslate2 int8 on a few CPU cores translates a short sentence in tens of milliseconds. Translating sentences in batches gives several times more throughput (illustrative; benchmark with your sentence lengths). NLLB-600M and MADLAD-3B need a GPU for high volume.</li>
@@ -780,5 +928,6 @@ def translate_indic(sentences: list[str], tgt: str = "hin_Deva") -&gt; list[str]
 </main>
 <script src="../assets/js/manifest.js"></script>
 <script src="../assets/js/site.js"></script>
+<script defer src="../assets/js/highlight.js"></script>
 </body>
 </html>

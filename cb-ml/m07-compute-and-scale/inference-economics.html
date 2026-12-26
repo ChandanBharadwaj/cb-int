@@ -60,8 +60,34 @@
     </ul>
   </aside>
 
+  <h2>How the parts of this page fit together</h2>
+
+  <p>
+    Every cost on this page comes from one question: what does the hardware do to produce one token, and how many
+    tokens can it produce per hour? The price follows from the answer, because you rent the hardware by the hour.
+    The sections build on each other in this order:
+  </p>
+  <ol>
+    <li><strong>Two phases.</strong> Reading a prompt and writing an answer stress different parts of the GPU. This is the
+      physical fact behind everything else.</li>
+    <li><strong>Price.</strong> The slow phase is the expensive one, so output tokens cost more than input tokens.</li>
+    <li><strong>Three measurements.</strong> Each phase has its own number, and a third number turns speed into cost.</li>
+    <li><strong>Continuous batching.</strong> The slow phase wastes most of the GPU. Sharing it between users recovers the waste.</li>
+    <li><strong>CPU or GPU.</strong> The same arithmetic, applied to small models, tells you which machine to rent.</li>
+  </ol>
+
   <h2>Two phases: reading the prompt, then writing the answer</h2>
 
+  <p>
+    A common first guess is that an LLM has one speed, some number of tokens per second. Then a prompt of 2,000 tokens
+    should take far longer than an answer of 300 tokens. In practice it is the other way round: the prompt is read in a
+    fraction of a second, and the answer takes several seconds. The model is the same in both cases. What differs is
+    how much of the work can run at the same time.
+  </p>
+  <p>
+    The prompt is known in full when the request arrives, so the GPU can process all its tokens side by side. The answer
+    does not exist yet. Token 2 cannot be computed before token 1 is chosen, so the answer is written in strict order.
+  </p>
   <p>
     An LLM handles a request in two phases (<a href="../m05-transformer/decoder-masking-and-generation.html">generation, M5.7</a>). <strong>Prefill</strong> processes the whole
     prompt in one parallel pass. <strong>Decode</strong> writes the answer. It runs one pass through the whole model per output
@@ -77,7 +103,29 @@
     Decode is <strong>memory-bandwidth-bound</strong>. That means the limit is how fast
     numbers can be read from memory. To produce ONE token, the GPU must read all of an 8B model's ~16 GB of weights from its
     own memory (Video RAM, VRAM) into the compute units. It then does a comparatively tiny matmul. During
-    decode the cores mostly <em>wait for memory</em>. You can calculate the speed limit. An H100, a common data-center GPU, reads
+    decode the cores mostly <em>wait for memory</em>.
+  </p>
+  <p>
+    Why must it read everything? Every weight takes part in computing every token. The weights sit in the GPU's memory,
+    and the cores can only work on numbers that have been moved to them. Think of a cook with fast hands and a narrow
+    pantry door. In prefill, one trip through the door feeds thousands of tokens. In decode, one trip feeds a single token.
+    The door is the memory bandwidth, and it sets a speed limit:
+  </p>
+
+  <div class="formula">
+    <div class="math">max tokens per second (one user) ≈ memory bandwidth ÷ model size</div>
+    <ul class="where">
+      <li><code class="fx">memory bandwidth</code> bytes per second the GPU can read from its own memory</li>
+      <li><code class="fx">model size</code> bytes of weights, which is parameters × bytes per weight</li>
+    </ul>
+    <div class="plain">
+      <b>In plain words:</b> each token needs one full read of the weights, so count how many full reads fit in a second.
+      Example: 3,350 GB per second ÷ 16 GB ≈ 210 tokens per second. It is an upper limit, and real speeds are lower.
+    </div>
+  </div>
+
+  <p>
+    You can calculate the speed limit. An H100, a common data-center GPU, reads
     3.35 TB per second. Reading 16 GB takes 16 ÷ 3,350 ≈ 4.8 ms, so one user gets at most about 210 tokens per second. A chip
     with twice the compute speed and the same memory would not be faster. This difference between the phases
     explains most of the work that goes into serving LLMs.
@@ -92,6 +140,10 @@
     <li><strong>One read for many users.</strong> Batching computes the next token for many requests from a single read of the weights
       (<a href="#continuous-batching">continuous batching</a>, below).</li>
   </ul>
+  <p>
+    The animation shows one request passing through both phases. Watch how the prompt tokens go through together in a
+    single pass. Then watch the answer tokens come out one per pass, each pass reading all the weights again.
+  </p>
 
   <figure class="anim" id="fig-phase">
     <div class="fig-title">Animation · Prefill in one pass, decode one token at a time</div>
@@ -151,8 +203,17 @@
     });
   </script>
 
+  <p>
+    You should have seen one wide pass followed by many narrow ones. The wide pass keeps the cores busy. The narrow
+    passes keep the memory busy and leave the cores waiting. The next section turns that difference into a price.
+  </p>
+
   <h2>Why output tokens cost 3–8× input tokens</h2>
 
+  <p>
+    A provider rents or owns GPUs and pays for them by the hour. A token's price therefore reflects how much GPU time
+    and GPU memory it uses. If input and output tokens used the same amount, they would cost the same. They do not.
+  </p>
   <p>
     LLM APIs charge separately for input tokens (your prompt) and output tokens (the answer).
     The two phases explain the difference in price. Input tokens go through prefill. The GPU reads the weights once for thousands
@@ -175,6 +236,11 @@
   <h2>Three numbers to measure: TTFT, TPOT and throughput</h2>
 
   <p>
+    "Latency" as one number hides the two phases. A request that takes 9 seconds may have a slow start, a slow stream,
+    or both, and each has a different fix. So the usual practice is to measure each phase on its own. A third number
+    looks at the GPU instead of the user, because that is where the cost is.
+  </p>
+  <p>
     Teams that run LLMs watch three numbers. When someone says "the API feels slow", these
     names let you say which part is slow:
   </p>
@@ -188,7 +254,24 @@
       It decides how much a provider can earn from each GPU.</li>
   </ul>
   <p>
-    The first two add up to the total wait: TTFT + output tokens × TPOT. Example: 0.4 s + 300 tokens × 0.03 s ≈ 9.4 s. Without streaming, the user
+    The first two add up to the total wait: TTFT + output tokens × TPOT.
+  </p>
+
+  <div class="formula">
+    <div class="math">total wait ≈ TTFT + output tokens × TPOT</div>
+    <ul class="where">
+      <li><code class="fx">TTFT</code> seconds until the first token: queue time plus prefill</li>
+      <li><code class="fx">output tokens</code> the length of the answer</li>
+      <li><code class="fx">TPOT</code> seconds between two output tokens</li>
+    </ul>
+    <div class="plain">
+      <b>In plain words:</b> wait once for the start, then wait once per token of the answer.
+      Example: 0.4 s + 300 tokens × 0.03 s ≈ 9.4 s. The answer length, not the prompt length, makes up most of it.
+    </div>
+  </div>
+
+  <p>
+    Example: 0.4 s + 300 tokens × 0.03 s ≈ 9.4 s. Without streaming, the user
     stares at an empty screen for all of it. With streaming, for 0.4 s.
   </p>
   <p>
@@ -201,6 +284,11 @@
 
   <div class="formula">
     <div class="math">cost per token ≈ (GPU $/hour) / (aggregate tokens/sec × 3600)</div>
+    <ul class="where">
+      <li><code class="fx">GPU $/hour</code> what one GPU costs to rent for an hour</li>
+      <li><code class="fx">aggregate tokens/sec</code> the throughput: tokens per second summed over all users on that GPU</li>
+      <li><code class="fx">3600</code> the seconds in an hour, so the bottom is tokens per hour</li>
+    </ul>
     <div class="plain">
       <b>In plain words:</b> divide a GPU's hourly rent by every token it serves that hour,
       across all users. Example (illustrative): an H100 at ~$2–4/hr serving a well-batched
@@ -209,6 +297,11 @@
       uptime and idle capacity.
     </div>
   </div>
+
+  <p>
+    The next animation lays one API call out on a time line. Watch which part of the bar belongs to TTFT and which to
+    decode. Then watch the green blocks appear: they are other users' tokens, computed in the same steps as yours.
+  </p>
 
   <figure class="anim" id="fig-ttft">
     <div class="fig-title">Animation · Where the time goes in one API call</div>
@@ -269,14 +362,25 @@
     });
   </script>
 
+  <p>
+    The point of the time line: the first token arrives after a short, fixed wait, and the rest of the time grows with
+    the answer length. The cost formula above has throughput on the bottom. The next section shows how a server raises it.
+  </p>
+
   <h2 id="continuous-batching">Continuous batching: serving many users on one GPU</h2>
 
+  <p>
+    Recall the waste in decode: the GPU reads all the weights, then does a tiny calculation for one token. The read
+    is the expensive part, and it does not depend on who the token is for. So the same read can serve many users.
+    Compare a bus with a taxi. The trip costs about the same either way, and the bus splits it between 40 passengers.
+  </p>
   <p>
     The simplest server runs one conversation per GPU at a time. Because decode mostly waits
     for memory, more than 95% of the compute sits idle. The fix is the batching idea from M7.1,
     which processes many inputs in one pass:
     <strong>batch many users' decode steps together</strong>. One weight read then produces
-    the next token for 40 conversations at once.
+    the next token for 40 conversations at once. Each user's speed drops a little, and the GPU's total output rises
+    many times. In the cost formula, the hourly price stays the same and the tokens per hour grow.
   </p>
   <p>
     But users do not start and finish together. With a fixed batch, a user with a short
@@ -292,6 +396,8 @@
   </p>
   <p>
     The limit is memory. Each active user holds a KV cache, so long conversations reduce how many users fit in one batch.
+    The weights are shared by all users, but the cache is private to each one. When the caches fill the memory that the
+    weights left free, the batch cannot grow further.
   </p>
 
   <h2 id="cpu-or-gpu">CPU or GPU?</h2>
@@ -350,6 +456,11 @@
 
   <h3>ONNX Runtime and int8: two ways to get more from a CPU</h3>
 
+  <p>
+    A CPU has few cores, and one text already keeps them busy. So a larger batch adds far less speed than it does on a GPU. Two other things help.
+    You can remove work that is not arithmetic, such as Python code between the layers. And you can make each number
+    smaller, so that one instruction handles more of them. The two techniques below do one each, and they combine.
+  </p>
   <ul>
     <li><strong>ONNX Runtime (ORT)</strong> is an engine that runs a model stored in the ONNX format. An ONNX file lists the model's operations and weights
       in a form that any engine can read. You export the model once from PyTorch, the library it was trained in. ORT merges small operations into larger ones.
@@ -370,6 +481,11 @@
   <h3>Batch size and text length change every throughput number</h3>
 
   <p>
+    "This model does 750 texts per second" sounds like a property of the model. It is a property of one test setup.
+    A text can be 5 tokens or 500, and the machine can process one text or 256 at a time. Before you use a published
+    number, find these two settings, or the cost you calculate can be wrong by 10× or more.
+  </p>
+  <p>
     A throughput number is only valid for one text length and one batch size. The batch size is the number of texts that go through the model together.
   </p>
   <ul>
@@ -388,6 +504,11 @@
 
   <h3>Cost per million texts</h3>
 
+  <p>
+    Speed alone does not pick the machine, because the two machines have different prices. A GPU that is 3× faster and
+    4× more expensive loses. The fair comparison is dollars per unit of finished work. The steps are: collect a
+    throughput for each model on each machine, fix an hourly price, then divide.
+  </p>
   <p>
     The table collects the throughputs. The CPU is one machine with 8 cores. The GPU is one machine with a single GPU.
   </p>
@@ -409,12 +530,23 @@
 
   <div class="formula">
     <div class="math">cost per million texts = price per hour ÷ (texts per second × 3,600 × utilization) × 1,000,000</div>
+    <ul class="where">
+      <li><code class="fx">price per hour</code> the rent of the machine, in dollars</li>
+      <li><code class="fx">texts per second</code> the throughput when the machine is busy</li>
+      <li><code class="fx">3,600</code> the seconds in an hour</li>
+      <li><code class="fx">utilization</code> the busy share of the hour, from 0 to 1</li>
+    </ul>
     <div class="plain">
       <b>In plain words:</b> a machine that finishes 750 texts per second finishes 750 × 3,600 = 2.7 million per hour.
       If that hour costs $0.40, a million texts cost 0.40 ÷ 2.7 ≈ $0.15. Utilization is the share of the hour in which the
       machine has work. At 10% utilization every text costs 10 times as much.
     </div>
   </div>
+
+  <p>
+    The code below applies the formula to all four rows of the table, with both machines busy all the time. Its second
+    part repeats the MiniLM row for a service that is mostly idle.
+  </p>
 
 <pre data-run><code>def cost_per_million(price_per_hour, texts_per_second, utilization=1.0):
     """Dollars for one million texts. utilization = share of the hour the machine is busy."""
@@ -651,6 +783,7 @@ rag_query_cost(price_in=3.0, price_out=15.0)       # illustrative top-tier price
 </main>
 <script src="../assets/js/manifest.js"></script>
 <script src="../assets/js/site.js"></script>
+<script defer src="../assets/js/highlight.js"></script>
 <script src="../assets/js/stepplayer.js"></script>
 </body>
 </html>

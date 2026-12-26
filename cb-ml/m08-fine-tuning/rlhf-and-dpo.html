@@ -40,8 +40,36 @@
     </dl>
   </div>
 
+  <h2>The problem, and how the two methods relate</h2>
+
+  <p>
+    Supervised training needs a correct target for every example. For "write a polite reply to an angry customer"
+    there is no single correct text. There are many acceptable replies, and some are better than others. People find
+    it hard to write the best one, and easy to say which of two they prefer. So the training signal that is cheap to
+    collect is a comparison, not a target.
+  </p>
+  <p>
+    A comparison cannot be used directly by ordinary training, which needs a number to minimize for each answer. Both
+    methods on this page solve this, in different ways:
+  </p>
+  <ol>
+    <li><strong>RLHF, step 1</strong> turns comparisons into a scoring program, the reward model.</li>
+    <li><strong>RLHF, step 2</strong> trains the assistant to write answers that this program scores highly, without
+      letting it drift too far from where it started.</li>
+    <li><strong>DPO</strong> reaches the same goal in one step. It builds a loss straight from the comparisons and
+      skips the scoring program.</li>
+  </ol>
+  <p>
+    One idea appears in every section: stay close to the model you started from. Watch for it. It is the KL penalty
+    in RLHF and the reference model in DPO.
+  </p>
+
   <h2>Step 1 of RLHF: a reward model learns what people prefer</h2>
 
+  <p>
+    Training produces millions of answers. People cannot rate that many, so their judgment has to be copied into
+    a model that can. The first step builds that copy.
+  </p>
   <p>
     Ranking answers is cheap compared with writing them. Human raters (annotators) see a prompt with two
     model responses and answer "which is better?" Thousands of these A-vs-B judgments
@@ -64,6 +92,25 @@
     probability". If raters did prefer A, the loss is small. If they preferred B, the loss is large, and training moves the two
     scores the other way. Only differences matter, so a single score such as 7.2 has no meaning by itself.
   </p>
+
+  <div class="formula">
+    <div class="math">P(A beats B) = σ( r(A) − r(B) ) &nbsp;&nbsp; loss = −log P(the answer raters chose wins)</div>
+    <ul class="where">
+      <li><code class="fx">r(A)</code>, <code class="fx">r(B)</code> the reward model's scores for the two answers</li>
+      <li><code class="fx">σ</code> the sigmoid, which maps any number into the range 0 to 1</li>
+      <li><code class="fx">P(A beats B)</code> the reward model's probability that raters prefer A</li>
+    </ul>
+    <div class="plain">
+      <b>In plain words:</b> subtract the two scores and squash the difference into a probability. The loss is small when
+      that probability agrees with the raters. Example: scores 2.0 and 0.5 give σ(1.5) ≈ 0.82. If raters chose A, the loss
+      is −ln(0.82) ≈ 0.20. If they chose B, it is −ln(0.18) ≈ 1.70.
+    </div>
+  </div>
+
+  <p>
+    This is the same idea as chess ratings. Nobody assigns a player a rating directly. It follows from who beat whom,
+    and only the difference between two ratings predicts a result.
+  </p>
   <p>
     Now a program can score any new answer, without asking a person each time. Training needs that, because it
     produces far too many answers for people to read. The
@@ -74,12 +121,35 @@
   <h2>Step 2 of RLHF: train the assistant to get high scores</h2>
 
   <p>
+    With a scoring program, the direct plan is: let the assistant write answers, score them, and change its weights
+    so that high-scoring answers become more likely. That plan alone fails. The reward model has seen only a limited
+    set of normal answers. On unusual text its scores are unreliable, and some nonsense text gets a high score
+    by accident. A model trained only to maximize the score finds exactly that text.
+  </p>
+  <p>
+    The fix is a second term that says "do not move far from how you wrote before". Near the starting model, answers
+    look like the ones the reward model was trained on, so its scores can be trusted there.
+  </p>
+  <p>
     Three models work together in this step. The <strong>policy</strong> is the LLM being
     trained (the word comes from reinforcement learning, where it means "what decides the next
     action"). The <strong>reward model</strong> scores its answers. A <strong>frozen
     copy</strong> of the SFT model, called the reference, shows how the policy wrote before this step.
     A penalty keeps the policy close to that copy.
   </p>
+  <div class="formula">
+    <div class="math">objective = reward − β × KL(policy ‖ reference)</div>
+    <ul class="where">
+      <li><code class="fx">reward</code> the reward model's score for an answer the policy wrote</li>
+      <li><code class="fx">KL(policy ‖ reference)</code> the distance: how different the policy's token probabilities are from the reference's</li>
+      <li><code class="fx">β</code> (beta) the price of one unit of distance</li>
+    </ul>
+    <div class="plain">
+      <b>In plain words:</b> an answer earns its reward and pays for its distance from the old model. Training raises
+      this net value. Example with β = 0.1: reward 6.8 at distance 3 gives 6.8 − 0.3 = 6.5.
+    </div>
+  </div>
+
   <p>
     The policy is trained to maximize: reward − β × distance from the reference. β (beta) is a number you choose. It sets how much
     the distance costs. Take β = 0.1 and two ways to answer (illustrative numbers):
@@ -88,6 +158,10 @@
     <li>Answer 1 gets reward 7.2 but is far from how the reference writes, at distance 12. The result is 7.2 − 1.2 = 6.0.</li>
     <li>Answer 2 gets reward 6.8 at distance 3. The result is 6.8 − 0.3 = 6.5, so it wins.</li>
   </ul>
+  <p>
+    The animation shows one round of this loop. Follow an answer from the policy to the reward model and back as a
+    weight update. Then watch the last two steps: what the penalty compares, and what happens when it is removed.
+  </p>
 
   <figure class="anim" id="fig-rlhf">
     <div class="fig-title">Animation · The policy, the reward model and the KL penalty</div>
@@ -151,6 +225,11 @@
     });
   </script>
 
+  <p>
+    The loop has three parts, and each one has a job. The policy writes, the reward model judges, and the penalty
+    keeps the policy where the judge is reliable. Without the third part, the score rises while the answers get worse.
+  </p>
+
   <h2>DPO: the same goal without a reward model</h2>
 
   <p>
@@ -171,6 +250,11 @@
     <li>measures both relative to the frozen reference, so the penalty for moving away
     from it is still there, inside the loss.</li>
   </ul>
+  <p>
+    The intuition: a preference pair already says which direction to move. "Make the chosen answer more likely and
+    the rejected answer less likely" needs no score. The reward model in RLHF only stood between the comparisons and
+    the policy.
+  </p>
   <p>
     You train it like any other fine-tuning job (<a href="the-finetune-recipe.html">the recipe, M8.2</a>). Before DPO, only large labs did
     preference tuning. After it, one person with one GPU could. Many open models were trained with DPO or its variants,
@@ -204,6 +288,13 @@
 
   <div class="formula">
     <div class="math">L = −log σ( β · [ log( π(y_w) / π_ref(y_w) ) − log( π(y_l) / π_ref(y_l) ) ] )</div>
+    <ul class="where">
+      <li><code class="fx">π</code> the policy, the model being trained</li>
+      <li><code class="fx">π_ref</code> the frozen reference: a copy of the model as it was before DPO training began</li>
+      <li><code class="fx">y_w</code> the preferred answer (the winner); <code class="fx">y_l</code> the rejected one (the loser)</li>
+      <li><code class="fx">log( π(y) / π_ref(y) )</code> the log-ratio: how much more likely the policy finds answer y than the reference does</li>
+      <li><code class="fx">σ</code> the sigmoid; <code class="fx">β</code> the strength of the pull toward the reference</li>
+    </ul>
     <div class="plain">
       <b>In plain words:</b> π is the policy and π_ref is the frozen reference. y_w is the preferred answer (the winner) and
       y_l the rejected one (the loser). All four probabilities are for an answer given the prompt. The preferred answer must gain probability <em>relative to
@@ -215,6 +306,18 @@
       disappear. It moved inside the loss.
     </div>
   </div>
+
+  <p>
+    Read the formula from the inside out. The square bracket is a gap: the winner's log-ratio minus the loser's.
+    A positive gap means the policy has moved toward the winner more than toward the loser. The sigmoid and the −log
+    turn a large positive gap into a loss near 0. It has the same shape as the reward model's loss in step 1, with
+    log-ratios in place of scores.
+  </p>
+  <p>
+    The log of a ratio is a difference of logs: <code class="fx">log( π(y) / π_ref(y) ) = log π(y) − log π_ref(y)</code>.
+    So in practice you subtract two log-probabilities. The animation does this for one triple. Watch the four numbers
+    appear, then the two subtractions, then the gap.
+  </p>
 
   <figure class="anim" id="fig-dpo">
     <div class="fig-title">Animation · One DPO update</div>
@@ -316,6 +419,11 @@ for name, numbers in [("before training", (-42.0, -42.0, -89.4, -89.4)),
 
   <h2>Side effects: refusals, flattery, long answers and overconfidence</h2>
 
+  <p>
+    Both methods optimize one thing: what raters chose when they compared two answers. A rater sees each pair for a
+    short time and often cannot check the facts. So the choice reflects how an answer looks: polite, thorough,
+    confident, agreeable. The model learns those surface features along with real quality.
+  </p>
   <p>
     If you have used a chat assistant, you have probably seen these behaviors. Preference tuning is a main cause:
   </p>
@@ -471,6 +579,7 @@ DPOTrainer(model=model, args=args, train_dataset=ds,
 </main>
 <script src="../assets/js/manifest.js"></script>
 <script src="../assets/js/site.js"></script>
+<script defer src="../assets/js/highlight.js"></script>
 <script src="../assets/js/stepplayer.js"></script>
 </body>
 </html>

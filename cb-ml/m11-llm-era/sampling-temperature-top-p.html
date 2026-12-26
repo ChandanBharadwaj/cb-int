@@ -61,8 +61,39 @@
     </ul>
   </aside>
 
+  <h2>How the settings fit together</h2>
+
+  <p>
+    The model's work ends with a list of scores, one per token. Text does not exist yet. A separate, small piece of code,
+    the sampler, has to turn that list into one chosen token. Then the model runs again with that token added, and the
+    sampler chooses again.
+  </p>
+  <p>
+    Picture the choice as a weighted lottery. Every token holds tickets in proportion to its probability. "Paris" with 72%
+    holds 72 of 100 tickets, and "Lyon" with 8% holds 8. One ticket is drawn. Every setting on this page changes the tickets
+    before the draw. None of them changes which scores the model produced.
+  </p>
+  <p>
+    The settings act one after another, usually in this order. Each one answers a different question:
+  </p>
+  <ol>
+    <li><strong>Penalties</strong> lower the scores of tokens that already appeared. Question: should the text repeat itself?</li>
+    <li><strong>Temperature</strong> stretches or shrinks the gaps between scores. Question: how strongly should the favorite win?</li>
+    <li><strong>Top-k, top-p or min-p</strong> remove the unlikely tokens. Question: which tokens may be drawn at all?</li>
+    <li><strong>Constrained decoding</strong> removes tokens that break a format. Question: which tokens are legal here?</li>
+    <li><strong>The draw</strong> picks one of the tokens that are left.</li>
+  </ol>
+  <p>
+    The exact order of steps 1 to 4 can differ between libraries. The principle is the same everywhere: reshape the
+    probabilities, remove what must not be chosen, then draw. The page starts with the case that has no draw at all.
+  </p>
+
   <h2>Greedy decoding: always take the top token, and why that repeats itself</h2>
 
+  <p>
+    If the model says "Paris" is most likely, why not take "Paris" and skip the lottery? That gives the same output every
+    time, and it needs no settings.
+  </p>
   <p>
     The most direct strategy is to always take the highest-probability token.
     This is called <strong>greedy decoding</strong>.
@@ -85,6 +116,16 @@
 
   <h2>Temperature: make the choice stricter or more random</h2>
 
+  <p>
+    You now need a dial between two extremes. At one end the favorite always wins, which is greedy decoding. At the other end
+    every token is equally likely, which is noise. Different tasks need different points between them. An invoice parser
+    wants the favorite almost every time. A story writer wants the second and third choices to win now and then.
+  </p>
+  <p>
+    A first idea is to edit the probabilities directly, for example to add 10% to the top token. Then the others must be
+    reduced by hand so that the total stays 1, and there is no natural rule for how. Temperature takes a cleaner route. It
+    changes the raw scores and lets softmax produce valid probabilities as usual.
+  </p>
   <p>
     The model first gives every token a raw score, called a logit. Softmax then turns the logits into probabilities.
     Temperature (T) is a number that <strong>divides every logit before the softmax</strong>.
@@ -109,14 +150,35 @@
 
   <div class="formula">
     <div class="math">P(token i) = e^(z<sub>i</sub>/T) / Σ<sub>j</sub> e^(z<sub>j</sub>/T)</div>
+    <ul class="where">
+      <li><code class="fx">P(token i)</code> the probability that token i is drawn</li>
+      <li><code class="fx">z<sub>i</sub></code> the logit (raw score) of token i</li>
+      <li><code class="fx">T</code> the temperature, a positive number; <code class="fx">T = 1</code> leaves the model's probabilities as they are</li>
+      <li><code class="fx">e</code> the constant 2.718…</li>
+      <li><code class="fx">Σ<sub>j</sub></code> "add up over all tokens j", so the bottom is the total and the results sum to 1</li>
+    </ul>
     <p class="plain">
       In words: z<sub>i</sub> is the raw score of token i. Divide it by T, then raise e (about 2.718) to that power.
       Divide the result by the sum over all tokens, so that all probabilities add up to 1.
       A small T makes score differences bigger, so the top token gets most of the probability.
       A large T makes them smaller, so the probability is spread over more tokens.
       The order of the tokens never changes: the most likely one stays the most likely.
+      Example with two tokens and scores 4 and 3. At T = 1 the gap is 1, and the probabilities are about 0.73 and 0.27.
+      At T = 0.5 the gap is 2, and they are about 0.88 and 0.12. At T = 2 the gap is 0.5, and they are about 0.62 and 0.38.
     </p>
   </div>
+
+  <p>
+    Why does the gap matter and not the scores themselves? With two tokens, the ratio of their probabilities is
+    <code class="fx">e<sup>gap / T</sup></code>. A gap of 1 at T = 1 makes the top token e ≈ 2.7 times as likely as the
+    other. Halve T and the ratio becomes e² ≈ 7.4. Double T and it becomes e<sup>0.5</sup> ≈ 1.6. The same rule holds for
+    every pair of tokens, so one number reshapes the whole list.
+  </p>
+  <p>
+    The animation below shows five candidate tokens for one blank, as bars. The bars are redrawn at three temperatures.
+    Watch the height of "Paris" and the height of "baguette". Also check the order of the bars from left to right: it stays
+    the same in all three.
+  </p>
 
   <figure class="anim" id="fig-temp">
     <div class="fig-title">Animation · The same scores at three temperatures</div>
@@ -189,6 +251,11 @@
   </script>
 
   <p>
+    Temperature moved probability between the tokens, and the ranking stayed fixed. A low T hands almost everything to the
+    favorite. A high T hands some of it to every other token, the absurd ones included.
+  </p>
+
+  <p>
     The numbers in the animation come from this calculation. The five starting probabilities are illustrative:
   </p>
 
@@ -211,11 +278,20 @@ for T in (0.2, 1.0, 1.5):
   <h2>Top-k and top-p: two ways to remove unlikely tokens</h2>
 
   <p>
+    Temperature is one dial for all tokens. It cannot raise the sensible alternatives without raising the nonsense too. A
+    second tool is needed, one that draws a line: tokens above it may be drawn, tokens below it may not.
+  </p>
+  <p>
     A higher temperature has a side effect.
     It gives more probability to <em>every</em> unlikely token, including absurd ones such as "The capital of France is baguette".
     A model knows 50k+ tokens. Most are wrong at any given step, and together they add up to a real chance of nonsense.
     This long list of unlikely tokens is called the tail.
+    For example (illustrative): 50,000 tail tokens with a probability of 0.000002 each add up to 0.10. No single one of them
+    is likely, yet one draw in ten lands somewhere in the tail.
     So the tail is usually cut off before a token is drawn.
+  </p>
+  <p>
+    The question is where to cut. There are two common answers. One counts tokens, and the other counts probability.
   </p>
   <ul>
     <li>
@@ -233,6 +309,29 @@ for T in (0.2, 1.0, 1.5):
     When many next words are possible, such as at the start of a story, dozens of tokens are kept.
     So the cut depends on how sure the model is at that step.
   </p>
+  <p>
+    A fixed count cannot do that. Take k = 3. When the model is certain, the third token is already a bad one, and top-k
+    keeps it. When ten continuations are equally good, top-k throws seven of them away. The right number of candidates is
+    different at every step, and only a rule based on probability follows it.
+  </p>
+  <p>
+    After the cut, the kept probabilities no longer add up to 1, so they cannot be used for a draw yet. Each one is divided
+    by the total of the kept set:
+  </p>
+
+  <div class="formula">
+    <div class="math">P′(i) = P(i) / Σ<sub>kept</sub> P(j)</div>
+    <ul class="where">
+      <li><code class="fx">P(i)</code> the probability of a kept token before the cut</li>
+      <li><code class="fx">Σ<sub>kept</sub> P(j)</code> the sum of the probabilities of all kept tokens</li>
+      <li><code class="fx">P′(i)</code> the probability used for the draw; removed tokens get 0</li>
+    </ul>
+    <div class="plain">
+      <b>In plain words:</b> the kept tokens share the whole probability among themselves, in the same proportions as before.
+      Example: with top-p = 0.9 and probabilities 0.78, 0.14, 0.03, …, the first two reach 0.92, so only they are kept.
+      Their new probabilities are 0.78 / 0.92 ≈ 0.85 and 0.14 / 0.92 ≈ 0.15.
+    </div>
+  </div>
   <p>
     In code, both filters keep some tokens and then scale the rest so that the probabilities add up to 1 again.
     The two examples are the ones in the animation below:
@@ -259,6 +358,12 @@ print("unsure, top-p 0.9:", top_p(unsure, 0.9)[0], "tokens")
 #&gt; sure,   top-p 0.9: 2 tokens [0.85 0.15]
 #&gt; unsure, top-p 0.9: 7 tokens
 </code></pre>
+
+  <p>
+    The animation below shows the tokens as bars, sorted from most to least likely. It applies both rules to a confident
+    model first, then to an uncertain one. Watch how many bars end up inside the green frame of top-p in each case. The
+    setting is 0.9 both times.
+  </p>
 
   <figure class="anim" id="fig-topp">
     <div class="fig-title">Animation · Top-k keeps a fixed number, top-p keeps as many as needed</div>
@@ -334,8 +439,18 @@ print("unsure, top-p 0.9:", top_p(unsure, 0.9)[0], "tokens")
     });
   </script>
 
+  <p>
+    Top-p kept 2 tokens in the first case and 7 in the second, with no change to the setting. Top-k would have kept 3 in
+    both. That is the whole difference between the two rules.
+  </p>
+
   <h2>Other settings: penalties and min-p</h2>
 
+  <p>
+    Temperature and top-p look only at the current step. They do not know what the text already contains. So they cannot
+    notice that the same phrase has appeared three times. The penalties add that memory. They look back at the tokens written
+    so far and make those tokens a little less attractive.
+  </p>
   <ul>
     <li>
       <strong>Frequency penalty</strong> lowers a token's logit a little more each time the token has already appeared.
@@ -347,7 +462,8 @@ print("unsure, top-p 0.9:", top_p(unsure, 0.9)[0], "tokens")
     </li>
     <li>
       <strong>Min-p</strong>, common in programs that run models on your own computer (such as llama.cpp), compares each token with the top token.
-      With min-p = 0.1 and a top token at 0.60, it keeps tokens with at least 0.06.
+      With min-p = 0.1 and a top token at 0.60, it keeps tokens with at least <code class="fx">0.1 × 0.60 = 0.06</code>.
+      If the top token has only 0.20, the bar drops to <code class="fx">0.1 × 0.20 = 0.02</code>, and more tokens pass.
       Like top-p, it keeps few tokens when the model is sure and more when it is not.
     </li>
   </ul>
@@ -360,6 +476,16 @@ print("unsure, top-p 0.9:", top_p(unsure, 0.9)[0], "tokens")
 
   <h2>Constrained decoding: how JSON mode works</h2>
 
+  <p>
+    The settings so far make bad tokens unlikely. A program that parses the output needs more than "unlikely". One missing
+    quote or one stray word before the opening brace breaks the parser. Asking for JSON in the prompt lowers the error rate,
+    but the model can still drift, and over thousands of calls it will.
+  </p>
+  <p>
+    The fix uses the same mechanism as top-p. Top-p removes tokens because they are improbable. Constrained decoding removes
+    tokens because they are <em>illegal</em> at this position. The model still scores every token. The sampler then hides the
+    ones that the format does not allow.
+  </p>
   <p>
     Many LLM APIs can return output that a program can read. "JSON mode" gives valid JSON of any shape. "Structured outputs" also follow a JSON schema that you provide.
     This is more than an instruction in the prompt, which the model could ignore.
@@ -374,6 +500,7 @@ print("unsure, top-p 0.9:", top_p(unsure, 0.9)[0], "tokens")
   <p>
     Example: after <code>{"age":</code> in a schema where age is a number, only digits, a minus sign or a space are allowed.
     A letter gets probability zero, even if the model gave it a high score.
+    The remaining probabilities are then scaled to add up to 1, as in the formula for top-p above.
   </p>
   <p>
     This guarantees the <em>syntax</em>: the sampler cannot produce a token that breaks the format.
@@ -503,6 +630,7 @@ for T in [0.2, 0.7, 1.3]:
 </main>
 <script src="../assets/js/manifest.js"></script>
 <script src="../assets/js/site.js"></script>
+<script defer src="../assets/js/highlight.js"></script>
 <script src="../assets/js/stepplayer.js"></script>
 </body>
 </html>

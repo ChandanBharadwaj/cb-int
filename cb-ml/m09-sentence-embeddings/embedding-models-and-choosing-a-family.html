@@ -69,6 +69,34 @@
     </ul>
   </aside>
 
+  <h2>The task, and the idea behind the approach</h2>
+
+  <p>
+    The task is retrieval: given a query, find the few texts in a large collection that matter for it. The collection
+    may hold millions of texts, and a user waits for the answer. So every design on this page is a way to balance two
+    needs that pull against each other: read the texts carefully, and do it fast.
+  </p>
+  <p>
+    The balance comes from one question: how much work can be done before the query arrives? Work on documents alone
+    can be done once, ahead of time, and stored. Work that needs the query and a document together must be repeated for
+    every query. The four model types sit at different points on that line:
+  </p>
+  <ul>
+    <li><strong>Dense bi-encoder:</strong> one vector per text, all computed ahead of time. The fastest search. The
+      whole document must fit into one vector, so details can get lost.</li>
+    <li><strong>Sparse learned model:</strong> a list of weighted words per text, also computed ahead of time. It keeps exact
+      words, which a dense vector tends to blur.</li>
+    <li><strong>Multi-vector model:</strong> one vector per token, computed ahead of time, with a small comparison step at
+      query time. It keeps more detail and needs more storage.</li>
+    <li><strong>Cross-encoder:</strong> nothing is computed ahead of time. It reads the query and one document together. It is
+      the most accurate and the slowest, so it only sees a short list of candidates.</li>
+  </ul>
+  <p>
+    A production search chains them. A cheap first stage reduces millions of documents to about 100 candidates. An
+    expensive second stage orders those 100. The pipeline below shows this chain. Read it from left to right: each
+    box is one step, with the usual tools and a note on what the step does.
+  </p>
+
   <h2>Pipeline at a glance</h2>
 
   <div class="flow" role="list" aria-label="Embedding retrieval pipeline">
@@ -124,6 +152,12 @@
   <h2>Dense embedding families</h2>
 
   <p>
+    Dense models all do the same job in the same way: text in, one vector out. They differ in the properties that
+    decide whether a model fits your system. How large is it, and so how slow? How long is its vector, and so how much
+    memory does the index need? How long a text can it read? Which languages was it trained on? May you use it
+    commercially? The table has one column for each of these questions.
+  </p>
+  <p>
     Use this table to look up a model. Dims is the length of the vector. MRL means you can cut the vector shorter, as
     explained below under Matryoshka. The prefix is a short text that the model expects in front of your input.
   </p>
@@ -145,6 +179,13 @@
 
   <h3>Hosted embedding APIs</h3>
 
+  <p>
+    You do not have to run an embedding model yourself. A hosted API takes your text over HTTPS and returns the
+    vector. You save the serving work, and you pay per token. Your texts leave your network, and you cannot fine-tune
+    the model. The same properties matter as for open models: dimensions, maximum input length, and whether queries and
+    documents are marked differently.
+  </p>
+
   <table class="libs">
     <tr><th>Provider / model</th><th>Dims</th><th>Max tokens</th><th>Query vs document</th><th>Notes</th></tr>
     <tr><td>OpenAI text-embedding-3-small / -large (2024)</td><td>1536 / 3072, shortened via <code>dimensions</code></td><td>8,191</td><td>Both are encoded the same way (symmetric)</td><td>A widely deployed default, though older than most open competitors</td></tr>
@@ -156,7 +197,7 @@
   <div class="keypoint callout">
     <div class="co-head">Three numbers that decide cost</div>
     <p>
-      <strong>Dimensions</strong> set storage and search cost. Example: 10M documents × 1024 dims × 4 bytes
+      <strong>Dimensions</strong> set storage and search cost. Example: <code class="fx">10M documents × 1024 dims × 4 bytes</code>
       is about 41 GB of float32, before index overhead. At 256 dims in int8, the same corpus needs about
       2.6 GB. <strong>Max tokens</strong> set how you chunk. <strong>Parameters</strong> set encoding
       latency. That matters far more for queries, where a user waits, than for documents, which you encode in advance. A 600M model with
@@ -168,17 +209,30 @@
   <h3>Prefixes, instructions and Matryoshka truncation</h3>
 
   <p>
+    Two settings decide whether a good model also gives good results in your system. The first is how you mark the
+    input. The second is how much of the vector you keep. Both are easy to get wrong, and neither mistake raises an error.
+  </p>
+  <p>
     A question and its answer look different: one is short, the other long. So most search models treat them
     differently (they are <em>asymmetric</em>). In training, queries and documents were marked, for example with
     a <code>"query: "</code> prefix. You must add the same marker. If you leave it off, the search finds fewer of the
-    relevant documents (recall drops by several points), and you get no error. sentence-transformers v5 stores the
+    relevant documents (recall drops by several points), and you get no error. The reason is that the model learned
+    two slightly different behaviors, one per marker. Without the marker it cannot tell which behavior you want, so the
+    vector lands in a region that training never shaped for search. sentence-transformers v5 stores the
     prefixes in the model config and adds them when you call <code>encode_query</code> and <code>encode_document</code>.
   </p>
   <p>
     <strong>Matryoshka representation learning</strong> (MRL) is named after the Russian dolls that fit inside each
     other. The model is trained so that the first <em>k</em> numbers of the vector already work as a smaller
     embedding. So you can cut a 1024-d vector to 256 dimensions and keep most of the quality.
-    After the cut, scale the vector back to length 1. Otherwise the dot product is no longer the cosine similarity. A small example:
+    After the cut, scale the vector back to length 1. Otherwise the dot product is no longer the cosine similarity.
+  </p>
+  <p>
+    Why is the rescaling needed? Cosine similarity is the dot product of two vectors divided by their lengths. For
+    unit-length vectors the division does nothing, so the dot product alone is the cosine. A cut vector has lost some
+    of its numbers, so it is shorter than 1, and its dot products come out too small. The small example below shows
+    this. It compares a query and a document with all 4 numbers, with the first 2 numbers as they are, and with the
+    first 2 numbers rescaled:
   </p>
 
 <pre data-run><code>import numpy as np
@@ -195,6 +249,11 @@ print("2 dims, not fixed:", round(float(unit(q)[:2] @ unit(d)[:2]), 3))
 #> 2 dims, not fixed: 0.735
 print("2 dims, rescaled: ", round(float(unit(q[:2]) @ unit(d[:2])), 3))
 #> 2 dims, rescaled:  0.986</code></pre>
+
+  <p>
+    The middle line, 0.735, is the wrong number: it is a dot product of two vectors that are shorter than 1. After
+    rescaling, the score is 0.986, close to the 0.980 of the full vectors.
+  </p>
 
   <p>
     The next code uses both ideas, prefixes and shorter vectors, with a real model:
@@ -223,6 +282,18 @@ qv = gemma.encode_query("refund for a double charge")   # applies "task: search 
 
   <h2>Sparse learned retrieval: SPLADE</h2>
 
+  <p>
+    Dense vectors are good at meaning and weak at exact words. An order number, a product code or a rare surname has
+    no "meaning" that a vector could place near something. Classic keyword search (BM25) has the opposite profile. It
+    finds exact words reliably, but "refund" does not match a document that only says "reimbursement". A sparse learned
+    model aims at both: it keeps the keyword index and lets a model decide which words count, including words
+    the author did not write.
+  </p>
+  <p>
+    Picture the output as a very long list with one slot per word of the vocabulary, about 30,000 slots. For a given
+    text almost all slots hold 0. A few dozen hold a weight. Two texts match when they have weight in the same slots:
+    the score is the sum, over all shared words, of the query weight times the document weight.
+  </p>
   <p>
     SPLADE (Sparse Lexical and Expansion model) is keyword search with a learned model behind it. For each text it
     outputs a weight for every word in its vocabulary, and most weights are zero (sparse). It uses the same head that
@@ -261,12 +332,38 @@ for token, weight in splade.decode(q[0], top_k=6):
   <h2>Multi-vector late interaction: ColBERT</h2>
 
   <p>
+    A single vector is a fixed-size summary. A long document about refunds, shipping and passwords must share its
+    384 or 1,024 numbers among all three topics. A query about one of them matches only a part of that summary.
+    The alternative is to skip the summary and keep the parts.
+  </p>
+  <p>
     One vector for a whole text loses details. ColBERT (Contextualized Late Interaction over BERT) keeps one small
     vector per token instead, often 128-d. To score a document, each query token finds its best-matching document
     token, and these best scores are added up (<em>MaxSim</em>). For example, take the query "double refund". "double" matches "duplicate" best,
-    with a score of 0.8, and "refund" matches "reimbursed" with 0.7. The score of the document is 0.8 + 0.7 = 1.5. Query and document are encoded separately and compared
+    with a score of 0.8, and "refund" matches "reimbursed" with 0.7. The score of the document is <code class="fx">0.8 + 0.7 = 1.5</code>. Query and document are encoded separately and compared
     only at the end, which is why it is called "late interaction". The cost is storage: tens to hundreds of
     vectors per document.
+  </p>
+
+  <div class="formula">
+    <div class="math">score(q, d) = Σᵢ maxⱼ ( qᵢ · dⱼ )</div>
+    <ul class="where">
+      <li><code class="fx">qᵢ</code> the vector of query token i</li>
+      <li><code class="fx">dⱼ</code> the vector of document token j</li>
+      <li><code class="fx">qᵢ · dⱼ</code> their dot product: how well the two tokens match</li>
+      <li><code class="fx">maxⱼ</code> "take the best match among all document tokens j"</li>
+      <li><code class="fx">Σᵢ</code> "add up over all query tokens i"</li>
+    </ul>
+    <div class="plain">
+      <b>In plain words:</b> for every query token, find the document token that matches it best, and keep that score.
+      Then add up the kept scores. In the example above, the best matches are 0.8 and 0.7, so the score is 1.5.
+      A document that covers every query word well scores high, wherever those words stand in it.
+    </div>
+  </div>
+
+  <p>
+    This sits between the bi-encoder and the cross-encoder. The document vectors are still computed ahead of time, as
+    in a bi-encoder. But the comparison happens token by token, which is closer to what a cross-encoder sees.
   </p>
   <p>
     ColBERTv2 (2021) made the vectors smaller, and the PLAID engine (2022) made search fast. Current models are
@@ -300,6 +397,12 @@ print(round(float(dense), 3), round(float(colbert), 3), round(float(sparse), 3))
   <h2>Cross-encoder re-rankers</h2>
 
   <p>
+    All three model types so far encode the document before the query is known. That is what makes them fast, and it
+    is also their limit: they cannot check whether this document answers this question. A cross-encoder can, because
+    it reads both texts as one input. It cannot run over a whole collection, because it needs one full model run per
+    document. So it gets a job of the right size: put a short list of candidates into the best order.
+  </p>
+  <p>
     A re-ranker takes the query and the 50 to 100 best results of the first search. It scores each pair and sorts
     them again. Pointwise means it scores one document at a time. Listwise means it compares many documents at once.
   </p>
@@ -315,6 +418,11 @@ print(round(float(dense), 3), round(float(colbert), 3), round(float(sparse), 3))
     <tr><td>Voyage rerank models</td><td>2025</td><td>undisclosed</td><td>multilingual</td><td>API</td><td>Instruction-following variants</td></tr>
     <tr><td>General LLM as re-ranker</td><td>n/a</td><td>any</td><td>any</td><td>any</td><td>Pointwise (yes/no log-probability) or listwise ("rank these 20"). Most flexible and most expensive.</td></tr>
   </table>
+
+  <p>
+    The code below re-ranks three candidates for one query. The output is one relevance score per candidate, and the
+    two best candidates in order. The scores are illustrative.
+  </p>
 
 <pre><code>from sentence_transformers import CrossEncoder
 
@@ -351,6 +459,12 @@ for hit in reranker.rank(query, candidates, top_k=2, return_documents=True):
 
   <h3>Use it for / do not use it for</h3>
 
+  <p>
+    Embedding models and re-rankers output a vector or a score, never text. That fact decides what they fit. The
+    left column lists tasks that reduce to "which texts are close to this one?". The right column lists tasks that
+    need something else: an exact match, a generated answer, or a comparison the vectors do not support.
+  </p>
+
   <table class="libs">
     <tr><th>Use embeddings and re-rankers for</th><th>Do not use them for</th></tr>
     <tr><td>Search by meaning, RAG retrieval, FAQ matching</td><td>Exact lookups of IDs, product codes (SKUs) and similar on their own (add BM25 or SPLADE)</td></tr>
@@ -362,6 +476,11 @@ for hit in reranker.rank(query, candidates, top_k=2, return_documents=True):
 
   <h2>How to read the MTEB and MMTEB rankings</h2>
 
+  <p>
+    The tables above list more models than you can test. A public benchmark runs every model on the same tasks and
+    publishes the scores, so you can narrow the list without running anything. Keep in mind what the score is: an
+    average over the benchmark's texts and tasks, not yours.
+  </p>
   <p>
     MTEB (Massive Text Embedding Benchmark, 2022) scores embedding models across task types. These include
     retrieval, re-ranking, classification, clustering, pair classification and semantic textual similarity.
@@ -405,6 +524,13 @@ for name in ["BAAI/bge-small-en-v1.5", "Alibaba-NLP/gte-modernbert-base",
 
   <h2>Choosing a family: the task → family decision table</h2>
 
+  <p>
+    The first half of the page compared models that output vectors and scores. Many text tasks need a different
+    output: a label, a set of fields, or new text. The useful first question for any task is therefore "what does the
+    output look like?", because each model family is built to produce one kind of output cheaply. A larger, more
+    general model can often do the same task. It costs more per request and is harder to test, so it is the fallback
+    and not the default.
+  </p>
   <p>
     This table covers every text task of Part 4. You do not need to read it from top to bottom: find your task and read
     that row. "First choice" is what to try first in a normal project. "Fallback" is what to try when the first
@@ -535,6 +661,10 @@ print(choose_family(Task(shape="text", open_ended=True, data_must_stay_onprem=Tr
 
   <h2>Libraries on this page</h2>
 
+  <p>
+    The code on this page uses the libraries below. The table says what each one does here and what you could use in its place.
+  </p>
+
   <table class="libs">
     <tr><th>Library</th><th>What it does here</th><th>Alternative</th></tr>
     <tr><td>sentence-transformers</td><td><code>SentenceTransformer</code>, <code>SparseEncoder</code>, <code>CrossEncoder</code>, the information retrieval (IR) evaluator, prompts, <code>truncate_dim</code></td><td>Raw transformers + pooling; TEI for serving</td></tr>
@@ -547,11 +677,16 @@ print(choose_family(Task(shape="text", open_ended=True, data_must_stay_onprem=Tr
 
   <h2>In production</h2>
 
+  <p>
+    A model that wins your test is not yet a working search. The points below are the decisions that come up once
+    the model runs in a service. <a href="embeddings-in-production.html">Embeddings in Production (M9.6)</a> explains the first and the third in detail.
+  </p>
+
   <ul>
     <li><strong>Plan a model change like a database migration.</strong> You cannot compare vectors from different models. The same holds for different prefixes or a different <code>truncate_dim</code>. So a new model means encoding all documents again and switching to the new index in one step. Store the model ID and version next to every vector.</li>
     <li><strong>Query latency budget:</strong> a 100M to 300M embedding model encodes a short query in a few ms on a graphics processing unit (GPU). On a central processing unit (CPU) it takes roughly 5 to 30 ms. A cross-encoder over 50 to 100 candidates adds tens of ms on GPU, and can add hundreds on CPU. Choose the number of candidates to fit your time limit.</li>
     <li><strong>Store smaller numbers (quantize):</strong> 8-bit integers (int8) instead of 32-bit floats cut storage 4× with a small recall loss. One bit per number (binary) cuts it 32×. It is less exact, so you usually score the best results again with the float vectors.</li>
-    <li><strong>Combine keyword and vector search (hybrid).</strong> For most company documents with product codes, names and special terms, this is better than either one alone. Merge the two result lists with reciprocal rank fusion (RRF) before re-ranking. RRF gives each document 1/(k + rank) per list and adds these up. Here rank is its position in the list, and k is a constant, often 60. For example, a document in places 1 and 3 gets 1/61 + 1/63 ≈ 0.032. A document in place 1 of only one list gets 0.016.</li>
+    <li><strong>Combine keyword and vector search (hybrid).</strong> For most company documents with product codes, names and special terms, this is better than either one alone. Merge the two result lists with reciprocal rank fusion (RRF) before re-ranking. RRF gives each document <code class="fx">1/(k + rank)</code> per list and adds these up. Here rank is its position in the list, and k is a constant, often 60. For example, a document in places 1 and 3 gets <code class="fx">1/61 + 1/63 ≈ 0.032</code>. A document in place 1 of only one list gets 0.016.</li>
     <li><strong>Typical gains</strong> (illustrative): adding a cross-encoder re-ranker to dense retrieval often improves nDCG@10 by several points. Fine-tuning an embedding model on a few thousand in-domain pairs often matters more than switching to a larger general model.</li>
   </ul>
 
@@ -652,5 +787,6 @@ print(choose_family(Task(shape="text", open_ended=True, data_must_stay_onprem=Tr
 </main>
 <script src="../assets/js/manifest.js"></script>
 <script src="../assets/js/site.js"></script>
+<script defer src="../assets/js/highlight.js"></script>
 </body>
 </html>

@@ -71,8 +71,42 @@
     </ul>
   </aside>
 
+  <h2>How the ideas on this page fit together</h2>
+
+  <p>
+    Think of what a search system does with a text. It stores one row per text, and each row holds one vector. At query
+    time it compares the query vector with every stored vector and returns the closest ones. Two things must be true for
+    this to work. Every text must become exactly one vector of a fixed size. And "close" must mean "similar in meaning".
+  </p>
+  <p>
+    The page takes these two requirements in order:
+  </p>
+  <ol>
+    <li><strong>Pooling</strong> solves the shape problem. It turns a variable number of token vectors into one vector.</li>
+    <li><strong>The attention mask</strong> keeps pooling honest. It stops filler tokens from changing the result.</li>
+    <li><strong>Anisotropy</strong> is the reason the second requirement fails for plain BERT. The shape is right, but
+      closeness does not yet mean similarity.</li>
+    <li><strong>The pipeline file</strong> shows where each step sits in the real model.</li>
+  </ol>
+  <p>
+    Keep one distinction in mind. Pooling and normalization are fixed arithmetic with nothing to learn. Meaningful
+    distances come from the weights of the encoder, and only training can change those.
+  </p>
+
   <h2>Pooling: three ways to turn many vectors into one</h2>
 
+  <p>
+    An encoder gives a different amount of output for every text. A 5-token text produces 5 vectors, and a 200-token text
+    produces 200. You cannot compare a stack of 5 vectors with a stack of 200 by one number. A database also cannot give
+    every row a different width. So you need a step that accepts any number of token vectors and always returns one vector
+    of the same size.
+  </p>
+  <p>
+    A common first guess is to join the token vectors end to end. That fails for two reasons. The result has a different
+    length for every text. And position 3 of one text would be compared with position 3 of another, although the words
+    there have nothing to do with each other. A useful summary must not depend on how many tokens there are or where a
+    word sits. Operations such as "take the average" or "take the largest value" have this property.
+  </p>
   <p>
     Pooling means combining n token vectors into one vector. For a text with 5 tokens, 5 vectors of
     384 numbers become 1 vector of 384 numbers. There are three standard ways:
@@ -91,6 +125,16 @@
     For models that compare texts, mean pooling usually works best. One detail matters: padding
     tokens must be left out of the average. Padding is filler, not content. It is added so that
     several texts can be processed together in one batch. The section after the animation explains why.
+  </p>
+  <p>
+    Why does a plain average work at all? Each token vector is contextual: the encoder already mixed in information from
+    the surrounding words. So the average is not a bag of isolated word meanings. It is the common direction of vectors
+    that each describe the word in this sentence. The average also has the same 384 positions as each input vector, so
+    the output size never changes.
+  </p>
+  <p>
+    The animation below shows the three options on one five-token sentence. Watch which token vectors feed each result:
+    one for CLS, all of them for mean and max. All three routes end in a vector of the same size.
   </p>
 
   <figure class="anim" id="fig-pool">
@@ -151,6 +195,11 @@
     });
   </script>
 
+  <p>
+    You should have seen that the three options differ only in which token vectors they read and how they combine them.
+    None of them has weights to train. The next section looks at the one detail of mean pooling that goes wrong in practice.
+  </p>
+
   <h2>Mean pooling done right: use the attention mask to skip padding</h2>
 
   <p>
@@ -159,11 +208,28 @@
     shorter text with [PAD] tokens. A plain average includes the vectors of those [PAD] tokens.
     How many there are depends on the longest text in the batch. So the same sentence gets a
     different embedding depending on <em>which other texts</em> it was processed with. The fix is
-    to average only the real tokens. This is called the <strong>masked mean</strong>:
+    to average only the real tokens. This is called the <strong>masked mean</strong>.
+  </p>
+  <p>
+    Why must texts in a batch have the same length at all? A GPU processes a batch as one rectangular block of numbers:
+    rows are texts, columns are token positions. A rectangle has no short rows, so short texts are filled up. The tokenizer
+    also returns a second rectangle of the same shape, the attention mask, that records which positions are real. The
+    encoder uses it so that real tokens do not attend to padding. Pooling must use it a second time, for the average.
+  </p>
+  <p>
+    The idea is a weighted average where every weight is 1 or 0. A real token votes with weight 1. A padding token votes
+    with weight 0, so it changes neither the sum nor the count. Dropping padding only from the sum is not enough: you must
+    also divide by the number of real tokens, not by the padded length.
   </p>
 
   <div class="formula">
     <div class="math">v = Σᵢ maskᵢ · hᵢ &nbsp;/&nbsp; Σᵢ maskᵢ</div>
+    <ul class="where">
+      <li><code class="fx">v</code> the sentence vector, with the same number of dimensions as one token vector</li>
+      <li><code class="fx">hᵢ</code> the vector the encoder returned for token i</li>
+      <li><code class="fx">maskᵢ</code> 1 if token i is real, 0 if it is padding</li>
+      <li><code class="fx">Σᵢ</code> "add up over all token positions i"; the bottom sum is the number of real tokens</li>
+    </ul>
     <div class="plain">
       <b>In plain words:</b> hᵢ is the vector of token i. maskᵢ is 1 for a real token and 0 for
       padding. The tokenizer returns these 1s and 0s as the <em>attention mask</em>. Multiply each
@@ -171,8 +237,15 @@
       Divide by the number of <em>real</em> tokens. The result v is the average of the actual
       content. (The special tokens [CLS] and [SEP] have mask value 1, so they are part of the average.) The model cards (documentation pages) in the sentence-transformers library, a popular
       Python library for these models, often show this same function.
+      Example with one dimension: token values 4 and 2, followed by two padding values of 9. The top is
+      1·4 + 1·2 + 0·9 + 0·9 = 6. The bottom is 1 + 1 + 0 + 0 = 2. So v = 6 / 2 = 3, the average of the two real tokens.
     </div>
   </div>
+
+  <p>
+    The animation below runs this on a two-token text that was padded to six positions. Watch the number the sum is
+    divided by: 6 in the wrong version, 2 in the correct one.
+  </p>
 
   <figure class="anim" id="fig-maskpool">
     <div class="fig-title">Animation · Masked mean pooling, step by step</div>
@@ -233,6 +306,11 @@
   </script>
 
   <p>
+    You should have seen two things. The plain mean is wrong, and it is wrong by a different amount in every batch. The
+    mask removes both problems, because the result now depends only on the text itself.
+  </p>
+
+  <p>
     Here is the same calculation with small numbers. Two real tokens have the vectors [1, 5] and
     [3, 1]. Two padding tokens both have the vector [9, 9]. The correct average is [2, 3]. The plain
     average is far away from it, because half of it is padding:
@@ -261,6 +339,11 @@ print("unit length:", unit.round(3))
   <h2>Why plain BERT gives bad sentence embeddings (anisotropy)</h2>
 
   <p>
+    Pooling gave every text one vector of the right size. The second requirement is still open: do close vectors mean
+    similar texts? Nothing in the pooling step can guarantee that. The average only passes on whatever geometry the token
+    vectors already have. So the question becomes what geometry BERT's token vectors have.
+  </p>
+  <p>
     Take plain BERT, with no extra training, and mean-pool its outputs. Then compare sentences with
     <strong>cosine similarity</strong>. That score is near 1 when two vectors point the same way,
     and near 0 when their directions are unrelated (<a href="../m01-math/dot-product-similarity.html">dot product and similarity (M1.2)</a>). The
@@ -280,13 +363,27 @@ print("unit length:", unit.round(3))
   <p>
     Two tiny vectors show the effect: a = [10, 1] and b = [10, −1]. Suppose the meaning is in the
     second number, where a and b are opposites. The first number is large and the same for every
-    sentence. The dot product is 10·10 + 1·(−1) = 99, and both vectors have length √101. So the cosine
-    is 99 / 101 ≈ 0.98, although the meanings are opposite. The large shared part hides the difference.
+    sentence. Cosine similarity is the dot product divided by the product of the two lengths.
+    The dot product is <code class="fx">10·10 + 1·(−1) = 99</code>. Each length is the square root of the sum of squares:
+    <code class="fx">√(10² + 1²) = √101</code>, so both vectors have length √101, and the product of the lengths is
+    <code class="fx">√101 · √101 = 101</code>. So the cosine
+    is <code class="fx">99 / 101 ≈ 0.98</code>, although the meanings are opposite. The large shared part hides the difference.
   </p>
   <p>
     This uneven use of directions is called <em>anisotropy</em>. It is why "use plain BERT for search"
     failed for years. BERT does capture a lot about what a sentence means. But that information is
     hidden in small differences between vectors, where a cosine score does not show it.
+  </p>
+
+  <p>
+    A comparison helps here. Imagine people standing far away from you in a field, all in roughly the same direction.
+    Pointing at any one of them, your arm barely moves. The people may stand far apart from each other, but the direction
+    from where you stand does not show it. Cosine similarity measures directions from the origin (the zero point) in the
+    same way. If every sentence vector shares a large common part, the origin is "far away" from all of them.
+  </p>
+  <p>
+    The animation below draws this in two dimensions. The left panel shows sentence vectors from plain BERT. The right
+    panel shows what training for similarity does to them. Compare how wide the angles between the lines are.
   </p>
 
   <figure class="anim" id="fig-cone">
@@ -333,7 +430,19 @@ print("unit length:", unit.round(3))
     });
   </script>
 
+  <p>
+    You should have seen narrow angles on the left and wide angles on the right. Cosine can only separate texts when the
+    angles between them differ, so only the right panel is usable for search. No pooling formula moves a vector out of the
+    cone. That takes a change to the encoder's weights.
+  </p>
+
   <h2>The full pipeline, as written in modules.json</h2>
+
+  <p>
+    So far the page treated pooling and normalization as separate ideas. A real model must run them in a fixed order,
+    and the code that loads the model must know that order. The model stores it in a small configuration file, so you
+    can check what a model does without reading its source code.
+  </p>
 
   <p>
     Models are shared as repositories of files on the Hugging Face website. The
@@ -483,6 +592,7 @@ print("MiniLM:\n", util.cos_sim(E, E).round(decimals=2))
 </main>
 <script src="../assets/js/manifest.js"></script>
 <script src="../assets/js/site.js"></script>
+<script defer src="../assets/js/highlight.js"></script>
 <script src="../assets/js/stepplayer.js"></script>
 </body>
 </html>

@@ -54,8 +54,40 @@
     </ul>
   </aside>
 
+  <h2>The gap between text and action, and how the page closes it</h2>
+
+  <p>
+    An LLM is a function from text to text. It has no network connection, no file system and no clock.
+    Its knowledge stops at the end of its training data. So it cannot know today's weather, the state of order 992, or the
+    content of a file on your disk. And if it writes "I have sent the email", no email has been sent.
+  </p>
+  <p>
+    The usual wrong first guess is that tool-using models have some extra component that executes things. They do not.
+    The solution is a division of work between two parts that already exist:
+  </p>
+  <ul>
+    <li><strong>The model decides.</strong> It reads the conversation and writes, as text, which function it wants and with which arguments.</li>
+    <li><strong>Your program acts.</strong> It reads that text, runs the real function, and writes the result back into the conversation.</li>
+  </ul>
+  <p>
+    A comparison: a customer in a restaurant cannot enter the kitchen. The customer reads the menu and writes an order.
+    The kitchen cooks it, and the plate comes back. Here the menu is the list of tool descriptions, the order is a JSON object,
+    and the kitchen is your code. The comparison holds on one more point: the kitchen may refuse an order.
+  </p>
+  <p>
+    The page builds on this in three layers. Tool calling is one such exchange. An agent is the same exchange in a loop, so that
+    the model can use one result to choose the next request. MCP and coding agents are that loop with standard plumbing and
+    specific tools.
+  </p>
+
   <h2>Function calling: the model writes a request, your code runs it</h2>
 
+  <p>
+    Two things must be true before the exchange can work. The model must know which functions exist, and your code must be
+    able to read the model's request without guessing. Both are solved with structured text. You describe each function in
+    JSON, and the model answers in JSON. JSON is used because a program can parse it reliably, which is not true of a sentence
+    such as "please look up Paris".
+  </p>
   <p>
     Here is how it works, step by step.
   </p>
@@ -77,6 +109,15 @@
     It learned this format in extra training, called fine-tuning (<a href="../m08-fine-tuning/instruction-tuning-sft.html">chat templates (M8.3)</a>).
     Many APIs also offer a strict mode. It allows only tokens that fit the schema (constrained decoding, <a href="../m11-llm-era/sampling-temperature-top-p.html">sampling (M11.1)</a>), so your code can always read the arguments.
     Everything else is the job of your code.
+  </p>
+  <p>
+    Why can the model use the result at all? When it runs again, the result is part of its input text, like any other
+    sentence in the conversation. The model has no channel to the function. It only sees a longer prompt.
+  </p>
+  <p>
+    The animation below follows one weather question through these steps. Watch the colors: the two blue boxes that start with "model" are text the model
+    wrote, the yellow box is your code running. Notice that the model appears twice, once to write the request and once to
+    write the answer.
   </p>
 
   <figure class="anim" id="fig-toolcall">
@@ -141,8 +182,22 @@
     });
   </script>
 
+  <p>
+    The animation showed two model runs with one function call between them. The only real execution happened in the yellow box, outside the model.
+  </p>
+
   <h2>The ReAct loop: an agent repeats tool calls until the task is done</h2>
 
+  <p>
+    One tool call is enough for "weather in Paris?". Many tasks need more, and the later calls depend on earlier results.
+    Take "what is the refund status for order 992?". The refund has its own ID, and that ID is stored in the order.
+    So you must fetch the order first, read the refund ID from it, and only then fetch the refund.
+    Nobody can write both calls in advance, because the second argument is unknown until the first result arrives.
+  </p>
+  <p>
+    The answer is to let the model choose one step at a time, and to show it each result before it chooses the next.
+    In code, that is a loop: call the model, run the tool it asked for, append the result, call the model again.
+  </p>
   <p>
     "Agent" sounds like a new kind of model, but it is not.
     It is the process above inside a while-loop.
@@ -164,9 +219,16 @@
     Your code runs the functions and keeps the <strong>transcript</strong>: the full record of all messages, tool calls and results so far. The transcript is the agent's memory.
   </p>
   <p>
+    The transcript matters because the model keeps no state between two calls. Each call starts from nothing and reads the
+    whole transcript again. What is not in the transcript does not exist for the model. That also explains the "reason" step:
+    a plan the model has written down is in the transcript, so the next round can read it and follow it.
+  </p>
+  <p>
     You can run the loop without any API.
     Below, a small function plays the role of the model. It gets the transcript and returns text, as a real model does.
-    Everything else is the real loop:
+    Everything else is the real loop.
+    The fake model looks for two words in the transcript to see how far the task is: <code>refund_id</code> and <code>eta_days</code>.
+    A real model makes the same decision by reading the text. Watch the last three lines of the loop: parse, run, append.
   </p>
 
 <pre data-run><code>import json
@@ -195,6 +257,15 @@ for step in range(5):                            # the limit on the number of ro
 #&gt; model: {"tool": "get_refund", "args": {"id": 77}}
 #&gt; model: Your refund arrives within 2 days.
 </code></pre>
+
+  <p>
+    The output shows three model calls. The second call asked for the refund only because the first result, which contains
+    <code>refund_id</code>, was already in the transcript. A real model would read the number 77 from that result. The fake model has it written in.
+  </p>
+  <p>
+    The animation below shows the same run as a growing transcript. Blue lines are text the model
+    writes, yellow lines are results that your code adds, and the green line is the final answer. Watch how the second blue line uses a fact from the yellow line above it: refund number 77.
+  </p>
 
   <figure class="anim" id="fig-react">
     <div class="fig-title">Animation · One ReAct run, step by step</div>
@@ -254,8 +325,18 @@ for step in range(5):                            # the limit on the number of ro
     });
   </script>
 
+  <p>
+    The run ended when the model wrote an answer instead of a call. Nothing else marks the end of an agent's work, which is
+    why the limits in the last step belong in your code.
+  </p>
+
   <h2>What goes wrong with agents</h2>
 
+  <p>
+    A single LLM call can be wrong once, and a person reads the result. A loop changes that in two ways.
+    The model's output is now executed, not only read. And each round builds on the rounds before it, so a mistake is fed back in as input.
+    Nobody checks the steps in between unless your code does.
+  </p>
   <p>
     Agents have problems that a single LLM call does not have:
   </p>
@@ -281,13 +362,45 @@ for step in range(5):                            # the limit on the number of ro
     </li>
   </ul>
   <p>
-    These guards belong in the loop code. The project at the end of this page has two of them: a limit on rounds, and errors sent back as observations.
+    The third problem has simple arithmetic behind it. A task succeeds only if every step succeeds, so the chances multiply:
+  </p>
+
+  <div class="formula">
+    <div class="math">P(task succeeds) = p<sup>n</sup></div>
+    <ul class="where">
+      <li><code class="fx">p</code> the probability that one step is correct, assumed equal for every step</li>
+      <li><code class="fx">n</code> the number of steps in the task</li>
+    </ul>
+    <div class="plain">
+      <b>In plain words:</b> multiply the success chance of one step by itself, once per step.
+      Example with p = 0.95 (illustrative): 3 steps give 0.95³ ≈ 0.86, and 10 steps give 0.95¹⁰ ≈ 0.60.
+      A step that is right 19 times out of 20 still makes a 10-step task fail 4 times out of 10.
+    </div>
+  </div>
+
+  <p>
+    The formula assumes that a wrong step is never repaired. Checks between steps break that assumption in your favor,
+    because a caught error can be retried. That is why checking results helps more than a longer prompt.
+  </p>
+  <p>
+    These guards belong in the loop code.
+    A prompt can ask the model to stop after ten rounds, but the model may not follow it. A counter in a <code>for</code> loop always does. The project at the end of this page has two of them: a limit on rounds, and errors sent back as observations.
     The design side is in <a href="../a1-llm-applications/agents.html#eval">Agents &amp; Tool Use (A1.3)</a>: how to test an agent, which checks to put around it, and how to limit the damage of a manipulated agent.
     <a href="../a1-llm-applications/context-engineering.html">Context Engineering for Agents (A1.4)</a> shows how to keep the transcript small.
   </p>
 
   <h2>MCP: one standard way to connect tools</h2>
 
+  <p>
+    So far, each tool was a Python function inside your own program. That does not scale across applications.
+    Suppose you write a tool that queries your issue tracker. A chat application, an editor and a command-line agent each
+    expect tools in their own format, so you would write the same connection three times. With M applications and N tools,
+    that is up to <code class="fx">M × N</code> connections.
+  </p>
+  <p>
+    A shared protocol reduces this to <code class="fx">M + N</code>: each application speaks the protocol once, and each tool
+    is wrapped once. USB did the same for devices and computers.
+  </p>
   <p>
     <strong>MCP (Model Context Protocol)</strong> is an open standard for connecting tools and data to LLM applications.
     You write a connection once, as a program called an MCP server. Then any application that supports MCP can use it.
@@ -309,7 +422,11 @@ for step in range(5):                            # the limit on the number of ro
   <p>
     A coding agent is a program that changes code for you when you describe the task.
     It is the ReAct loop with file and shell tools: read file, edit file, run command, search.
+    Code suits this loop well, because a program gives clear feedback. A test passes or fails, and the error message is text
+    that the model can read as its next observation.
     It also needs a way to find the relevant code, because most real codebases do not fit in one context window.
+    If the wrong files are in the prompt, the model edits code it has not seen and guesses the rest.
+    There are two common ways to find the right files.
     Cursor turns the code into vectors ahead of time and searches for similar ones (as in RAG, M12.1).
     In Claude Code, the model itself searches step by step with tools such as grep and file reads (agentic search).
   </p>
@@ -333,12 +450,12 @@ for step in range(5):                            # the limit on the number of ro
       <li>
         Each ReAct step is a full LLM call, and its prompt is the <em>entire transcript so far</em>.
         So a 10-step task can cost far more than 10× a single call, because the model reads the early text again at every step.
-        Example: the first prompt has 1,000 tokens, and each step adds 500. Over 10 steps the model reads 1,000 + 1,500 + … + 5,500 = 32,500 tokens, not 10,000.
+        Example: the first prompt has 1,000 tokens, and each step adds 500. Over 10 steps the model reads <code class="fx">1,000 + 1,500 + … + 5,500 = 32,500</code> tokens, not 10,000.
         Prompt caching reduces this cost: the provider stores the work for the part of the prompt that did not change (M11.2).
       </li>
       <li>
         Long tasks fail more often.
-        If each step succeeds with probability 0.95, all 10 steps of a task succeed only <strong>0.95¹⁰ ≈ 60%</strong> of the time.
+        If each step succeeds with probability 0.95, all 10 steps of a task succeed only <strong><code class="fx">0.95¹⁰ ≈ 60%</code></strong> of the time.
         So keep runs short and check the result of each step. This helps more than a better prompt.
       </li>
       <li>
@@ -458,6 +575,7 @@ print(agent("What's our refund window, and what's 14 days in hours?"))
 </main>
 <script src="../assets/js/manifest.js"></script>
 <script src="../assets/js/site.js"></script>
+<script defer src="../assets/js/highlight.js"></script>
 <script src="../assets/js/stepplayer.js"></script>
 </body>
 </html>

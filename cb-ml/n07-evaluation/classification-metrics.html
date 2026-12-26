@@ -55,6 +55,35 @@
     </ul>
   </aside>
 
+  <h2>The idea behind every metric on this page</h2>
+
+  <p>
+    Evaluating a classifier means comparing two lists: the labels people gave and the labels the model gave. Pick one class,
+    for example "fraud". Every item then lands in one of four outcomes. The model caught a real fraud (true positive). It raised
+    a false alarm (false positive). It missed a real fraud (false negative). Or it correctly left a normal item alone (true negative).
+  </p>
+  <p>
+    A metric is a fraction built from these four counts. The top of the fraction is nearly always "what the model got right".
+    The bottom is the question you ask. Divide the catches by everything the model flagged, and you learn how far to trust a flag.
+    Divide the same catches by everything that really was fraud, and you learn how much fraud slips through. One fraction cannot
+    answer both questions. That is why the page has many metrics, and why you report more than one.
+  </p>
+  <p>
+    The usual first guess is one number for everything: the share of correct labels (accuracy). It fails when classes differ in
+    size or when mistakes differ in cost. Most real tasks have both problems. The first sections show this failure with numbers.
+  </p>
+  <p>
+    Two more ideas go beyond counting labels:
+  </p>
+  <ul>
+    <li><strong>A label comes from a score and a threshold.</strong> The model outputs a score, and a cut-off turns it into a label. Move the cut-off and all four counts change. So some metrics judge the scores themselves, over all possible cut-offs.</li>
+    <li><strong>A score that ranks well can still be a poor probability.</strong> Calibration metrics check whether "0.8" really means "right 80% of the time".</li>
+  </ul>
+  <p>
+    The pipeline below follows this order. Save the scores. Count the outcomes. Turn the counts into fractions per class. Judge
+    the ranking. Judge the probabilities. Then fix one threshold, using what each mistake costs.
+  </p>
+
   <h2>Pipeline at a glance</h2>
 
   <div class="flow" role="list" aria-label="Classification evaluation pipeline">
@@ -130,6 +159,11 @@ np.savez("preds_gs-intent-v3.npz", proba=proba, y_true=y_true)   # saved once, r
   <h2>Confusion matrix</h2>
 
   <p>
+    One overall score says how often the model is wrong. It does not say <em>which</em> mistakes it makes. A fraud ticket sent to
+    billing and a billing ticket sent to shipping are different problems with different fixes. The confusion matrix keeps them
+    apart. It is a table with one row per true class and one column per predicted class, and each cell holds a count.
+  </p>
+  <p>
     <strong>Measures:</strong> how many items fall in each (true class, predicted class) pair. Every metric on
     this page is computed from it, except the ones that use probabilities. Rows are gold labels and columns are
     predictions, which is scikit-learn's convention. The running example is 100 support tickets in three classes. The first row says: of 80 real billing tickets,
@@ -144,14 +178,35 @@ np.savez("preds_gs-intent-v3.npz", proba=proba, y_true=y_true)   # saved once, r
     <tr><td>predicted total</td><td>86</td><td>12</td><td>2</td><td>100</td></tr>
   </table>
 
+  <p>
+    Read a row to see what happened to one true class. Read a column to see what the model put under one label. The diagonal
+    (76, 9, 1) holds the correct predictions. Every other cell is one specific mistake. The two largest are the 6 shipping tickets
+    and the 4 fraud tickets that the model sent to billing. The fraud row is the alarming one: 4 of 5 fraud tickets were missed.
+  </p>
+
   <h3>Accuracy, and when it misleads</h3>
   <p><strong>Measures:</strong> the share of items the model labels correctly.</p>
+  <p>
+    Accuracy answers the simplest question: how often is the model right? It gives every item one vote and treats every mistake
+    as equally bad. That works on balanced data. The example after the formula shows where it stops working.
+  </p>
   <div class="formula">
     <div class="math">accuracy = Σ<sub>k</sub> C<sub>kk</sub> / N = (TP + TN) / N in the binary case</div>
+    <ul class="where">
+      <li><code class="fx">C<sub>kk</sub></code> the cell in row k and column k: items of class k that were predicted as k</li>
+      <li><code class="fx">Σ<sub>k</sub></code> "add up over all classes k", so the top is the sum of the diagonal</li>
+      <li><code class="fx">N</code> the number of items in the test set</li>
+      <li><code class="fx">TP, TN</code> true positives and true negatives, the two diagonal cells when there are only two classes</li>
+    </ul>
     <div class="plain"><b>In plain words:</b> add up the diagonal of the matrix (the correct predictions) and divide by the number of items N. With only two classes, the correct ones are the true positives (TP) and the true negatives (TN).</div>
   </div>
-  <p><strong>By hand:</strong> (76 + 9 + 1) / 100 = <strong>0.86</strong>. A model that always answers "billing" scores 0.80.</p>
+  <p><strong>By hand:</strong> <code class="fx">(76 + 9 + 1) / 100</code> = <strong>0.86</strong>. A model that always answers "billing" scores 0.80.</p>
   <p><strong>Misleads when:</strong> classes are imbalanced. Take a binary fraud task with 10 frauds in 1,000 items. A model that always says "not fraud" gets 99% accuracy and catches zero frauds. Use accuracy only when classes are roughly balanced and every error costs the same.</p>
+  <p>
+    The reason is the one-vote-per-item rule. The largest class has the most votes, so it decides the result. In the ticket
+    example, 80 billing tickets outvote 5 fraud tickets. The model finds 1 fraud ticket in 5, and accuracy still reads 0.86.
+    The next section gives each class its own score, so a small class can no longer hide.
+  </p>
 
   <h2>Per-class P / R / F</h2>
 
@@ -162,8 +217,31 @@ np.savez("preds_gs-intent-v3.npz", proba=proba, y_true=y_true)   # saved once, r
     <strong>true negative</strong> (TN) is a normal ticket that was not labeled fraud.
   </p>
 
+  <p>
+    The two kinds of mistake lead to two questions. A reviewer who opens the fraud queue asks: "How many of these flags are
+    real?" That is precision, and false alarms lower it. The risk owner asks: "How much of the real fraud reached the queue?"
+    That is recall, and misses lower it. Both fractions have the true positives on top. Only the bottom differs.
+  </p>
+  <p>
+    The two pull against each other. A model that flags every ticket finds all fraud, so recall is 1.0, but almost every flag is
+    a false alarm. A model that flags only its single surest ticket has high precision and finds almost nothing. So you cannot
+    optimize one of them alone. You need both numbers, or one number that stays low when either is low.
+  </p>
+  <p>
+    That number is the F-score. The plain average would be a poor choice. With P = 1.0 and R = 0.1, the plain average is 0.55,
+    which looks acceptable for a model that misses 90% of the fraud. The harmonic mean used by F1 gives 0.18.
+  </p>
+
   <div class="formula">
     <div class="math">P = TP / (TP + FP)&nbsp;&nbsp; R = TP / (TP + FN)&nbsp;&nbsp; F<sub>1</sub> = 2PR / (P + R)&nbsp;&nbsp; F<sub>β</sub> = (1 + β²) PR / (β²P + R)</div>
+    <ul class="where">
+      <li><code class="fx">TP</code> items of the class that the model labeled with the class (hits)</li>
+      <li><code class="fx">FP</code> items of other classes that the model labeled with the class (false alarms)</li>
+      <li><code class="fx">FN</code> items of the class that the model labeled as something else (misses)</li>
+      <li><code class="fx">TP + FP</code> everything the model labeled with the class: one column total of the matrix</li>
+      <li><code class="fx">TP + FN</code> everything that really is the class: one row total, the support</li>
+      <li><code class="fx">β</code> how many times more recall counts than precision; β = 1 gives F1</li>
+    </ul>
     <div class="plain"><b>Precision</b> (P): of the items we labeled class k, the share that really are k (one column of the matrix). <b>Recall</b> (R): of the items that really are k, the share we found (one row). F1 combines them with the harmonic mean, an average that stays low if either number is low. P = 1.0 and R = 0.1 give an F1 of only 0.18. <b>F<sub>β</sub></b> counts recall β times as much as precision. Use F<sub>2</sub> when misses are costly and F<sub>0.5</sub> when false alarms are costly.</div>
   </div>
 
@@ -213,15 +291,28 @@ f2_fraud = fbeta_score(y_true, y_pred, beta=2, labels=["fraud"], average=None)</
   <h3>Macro vs micro vs weighted averaging</h3>
 
   <p>You now have one F1 per class and often want a single number. There are three common ways to average them, and they can give very different results.</p>
+  <p>
+    The three ways differ in who gets one vote. Macro gives one vote to each <em>class</em>, so fraud with 5 tickets weighs as much
+    as billing with 80. Micro gives one vote to each <em>item</em>, so billing weighs 16 times as much as fraud. Weighted sits
+    close to micro: it averages the class scores, but in proportion to class size. None of them is the correct one. Choose the one
+    that matches what you care about, and say which one you report.
+  </p>
 
   <div class="formula">
     <div class="math">macro-F1 = (1/K) Σ<sub>k</sub> F1<sub>k</sub>&nbsp;&nbsp; weighted-F1 = Σ<sub>k</sub> (n<sub>k</sub>/N) F1<sub>k</sub>&nbsp;&nbsp; micro-F1 = F1 of pooled TP, FP, FN</div>
+    <ul class="where">
+      <li><code class="fx">K</code> the number of classes</li>
+      <li><code class="fx">F1<sub>k</sub></code> the F1 of class k, from the per-class table</li>
+      <li><code class="fx">n<sub>k</sub></code> the number of gold items of class k (its support)</li>
+      <li><code class="fx">N</code> the number of items, so n<sub>k</sub>/N is the share of class k</li>
+      <li><code class="fx">pooled TP, FP, FN</code> the hits, false alarms and misses of all classes added together</li>
+    </ul>
     <div class="plain"><b>Macro</b>: every class counts equally. <b>Weighted</b>: each class counts by its number of items (support), so the largest class decides most of the result. <b>Micro</b>: first add up the TP, FP and FN of all classes, then compute one F1, so every item counts equally. When each item has exactly one label (single-label multiclass), micro-F1 equals accuracy. K is the number of classes.</div>
   </div>
 
   <p>
-    <strong>By hand</strong> on the 3-class matrix: macro-F1 = (0.916 + 0.667 + 0.286) / 3 = <strong>0.623</strong>.
-    Weighted-F1 = 0.80 × 0.916 + 0.15 × 0.667 + 0.05 × 0.286 = <strong>0.847</strong>. Micro-F1 = accuracy =
+    <strong>By hand</strong> on the 3-class matrix: macro-F1 = <code class="fx">(0.916 + 0.667 + 0.286) / 3</code> = <strong>0.623</strong>.
+    Weighted-F1 = <code class="fx">0.80 × 0.916 + 0.15 × 0.667 + 0.05 × 0.286</code> = <strong>0.847</strong>. Micro-F1 = accuracy =
     <strong>0.860</strong>. The always-billing baseline gets micro-F1 0.80 but macro-F1 0.296. Micro and weighted
     suggest the model is a little better than the baseline. Macro shows that fraud and shipping are handled badly.
     If every class matters, lead with macro-F1 and show the per-class table as evidence.
@@ -235,16 +326,37 @@ f2_fraud = fbeta_score(y_true, y_pred, beta=2, labels=["fraud"], average=None)</
   <h3>Balanced accuracy, MCC and Cohen's kappa</h3>
 
   <p>With imbalanced classes, a model that always predicts the big class gets high accuracy. These three single numbers do not reward it.</p>
+  <p>
+    Each one repairs accuracy in a different way:
+  </p>
+  <ul>
+    <li><strong>Balanced accuracy</strong> computes recall per class and then averages. A class with 5 items counts as much as one with 80. "Always billing" has recall 1, 0 and 0 on the three ticket classes, so it scores 0.33.</li>
+    <li><strong>MCC</strong> treats the gold labels and the predictions as two columns of 0s and 1s. It asks how strongly the two columns move together. It is high only when the model does well on the positives <em>and</em> on the negatives.</li>
+    <li><strong>Cohen's kappa</strong> starts from accuracy and subtracts the part that luck alone would produce. Luck here means two labelers who use each label as often as the model and the gold set do, but assign the labels at random.</li>
+  </ul>
 
   <div class="formula">
     <div class="math">balanced acc = (1/K) Σ<sub>k</sub> R<sub>k</sub>&nbsp;&nbsp; MCC = (TP·TN − FP·FN) / √((TP+FP)(TP+FN)(TN+FP)(TN+FN))&nbsp;&nbsp; κ = (p<sub>o</sub> − p<sub>e</sub>) / (1 − p<sub>e</sub>)</div>
+    <ul class="where">
+      <li><code class="fx">R<sub>k</sub></code> the recall of class k; K is the number of classes</li>
+      <li><code class="fx">TP, TN, FP, FN</code> the four cells of the binary confusion matrix</li>
+      <li><code class="fx">√(…)</code> the square root of the product of the two column totals and the two row totals; it scales MCC into the range −1 to 1</li>
+      <li><code class="fx">p<sub>o</sub></code> the observed agreement between model and gold, which is the accuracy</li>
+      <li><code class="fx">p<sub>e</sub></code> the agreement expected by luck, computed from how often each side uses each label</li>
+    </ul>
     <div class="plain"><b>Balanced accuracy</b> is the mean recall over classes (macro recall). The <b>Matthews correlation coefficient (MCC)</b> measures how closely predictions and true labels go together (their correlation). +1 is perfect, 0 is no better than chance, and −1 is always wrong. It uses all four counts and also has a multiclass version. <b>Cohen's kappa (κ)</b> is agreement beyond chance: p<sub>o</sub> is the observed agreement and p<sub>e</sub> the agreement expected by luck. <a href="eval-design-and-gold-sets.html">Designing an Evaluation &amp; Gold Sets (N7.1)</a> uses it to compare two annotators. Here the model takes the place of one annotator and the gold labels the other.</div>
   </div>
   <p>
-    <strong>By hand</strong>, binary fraud (TP 8, FN 2, FP 20, TN 970): balanced accuracy = (0.80 + 970/990)/2 = 0.890.
-    MCC = (8·970 − 20·2)/√(28·10·990·972) = 7720/16415 = <strong>0.470</strong>, and κ = 0.412. The always-negative
+    <strong>By hand</strong>, binary fraud (TP 8, FN 2, FP 20, TN 970): balanced accuracy = <code class="fx">(0.80 + 970/990)/2</code> = 0.890.
+    MCC = <code class="fx">(8·970 − 20·2)/√(28·10·990·972)</code> = 7720/16415 = <strong>0.470</strong>, and κ = 0.412. The always-negative
     model gets accuracy 0.99, balanced accuracy 0.50 and MCC 0. (scikit-learn returns MCC 0 when a denominator term is zero.)
     On the 3-class matrix: balanced accuracy 0.583, MCC 0.533, κ 0.522.
+  </p>
+  <p>
+    The κ step in full, for the binary example. Model and gold agree on 978 of 1,000 items, so p<sub>o</sub> = 0.978. The model says
+    "fraud" for 2.8% of items and gold for 1.0%. By luck both say "fraud" in <code class="fx">0.028 × 0.010 = 0.0003</code> of cases and
+    both say "normal" in <code class="fx">0.972 × 0.990 = 0.9623</code>. So p<sub>e</sub> = 0.9626, and
+    <code class="fx">κ = (0.978 − 0.9626) / (1 − 0.9626) = 0.412</code>. Almost all of the 97.8% agreement was available by luck.
   </p>
   <p><strong>Misleads when:</strong> you show MCC or κ to stakeholders: both are hard to explain and say nothing about business cost. Balanced accuracy ignores precision entirely. A model that labels many normal items as a rare class can still score well on it.</p>
 
@@ -286,8 +398,21 @@ print("MCC of 'never fraud'", round(matthews_corrcoef(yt, np.zeros_like(yt)), 3)
     <tr><td>t3</td><td>billing, urgent</td><td>billing</td></tr>
   </table>
 
+  <p>
+    The multiclass metrics do not carry over directly, because a prediction is now a set of labels, and a set can be partly right.
+    Ticket t1 has one of its two labels. Is that a hit or a miss? Each metric below gives a different answer. Subset accuracy
+    calls it a miss. Hamming loss counts single cells of the table, so t1 is two right cells and one wrong cell. Samples-F1 gives
+    t1 partial credit.
+  </p>
+
   <div class="formula">
     <div class="math">subset acc = (1/N) Σ<sub>i</sub> 1[Ŷ<sub>i</sub> = Y<sub>i</sub>]&nbsp;&nbsp; Hamming loss = (1/(N·L)) Σ<sub>i</sub> |Ŷ<sub>i</sub> Δ Y<sub>i</sub>|&nbsp;&nbsp; samples-F1 = (1/N) Σ<sub>i</sub> F1(Ŷ<sub>i</sub>, Y<sub>i</sub>)</div>
+    <ul class="where">
+      <li><code class="fx">N, L</code> the number of items and the number of labels, so N·L is the number of cells in the table</li>
+      <li><code class="fx">Y<sub>i</sub>, Ŷ<sub>i</sub></code> the gold label set and the predicted label set of item i</li>
+      <li><code class="fx">1[…]</code> 1 if the statement inside is true, 0 if not</li>
+      <li><code class="fx">|Ŷ<sub>i</sub> Δ Y<sub>i</sub>|</code> the number of labels that are in one of the two sets but not in both: the wrong cells of row i</li>
+    </ul>
     <div class="plain"><b>Subset accuracy</b> counts items whose label set is fully right. <b>Hamming loss</b> is the share of wrong cells in the table, so lower is better. <b>Samples-F1</b> computes F1 for each item and averages. Y<sub>i</sub> is the gold label set of item i and Ŷ<sub>i</sub> the predicted set. <b>Δ</b> counts labels wrongly added plus labels missed. L is the number of labels. Micro and macro averaging work per label column, as in the multiclass case.</div>
   </div>
 
@@ -334,11 +459,33 @@ Yh_test = (proba_test &gt;= thresholds).astype(int)</code></pre>
     Threshold-free metrics instead score how well the model <em>ranks</em> positives above negatives: do the real fraud tickets get
     higher scores than the normal ones? Use them to compare models before you have chosen a threshold.
   </p>
+  <p>
+    Picture the test items sorted by score, highest first. A threshold is a line drawn through this list. Everything above the
+    line is predicted positive. A low line catches more positives and also more false alarms. Each position of the line gives a
+    different confusion matrix. So an F1 at threshold 0.5 describes one line, not the model. Two models can have the same ranking
+    quality and differ only in where their best line sits.
+  </p>
+  <p>
+    To compare the models themselves, judge the sorted list. In a perfect list, every positive stands above every negative, and
+    some line separates them without a mistake. The metrics below measure how close the list comes to that.
+  </p>
 
   <h3>ROC-AUC</h3>
   <p><strong>Measures:</strong> the chance that a random positive gets a higher score than a random negative. 0.5 is random guessing and 1.0 is a perfect ranking. The name comes from a plot: the Area Under the Receiver Operating Characteristic curve (ROC-AUC). That curve shows the share of positives caught (true positive rate, TPR) against the share of negatives wrongly flagged (false positive rate, FPR) as the threshold moves.</p>
+  <p>
+    To draw the curve, start with the line above every item. Nothing is flagged, so TPR and FPR are both 0. Now move the line
+    down one item at a time. Each positive you pass moves the curve up. Each negative moves it to the right. A perfect ranking
+    passes all positives first, so the curve goes straight up to TPR = 1 and the area under it is 1. A random ranking climbs along
+    the diagonal, with area 0.5. Counting pairs, as in the formula, gives the same number as the area and is easier by hand.
+  </p>
   <div class="formula">
     <div class="math">AUC = P(s(x<sup>+</sup>) &gt; s(x<sup>−</sup>)),&nbsp; TPR = TP/(TP+FN),&nbsp; FPR = FP/(FP+TN)</div>
+    <ul class="where">
+      <li><code class="fx">s(x)</code> the score the model gives to item x</li>
+      <li><code class="fx">x<sup>+</sup>, x<sup>−</sup></code> a positive item and a negative item, both picked at random</li>
+      <li><code class="fx">TPR</code> true positive rate: the share of all positives above the threshold. It is the same as recall</li>
+      <li><code class="fx">FPR</code> false positive rate: the share of all negatives above the threshold</li>
+    </ul>
     <div class="plain">P(…) means "the probability that". s(x) is the model's score for an item, x<sup>+</sup> is a random positive and x<sup>−</sup> a random negative.</div>
   </div>
   <p><strong>By hand:</strong> six items, ranked by score from highest, have labels 1, 0, 1, 0, 0, 1. Count the (positive, negative) pairs in the right order. The first positive beats 3 negatives, the second beats 2 and the last beats 0. That is 5 of 9 pairs, so AUC = <strong>0.556</strong>.</p>
@@ -346,17 +493,33 @@ Yh_test = (proba_test &gt;= thresholds).astype(int)</code></pre>
 
   <h3>PR-AUC and average precision</h3>
   <p><strong>Measures:</strong> how high precision stays while you lower the threshold to find more positives. It is the area under the precision-recall curve (PR-AUC). The usual way to compute it is average precision (AP). Sort items by score. At each positive in the list, take the precision so far. Then average these values.</p>
+  <p>
+    ROC looks at each class on its own: which share of the positives, and which share of the negatives, is above the line?
+    Precision looks at the flagged pile: which share of it is real? That is what a reviewer experiences. When positives are rare,
+    the pile fills with false alarms long before the FPR moves visibly. So the precision-recall view shows a weakness that ROC hides.
+  </p>
   <div class="formula">
     <div class="math">AP = Σ<sub>n</sub> (R<sub>n</sub> − R<sub>n−1</sub>) · P<sub>n</sub></div>
+    <ul class="where">
+      <li><code class="fx">n</code> a position in the list sorted by score; n = 1 is the highest score</li>
+      <li><code class="fx">P<sub>n</sub>, R<sub>n</sub></code> precision and recall when the top n items are flagged</li>
+      <li><code class="fx">R<sub>n</sub> − R<sub>n−1</sub></code> the recall gained at position n. It is 0 for a negative, so only positives add to the sum</li>
+    </ul>
     <div class="plain">R<sub>n</sub> and P<sub>n</sub> are recall and precision after the first n items of the list. A random model's AP equals the share of positives, called prevalence, not 0.5. With 1% positives, that is 0.01. An AP of 0.30 is then far better than random, which you would not see from ROC-AUC.</div>
   </div>
-  <p><strong>By hand:</strong> same ranking 1, 0, 1, 0, 0, 1. Positives appear at ranks 1, 3 and 6, with precision 1/1, 2/3 and 3/6. Each adds 1/3 recall. AP = (1 + 0.667 + 0.5)/3 = <strong>0.722</strong>. The random baseline is 0.5 (3 positives in 6).</p>
+  <p><strong>By hand:</strong> same ranking 1, 0, 1, 0, 0, 1. Positives appear at ranks 1, 3 and 6, with precision 1/1, 2/3 and 3/6. Each adds 1/3 recall. AP = <code class="fx">(1 + 0.667 + 0.5)/3</code> = <strong>0.722</strong>. The random baseline is 0.5 (3 positives in 6).</p>
   <p><strong>Misleads when:</strong> the positive rate (prevalence) on the test set differs from production. AP depends on prevalence, so a balanced test set overstates it. Drawing straight lines between the points of the curve (trapezoidal interpolation) also often gives a value that is too high, so prefer <code>average_precision_score</code> over <code>auc(recall, precision)</code>.</p>
 
   <h3>Top-k accuracy</h3>
   <p><strong>Measures:</strong> the share of items whose gold label is among the k highest-scored classes. Use it when the user interface (UI) shows a shortlist. Examples: suggested tags, a "did you mean" menu, or an agent picking among the top 3 intents.</p>
   <div class="formula">
     <div class="math">top-k acc = (1/N) Σ<sub>i</sub> 1[y<sub>i</sub> ∈ top<sub>k</sub>(s<sub>i</sub>)]</div>
+    <ul class="where">
+      <li><code class="fx">y<sub>i</sub></code> the gold label of item i</li>
+      <li><code class="fx">s<sub>i</sub></code> the scores the model gave item i, one per class</li>
+      <li><code class="fx">top<sub>k</sub>(s<sub>i</sub>)</code> the k classes with the highest scores</li>
+      <li><code class="fx">∈</code> "is one of"</li>
+    </ul>
     <div class="plain">1[…] counts 1 if the statement inside is true and 0 if not. So count the items whose gold label y<sub>i</sub> is in the top k, and divide by N.</div>
   </div>
   <p><strong>By hand:</strong> 4 tickets have their gold label at positions 1, 3, 2 and 1 of the ranked classes. Top-1 = 2/4 = 0.5, top-2 = 3/4 = 0.75, top-3 = 1.0.</p>
@@ -397,31 +560,69 @@ prec, rec, pr_thr = precision_recall_curve(y_fraud, score_fraud)</code></pre>
     number it gives is often poorly calibrated too.
     The fixes adjust the probabilities after training (temperature scaling, isotonic regression) and are in <a href="../n02-classification/imbalance-thresholds-calibration.html">N2.6</a>.
   </p>
+  <p>
+    Calibration is a different property from ranking. ROC-AUC and AP look only at the order of the scores. Suppose you halve
+    every score. The order stays the same, so both metrics stay the same. Yet every probability is now wrong. A model can
+    therefore separate the classes well and still mislead anyone who reads its 0.9 as "90% sure".
+  </p>
+  <p>
+    The three metrics below look at the values. Log loss and the Brier score reward two things at once: good separation and honest
+    probabilities. ECE measures only the second.
+  </p>
 
   <h3>Log loss (cross-entropy)</h3>
   <p><strong>Measures:</strong> the average negative log of the probability the model gave the true class. It punishes confident mistakes heavily.</p>
+  <p>
+    Every item pays a penalty, and the penalty depends on one number: the probability the model gave to the class that turned out
+    to be true. A high probability costs almost nothing. A probability near 0 means the model called the truth nearly impossible,
+    and that costs a lot. The function −log has this shape, which is why the formula uses it.
+  </p>
   <div class="formula">
     <div class="math">log loss = −(1/N) Σ<sub>i</sub> log p<sub>i</sub>(y<sub>i</sub>)</div>
+    <ul class="where">
+      <li><code class="fx">y<sub>i</sub></code> the true class of item i</li>
+      <li><code class="fx">p<sub>i</sub>(y<sub>i</sub>)</code> the probability the model gave to that true class</li>
+      <li><code class="fx">log</code> the natural logarithm; the log of a number between 0 and 1 is negative</li>
+      <li><code class="fx">−(1/N) Σ<sub>i</sub></code> average over the N items, with the sign flipped so the result is 0 or more</li>
+    </ul>
     <div class="plain">p<sub>i</sub>(y<sub>i</sub>) is the probability the model gave to the correct class of item i. A probability of 1 costs 0, 0.5 costs 0.69 and 0.01 costs 4.6. Lower is better.</div>
   </div>
-  <p><strong>By hand:</strong> binary labels 1, 0, 1, 0 get predicted P(positive) 0.9, 0.2, 0.6, 0.7. The probabilities of the true class are 0.9, 0.8, 0.6, 0.3. Log loss = −(ln 0.9 + ln 0.8 + ln 0.6 + ln 0.3)/4 = <strong>0.511</strong>. The one confident miss (0.3 on the truth) contributes over half.</p>
+  <p><strong>By hand:</strong> binary labels 1, 0, 1, 0 get predicted P(positive) 0.9, 0.2, 0.6, 0.7. The probabilities of the true class are 0.9, 0.8, 0.6, 0.3. Log loss = <code class="fx">−(ln 0.9 + ln 0.8 + ln 0.6 + ln 0.3)/4</code> = <strong>0.511</strong>. The one confident miss (0.3 on the truth) contributes over half.</p>
   <p><strong>Misleads when:</strong> a few gold items have wrong labels and the model confidently predicts the right answer for them; those few items decide most of the average. Log loss also has no upper limit: one probability of 1e-9 on the true class can outweigh everything else. scikit-learn clips probabilities to limit this.</p>
 
   <h3>Brier score</h3>
   <p><strong>Measures:</strong> the mean squared error between the predicted probability and the 0/1 outcome. One item can add at most 1, so a single confident error weighs less than in log loss. Lower is better.</p>
   <div class="formula">
     <div class="math">Brier = (1/N) Σ<sub>i</sub> (p<sub>i</sub> − y<sub>i</sub>)²</div>
+    <ul class="where">
+      <li><code class="fx">p<sub>i</sub></code> the predicted probability that item i is positive</li>
+      <li><code class="fx">y<sub>i</sub></code> what happened: 1 if item i is positive, 0 if not</li>
+      <li><code class="fx">N</code> the number of items</li>
+    </ul>
+    <div class="plain"><b>In plain words:</b> for each item, take the gap between the predicted probability and the outcome, square it, and average. A prediction of 0.9 costs 0.01 if the item is positive and 0.81 if it is negative.</div>
   </div>
-  <p><strong>By hand:</strong> the same four items give (0.1² + 0.2² + 0.4² + 0.7²)/4 = (0.01 + 0.04 + 0.16 + 0.49)/4 = <strong>0.175</strong>. Half of the items are positive (the base rate). Always predicting 0.5 gives 0.25, so the model is better than that.</p>
+  <p><strong>By hand:</strong> the same four items give <code class="fx">(0.1² + 0.2² + 0.4² + 0.7²)/4</code> = <code class="fx">(0.01 + 0.04 + 0.16 + 0.49)/4</code> = <strong>0.175</strong>. Half of the items are positive (the base rate). Always predicting 0.5 gives 0.25, so the model is better than that.</p>
   <p><strong>Misleads when:</strong> positives are rare. Predicting the base rate everywhere then earns a low Brier score. Compare against that baseline (the Brier skill score).</p>
 
   <h3>Reliability diagram and ECE</h3>
   <p><strong>Measures:</strong> how far the stated confidence is from the real accuracy, on average. Expected Calibration Error (ECE) groups predictions into confidence bins, such as 0.8 to 1.0. In each bin, it compares the average confidence with the share of correct answers. It then averages these gaps, and bins with more items count more.</p>
+  <p>
+    The idea is the same as checking a weather forecaster. Collect all the days on which the forecast said "80% rain" and count
+    how often it rained. If it rained on 80% of those days, the forecaster is calibrated at that level. For a classifier, the days
+    are test items, the forecast is the confidence, and "it rained" is "the prediction was correct".
+  </p>
   <div class="formula">
     <div class="math">ECE = Σ<sub>b</sub> (|B<sub>b</sub>| / N) · | acc(B<sub>b</sub>) − conf(B<sub>b</sub>) |</div>
+    <ul class="where">
+      <li><code class="fx">B<sub>b</sub></code> bin b: the predictions whose confidence falls in one range, such as 0.8 to 1.0</li>
+      <li><code class="fx">|B<sub>b</sub>| / N</code> the share of all predictions that are in bin b; it is the weight of the bin</li>
+      <li><code class="fx">acc(B<sub>b</sub>)</code> the share of correct predictions in the bin</li>
+      <li><code class="fx">conf(B<sub>b</sub>)</code> the mean confidence in the bin</li>
+      <li><code class="fx">| … |</code> the absolute value: the size of the gap, whatever its direction</li>
+    </ul>
     <div class="plain">B<sub>b</sub> is one bin and |B<sub>b</sub>| is its number of items. A <b>reliability diagram</b> plots accuracy, acc(B<sub>b</sub>), against mean confidence, conf(B<sub>b</sub>), for each bin. A calibrated model lies on the diagonal.</div>
   </div>
-  <p><strong>By hand:</strong> 20 predictions fall in two bins. Bin [0.8, 1.0] has 10 items, mean confidence 0.9 and 7 correct (accuracy 0.7), so the gap is 0.2. Bin [0.5, 0.8) has 10 items, mean confidence 0.6 and 6 correct, so the gap is 0. ECE = 10/20 × 0.2 + 10/20 × 0 = <strong>0.10</strong>. The model is over-confident in its top bin.</p>
+  <p><strong>By hand:</strong> 20 predictions fall in two bins. Bin [0.8, 1.0] has 10 items, mean confidence 0.9 and 7 correct (accuracy 0.7), so the gap is 0.2. Bin [0.5, 0.8) has 10 items, mean confidence 0.6 and 6 correct, so the gap is 0. ECE = <code class="fx">10/20 × 0.2 + 10/20 × 0</code> = <strong>0.10</strong>. The model is over-confident in its top bin.</p>
   <p><strong>Misleads when:</strong> you change the number of bins, which changes the value. Bins with few items give unreliable gaps. ECE also cannot tell whether a model is useful. If 30% of items are positive and the model says 30% for every item, its ECE is near 0, yet it separates nothing. Report ECE together with log loss or Brier, and look at the diagram.</p>
 
 <pre data-run><code>import numpy as np
@@ -524,11 +725,27 @@ print("recall at FPR 1%:", round(recall_at_fpr(y_test, s_test, 0.01)[0], 2))
 
   <h3>Cost-sensitive evaluation</h3>
   <p><strong>Measures:</strong> the expected business cost of the model's decisions. A cost matrix gives a price to each kind of error. It has one entry for each (gold, predicted) pair.</p>
+  <p>
+    Precision, recall and F-scores count mistakes. They do not say what a mistake costs. If a missed fraud costs 20 times as much
+    as a false alarm, the best threshold is far below 0.5, and no F-score will tell you where. Cost-sensitive evaluation puts the
+    prices into the metric. You get one number in money per ticket, and the threshold that makes it smallest.
+  </p>
   <div class="formula">
     <div class="math">expected cost = (1/N) Σ<sub>j,k</sub> C<sub>jk</sub> · cost<sub>jk</sub>;&nbsp;&nbsp; predict positive if p · cost<sub>FN</sub> &gt; (1 − p) · cost<sub>FP</sub></div>
-    <div class="plain"><b>In plain words:</b> multiply each count in the confusion matrix (C<sub>jk</sub>) by its cost, add up and divide by N. For one item with fraud probability p, flag it if the expected cost of missing it is higher than the expected cost of a false alarm. If the probabilities are <b>calibrated</b>, this gives the cheapest threshold: cost<sub>FP</sub> / (cost<sub>FP</sub> + cost<sub>FN</sub>).</div>
+    <ul class="where">
+      <li><code class="fx">C<sub>jk</sub></code> the count in row j, column k of the confusion matrix: gold class j predicted as k</li>
+      <li><code class="fx">cost<sub>jk</sub></code> the price of one such prediction; correct predictions usually cost 0</li>
+      <li><code class="fx">p</code> the probability the model gives that this one item is positive</li>
+      <li><code class="fx">cost<sub>FN</sub>, cost<sub>FP</sub></code> the price of one miss and of one false alarm</li>
+    </ul>
+    <div class="plain"><b>In plain words:</b> multiply each count in the confusion matrix (C<sub>jk</sub>) by its cost, add up and divide by N. For one item with fraud probability p, flag it if the expected cost of missing it is higher than the expected cost of a false alarm. If the probabilities are <b>calibrated</b>, this gives the cheapest threshold: <code class="fx">cost<sub>FP</sub> / (cost<sub>FP</sub> + cost<sub>FN</sub>)</code>.</div>
   </div>
-  <p><strong>By hand</strong> (illustrative costs): a missed fraud report costs £100 in chargebacks and escalation. A false alarm costs £5, about two minutes of an analyst's time. Threshold = 5 / (5 + 100) = <strong>0.048</strong>, so flag anything above 4.8% fraud probability. In the binary example (FN 2, FP 20), the cost is 2 × 100 + 20 × 5 = £300 per 1,000 tickets. "Never flag" costs 10 × 100 = £1,000.</p>
+  <p>
+    The threshold follows from the decision rule in two steps. Flag the item when <code class="fx">p × cost<sub>FN</sub> &gt; (1 − p) × cost<sub>FP</sub></code>.
+    Collect p on the left: <code class="fx">p × (cost<sub>FN</sub> + cost<sub>FP</sub>) &gt; cost<sub>FP</sub></code>. So flag when
+    <code class="fx">p &gt; cost<sub>FP</sub> / (cost<sub>FP</sub> + cost<sub>FN</sub>)</code>. The more a miss costs, the lower the threshold.
+  </p>
+  <p><strong>By hand</strong> (illustrative costs): a missed fraud report costs £100 in chargebacks and escalation. A false alarm costs £5, about two minutes of an analyst's time. Threshold = <code class="fx">5 / (5 + 100)</code> = <strong>0.048</strong>, so flag anything above 4.8% fraud probability. In the binary example (FN 2, FP 20), the cost is <code class="fx">2 × 100 + 20 × 5</code> = £300 per 1,000 tickets. "Never flag" costs <code class="fx">10 × 100</code> = £1,000.</p>
   <p><strong>Misleads when:</strong> someone guessed the costs instead of agreeing them with the business owner. It also misleads when the probabilities are not calibrated. In that case, tune the threshold on dev by minimizing the cost directly.</p>
 
 <pre data-run><code>import numpy as np
@@ -558,6 +775,11 @@ for name, t in [("chosen on dev", t_cost), ("default 0.5", 0.5), ("never flag", 
 
   <h2>Slice report</h2>
 
+  <p>
+    An overall number is an average, and an average can hide a group that fails. Suppose tickets in one language are 5% of the
+    test set. The model can do badly on them while the overall macro-F1 hardly moves. A slice report computes the same metrics
+    again for each such group, so the weak group shows up as its own row.
+  </p>
   <p>
     The final report breaks results down per class and per slice (a subgroup such as language or channel).
     Each number comes with its support and a confidence interval, the range the true value probably lies in. <a href="eval-design-and-gold-sets.html">N7.1</a> has the slice code. In Hugging Face training
@@ -703,5 +925,6 @@ def compute_metrics(eval_pred):
 </main>
 <script src="../assets/js/manifest.js"></script>
 <script src="../assets/js/site.js"></script>
+<script defer src="../assets/js/highlight.js"></script>
 </body>
 </html>

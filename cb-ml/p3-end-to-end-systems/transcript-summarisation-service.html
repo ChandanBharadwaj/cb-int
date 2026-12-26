@@ -48,12 +48,47 @@
     </dl>
   </div>
 
+  <h2>The task, and the idea behind the approach</h2>
+
+  <p>
+    Today the agent writes the note after the call, from memory, while the next caller waits. Notes come out short, uneven
+    or missing. A colleague who picks up the case a week later cannot see what was promised.
+  </p>
+  <p>
+    The first attempt is one prompt: "Summarize this call." It returns a readable paragraph, and it has four problems. The CRM
+    cannot store a paragraph in fields such as "due date" or "owner". The paragraph may contain a promise that nobody made, and a
+    reader cannot tell which sentence that is without reading the whole transcript. The card number that the customer read out has
+    gone to the model. And if the same event arrives twice, you pay twice and get two notes.
+  </p>
+  <p>
+    The approach on this page treats the LLM as one component with known weaknesses, and puts ordinary software around it in three places:
+  </p>
+  <ul>
+    <li><strong>Before the call:</strong> prepare the input. Clean the text, take out personal data, and make sure it fits.</li>
+    <li><strong>In the call:</strong> ask for fixed fields, not free text. Require that each claim names the turns it comes from.</li>
+    <li><strong>After the call:</strong> check each claim against the turns it named, and store the result so that nothing is lost or doubled.</li>
+  </ul>
+  <p>
+    The turn numbers are the central idea. Checking a claim against a whole transcript is as hard as writing the summary. Checking
+    it against the two turns it cites is a small task that a cheap model can do for every summary. So the page numbers the turns
+    early and carries those numbers through every stage.
+  </p>
+  <p>
+    A transcript goes in. One structured record comes out, with evidence for its claims, a warning on each claim that failed
+    the check, and a version tag.
+  </p>
+
   <h2>Scenario and requirements</h2>
 
   <div class="realnum callout">
     <div class="co-head">Illustrative numbers</div>
     <p>The volumes, token counts and prices below are examples that make the budget arithmetic concrete. They are not quotes for any provider.</p>
   </div>
+
+  <p>
+    In the table, the second column is the constraint and the third is the design decision it forces. The latency row matters
+    most for the architecture. Nobody waits on the line for the summary, so the whole service can run as background jobs.
+  </p>
 
   <table class="libs">
     <tr><th>Requirement</th><th>Target (illustrative)</th><th>Why it shapes the design</th></tr>
@@ -67,6 +102,11 @@
   <p>Speech-to-text and speaker diarization (labeling who spoke when) happen upstream. This service receives the transcript as text with speaker labels and timestamps.</p>
 
   <h2>Pipeline at a glance</h2>
+
+  <p>
+    The diagram follows one transcript. Find the LLM in it: only "Map" and "Reduce" call it. The three stages before them
+    prepare its input, and the two stages after them check and store its output.
+  </p>
 
   <div class="flow-title">Online: serving path (asynchronous job per transcript)</div>
   <div class="flow" role="list" aria-label="Transcript summarization serving path">
@@ -112,6 +152,10 @@
     </div>
   </div>
 
+  <p>
+    Short calls skip "Map" and go from "Chunk" straight to "Reduce". Every other stage runs for every transcript.
+  </p>
+
   <h2>Offline path</h2>
 
   <p>
@@ -153,6 +197,11 @@
     </div>
   </div>
 
+  <p>
+    The loop has the same shape as a retraining loop, but the thing that changes is usually text: a prompt or a schema. The
+    "Evaluate" stage is what makes such a change safe, because it runs the same 200 transcripts before and after.
+  </p>
+
   <h2>Stage by stage</h2>
 
   <h3>Job in: idempotency and retries</h3>
@@ -167,6 +216,21 @@
     nothing. A corrected transcript or a new pipeline version gives a new key, so the call is summarized again. For 429 errors, the job is retried later.
   </p>
 
+  <div class="formula">
+    <div class="math">job_key = sha256(call_id | transcript_version | pipeline_version)</div>
+    <ul class="where">
+      <li><code class="fx">sha256</code> a hash function: it turns any text into a fixed-length fingerprint, and the same text always gives the same fingerprint</li>
+      <li><code class="fx">call_id</code> which call</li>
+      <li><code class="fx">transcript_version</code> which version of its text; it goes up when the transcript is corrected</li>
+      <li><code class="fx">pipeline_version</code> which prompt, schema, model and check settings</li>
+    </ul>
+    <div class="plain">
+      <b>In plain words:</b> the key names everything that decides the output. If none of the three parts changed, the summary would
+      be the same, so the job is not run again. Example: call 881 with transcript version 1 gives one key. The corrected
+      transcript, version 2, gives a different key and so a new job.
+    </div>
+  </div>
+
   <p>
     The queue is a Postgres table. Several workers take jobs from it with <code>FOR UPDATE SKIP LOCKED</code>: each worker locks one row and skips rows that others have locked. So no two workers take the same job. You also get priorities, and you can inspect the queue with SQL. At larger scale, the same pattern moves to a dedicated queue
     (<a href="../../cb-sys-design/system-design/systems/job-scheduler.html">job scheduler design</a>).
@@ -175,6 +239,29 @@
   <p>
     What if a worker crashes in the middle of a job? The row would stay on "running" forever. So the claim query also moves <code>next_run_at</code> ten minutes ahead. If the job is not finished by then,
     another worker may take it. After five attempts nobody takes it again, so one bad transcript cannot crash the workers all day. Alert on such rows.
+  </p>
+
+  <p>
+    A failed job should not be retried at once. If the gateway is busy, an instant retry adds to the load that caused the failure.
+    So each retry waits twice as long as the one before (exponential backoff):
+  </p>
+
+  <div class="formula">
+    <div class="math">wait = 2<sup>attempts</sup> minutes</div>
+    <ul class="where">
+      <li><code class="fx">attempts</code> how many times the job has been tried so far</li>
+      <li><code class="fx">wait</code> the time before a worker may take the job again</li>
+    </ul>
+    <div class="plain">
+      <b>In plain words:</b> the waits are 2, 4, 8 and 16 minutes. After the fifth attempt the job is marked dead. Inside one attempt, the
+      LLM call has its own shorter retries, from 2 seconds up to 60, with a random extra delay (jitter). The random part stops many workers
+      from retrying at the same moment.
+    </div>
+  </div>
+
+  <p>
+    The SQL below creates the queue table and shows the query a worker uses to take a job. The Python block after it builds the
+    key, retries the LLM call, and records a failure.
   </p>
 
 <pre data-lang="sql"><code>CREATE TABLE summary_jobs (
@@ -325,6 +412,8 @@ def reidentify(json_text: str, vault: dict[str, tuple[str, str]]) -&gt; str:
   <h3>Chunk: single pass when it fits</h3>
 
   <p>
+    A model reads a limited amount of text at once, and it reads long inputs less carefully. So before the LLM call, the service
+    must decide whether the transcript goes in whole or in parts.
     Most calls fit easily in one prompt. Splitting them only adds cost. It also hides connections, for example a problem mentioned in part 1 and solved in part 3.
     So the code counts the tokens first and splits only above 12,000. That is far below the context window (the
     maximum input size): the largest models accept roughly 200k to over 1M tokens. The reason for the lower limit is quality. In very long inputs,
@@ -358,6 +447,8 @@ def plan_chunks(turns: list[dict]) -&gt; list[list[dict]]:
   <h3>Map and reduce</h3>
 
   <p>
+    For a transcript that was split, no single call sees everything. Map-reduce handles this in two rounds, like a team that
+    reads one chapter each and then writes one report together.
     In the map step, the LLM writes short notes for each part. Each note names the turns it relies on. In the
     reduce step, the LLM merges all notes into one final summary with fixed fields. Overlapping parts can mention the same action twice, so this step also removes duplicates.
     Short transcripts skip the map step and go straight to the final summary.
@@ -445,6 +536,30 @@ async def summarise(chunks: list[list[dict]]) -&gt; CallSummary:
     need recall on a test set, and for the most important flags a separate classifier.
   </p>
 
+  <p>
+    The NLI model returns three raw scores, one for each answer. The code turns them into probabilities with softmax and looks
+    at one of them:
+  </p>
+
+  <div class="formula">
+    <div class="math">P(entailment) = e<sup>z<sub>e</sub></sup> / (e<sup>z<sub>c</sub></sup> + e<sup>z<sub>e</sub></sup> + e<sup>z<sub>n</sub></sup>)<br>supported if P(entailment) ≥ 0.6</div>
+    <ul class="where">
+      <li><code class="fx">z<sub>c</sub></code>, <code class="fx">z<sub>e</sub></code>, <code class="fx">z<sub>n</sub></code> the raw scores for contradiction, entailment and neutral</li>
+      <li><code class="fx">e</code> the constant 2.718…; raising it to a score makes the score positive</li>
+      <li><code class="fx">0.6</code> the threshold <code>min_p</code> (illustrative); choose it on marked transcripts</li>
+    </ul>
+    <div class="plain">
+      <b>In plain words:</b> the share of the model's belief that says "the turns imply the claim". Example with scores −2, 3 and 0:
+      e<sup>−2</sup> ≈ 0.14, e<sup>3</sup> ≈ 20.09 and e<sup>0</sup> = 1. So P(entailment) = 20.09 / 21.22 ≈ 0.95, and the claim counts as supported.
+      A lower threshold lets more wrong claims pass. A higher one puts warnings on claims that are fine.
+    </div>
+  </div>
+
+  <p>
+    In the code, the first text given to the model (the premise) is the cited turns, joined together. The second is the claim,
+    written as a plain sentence. A claim that cites no turn, or a turn that does not exist, fails before the model runs.
+  </p>
+
 <pre><code>import numpy as np
 from sentence_transformers import CrossEncoder
 
@@ -497,6 +612,8 @@ def check_faithfulness(summary: CallSummary, turns: list[dict], min_p: float = 0
   <h3>Batch API for backfills</h3>
 
   <p>
+    Everything so far serves calls that ended minutes ago. Old calls are a different case: there are many of them and
+    none is urgent, so you can trade speed for a lower price.
     Sometimes you must summarize a year of old calls, or summarize all calls again after a schema change (a backfill). Nobody waits for the result. Hosted providers offer batch endpoints for this. You upload a file of requests and get results
     within a window, often 24 hours. The discount is commonly around half price; check your provider.
     If you run your own model with vLLM, an open-source LLM server, run such jobs at night when the GPUs are free. Use
@@ -521,6 +638,11 @@ def submit_backfill(requests: list[dict], path: str = "backfill.jsonl") -&gt; st
 
   <h2>Model choices</h2>
 
+  <p>
+    The table covers the models, not the plumbing. Each row has a first choice and a fallback, and the last column gives the reason
+    for the first choice.
+  </p>
+
   <table class="libs">
     <tr><th>Stage</th><th>First choice</th><th>Fallback</th><th>Why</th></tr>
     <tr><td>Summarizer</td><td>Mid-size LLM behind the gateway, with JSON schema output. Hosted, or self-hosted with 14 to 32 billion parameters.</td><td>A secondary provider via gateway failover; a larger model for long meetings</td><td>The model must follow the instructions and the schema. That matters more here than size.</td></tr>
@@ -531,6 +653,26 @@ def submit_backfill(requests: list[dict], path: str = "backfill.jsonl") -&gt; st
 
   <h2>Evaluation plan</h2>
 
+  <p>
+    Two good summaries of one call can share few words, so there is no answer key to compare against. The way out is to split
+    "is this a good summary?" into smaller questions that do have answers. Are the listed action items real? Are any missing?
+    Is each claim supported? For the items that people marked in advance, two numbers answer the first two questions:
+  </p>
+
+  <div class="formula">
+    <div class="math">precision = correct listed items / listed items<br>recall = correct listed items / real items</div>
+    <ul class="where">
+      <li><code class="fx">listed items</code> the action items (or flags) in the summary</li>
+      <li><code class="fx">real items</code> the ones a senior agent marked for that transcript</li>
+      <li><code class="fx">correct listed items</code> the listed items that match a marked one</li>
+    </ul>
+    <div class="plain">
+      <b>In plain words:</b> precision falls when the summary invents items. Recall falls when it forgets them. Illustrative
+      example: the summary lists 4 action items and 3 match the marked ones. The call had 5 real items. Precision is 3 / 4 = 0.75
+      and recall is 3 / 5 = 0.6.
+    </div>
+  </div>
+
   <ul>
     <li><strong>Regression set.</strong> 200 transcripts that cover every call type, length and language. A senior agent writes a model summary for each and marks the action items and compliance flags (<a href="../n07-evaluation/eval-design-and-gold-sets.html">Designing an Evaluation &amp; Gold Sets, N7.1</a>).</li>
     <li><strong>Offline metrics.</strong> For action items: how many listed items are right (precision) and how many real items are listed (recall). For compliance flags: recall. If it is too low, the change is not released. Also the share of claims that pass the NLI check. An LLM judge scores the rest against written criteria: is the summary complete, supported, useful and well formatted? Compare its scores with human ratings on some of the summaries. ROUGE, which counts words shared with a reference summary, says little here, because a good summary can use other words (<a href="../n07-evaluation/generation-metrics.html">N7.4</a>, <a href="../n07-evaluation/llm-judges-faithfulness-human-eval.html">N7.5</a>).</li>
@@ -540,12 +682,18 @@ def submit_backfill(requests: list[dict], path: str = "backfill.jsonl") -&gt; st
 
   <h2>Cost and latency budget</h2>
 
+  <p>
+    LLM cost is tokens times price, counted separately for input and output because output tokens cost more. The table builds
+    the daily bill from the volumes in the requirements. Compare the two kinds of work: meetings are 6% of the jobs and about a third
+    of the input tokens.
+  </p>
+
   <table class="libs">
     <tr><th>Item</th><th>Arithmetic (illustrative)</th></tr>
-    <tr><td>Calls, single pass</td><td>30,000 × (2,500 transcript + 500 prompt) = 90M input tokens; × 400 output = 12M output tokens</td></tr>
-    <tr><td>Meetings, map-reduce</td><td>2,000 × (18,000 + 6 LLM calls × 500 prompt + 2,000 notes) = 46M input; 2,000 × (5 × 400 notes + 600) ≈ 5M output</td></tr>
+    <tr><td>Calls, single pass</td><td><code class="fx">30,000 × (2,500 transcript + 500 prompt) = 90M</code> input tokens; <code class="fx">× 400 output = 12M</code> output tokens</td></tr>
+    <tr><td>Meetings, map-reduce</td><td><code class="fx">2,000 × (18,000 + 6 LLM calls × 500 prompt + 2,000 notes) = 46M</code> input; <code class="fx">2,000 × (5 × 400 notes + 600) ≈ 5M</code> output</td></tr>
     <tr><td>Daily total</td><td>≈ 136M input + 17M output tokens</td></tr>
-    <tr><td>Price at example $0.40/M input, $1.60/M output</td><td>$54 + $27 ≈ <strong>$82/day</strong>, ≈ $0.0026 per call</td></tr>
+    <tr><td>Price at example $0.40/M input, $1.60/M output</td><td><code class="fx">136 × $0.40 + 17 × $1.60 ≈ $54 + $27</code> ≈ <strong>$82/day</strong>, ≈ $0.0026 per call</td></tr>
     <tr><td>Prompt caching of the static system prompt</td><td>Lowers the input share of the bill where the provider's cache or the vLLM prefix cache applies</td></tr>
     <tr><td>Latency per call</td><td>Clean + redact 0.2 s; LLM 3 to 8 s; NLI check 0.1 s. The total is far below the 5-minute target, so jobs can wait in the queue at busy times.</td></tr>
   </table>
@@ -557,6 +705,10 @@ def submit_backfill(requests: list[dict], path: str = "backfill.jsonl") -&gt; st
   </p>
 
   <h2>Libraries on this page</h2>
+
+  <p>
+    The table lists each library used in the code above, its job in this service, and what you could use in its place.
+  </p>
 
   <table class="libs">
     <tr><th>Library</th><th>What it does here</th><th>Alternative</th></tr>
@@ -571,6 +723,11 @@ def submit_backfill(requests: list[dict], path: str = "backfill.jsonl") -&gt; st
 
   <h2>In production: failure modes and guardrails</h2>
 
+  <p>
+    The failures below fall into two groups. Some come from the model: it invents, it obeys text in the transcript, or it
+    changes without notice. The others come from the systems around it: wrong speaker labels, rate limits and logs. Each has its own guardrail.
+  </p>
+
   <ul>
     <li><strong>Invented commitments.</strong> The summary says "the agent will call back on Friday", but nobody said Friday. The due date is part of the claim that the NLI model checks, so the claim is not supported and gets a mark. The CRM shows the warning. Track how often this happens for each prompt version.</li>
     <li><strong>Swapped speakers (diarization errors).</strong> If the speaker labels are swapped, "customer agreed" becomes "agent agreed". You can often detect this with a simple rule: the speaker who says the company greeting is the agent. If the roles are unclear, add a warning.</li>
@@ -581,6 +738,11 @@ def submit_backfill(requests: list[dict], path: str = "backfill.jsonl") -&gt; st
   </ul>
 
   <h2>How it evolves</h2>
+
+  <p>
+    The three versions add the surrounding software in the order in which its absence starts to hurt: first nothing, then
+    structure and checks, then cost.
+  </p>
 
   <ul>
     <li><strong>v1: one prompt, free text.</strong> A hosted LLM summarizes each call into a paragraph shown in the CRM. It proves value and collects agent edits. But it cannot fill CRM fields, and nothing checks it.</li>
@@ -665,5 +827,6 @@ def submit_backfill(requests: list[dict], path: str = "backfill.jsonl") -&gt; st
 </main>
 <script src="../assets/js/manifest.js"></script>
 <script src="../assets/js/site.js"></script>
+<script defer src="../assets/js/highlight.js"></script>
 </body>
 </html>

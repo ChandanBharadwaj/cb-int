@@ -88,7 +88,40 @@
     </ul>
   </aside>
 
+  <h2>The idea: text in, a rectangle of numbers out</h2>
+
+  <p>
+    Inside a model sits a table with one row of numbers (a vector) per token id.
+    The model can only look up rows that exist. The tokenizer's job is to turn any text into ids from that fixed table.
+    Think of it as the part that turns a request into valid primary keys before a database query.
+    A key from another table still returns a row, but it is the wrong row.
+  </p>
+  <p>
+    The usual first guess is that a token is a word, and that splitting on spaces would do.
+    It would not. A table with a row for every word would have no end: new names, typos and product codes appear every day.
+    Any word without a row would be unknown to the model.
+    Single characters solve that, but then a short sentence becomes a hundred steps, and one letter carries little meaning.
+    Sub-words are the middle way. Frequent words keep one token, and rare words are built from a few known pieces.
+  </p>
+  <p>
+    Three limits of the model explain almost every stage on this page:
+  </p>
+  <ul>
+    <li><strong>The table is fixed.</strong> The ids must come from the tokenizer the model was trained with (section 1). New terms need new rows (section 9).</li>
+    <li><strong>A batch is a rectangle.</strong> Texts have different lengths, but the rows of one array must be equally long. That leads to padding and the attention mask (sections 2 and 3).</li>
+    <li><strong>The length is limited.</strong> A model reads at most a fixed number of tokens. That leads to truncation and to windows over long documents (section 4).</li>
+  </ul>
+  <p>
+    One more fact causes the rest of the work: tokens are not words and not characters.
+    Labels given per word must be mapped to tokens (section 5). Cost and limits must be counted in tokens, not in words (section 7).
+  </p>
+
   <h2>Pipeline at a glance</h2>
+
+  <p>
+    The flow shows the calls in the order your code makes them, for one batch of texts.
+    Follow the notes under each box to see what goes in and what comes out.
+  </p>
 
   <div class="flow-title">Using a pretrained tokenizer</div>
   <div class="flow" role="list" aria-label="Using a pretrained tokenizer">
@@ -181,6 +214,18 @@ print(tok.decode(ids, skip_special_tokens=True))
     Padding fills short rows with a special pad id. Truncation cuts rows that are too long.
   </p>
   <p>
+    Padding creates a new problem. The pad id is a normal id with its own row in the table.
+    Without more information, the model would read the filler as part of the text.
+    The answer would then depend on how much filler a text got, which depends on the other texts in the batch.
+    The <strong>attention mask</strong> is the extra information: a second array of the same shape, with 1 for real tokens and 0 for filler.
+  </p>
+  <p>
+    Offsets solve a different problem.
+    After tokenization the model works with token positions, but your users and your labels work with character positions.
+    To highlight a phrase or cut an order number out of the text, you need the way back from token 7 to characters 24 to 30.
+    The <strong>offset mapping</strong> stores that way back for every token.
+  </p>
+  <p>
     Calling the tokenizer returns a <code>BatchEncoding</code>, which is a dict with extra methods.
     These are the arguments and outputs you use most:
   </p>
@@ -239,6 +284,11 @@ offsets = batch.pop("offset_mapping")
     <li>Never let user text turn into special tokens. An attacker can type <code>&lt;|im_end|&gt;</code> to fake the end of a message (prompt injection).</li>
     <li>Many decoder tokenizers have no pad token, so set one. When you generate text for a batch, pad on the left. The model continues from the last position, so that position must hold a real token, not filler.</li>
   </ul>
+
+  <p>
+    The code applies the second and third rule to a decoder tokenizer.
+    It sets a pad token, pads on the left, and encodes a user text that contains a special-token string as plain text.
+  </p>
 
 <pre><code>llm_tok = AutoTokenizer.from_pretrained("Qwen/Qwen2.5-1.5B-Instruct")
 
@@ -320,9 +370,12 @@ print(batch["input_ids"].shape)     # torch.Size([32, 72])  -- longest in this b
   <h2>4. Window long documents</h2>
 
   <p>
+    An encoder has a fixed number of positions, for example 512 for the BERT family. It cannot read token 513.
     Plain truncation keeps the first <code>max_length</code> tokens and drops the rest without warning.
     In a contract or a long ticket thread, the important part may be at the end.
     A sliding window splits a document into overlapping chunks instead.
+    Each chunk fits the model, and the model runs once per chunk.
+    Chunks without overlap would cut a sentence in two wherever a chunk ends, and neither half would make sense alone.
     The overlap means that a sentence cut at one chunk's end is usually whole in the next chunk.
     Two arguments and one returned field are involved:
   </p>
@@ -334,12 +387,13 @@ print(batch["input_ids"].shape)     # torch.Size([32, 72])  -- longest in this b
   <p>
     For example, take a document of 1,200 tokens with <code>max_length=512</code> and <code>stride=128</code>.
     Two places in each chunk go to <code>[CLS]</code> and <code>[SEP]</code>, so a chunk holds 510 document tokens.
-    Each new chunk starts 510 − 128 = 382 tokens after the previous one.
+    Each new chunk starts <code class="fx">510 − 128 = 382</code> tokens after the previous one.
     The document becomes three chunks, which start at tokens 0, 382 and 764.
     A larger stride cuts fewer sentences but produces more chunks, so it costs more compute.
   </p>
   <p>
-    You then combine the chunk predictions per document:
+    The model now returns one prediction per chunk, but you need one per document.
+    You then combine the chunk predictions per document. The right way depends on the question you ask:
   </p>
   <ul>
     <li>Take the highest probability for "does any part mention X". One matching chunk is enough.</li>
@@ -387,6 +441,8 @@ for d in range(len(docs)):
     B- marks the beginning of an entity, I- marks the inside, and O marks outside any entity.
     The tokenizer splits words into several sub-words and adds special tokens.
     The label list then no longer lines up with the tokens.
+    Three word labels may face nine tokens, and training needs exactly one target per token.
+    So you must decide which tokens carry a label and which tokens the training skips.
   </p>
   <p>
     <code>word_ids()</code> returns, for each token, the index of the word it came from.
@@ -397,6 +453,11 @@ for d in range(len(docs)):
     <li>Give the first sub-word of each word that word's label.</li>
     <li>Set all other sub-words and the special tokens to <code>-100</code>. The loss is the number that training tries to lower. PyTorch's cross-entropy loss skips positions with that value, so they do not affect training.</li>
   </ul>
+  <p>
+    The reason for one label per word is counting. With a label on every sub-word, a word of five pieces would count five times in the loss.
+    At prediction time the five pieces could also disagree about their own word.
+    With the first piece only, each word gets one target and one prediction.
+  </p>
   <p>
     Annotation tools often export labels as character spans instead.
     For those, tokenize the whole text as one string.
@@ -455,6 +516,10 @@ collator = DataCollatorForTokenClassification(ner_tok)   # pads labels with -100
     Use <code>"true"</code> in a single process that tokenizes large lists.
   </p>
 
+  <p>
+    The code times both ways on 20,000 texts, then calls the Rust library directly.
+  </p>
+
 <pre><code>import os
 import time
 os.environ["TOKENIZERS_PARALLELISM"] = "false"   # set before forking workers; "true" in a single process
@@ -493,6 +558,27 @@ print(len(encs[0].ids), encs[0].offsets[:3])</code></pre>
     It adds role markers (system, user, assistant) and separators to every message.
     Fill in the template first, then count the result, not the raw messages.
   </p>
+  <p>
+    Two checks follow from the count.
+    The first is the limit: the prompt and the answer share one context window, so
+    <code class="fx">prompt tokens + max new tokens ≤ context window</code> must hold.
+    The second is the price:
+  </p>
+
+  <div class="formula">
+    <div class="math">cost = n<sub>in</sub> / 1,000,000 × price<sub>in</sub> + n<sub>out</sub> / 1,000,000 × price<sub>out</sub></div>
+    <ul class="where">
+      <li><code class="fx">n<sub>in</sub></code> the tokens you send: system message, chat template and user text</li>
+      <li><code class="fx">n<sub>out</sub></code> the tokens the model writes</li>
+      <li><code class="fx">price<sub>in</sub></code>, <code class="fx">price<sub>out</sub></code> the provider's prices per million tokens; output usually costs more</li>
+    </ul>
+    <div class="plain">
+      <b>In plain words:</b> count input and output separately, because they have separate prices.
+      Example with illustrative prices of $0.15 and $0.60 per million: 45 input tokens cost $0.000007 and 120 output tokens cost $0.000072.
+      Together that is about $0.000079.
+    </div>
+  </div>
+
   <p>
     The code counts tokens for both model types. It then checks the context limit and computes the cost.
   </p>
@@ -545,6 +631,9 @@ print(fits(n_prompt, 512), f"{cost_usd(n_prompt, 120, 0.15, 0.60):.6f}")
   <h2>8. Train your own tokenizer</h2>
 
   <p>
+    Training a tokenizer is not like training a model. No neural network is involved.
+    The trainer reads a large text file once, counts which character sequences occur often, and decides which pieces get an id.
+    The result is a vocabulary file, built in minutes on a CPU.
     You rarely need to do this. Section 9 explains when it pays off.
     The <code>tokenizers</code> library builds a tokenizer from six parts, and you can swap each one.
     All except the trainer are saved as sections of the <code>tokenizer.json</code> file.
@@ -583,6 +672,14 @@ print(fits(n_prompt, 512), f"{cost_usd(n_prompt, 120, 0.15, 0.60):.6f}")
       <span class="st-note">ids → readable text</span>
     </div>
   </div>
+
+  <p>
+    Follow one string through the boxes. Take "Héllo World" and an uncased BERT-style setup.
+    The normalizer turns it into "hello world". The pre-tokenizer cuts it into "hello" and "world".
+    The model replaces each word with the ids of its pieces. The post-processor puts <code>[CLS]</code> in front and <code>[SEP]</code> behind.
+    The decoder runs the other way and joins pieces back into readable text.
+    The trainer is used once, to learn the vocabulary. It takes no part when you encode text.
+  </p>
 
   <h3>WordPiece, BERT-style, from scratch</h3>
 
@@ -685,6 +782,24 @@ domain_tok.save_pretrained("tokenizers/roberta-style-domain-32k")</code></pre>
   <p>
     Measure before you decide.
     <strong>Fertility</strong> is the average number of tokens per word on a sample of your text.
+    It tells you how well the vocabulary fits your text. A vocabulary that fits keeps most words whole.
+    One that does not fit breaks your key terms into many small pieces.
+  </p>
+
+  <div class="formula">
+    <div class="math">fertility = number of tokens / number of words</div>
+    <ul class="where">
+      <li><code class="fx">number of tokens</code> the tokens the tokenizer produces for the sample, without special tokens</li>
+      <li><code class="fx">number of words</code> the pieces of the same sample that are separated by whitespace</li>
+    </ul>
+    <div class="plain">
+      <b>In plain words:</b> how many tokens one word costs on average.
+      Example: a sample of 2,000 words becomes 2,600 tokens, so <code class="fx">fertility = 2,600 / 2,000 = 1.3</code>.
+      A value of 1.0 would mean every word is one token.
+    </div>
+  </div>
+
+  <p>
     English prose with an English tokenizer scores around 1.2 to 1.4.
     Above 2, three things go wrong:
   </p>
@@ -721,6 +836,10 @@ print(added, len(tok))
 model.save_pretrained("out/model")
 tok.save_pretrained("out/model")    # always ship the tokenizer in the same folder as the model</code></pre>
 
+  <p>
+    The table sums up the decision. Read it from the top: the cheap moves come first, and a new tokenizer appears only where you also train a model.
+  </p>
+
   <table class="libs">
     <tr><th>Situation</th><th>Do this</th><th>Why</th></tr>
     <tr><td>A few hundred domain terms split badly (drug names, product codes)</td><td><code>add_tokens</code> + <code>resize_token_embeddings</code>, then fine-tune</td><td>Keeps all pretrained knowledge. New rows learn quickly.</td></tr>
@@ -732,6 +851,14 @@ tok.save_pretrained("out/model")    # always ship the tokenizer in the same fold
   </table>
 
   <h2>10. Multilingual pitfalls</h2>
+
+  <p>
+    A tokenizer learns its vocabulary from a text collection, and the most frequent sequences get their own tokens.
+    If that collection was mostly English, English words stay whole.
+    Words from other languages were rare in it, so they are built from many small pieces, sometimes from single characters or bytes.
+    The model is the same for every user, but the cost per sentence and the room in the context window are not.
+    Each point below follows from this.
+  </p>
 
   <ul>
     <li><strong>Some languages cost more tokens.</strong> They were rare in the tokenizer's training data.
@@ -897,5 +1024,6 @@ print(AutoTokenizer.from_pretrained("FacebookAI/xlm-roberta-base").backend_token
 </main>
 <script src="../assets/js/manifest.js"></script>
 <script src="../assets/js/site.js"></script>
+<script defer src="../assets/js/highlight.js"></script>
 </body>
 </html>
