@@ -1,7 +1,7 @@
-# Writing guide for the ML tracks
+# Writing guide for the AI & Machine Learning course
 
-Applies to `cb-ml`, `cb-ml-math`, `cb-ml-transformers` and `cb-nlp`.
-(`cb-nlp/AUTHORING.md` adds the page skeleton for that track.)
+Applies to every page under `cb-ml/`.
+(`cb-ml/AUTHORING.md` adds the page skeletons and the link conventions; `cb-ml/README.md` explains the structure.)
 
 **Reader:** a software developer who meets the topic for the first time, maybe arriving from search.
 They have not read the other pages and have not used the tools mentioned.
@@ -13,7 +13,8 @@ They have not read the other pages and have not used the tools mentioned.
 3. Never skip a step in "X, so Y". Say every formula in words and name every symbol.
 4. A metaphor may support an explanation. It may not replace it.
 5. Do not assume the reader has used a tool: "If you have used X, ...".
-6. Name lessons, not bare codes: "Model Memory Math (M7.2)", linked, on first use.
+6. Name lessons, not bare codes: "Model Memory Math (M7.2)", linked, on first use. Codes come from `cb-ml/assets/js/manifest.js`:
+   module code, a dot, the position of the page in that module.
 7. "Read first" links sit after the introduction when a page needs earlier lessons.
 8. A "Key terms on this page" box lists the 5 to 10 terms that carry the page.
 

@@ -1,0 +1,398 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>word2vec: Skip-Gram Internals — AI &amp; Machine Learning</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22>🧠</text></svg>">
+  <link rel="stylesheet" href="../assets/css/site.css">
+  <link rel="stylesheet" href="../assets/css/chrome.css">
+</head>
+<body data-page="m02-embeddings/word2vec-skip-gram">
+<main id="content">
+
+  <h1>word2vec: Skip-Gram Internals</h1>
+
+  <p>
+    word2vec (Google, 2013) learns a vector, a list of numbers, for every word. Words with similar
+    meaning end up with similar vectors. It learns this only by reading a lot of text. This page explains
+    <strong>skip-gram</strong>, its best-known version, step by step. By the end you will know three things:</p>
+  <ul>
+    <li>what the training data is (it costs nothing to label)</li>
+    <li>what the model is (two matrices and nothing else)</li>
+    <li>what one training step does</li>
+  </ul>
+  <p>
+    In short: the model gets one word and tries to predict the words around it. To do that well, it must give
+    similar vectors to words that are used in similar ways.
+    Read first: <a href="../m01-math/dot-product-similarity.html">Dot Product (M1.2)</a> and
+    <a href="../m01-math/slopes-and-gradients.html">Slopes, Gradients &amp; Learning (M1.4)</a>.
+  </p>
+
+  <div class="keyterms" aria-label="Key terms on this page">
+    <div class="keyterms__title">Key terms on this page</div>
+    <dl>
+      <div><dt>Corpus</dt><dd>A large collection of text used for training.</dd></div>
+      <div><dt>Center word</dt><dd>The word in the middle of the window. The model gets this word.</dd></div>
+      <div><dt>Context word</dt><dd>A word near the center word. The model tries to predict it.</dd></div>
+      <div><dt>Skip-gram</dt><dd>The word2vec version that predicts the context words from the center word.</dd></div>
+      <div><dt>Window size</dt><dd>How many words on each side of the center word count as context.</dd></div>
+      <div><dt>Self-supervision</dt><dd>Training without human labels. The right answers come from the text itself.</dd></div>
+      <div><dt>V and U</dt><dd>The two matrices of the model. V holds the vectors of center words, U the vectors of context words.</dd></div>
+      <div><dt>Continuous Bag of Words <span class="abbr">(CBOW)</span></dt><dd>The other word2vec version. It predicts the center word from the average of its context.</dd></div>
+    </dl>
+  </div>
+
+  <h2>Step 1: free training data from a sliding window</h2>
+
+  <p>
+    word2vec's key idea is <strong>self-supervision</strong>: training without human labels.
+    It sets up a prediction game whose answers are already in the text.
+    The game: <em>given a word, predict its neighbors.</em>
+    Slide a window over every sentence in a large body of text (a corpus). A window of ±2 covers the
+    center word plus 2 words on each side. Those surrounding words are called the <strong>context</strong>.
+    Each (center word, context word) pair inside the window is one training example.
+  </p>
+
+  <figure class="anim" id="fig-window">
+    <div class="fig-title">Animation · The sliding window collects word pairs</div>
+    <svg viewBox="0 0 640 400" aria-labelledby="fig-win-t">
+      <title id="fig-win-t">A window sliding over a sentence emitting center-context pairs</title>
+      <!-- sentence -->
+      <g class="mono">
+        <text id="w1" x="60"  y="80" text-anchor="middle" font-size="20" class="sv-ink">the</text>
+        <text id="w2" x="150" y="80" text-anchor="middle" font-size="20" class="sv-ink">cat</text>
+        <text id="w3" x="240" y="80" text-anchor="middle" font-size="20" class="sv-ink">sat</text>
+        <text id="w4" x="330" y="80" text-anchor="middle" font-size="20" class="sv-ink">on</text>
+        <text id="w5" x="420" y="80" text-anchor="middle" font-size="20" class="sv-ink">the</text>
+        <text id="w6" x="510" y="80" text-anchor="middle" font-size="20" class="sv-ink">mat</text>
+      </g>
+      <!-- window box positions -->
+      <g id="win-a">
+        <rect x="24" y="52" width="338" height="44" rx="10" fill="none" stroke="#2563eb" stroke-width="3"/>
+        <text x="150" y="36" text-anchor="middle" font-size="17" fill="#1d4ed8" font-weight="700">window (±2), center = cat</text>
+      </g>
+      <g id="win-b" class="sp-hide">
+        <rect x="24" y="52" width="432" height="44" rx="10" fill="none" stroke="#2563eb" stroke-width="3"/>
+        <text x="240" y="36" text-anchor="middle" font-size="17" fill="#1d4ed8" font-weight="700">center = sat</text>
+      </g>
+      <!-- pairs harvested -->
+      <g id="pairs-a" class="sp-hide">
+        <rect x="40" y="130" width="264" height="118" rx="10" fill="#dbeafe" stroke="#93c5fd"/>
+        <text x="172" y="158" text-anchor="middle" font-size="17" fill="#1d4ed8" font-weight="700">pairs from "cat":</text>
+        <text x="172" y="186" text-anchor="middle" font-size="17" class="mono" fill="#1d4ed8">(cat, the)  (cat, sat)</text>
+        <text x="172" y="212" text-anchor="middle" font-size="17" class="mono" fill="#1d4ed8">(cat, on)</text>
+        <text x="172" y="238" text-anchor="middle" font-size="17" fill="#64748b">no labels: the text labels itself</text>
+      </g>
+      <g id="pairs-b" class="sp-hide">
+        <rect x="330" y="130" width="290" height="118" rx="10" fill="#fef3c7" stroke="#fcd34d"/>
+        <text x="475" y="158" text-anchor="middle" font-size="17" fill="#b45309" font-weight="700">pairs from "sat":</text>
+        <text x="475" y="186" text-anchor="middle" font-size="17" class="mono" fill="#b45309">(sat, the) (sat, cat)</text>
+        <text x="475" y="212" text-anchor="middle" font-size="17" class="mono" fill="#b45309">(sat, on) (sat, the)</text>
+      </g>
+      <g id="lbl-scale" class="sp-hide">
+        <rect x="40" y="278" width="580" height="94" rx="10" fill="#f1f5f9" stroke="#cbd5e1"/>
+        <text x="330" y="308" text-anchor="middle" font-size="18" class="sv-ink" font-weight="700">Run this over 100 billion words of text</text>
+        <text x="330" y="336" text-anchor="middle" font-size="17" fill="#64748b">→ hundreds of billions of (center, context) examples,</text>
+        <text x="330" y="360" text-anchor="middle" font-size="17" fill="#64748b">collected from raw text at zero labeling cost.</text>
+      </g>
+    </svg>
+    <p class="sp-caption" id="fig-win-cap"></p>
+  </figure>
+
+  <script>
+    window.addEventListener("DOMContentLoaded", function () {
+      new StepPlayer({
+        svg: "#fig-window svg",
+        caption: "#fig-win-cap",
+        steps: [
+          { caption: "A window sits over the sentence, centered on <b>cat</b>, spanning 2 words each side." },
+          { caption: "Collect pairs: every neighbor forms a pair with the center word. That gives three training examples, with no human involved.", show: ["#pairs-a"] },
+          { caption: "Slide one word right. The center is now <b>sat</b>. Collect pairs again.", show: ["#win-b", "#pairs-b"], hide: ["#win-a"] },
+          { caption: "Do this over billions of words of text. The dataset is huge and costs nothing to label. The large amount of data is a main reason why the method works.", show: ["#lbl-scale"], holdMs: 5200 }
+        ]
+      });
+    });
+  </script>
+
+  <p>The same step in code:</p>
+<pre data-run><code>def pairs(words, window=2):
+    out = []
+    for i, center in enumerate(words):
+        first, last = max(0, i - window), min(len(words) - 1, i + window)
+        for j in range(first, last + 1):
+            if j != i:                          # a word is not its own neighbor
+                out.append((center, words[j]))
+    return out
+
+P = pairs("the cat sat on the mat".split())
+print([p for p in P if p[0] == "cat"])
+#> [('cat', 'the'), ('cat', 'sat'), ('cat', 'on')]
+print(len(P), "pairs from 6 words")
+#> 18 pairs from 6 words
+</code></pre>
+
+  <p>
+    Why does predicting neighbors teach meaning? The answer is the last page's
+    distributional hypothesis (words in similar contexts have similar meanings).
+    <em>cat</em> and <em>kitten</em> occur near the same neighbors: purr, fur, vet, sat.
+    To predict those shared neighbors well, the model has to give <em>cat</em> and
+    <em>kitten</em> similar vectors. The model was never asked to learn meaning. It was asked to guess neighbors, and vectors that
+    reflect meaning are the best way to guess well.
+  </p>
+
+  <h2>Step 2: the model is two matrices, nothing else</h2>
+
+  <p>
+    The entire word2vec "network" is two matrices (grids of numbers,
+    <a href="../m01-math/matrices-transform.html">M1.3</a>). |vocab| is the number of words the model knows:
+  </p>
+  <ul>
+    <li><strong>V</strong> (center embeddings), size |vocab| × 300. Row <em>i</em> is word <em>i</em>'s vector when it is the center word.</li>
+    <li><strong>U</strong> (context embeddings), size |vocab| × 300. Row <em>j</em> is word <em>j</em>'s vector when it is a context word.</li>
+  </ul>
+  <p>
+    A forward pass (one run of the model) for the pair (cat, sat) has three steps.
+    Look up cat's row in V. Take its dot product with sat's row in U.
+    Convert the score to a probability. So one pass is two lookups and one dot product.
+    Formally, the lookup is a one-hot vector (all zeros and a single 1, from the last page) times the matrix.
+    That product selects one row. So the one-hot vector still has a job: it says which row to fetch.
+  </p>
+
+  <div class="formula">
+    <div class="math">score(center, context) = v<sub>center</sub> · u<sub>context</sub></div>
+    <div class="plain">
+      <b>In plain words:</b> the score says how strongly the model currently believes the
+      two words appear together (co-occur). It is the dot product of
+      their two vectors, which is high when the vectors agree (M1.2). Here v is a row of V and u is a row of U. Train the matrices so that real pairs score high.
+      Then words that share contexts end up close in space, and those are mostly words with similar
+      meanings.
+    </div>
+  </div>
+
+  <p>
+    There is one catch. If training only raised the scores of real pairs, the easiest solution would be to make all vectors
+    long and point them the same way. Then every pair scores high, and the vectors say nothing. So training must also lower the
+    scores of pairs that do <em>not</em> belong together. The next page,
+    <a href="negative-sampling.html">Negative Sampling (M2.3)</a>, shows how. The animation below shows the first half, one real pair:
+  </p>
+
+  <figure class="anim" id="fig-net">
+    <div class="fig-title">Animation · One training step for one word pair</div>
+    <svg viewBox="0 0 640 400" aria-labelledby="fig-net-t">
+      <title id="fig-net-t">Lookup, dot product, probability, and a small update for one pair</title>
+      <!-- V matrix -->
+      <g id="matV">
+        <rect x="30" y="60" width="150" height="150" rx="10" fill="#dbeafe" stroke="#93c5fd"/>
+        <text x="105" y="46" text-anchor="middle" font-size="18" fill="#1d4ed8" font-weight="700">V (center vecs)</text>
+        <rect id="rowV" x="38" y="118" width="134" height="26" rx="5" fill="#2563eb"/>
+        <text x="105" y="137" text-anchor="middle" font-size="17" fill="#fff" class="mono">row "cat"</text>
+      </g>
+      <!-- U matrix -->
+      <g id="matU">
+        <rect x="30" y="240" width="150" height="150" rx="10" fill="#fef3c7" stroke="#fcd34d"/>
+        <text x="105" y="230" text-anchor="middle" font-size="18" fill="#b45309" font-weight="700">U (context vecs)</text>
+        <rect id="rowU" x="38" y="296" width="134" height="26" rx="5" fill="#d97706"/>
+        <text x="105" y="315" text-anchor="middle" font-size="17" fill="#fff" class="mono">row "sat"</text>
+      </g>
+      <!-- dot product node -->
+      <g id="dotnode" class="sp-hide">
+        <line x1="182" y1="131" x2="300" y2="212" stroke="#94a3b8" stroke-width="2.5"/>
+        <line x1="182" y1="309" x2="300" y2="238" stroke="#94a3b8" stroke-width="2.5"/>
+        <circle cx="330" cy="225" r="34" fill="#f1f5f9" stroke="#94a3b8" stroke-width="2.5"/>
+        <text x="330" y="233" text-anchor="middle" font-size="20" class="sv-ink" font-weight="700">·</text>
+        <text x="330" y="282" text-anchor="middle" font-size="17" fill="#64748b">dot product</text>
+      </g>
+      <g id="score" class="sp-hide">
+        <line x1="366" y1="225" x2="440" y2="225" stroke="#94a3b8" stroke-width="2.5"/>
+        <rect x="444" y="196" width="172" height="58" rx="10" fill="#d1fae5" stroke="#6ee7b7"/>
+        <text x="530" y="221" text-anchor="middle" font-size="17" fill="#047857" class="mono">score = 2.1</text>
+        <text id="prob-txt" x="530" y="244" text-anchor="middle" font-size="17" fill="#047857" class="mono">P ≈ 0.89 ✓</text>
+      </g>
+      <g id="nudge" class="sp-hide">
+        <rect x="200" y="322" width="434" height="62" rx="10" fill="#dbeafe" stroke="#93c5fd"/>
+        <text x="417" y="348" text-anchor="middle" font-size="17" fill="#1d4ed8">real pair scored low? Take an M1.4 gradient step:</text>
+        <text x="417" y="372" text-anchor="middle" font-size="17" fill="#1d4ed8" font-weight="700">pull the two rows a little closer. Repeat for all pairs.</text>
+      </g>
+    </svg>
+    <p class="sp-caption" id="fig-net-cap"></p>
+  </figure>
+
+  <script>
+    window.addEventListener("DOMContentLoaded", function () {
+      new StepPlayer({
+        svg: "#fig-net svg",
+        caption: "#fig-net-cap",
+        steps: [
+          { caption: "The whole model is matrix V and matrix U. The training pair (cat, sat) arrives. Look up cat's row in V and sat's row in U." },
+          { caption: "Take the dot product of the two 300-D vectors. A high result means the two vectors agree.", show: ["#dotnode"] },
+          { caption: "Turn the score into a probability, a number between 0 and 1. The sigmoid function does this: σ(2.1) ≈ 0.89. Read it as: the model is 89% sure that cat and sat appear together.", show: ["#score"] },
+          { caption: "Compare with the text: they did appear together, so the right answer is 1. Compute the loss (how wrong 0.89 is), then change <b>both rows</b> slightly so the pair scores a bit higher next time. This is a gradient descent step (M1.4). Training repeats this step over hundreds of billions of pairs, and also pushes random pairs apart (next page).", show: ["#nudge"], holdMs: 5400 }
+        ]
+      });
+    });
+  </script>
+
+  <h2>Window size decides what "similar" means</h2>
+
+  <p>
+    The window size looks like a minor setting. In fact it <strong>defines what
+    "similar" means</strong>, and changing it changes what the space learns.</p>
+  <ul>
+    <li><strong>Small window (2 to 3 words):</strong> each word pairs only with the
+    words right next to it. So words end up near others that <em>play the same
+    role in sentences</em>. <em>walking</em> lands next to <em>running</em> and
+    <em>strolling</em>, because each fits in "was ___ down the street".
+    This is <strong>syntactic (functional) similarity</strong>.</li>
+    <li><strong>Large window (10+ words):</strong> each word pairs with everything in its
+    wider passage. So words group by <em>topic</em>. <em>walking</em> moves toward
+    <em>shoes</em>, <em>park</em> and <em>trail</em>. These words appear in texts about
+    walking, but you cannot swap them for it.</li>
+  </ul>
+  <p>
+    Neither choice is wrong. Each defines a different kind of similarity, and the right one
+    depends on the task. Search usually wants topical similarity. Part-of-speech tagging (marking words as noun, verb and so on)
+    wants syntactic similarity.
+    Module 9 meets the same question for whole sentences. There, someone chooses which sentence pairs count
+    as matches, and that choice of training data defines what "similar" means.
+  </p>
+
+  <h2>Skip-gram vs CBOW: the two versions of word2vec</h2>
+
+  <p>
+    Everything above is <strong>skip-gram</strong>: the center word predicts its context.
+    The mirror version is <strong>Continuous Bag of Words (CBOW)</strong>. It averages the
+    context vectors and predicts the center word.</p>
+  <ul>
+    <li>CBOW trains faster, because it makes one prediction per window instead of several.</li>
+    <li>Skip-gram learns more from rare words. Each appearance of a rare center word gives
+    several training examples, and no averaging weakens them.</li>
+  </ul>
+  <p>
+    The common rule of thumb: <strong>skip-gram for quality, CBOW for speed</strong>.
+    Skip-gram combined with the next page's method (negative sampling) is the setup that
+    made word2vec famous.
+  </p>
+
+  <h2>The result: one matrix with a vector per word</h2>
+
+  <p>
+    After training, matrix U is usually thrown away.
+    <strong>V, the center-embedding matrix, is "the word vectors"</strong>.
+    When you download ready-made word vectors, such as word2vec or GloVe (a similar method), you get exactly this:
+    one matrix with one learned row per word.
+    Module 1 showed that king − man + woman lands near queen. That calculation uses these rows.
+    Nobody designed it. It came out of billions of small updates that pull pairs closer.
+  </p>
+
+  <div class="realnum callout">
+    <div class="co-head">Real numbers</div>
+    <p>
+      The classic Google News word2vec release (2013) has a vocabulary of
+      <strong>3 million</strong> words and phrases, with <strong>300</strong> dimensions each.
+      It was trained on <strong>~100 billion words</strong> of news text.
+      The training command that word2vec's lead author, Tomas Mikolov, later shared used CBOW with negative sampling, not skip-gram.
+      You load and use the vectors the same way in both cases.
+      The matrix is 3M × 300 ≈ <strong>900M parameters</strong> (learned numbers), about 8× more than
+      BERT-base (110M), a well-known language model from 2018. But it is one lookup table, not a deep network with many layers.
+      It uses a lot of memory and almost no computation.
+      Deep models such as BERT are the opposite: fewer parameters, far more computation per token (word or word piece).
+      Module 7 returns to this contrast between computation and memory.
+    </p>
+  </div>
+
+  <div class="connect callout">
+    <div class="co-head">Connect the dots</div>
+    <p>
+      Training moves the vectors of words that belong together closer, so distance starts to reflect meaning.
+      Retrieval-Augmented Generation (RAG) systems, which look up text for a language model to answer from, rely on the same
+      idea. They expect the vector of a question to be near the vectors of the text chunks that answer it.
+      The embedding model all-MiniLM (Module 9) was trained by pulling <em>sentence</em> pairs together, much as
+      word2vec pulls <em>word</em> pairs together. The next page covers the training method
+      both share: comparing true pairs against random wrong pairs (negative sampling).
+      The embedding table from this page is still in use, too. It is the first layer of
+      every transformer, the network design behind today's Large Language Models (LLMs)
+      (<a href="../m05-transformer/embeddings-and-positional-encoding.html">Embeddings &amp; Positional Encoding, M5.2</a>).
+      In a system you run, this table costs memory and almost no time.
+      In all-MiniLM it holds 30,522 × 384 ≈ 11.7M numbers, about 47 MB at 4 bytes each. That is half of the model file (<a href="../m01-math/matrices-transform.html">Matrices, M1.3</a>).
+      Looking up a word reads one row, so a larger vocabulary does not add latency to your search.
+    </p>
+  </div>
+
+  <div class="build callout">
+    <div class="co-head">Build: train word2vec yourself and look at the neighbors</div>
+<pre><code># pip install gensim
+from gensim.models import Word2Vec
+from gensim.utils import simple_preprocess
+
+# any text you like: a book from Project Gutenberg, your docs, chat exports
+sentences = [simple_preprocess(line) for line in open("corpus.txt", encoding="utf-8")]
+
+model = Word2Vec(
+    sentences,
+    vector_size=100,   # dimensions
+    window=5,          # the sliding window's reach
+    sg=1,              # 1 = skip-gram, 0 = CBOW
+    negative=10,       # negative samples per pair (next page)
+    min_count=5,
+    epochs=10,
+)
+
+print(model.wv.most_similar("king", topn=8))
+print(model.wv.most_similar(positive=["king", "woman"], negative=["man"]))  # the analogy
+print(model.wv["king"][:10])   # 10 of the 100 learned numbers in your own embedding
+</code></pre>
+    <p>
+      Two experiments are worth the time:</p>
+    <ol>
+      <li>Train on a tiny corpus, then on a big one, and compare the neighbors.
+      More data usually improves the result more than any other setting.</li>
+      <li>Compare <code>window=2</code> with <code>window=10</code>. Small windows learn
+      syntactic neighbors (cat↔dog). Big windows learn topical ones (cat↔veterinarian).
+      Changing what counts as "context" changes which words count as similar.</li>
+    </ol>
+  </div>
+
+  <h2>If you remember one thing</h2>
+  <p>
+    word2vec has three parts: a prediction game made from plain text (guess the neighbors), two
+    matrices, and Module 1's dot product and gradient descent.
+    Each training step is: look up two rows, take their dot product, turn it into a
+    probability, and update both rows. Nobody tells the model what words mean. The meaning in the vectors
+    comes from billions of these small updates.
+  </p>
+
+  <div class="interview">
+    <h2>Interview questions</h2>
+    <details>
+      <summary>Explain skip-gram's training objective in one paragraph.</summary>
+      <div><p>For each word in a corpus, take the surrounding words within a window. Train the embeddings so that a center word's vector and each true context word's vector have a high dot product, which means a high co-occurrence probability. When a prediction is wrong, gradient descent updates both vectors. Words that share contexts end up with nearby vectors. This turns the distributional hypothesis into an algorithm.</p></div>
+    </details>
+    <details>
+      <summary>Why does word2vec use two embedding matrices instead of one?</summary>
+      <div><p>A word behaves differently <em>as a center</em> than <em>as a neighbor</em>. For example, a word rarely appears next to itself. With one shared matrix, the score for (word, word) would be the vector's dot product with itself, which is always high. So one matrix cannot express "rarely next to itself". Two roles with two matrices make training easier. After training, usually only the center matrix V is kept, or the two are averaged.</p></div>
+    </details>
+    <details>
+      <summary>What does self-supervised mean, and why was word2vec an important example?</summary>
+      <div><p>Self-supervised means the training signal comes from the input itself. Here, the neighboring words are the "labels". So no human annotation is needed, and the dataset can grow to any amount of available text. word2vec was an early proof that self-supervision on raw text learns real meaning. BERT's masked language modeling (hide a word, predict it) and GPT's next-token prediction use the same idea with deeper models. In that sense, the pretraining of modern LLMs is the same kind of game at a much larger scale.</p></div>
+    </details>
+    <details>
+      <summary>Skip-gram vs CBOW: how do they differ, and when do you prefer each?</summary>
+      <div><p>Skip-gram: the center word predicts each context word. It is slower, because it makes several predictions per window. It is stronger on rare words and small datasets. CBOW: the averaged context predicts the center word. It is faster and slightly better for frequent words. Default answer: skip-gram with negative sampling for quality, and CBOW when training speed on a huge corpus matters most.</p></div>
+    </details>
+    <details>
+      <summary>How does the window size (a hyperparameter: a setting you choose before training) change what's learned?</summary>
+      <div><p>Small windows (2 to 3 words) capture syntactic or functional similarity: words you can swap in place (walking/strolling, cat/dog). Large windows (10+ words) capture topical relatedness: words from the same scene (doctor/hospital/nurse). Neither is "correct". The window defines what counts as context, so it decides what kind of similarity your space encodes. Interviewers like this question because it shows whether you understand that embeddings reflect their training choices.</p></div>
+    </details>
+    <details>
+      <summary>Where do word2vec-style embedding tables appear inside modern transformers?</summary>
+      <div><p>They appear as the input embedding layer: a |vocab| × d matrix whose rows are looked up by token id. Its structure is the same as word2vec's V. It differs in three ways:</p><ul><li>It is trained together with the whole network, not with its own separate objective.</li><li>It works on subword tokens (word pieces), not whole words.</li><li>Attention then transforms its outputs into contextual representations, where a token's vector depends on the surrounding text.</li></ul><p>In MiniLM that table holds ~11.7M of the 22.7M parameters.</p></div>
+    </details>
+  </div>
+
+</main>
+<script src="../assets/js/manifest.js"></script>
+<script src="../assets/js/site.js"></script>
+<script src="../assets/js/stepplayer.js"></script>
+</body>
+</html>

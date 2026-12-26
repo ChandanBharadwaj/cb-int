@@ -6,7 +6,7 @@
 const { chromium } = require('playwright');
 const http = require('http'), fs = require('fs'), path = require('path');
 const REPO = path.resolve(__dirname, '..', '..');
-const TRACKS = ['cb-ml', 'cb-ml-math', 'cb-ml-transformers', 'cb-nlp'];
+const TRACKS = ['cb-ml'];
 const MIME = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.json': 'application/json' };
 function walk(d, out = []) {
   if (!fs.existsSync(d)) return out;

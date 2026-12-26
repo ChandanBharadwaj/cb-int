@@ -1,0 +1,497 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Survival Analysis: Predicting When — AI &amp; Machine Learning</title>
+  <meta name="description" content="Survival analysis for beginners: censoring, the Kaplan-Meier curve by hand, the Cox model and hazard ratios, a monthly classifier with Postgres data, and the concordance index.">
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22>🧠</text></svg>">
+  <link rel="stylesheet" href="../assets/styles.css">
+  <link rel="stylesheet" href="../assets/css/chrome.css">
+  <link rel="stylesheet" href="../assets/viz/viz.css">
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/styles/github-dark.min.css">
+  <script defer src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js"></script>
+  <script defer src="../assets/js/manifest.js"></script>
+  <script defer src="../assets/js/site.js"></script>
+  <script defer src="../assets/js/page.js"></script>
+  <script src="../assets/viz/viz.js"></script>
+</head>
+<body data-page="c2-more-problem-types/survival-analysis">
+  <main id="main">
+    <h1>Survival Analysis: Predicting When</h1>
+    <p class="lede">
+      When will this customer leave? How long does a hard disk last? How many weeks until we fill the open position? Each answer is a time until something happens. The difficulty: for many
+      rows it has not happened yet. <strong>Survival analysis</strong> is the set of methods that uses those rows correctly. The name comes from medicine. This page starts with eight customers and
+      ends with a model that tells you who may leave, and when.
+    </p>
+    <div class="prereq"><b>Read first</b> <a href="../s1-foundations/what-is-ml.html">What is Machine Learning?</a> <span>·</span> <a href="../c1-core-toolkit/regression.html">Regression</a></div>
+
+    <div class="callout ladder">
+      <div class="callout__title">Where this sits on the ladder</div>
+      <strong>Rung 2: classical ML and statistics.</strong> Everything here runs on a CPU in seconds. The most practical version is an ordinary classifier on a table with one row per customer and month.
+      <div class="chips"><span class="chip cpu">CPU</span><span class="chip cost">cheap</span><span class="chip">e.g. churn, machine failure, loan default</span></div>
+    </div>
+
+    <div class="keyterms" aria-label="Key terms on this page">
+      <div class="keyterms__title">Key terms on this page</div>
+      <dl>
+        <div><dt>Event</dt><dd>The thing you wait for, such as a customer leaving. In business this one is also called churn.</dd></div>
+        <div><dt>Censored</dt><dd>The event has not happened by the end of the data. You know that the time is <em>longer</em> than what you saw, not how long.</dd></div>
+        <div><dt>Survival curve</dt><dd>For each point in time: the share that has not had the event yet.</dd></div>
+        <div><dt>Hazard</dt><dd>The risk of the event now, for those who got this far without it.</dd></div>
+        <div><dt>At risk</dt><dd>Still being watched, and without the event so far.</dd></div>
+        <div><dt>Kaplan-Meier estimate</dt><dd>A survival curve calculated from data that includes censored rows.</dd></div>
+        <div><dt>Cox model</dt><dd>A regression for the hazard. It says how each feature multiplies the risk.</dd></div>
+        <div><dt>Hazard ratio</dt><dd>That multiplier. 2 means twice the risk at each moment, 0.5 means half.</dd></div>
+        <div><dt>Concordance index <span class="abbr">(C-index)</span></dt><dd>How often the model puts two customers in the right order. 0.5 is guessing, 1 is perfect.</dd></div>
+      </dl>
+    </div>
+
+    <nav class="toc" aria-label="On this page">
+      <div class="toc__title">On this page</div>
+      <ol>
+        <li><a href="#censoring">The problem: it has not happened yet</a></li>
+        <li><a href="#curve">Survival curve and hazard</a></li>
+        <li><a href="#km">Kaplan-Meier by hand</a></li>
+        <li><a href="#groups">Compare two groups</a></li>
+        <li><a href="#cox">The Cox model and the hazard ratio</a></li>
+        <li><a href="#discrete">One row per month: use a normal classifier</a></li>
+        <li><a href="#trees">Survival models with trees</a></li>
+        <li><a href="#evaluate">Evaluate: order and level</a></li>
+        <li><a href="#code">Code: 4,000 customers</a></li>
+        <li><a href="#mistakes">Common mistakes</a></li>
+        <li><a href="#when">When to use it</a></li>
+        <li><a href="#qa">Interview Q&amp;A</a></li>
+      </ol>
+    </nav>
+
+    <h2 id="censoring">The problem: it has not happened yet</h2>
+    <p>Eight customers of an online service, made up to keep the sums short. Four have left. Four are still here today.</p>
+    <div class="tablewrap">
+      <table>
+        <thead><tr><th>Customer</th><td>A</td><td>B</td><td>C</td><td>D</td><td>E</td><td>F</td><td>G</td><td>H</td></tr></thead>
+        <tbody>
+          <tr><th>Months so far</th><td>2</td><td>3</td><td>4</td><td>5</td><td>6</td><td>8</td><td>10</td><td>12</td></tr>
+          <tr><th>Status</th><td>left</td><td>open</td><td>left</td><td>left</td><td>open</td><td>left</td><td>open</td><td>open</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>
+      How long does a customer stay? For the open ones you know only a minimum: H will stay <em>at least</em> 12 months. Such a row is called <strong>censored</strong>. There are two tempting ways to deal with it, and both are wrong:
+    </p>
+    <ul>
+      <li><strong>Drop the open customers.</strong> The average of the other four is (2 + 4 + 5 + 8) / 4 = 4.75 months. But you dropped exactly the most loyal customers, G and H.</li>
+      <li><strong>Treat today as the day they leave.</strong> The average is now 50 / 8 = 6.25 months. That is still too low, because the open ones will all stay longer than that.</li>
+    </ul>
+    <p>
+      Both give an answer that is too short, and more data does not help. In the simulation at the end of this page, half of 4,000 customers stay 13 months or longer. Dropping the open ones gives 7, and treating them as left gives 8.
+    </p>
+    <p>
+      A normal yes/no classifier has a similar problem. “Left: yes or no” gives the label <em>no</em> to a customer from last week and to one from five years ago. But the second <em>no</em> tells you much more.
+    </p>
+
+    <h2 id="curve">Survival curve and hazard</h2>
+    <p>Two pictures describe “when”. They contain the same information.</p>
+    <div class="ig" role="group" aria-label="Survival curve compared with hazard">
+      <div class="ig-cards">
+        <div class="ig-card t-1"><div class="ig-h"><i class="ig-i i-user" aria-hidden="true"></i>Survival curve</div>
+          <ul><li>Question: what share is still here after t months?</li><li>Starts at 100% and can only fall.</li><li>Example: 58% are still here after 6 months.</li></ul></div>
+        <div class="ig-card t-2"><div class="ig-h"><i class="ig-i i-warn" aria-hidden="true"></i>Hazard</div>
+          <ul><li>Question: of those still here, what share leaves in this month?</li><li>Can rise and fall.</li><li>Example: 5% in most months, 30% in month 12, when yearly contracts end.</li></ul></div>
+      </div>
+      <p class="ig-note">The hazard numbers are illustrative.</p>
+    </div>
+    <p>
+      The link between them: to be here after month 3, you must stay in month 1, in month 2 and in month 3. With a hazard of 5% each month, that is 0.95 × 0.95 × 0.95 = 0.86. So the curve is a chain of multiplications. This idea carries the whole page.
+    </p>
+    <p>
+      The shape of the hazard tells you what to do. A high risk in month 1 suggests a problem with the first steps in the product. Machines often have a “bathtub” shape: high at first (production faults), low for years, then rising again (wear).
+    </p>
+
+    <h2 id="km">Kaplan-Meier by hand</h2>
+    <p>
+      The <strong>Kaplan-Meier estimate</strong> builds the curve from data with open customers. The rule: each time somebody leaves, multiply the curve by the share that stayed. That share is taken from the customers who were <strong>at risk</strong>, meaning still
+      watched and still here. An open customer counts as at risk until the last day you saw them, and then leaves the count without pulling the curve down.
+    </p>
+    <div class="tablewrap">
+      <table>
+        <thead><tr><th>Month</th><th>What happens</th><th>At risk</th><th>Share that stays</th><th>Curve</th></tr></thead>
+        <tbody>
+          <tr><td>2</td><td>A leaves</td><td>8</td><td>7/8</td><td>0.875</td></tr>
+          <tr><td>3</td><td>B is open: last seen</td><td>7</td><td>no change</td><td>0.875</td></tr>
+          <tr><td>4</td><td>C leaves</td><td>6</td><td>5/6</td><td>0.875 × 5/6 = 0.729</td></tr>
+          <tr><td>5</td><td>D leaves</td><td>5</td><td>4/5</td><td>0.729 × 4/5 = 0.583</td></tr>
+          <tr><td>6</td><td>E is open: last seen</td><td>4</td><td>no change</td><td>0.583</td></tr>
+          <tr><td>8</td><td>F leaves</td><td>3</td><td>2/3</td><td>0.583 × 2/3 = 0.389</td></tr>
+          <tr><td>10, 12</td><td>G and H are open</td><td>2, 1</td><td>no change</td><td>0.389</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>
+      The curve first falls to 0.5 or lower at month 8, so the <strong>median</strong> is 8 months: about half of the customers stay longer. Compare that with 4.75 and 6.25 above. Report the median, not the average: the average needs the end of the curve, and with open customers you do not know it.
+    </p>
+    <p>Change the data yourself. Start by letting H leave in month 12, then turn G and F around as well.</p>
+    <div class="viz" id="km-chart" data-viz="km-chart"></div>
+    <p>
+      The catch: Kaplan-Meier assumes that open customers are like the others, apart from being open. This holds when they are open because they signed up later. It fails if, for example, you stop tracking customers who complain. Also be careful at the
+      right end: only one or two customers are left there, so one event moves the curve a lot.
+    </p>
+
+    <h2 id="groups">Compare two groups</h2>
+    <p>
+      Do customers with a yearly contract stay longer? Draw one curve per group. To check that the gap is more than chance, use the <strong>log-rank test</strong>. At each time with an event it asks: if the groups were equal, how many of these events would you expect in each one?
+    </p>
+    <p>
+      Example: in one month 100 customers are at risk, 40 yearly and 60 monthly, and 5 leave. With no difference you expect 5 × 40/100 = 2 yearly customers among them. If you see 0, the difference is 2. The test adds up these differences over all months and turns the sum
+      into a p-value: how often chance alone would give a gap at least this large (see <a href="../rm-math/hypothesis-tests.html">Hypothesis Tests</a>). The catch: it says nothing about size, and it can miss a difference when the two curves cross.
+    </p>
+
+    <h2 id="cox">The Cox model and the hazard ratio</h2>
+    <p>
+      Groups are not enough when you have ten features. The <strong>Cox model</strong> (Cox proportional hazards model) is a regression for the hazard:
+    </p>
+    <p><code>hazard = baseline hazard at this time × exp(c1 × feature 1 + c2 × feature 2 + …)</code></p>
+    <p>
+      In words: everybody shares one baseline risk that can change over time in any way. Your features multiply it up or down. The function <code>exp</code> keeps the multiplier positive. The model finds the coefficients without ever having to describe the baseline, which is why it is so popular.
+    </p>
+    <p>
+      You read a coefficient after applying <code>exp</code> to it. That number is the <strong>hazard ratio</strong>. In the code below, the hazard ratio for support tickets is 1.35:
+    </p>
+    <ul>
+      <li>Each extra ticket goes with a 35% higher risk of leaving, at any moment, among customers who are still here, if the other features stay the same.</li>
+      <li>Three extra tickets: 1.35 × 1.35 × 1.35 = 2.46, so about two and a half times the risk.</li>
+      <li>It does <em>not</em> mean that 35% more customers leave, or that they leave 35% sooner. And it is not a cause: tickets may only show that something else is wrong.</li>
+    </ul>
+    <p>
+      The name “proportional” hides the main assumption: the multiplier is the same in month 1 and in month 20. This <strong>proportional hazards assumption</strong> often fails. Yearly customers can hardly leave in months 1 to 11, but many leave in month 12. One number, such as 0.33,
+      then describes no month correctly. Check it with <code>proportional_hazard_test</code> from lifelines, the Python library used in the code below. If it fails, give each group its own baseline (the <code>strata</code> option), or use the method in the next section.
+    </p>
+
+    <h2 id="discrete">One row per month: use a normal classifier</h2>
+    <p>
+      Your data probably arrives by day or month anyway. Then there is a simpler way, called <strong>discrete-time survival</strong>. Make one row for each customer and each month they were at risk. This is the <strong>person-period table</strong>. The label is 1 only in the month they left.
+    </p>
+    <div class="tablewrap">
+      <table>
+        <thead><tr><th>Customer</th><th>Month</th><th>Tickets in the month before</th><th>Leaves in this month</th></tr></thead>
+        <tbody>
+          <tr><td>A</td><td>1</td><td>0</td><td>0</td></tr>
+          <tr><td>A</td><td>2</td><td>3</td><td>1</td></tr>
+          <tr><td>B (open)</td><td>1</td><td>0</td><td>0</td></tr>
+          <tr><td>B (open)</td><td>2</td><td>1</td><td>0</td></tr>
+          <tr><td>B (open)</td><td>3</td><td>0</td><td>0</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>
+      Now train any classifier to predict the last column, with the month as a feature. Its output is the hazard: the chance of leaving in this month, for someone who is still here. Censoring needs no special treatment, because an open customer adds rows with 0 and then stops.
+      For the survival curve, multiply the monthly chances of staying, as in the table by hand.
+    </p>
+    <p>It has three advantages: features can change every month, the risk may have any shape over time, and you can use boosted trees and the tools you know. Postgres builds the table:</p>
+    <div class="codewrap">
+      <div class="codewrap__bar"><span class="codewrap__lang">sql</span><span>one row per customer and month, in Postgres</span><button class="copybtn" type="button">Copy</button></div>
+<pre data-lang="sql"><code class="language-sql">SELECT c.customer_id,
+       m.month,                                          -- 1 = first month as a customer
+       c.plan,
+       t.tickets_before,
+       coalesce(c.left_on &lt; p.ends_on, false) AS leaves  -- the label
+FROM   customers c
+CROSS  JOIN generate_series(1, 36) AS m(month)
+CROSS  JOIN LATERAL (
+         SELECT c.signed_up_on + (m.month - 1) * interval '1 month' AS starts_on,
+                c.signed_up_on +  m.month      * interval '1 month' AS ends_on
+       ) p
+CROSS  JOIN LATERAL (
+         SELECT count(*) AS tickets_before               -- known when the month starts
+         FROM   tickets
+         WHERE  customer_id = c.customer_id
+         AND    created_at &gt;= p.starts_on - interval '1 month'
+         AND    created_at &lt;  p.starts_on
+       ) t
+WHERE  (c.left_on IS NULL OR c.left_on &gt;= p.starts_on)   -- still here when it starts
+AND    p.ends_on &lt;= current_date                         -- only months that are over
+ORDER  BY c.customer_id, m.month;</code></pre>
+    </div>
+    <p>
+      The last two conditions matter. Without the first, customers get rows after they left. Without the second, the current month gets the label 0 although it is not over. And all features must be known <em>before</em> the month starts: “tickets in this month” would include the complaint
+      that came with the cancellation. When you split into training and test data, keep all rows of a customer together, or better, split by date.
+    </p>
+
+    <h2 id="trees">Survival models with trees</h2>
+    <p>
+      Trees can also learn from censored rows directly. A <strong>random survival forest</strong> splits customers into groups whose survival curves differ, and gives each customer the average curve of their groups (in Python: <code>scikit-survival</code>). XGBoost offers <code>survival:cox</code>, a Cox model with trees
+      in place of the weighted sum, and <code>survival:aft</code>. AFT means <strong>accelerated failure time</strong>: it predicts the logarithm of the time itself, and a censored row only says “at least this much”. The catch: the Cox versions give a risk <em>order</em>, not a date or a probability. For most
+      business tables, the monthly classifier with boosted trees is easier to explain and to run.
+    </p>
+
+    <h2 id="evaluate">Evaluate: order and level</h2>
+    <p>
+      You cannot compute an average error, because for open customers you do not know the real time. The <strong>concordance index</strong> compares pairs instead. Does the one with the higher risk leave first?
+    </p>
+    <p>
+      Not every pair can be compared. The customer with the shorter time must have <em>left</em>. Say A left in month 2 (risk 0.9), B was open at 3 (0.4), C left at 4 (0.3) and D is open at 12 (0.5). A can be compared with B, C and D, and all three pairs are in the right order. B and C cannot: B was open
+      at month 3 and might stay for years. C and D can, because C left before D’s 12 months, but the model gave D the higher risk. So 3 of 4 pairs are correct: 0.75.
+    </p>
+    <p>
+      The C-index checks only the order. It does not see whether “80% will still be here in month 12” is true. So add a check at fixed times. Take month 12: put customers in groups by predicted share, and compare each group with its Kaplan-Meier value.
+      Two common scores exist for this. The <strong>time-dependent AUC</strong> (area under the curve) asks whether the order is right for “left by month 12”. The <strong>Brier score</strong> is the average squared error of the predicted probability at month 12, corrected for open customers. The code shows why you need both kinds of check.
+    </p>
+
+    <h2 id="code">Code: 4,000 customers</h2>
+    <p>
+      The data is simulated, so we know the truth. Monthly customers can leave at any time. Customers with a yearly contract (<code>annual</code>) almost never leave, except in months 12 and 24. Everybody signed up in the last 24 months, so most are still open.
+    </p>
+    <div class="codewrap">
+      <div class="codewrap__bar"><span class="codewrap__lang">python</span><span>wrong answers, Kaplan-Meier, and the truth</span><button class="copybtn" type="button">Copy</button></div>
+<pre data-run><code class="language-python">import numpy as np
+import pandas as pd
+from lifelines import KaplanMeierFitter
+
+rng = np.random.default_rng(5)
+n = 4000
+customers = pd.DataFrame({
+    "annual": rng.random(n) &lt; 0.4,                    # yearly contract, otherwise monthly
+    "tickets": rng.poisson(1.0, n),                   # support tickets in the first weeks
+    "seats": rng.integers(1, 21, n),                  # how many people use the account
+})
+
+def true_risk(month):                                 # chance to leave in this month
+    base = np.where(customers["annual"], np.where(month % 12 == 0, 0.30, 0.005), 0.06)
+    return (base * np.exp(0.3 + 0.30 * customers["tickets"] - 0.05 * customers["seats"])).clip(0, 1)
+
+lifetime = np.full(n, 61)                             # the truth, which you never see in real life
+for month in range(60, 0, -1):
+    lifetime[rng.random(n) &lt; true_risk(month)] = month
+
+age = rng.integers(1, 25, n)                          # signed up 1 to 24 months ago
+customers["months"] = np.minimum(lifetime, age)       # how long we have watched them
+customers["left"] = lifetime &lt;= age                   # False = still here, so censored
+
+km = KaplanMeierFitter().fit(customers["months"], customers["left"])
+print(f"already left: {customers['left'].mean():.0%}")
+print("median, open customers dropped: ", customers.loc[customers["left"], "months"].median())
+print("median, open counted as left:   ", customers["months"].median())
+print("median, Kaplan-Meier:           ", km.median_survival_time_)
+print("median, truth:                  ", np.median(lifetime))
+#> already left: 41%
+#> median, open customers dropped:  7.0
+#> median, open counted as left:    8.0
+#> median, Kaplan-Meier:            13.0
+#> median, truth:                   13.0</code></pre>
+    </div>
+    <p>Kaplan-Meier finds the right answer, although 59% of the customers have not left yet. Next, the two groups and the Cox model:</p>
+    <div class="codewrap">
+      <div class="codewrap__bar"><span class="codewrap__lang">python</span><span>log-rank test and Cox model with lifelines</span><button class="copybtn" type="button">Copy</button></div>
+<pre data-run><code class="language-python">from lifelines import CoxPHFitter
+from lifelines.statistics import logrank_test, proportional_hazard_test
+
+a, b = customers[customers["annual"]], customers[~customers["annual"]]
+test = logrank_test(a["months"], b["months"], a["left"], b["left"])
+print(f"log-rank test, annual against monthly: p = {test.p_value:.0e}")
+
+table = customers.astype(int)                         # True/False become 1/0
+train, check = table[:3000], table[3000:]
+cox = CoxPHFitter().fit(train, "months", "left")
+for name, r in cox.summary.iterrows():
+    print(f"{name}: hazard ratio {r['exp(coef)']:.2f} "
+          f"(95% range {r['exp(coef) lower 95%']:.2f} to {r['exp(coef) upper 95%']:.2f})")
+
+ph = proportional_hazard_test(cox, train, time_transform="rank")
+print("is the ratio constant over time? p =", ph.summary["p"].round(3).to_dict())
+#> log-rank test, annual against monthly: p = 2e-100
+#> annual: hazard ratio 0.33 (95% range 0.29 to 0.38)
+#> tickets: hazard ratio 1.35 (95% range 1.28 to 1.42)
+#> seats: hazard ratio 0.95 (95% range 0.94 to 0.96)
+#> is the ratio constant over time? p = {'annual': 0.0, 'seats': 0.874, 'tickets': 0.631}</code></pre>
+    </div>
+    <p>
+      The model finds the ratios we built in: exp(0.30) = 1.35 per ticket and exp(−0.05) = 0.95 per seat. The last line is a warning. For tickets and seats, nothing speaks against a constant ratio. For yearly contracts the p-value is practically 0: a constant ratio does not fit. So “0.33 times the risk” is not true month by month. Does that matter? Compare it with
+      the monthly classifier:
+    </p>
+    <div class="codewrap">
+      <div class="codewrap__bar"><span class="codewrap__lang">python</span><span>discrete-time model with boosted trees</span><button class="copybtn" type="button">Copy</button></div>
+<pre data-run><code class="language-python">from lifelines.utils import concordance_index
+from sklearn.ensemble import HistGradientBoostingClassifier
+
+features = ["annual", "tickets", "seats", "month"]
+
+def to_months(rows):                                  # one row per customer and month
+    long = rows.loc[rows.index.repeat(rows["months"])].copy()
+    long["month"] = long.groupby(level=0).cumcount() + 1
+    long["leaves"] = (long["month"] == long["months"]) &amp; (long["left"] == 1)
+    return long
+
+long = to_months(train)
+print(f"{len(train)} customers became {len(long)} rows, {long['leaves'].mean():.1%} of them with a leave")
+clf = HistGradientBoostingClassifier(learning_rate=0.05, max_leaf_nodes=8, random_state=0)
+clf.fit(long[features], long["leaves"])
+
+still_here, share = pd.DataFrame(index=check.index), 1.0
+for month in range(1, 25):                            # chain the monthly chances of staying
+    share = share * (1 - clf.predict_proba(check.assign(month=month)[features])[:, 1])
+    still_here[month] = share
+by_cox = cox.predict_survival_function(check, times=range(1, 25)).T
+
+annual = check["annual"] == 1
+truth = pd.Series(lifetime[3000:], index=check.index)[annual]
+for name, curve in {"Cox": by_cox, "monthly classifier": still_here}.items():
+    c = concordance_index(check["months"], curve.sum(axis=1), check["left"])
+    print(f"{name}: concordance {c:.2f}, annual customers still here after "
+          f"month 11: {curve.loc[annual, 11].mean():.0%}, month 12: {curve.loc[annual, 12].mean():.0%}")
+print(f"truth: month 11: {(truth &gt; 11).mean():.0%}, month 12: {(truth &gt; 12).mean():.0%}")
+#> 3000 customers became 27995 rows, 4.4% of them with a leave
+#> Cox: concordance 0.75, annual customers still here after month 11: 82%, month 12: 73%
+#> monthly classifier: concordance 0.75, annual customers still here after month 11: 90%, month 12: 61%
+#> truth: month 11: 95%, month 12: 60%</code></pre>
+    </div>
+    <p>
+      Both models have the same concordance, 0.75. But the Cox model spreads the yearly customers’ risk over all months: it says 82% are here after month 11, and the truth is 95%. If you plan discounts shortly before the contract ends, it points you to the wrong months. The classifier
+      learned the jump in month 12, although it is still too low at month 11. A Cox model with <code>strata=["annual"]</code> gets 92% and 67%.
+    </p>
+
+    <h2 id="mistakes">Common mistakes</h2>
+    <div class="ig" role="group" aria-label="Common mistakes in survival analysis and what to do instead">
+      <div class="ig-cards">
+        <div class="ig-card t-bad"><div class="ig-h"><i class="ig-i i-x" aria-hidden="true"></i>Averaging only finished cases</div><div class="ig-d">“Our average hire takes 30 days” ignores the positions that are still open after 90. Use Kaplan-Meier.</div></div>
+        <div class="ig-card t-bad"><div class="ig-h"><i class="ig-i i-x" aria-hidden="true"></i>Using the future as a feature</div><div class="ig-d">“Total tickets” grows with every month a customer stays. Use only what was known at that month’s start.</div></div>
+        <div class="ig-card t-bad"><div class="ig-h"><i class="ig-i i-x" aria-hidden="true"></i>Reading the end of the curve</div><div class="ig-d">Few customers are left there. Show the number at risk below the chart.</div></div>
+        <div class="ig-card t-bad"><div class="ig-h"><i class="ig-i i-x" aria-hidden="true"></i>Only reporting the C-index</div><div class="ig-d">A good order can come with wrong dates. Compare predicted and real shares at fixed months too.</div></div>
+      </div>
+    </div>
+
+    <h2 id="when">When to use it</h2>
+    <div class="tablewrap">
+      <table>
+        <thead><tr><th>Question</th><th>Event</th><th>Censored rows</th><th>Good first method</th></tr></thead>
+        <tbody>
+          <tr><td>How long do customers stay?</td><td>Cancels</td><td>Still customers</td><td>Kaplan-Meier per plan</td></tr>
+          <tr><td>Whom should we call this month?</td><td>Cancels</td><td>Still customers</td><td>Monthly classifier</td></tr>
+          <tr><td>When should we service a machine?</td><td>Fails</td><td>Still running, or replaced early</td><td>Monthly classifier with sensor data</td></tr>
+          <tr><td>Which loans stop paying, and when?</td><td>Default</td><td>Still paying</td><td>Monthly classifier; early repayment is a second event</td></tr>
+          <tr><td>How long does hiring take?</td><td>Position filled</td><td>Still open</td><td>Kaplan-Meier, then Cox</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>
+      <strong>When not to use it:</strong> sometimes the question is only “will this customer leave in the next 30 days?”. If each row has been watched for the full 30 days, nothing is censored, and a normal classifier is enough. Also skip it when almost every case is finished, such as delivery times: then use <a href="../c1-core-toolkit/regression.html">regression</a>.
+    </p>
+
+    <h2 id="qa">Interview Q&amp;A</h2>
+    <details class="qa">
+      <summary class="qa__q"><span class="badge core">core</span>What is censoring, and why can’t you drop censored rows?</summary>
+      <div class="qa__a">
+        <p>A row is censored when the event has not happened by the end of the data. You know that the time is at least the observed one. Those rows are mostly the long ones, so dropping them removes the most loyal customers and makes the result too short. Using today as the end date is also too short. Survival methods use each open row as “no event up to here”.</p>
+      </div>
+    </details>
+    <details class="qa">
+      <summary class="qa__q"><span class="badge core">core</span>Explain Kaplan-Meier to a colleague.</summary>
+      <div class="qa__a">
+        <p>Walk through time. At each moment when somebody leaves, look at who was still being watched, and calculate the share that stayed. Multiply all these shares. Open customers count in the group until they were last seen. The result is a curve that falls in steps. I read the median from it, where the curve reaches 50%.</p>
+      </div>
+    </details>
+    <details class="qa">
+      <summary class="qa__q"><span class="badge trap">trap</span>A hazard ratio is 2. Do twice as many customers leave?</summary>
+      <div class="qa__a">
+        <p>No. It means twice the risk at each moment, among those still here. Say 60% of the normal group is still here after a year. With double the hazard all the time, the share is 0.6² = 0.36. So 64% left, against 40%: that is 1.6 times as many, not twice. After many years nearly everyone in both groups has left, and the ratio of leavers is close to 1, while the hazard ratio is still 2.</p>
+      </div>
+    </details>
+    <details class="qa">
+      <summary class="qa__q"><span class="badge trap">trap</span>Customers who joined our loyalty program stay twice as long. So the program works?</summary>
+      <div class="qa__a">
+        <p>Not shown. To join in month 10, you must still be a customer in month 10. So members have survived ten months by definition, and the comparison gives those months to the program. This is called <strong>immortal time bias</strong>. Loyal people also join more often.</p>
+        <p>A first repair is to treat membership as a feature that changes: the customer counts as “not a member” before joining and as “member” after it. The person-period table does this naturally. For the effect of the program itself, run an <a href="../p1-ml-in-production/experiments.html">experiment</a>.</p>
+      </div>
+    </details>
+    <details class="qa">
+      <summary class="qa__q"><span class="badge senior">senior</span>The proportional hazards test fails. What do you do?</summary>
+      <div class="qa__a">
+        <p>First I look at the size. With many rows, the test also rejects tiny differences that do not matter. I plot the curves per group, or the hazard ratio over time. If the effect really changes, there are three options. Use strata, so that each group has its own baseline: then there is no single ratio for that feature. Let the effect depend on time, for example one ratio before month 12 and one after.
+          Or use a discrete-time model with the month as a feature, which has no such assumption. For a decision like “when do we send the offer”, I would take the last one.</p>
+      </div>
+    </details>
+    <details class="qa">
+      <summary class="qa__q"><span class="badge senior">senior</span>Design a churn system for a subscription product. Why not predict “churn in the next 30 days”?</summary>
+      <div class="qa__a">
+        <p>I might start with exactly that: it is simple, and it fits a monthly campaign. The survival version has advantages when we also need customer lifetime value (the money a customer brings until they leave), need several horizons at once, or have many recent customers who have not been watched for 30 days.</p>
+        <p>I would build a person-period table in Postgres, with features known at the start of each month, split by date, and train boosted trees with the month as a feature. I would check the C-index and also predicted against real shares at months 3, 6 and 12. In production: score open customers each month and send the ones with the highest risk <em>and</em> value to the retention team.
+          I would keep a random control group without a call, because the goal is not to predict who leaves. It is to find out <a href="../p1-ml-in-production/experiments.html#uplift">whom a call changes</a>.</p>
+      </div>
+    </details>
+    <details class="qa">
+      <summary class="qa__q"><span class="badge senior">senior</span>Borrowers can default, but they can also repay early. Can you treat early repayment as censored?</summary>
+      <div class="qa__a">
+        <p>Not if you want the probability of default. Censored means “could still happen later”. A repaid loan can never default. If you treat it as censored, Kaplan-Meier assumes it would have continued like the others, and one minus the curve overstates the share of defaults. These are <strong>competing risks</strong>. Estimate one hazard per event and combine them into the <em>cumulative incidence</em>: the share that has defaulted by month t, when other exits exist.
+          In the person-period table, that is a classifier with three classes: default, repaid, continues.</p>
+      </div>
+    </details>
+
+    <div class="callout">
+      <div class="callout__title">Remember</div>
+      Open cases are information: each one says “at least this long”. Use Kaplan-Meier for a curve, a Cox model for readable effects, and one row per month with a normal classifier for predictions. Check the order and the level.
+      This is the end of Part 2. Next, <a href="../m00-orientation/the-map.html">The Map of the Missing Middle</a> starts Part 3, which explains how neural networks and language models work inside.
+    </div>
+
+  </main>
+  <script>
+  /* Kaplan-Meier curve from eight customers. Click a customer to switch between "left" and "still open". */
+  (function () {
+    var NAMES = 'ABCDEFGH'.split(''), T = [2, 3, 4, 5, 6, 8, 10, 12], START = [1, 0, 1, 1, 0, 1, 0, 0], MAX = 14;
+    // returns the steps of the curve: [month, share]; rows: [time, left]
+    function km(rows) {
+      var s = 1, out = [[0, 1]];
+      rows.slice().sort(function (a, b) { return a[0] - b[0]; }).forEach(function (r) {
+        if (!r[1]) return;
+        var risk = rows.filter(function (q) { return q[0] >= r[0]; }).length;
+        s *= (risk - 1) / risk; if (s < 1e-9) s = 0; out.push([r[0], s]);
+      });
+      return out;
+    }
+    function at(curve, t) { var s = 1; curve.forEach(function (c) { if (c[0] <= t) s = c[1]; }); return s; }
+    function stairs(curve, end) { var p = []; curve.forEach(function (c, i) { if (i) p.push([c[0], curve[i - 1][1]]); p.push(c); }); p.push([end, curve[curve.length - 1][1]]); return p; }
+    function median(curve) { for (var i = 0; i < curve.length; i++) if (curve[i][1] <= 0.5 + 1e-9) return curve[i][0]; return null; }
+    function flip(ui, i) { ui.state.left[i] = 1 - ui.state.left[i]; ui.state.last = i; ui.set('who', String(i)); }
+    var pct = function (x) { return Math.round(x * 100) + '%'; };
+    CBViz.define('km-chart', {
+      title: 'Build the curve from eight customers',
+      sub: 'Click a customer, or use the button, to switch between “left” and “still open”.',
+      init: function (ui) { ui.state.left = START.slice(); ui.state.last = -1; },
+      controls: [
+        { id: 'who', type: 'select', label: 'Customer', value: '7', options: NAMES.map(function (n, i) { return { value: String(i), text: n + ', month ' + T[i] }; }) },
+        { type: 'buttons', items: [
+          { text: 'Switch this customer', run: function (ui) { flip(ui, Number(ui.values.who)); } },
+          { text: 'Everyone left', run: function (ui) { ui.state.left = [1, 1, 1, 1, 1, 1, 1, 1]; ui.state.last = -1; } },
+          { text: 'Start again', run: function (ui) { ui.state.left = START.slice(); ui.state.last = -1; ui.set('who', '7'); ui.set('cmp', 'none'); } }
+        ] },
+        { id: 'cmp', type: 'buttons', label: 'Compare with a wrong method', value: 'none', items: [{ text: 'Only Kaplan-Meier', value: 'none' }, { text: '+ open dropped', value: 'drop' }, { text: '+ open counted as left', value: 'all' }] }
+      ],
+      legend: [{ color: 2, name: 'left', shape: 'cross' }, { color: 1, name: 'still open (censored)', shape: 'ring' }, { color: 1, name: 'Kaplan-Meier' }],
+      plots: [
+        { id: 'rows', h: 200, label: 'One line per customer, from sign-up to the last month seen', x: { min: 0, max: MAX, ticks: [0, 2, 4, 6, 8, 10, 12, 14] }, y: { min: 0.3, max: 8.7, ticks: [] },
+          click: function (x, y, ui) { var i = 8 - Math.round(y); if (i >= 0 && i < 8) flip(ui, i); } },
+        { id: 'curve', h: 250, label: 'Kaplan-Meier curve', x: { min: 0, max: MAX, ticks: [0, 2, 4, 6, 8, 10, 12, 14], label: 'Months since sign-up' }, y: { min: 0, max: 1.05, ticks: [0, 0.25, 0.5, 0.75, 1], fmt: pct, label: 'Share still here' } }
+      ],
+      draw: function (v, ui) {
+        var a = ui.plot('rows'), p = ui.plot('curve'), left = ui.state.left, rows = T.map(function (t, i) { return [t, left[i]]; }), curve = km(rows), n = left.reduce(function (s, x) { return s + x; }, 0);
+        T.forEach(function (t, i) {
+          a.seg(0, 8 - i, t, 8 - i, { color: left[i] ? 2 : 1, width: 4, opacity: 0.55 });
+          a.text(0, 8 - i, NAMES[i], { anchor: 'end', dx: -8, dy: 4, bold: true, color: String(i) === v.who ? 'acc' : 'ink' });
+        });
+        a.dots(T.map(function (t, i) { return { x: t, y: 8 - i, shape: left[i] ? 'cross' : 'ring', color: left[i] ? 2 : 1, tip: NAMES[i] + ', month ' + t + ': ' + (left[i] ? 'left' : 'still open') }; }), { r: 6 });
+        var other = v.cmp === 'none' ? null : km(v.cmp === 'drop' ? rows.filter(function (r) { return r[1]; }) : rows.map(function (r) { return [r[0], 1]; }));
+        if (other && n) p.line(stairs(other, 12), { color: 'bad', dash: '5 4', width: 2 }).text(13.9, 0.93, '- - ' + (v.cmp === 'drop' ? 'open dropped' : 'open counted as left'), { anchor: 'end', color: 'bad' });
+        p.line(stairs(curve, 12), { color: 1, width: 3.2 });
+        p.dots(T.map(function (t, i) { return left[i] ? null : { x: t, y: at(curve, t), tip: NAMES[i] + ' is still open at month ' + t + '.\nThe curve does not fall.' }; }).filter(Boolean), { shape: 'ring', color: 1, r: 5 });
+        var m = median(curve); if (m != null) p.seg(m, 0, m, 0.5, { color: 'ink2', dash: '3 3' }).text(m, 0, 'median ' + m, { dx: 5, dy: -6, bold: true });
+        ui.read({ 'Customers who left': n + ' of 8', 'Median, in months': m == null ? 'not reached' : m, 'Still here after 6 months': pct(at(curve, 6)), 'The same, wrong method': other ? (n ? pct(at(other, 6)) : 'no data') : '–' });
+        var i = ui.state.last, risk = i < 0 ? 0 : T.filter(function (t) { return t >= T[i]; }).length;
+        ui.say(v.cmp !== 'none' && n && n < 8 ? (v.cmp === 'drop' ? 'Without the open customers, only ' + n + (n === 1 ? ' remains' : ' remain') + ' in the calculation, and the dashed curve falls to 0. The other ' + (8 - n) + ' are ignored, although we know that they stayed at least this long.' : 'Here every open customer counts as if they left today. So the dashed curve falls at each of them and ends at 0, although ' + (8 - n) + ' are still here.') :
+          n === 8 ? 'Nobody is open, so nothing is censored. Now all three methods give the same curve, and the median is ' + m + ' months.' :
+          i < 0 ? 'Four customers left, four are open. The curve falls only at the crosses. The last fall is the largest one, because only three customers are still at risk then.' :
+          left[i] ? NAMES[i] + ' now leaves in month ' + T[i] + '. ' + risk + (risk === 1 ? ' customer was' : ' customers were') + ' at risk, so the curve is multiplied by ' + (risk - 1) + '/' + risk + (risk <= 2 ? '. So close to the end, one customer changes a lot.' : '.') :
+          NAMES[i] + ' is now open at month ' + T[i] + '. The curve no longer falls there, but ' + NAMES[i] + ' still counts as at risk in all earlier months.');
+      }
+    });
+  })();
+  </script>
+</body>
+</html>

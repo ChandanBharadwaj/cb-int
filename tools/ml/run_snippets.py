@@ -13,7 +13,7 @@ A page whose import is missing is reported as SKIP; pass --strict to fail instea
 import ast, contextlib, glob, html, io, os, re, subprocess, sys
 
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-TRACKS = ['cb-ml', 'cb-ml-math', 'cb-ml-transformers', 'cb-nlp']
+TRACKS = ['cb-ml']
 NUM = re.compile(r'-?\d+(?:,\d{3})*(?:\.\d+)?(?:e[-+]?\d+)?')
 
 

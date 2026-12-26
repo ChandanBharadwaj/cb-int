@@ -1,0 +1,559 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Explaining Model Predictions — AI &amp; Machine Learning</title>
+  <meta name="description" content="Explain machine learning predictions step by step: permutation importance, partial dependence, SHAP values calculated by hand, counterfactuals, and reason codes for users. With an interactive chart and Python code.">
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22>🧠</text></svg>">
+  <link rel="stylesheet" href="../assets/styles.css">
+  <link rel="stylesheet" href="../assets/css/chrome.css">
+  <link rel="stylesheet" href="../assets/viz/viz.css">
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/styles/github-dark.min.css">
+  <script defer src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js"></script>
+  <script defer src="../assets/js/manifest.js"></script>
+  <script defer src="../assets/js/site.js"></script>
+  <script defer src="../assets/js/page.js"></script>
+  <script src="../assets/viz/viz.js"></script>
+</head>
+<body data-page="c1-core-toolkit/explaining-predictions">
+  <main id="main">
+    <h1>Explaining Model Predictions</h1>
+    <p class="lede">
+      The model says no to a loan. The customer asks why, and so does your boss. Which columns did the model use? What
+      raised the risk for this person? What would have to change for a yes? This page answers these questions with a tiny model
+      that you can calculate by hand. By the end you can explain one prediction, check a whole model, and say what such an explanation does not prove.
+    </p>
+    <div class="prereq"><b>Read first</b> <a href="boosted-trees.html">Boosted Trees</a> <span>·</span> <a href="metrics-and-evaluation.html">Metrics &amp; Evaluation</a> (for AUC)</div>
+
+    <div class="callout ladder">
+      <div class="callout__title">Where this sits on the ladder</div>
+      <strong>Rung 2: classical ML.</strong> Explaining one prediction of a tree model takes milliseconds or less on a CPU, so you can store the reasons next to
+      every decision. Methods that treat the model as a closed box need many extra predictions and are slower.
+      <div class="chips"><span class="chip cpu">CPU</span><span class="chip cost">cheap for trees</span><span class="chip">e.g. credit, fraud, churn</span></div>
+    </div>
+
+    <div class="keyterms" aria-label="Key terms on this page">
+      <div class="keyterms__title">Key terms on this page</div>
+      <dl>
+        <div><dt>Global explanation</dt><dd>What the model uses in general, over many rows.</dd></div>
+        <div><dt>Local explanation</dt><dd>Why the model gave this one prediction.</dd></div>
+        <div><dt>Permutation importance</dt><dd>How much worse the model gets when you shuffle one column.</dd></div>
+        <div><dt>Partial dependence</dt><dd>The average prediction when you set one column to a chosen value for all rows.</dd></div>
+        <div><dt>Shapley value</dt><dd>A fair share of a common result for each player in a game. Here the players are the features.</dd></div>
+        <div><dt>SHAP</dt><dd>SHapley Additive exPlanations: Shapley values used to explain a model prediction.</dd></div>
+        <div><dt>Base value</dt><dd>The average prediction over a set of comparison rows. SHAP starts from it.</dd></div>
+        <div><dt>Counterfactual</dt><dd>The smallest change to a row that would change the decision.</dd></div>
+        <div><dt>Reason code</dt><dd>A short, fixed text for the user, such as “Recent missed payments”.</dd></div>
+      </dl>
+    </div>
+
+    <nav class="toc" aria-label="On this page">
+      <div class="toc__title">On this page</div>
+      <ol>
+        <li><a href="#why">Why explain a model?</a></li>
+        <li><a href="#global">Which columns matter overall?</a></li>
+        <li><a href="#pdp">How does one column change the prediction?</a></li>
+        <li><a href="#shap">Why this prediction? SHAP by hand</a></li>
+        <li><a href="#treeshap">SHAP in practice: TreeSHAP, units, LIME</a></li>
+        <li><a href="#counterfactual">What would have to change?</a></li>
+        <li><a href="#cause">Explanations are not causes</a></li>
+        <li><a href="#code">Code: from importance to reasons for a user</a></li>
+        <li><a href="#mistakes">Common mistakes</a></li>
+        <li><a href="#when">When to use which method</a></li>
+        <li><a href="#qa">Interview Q&amp;A</a></li>
+      </ol>
+    </nav>
+
+    <h2 id="why">Why explain a model?</h2>
+    <ul>
+      <li><strong>To find mistakes.</strong> If the most important column is the invoice number, the model has learned something useless or has seen the answer. This is the most common
+        reason, and it pays off before anybody else sees the model.</li>
+      <li><strong>To earn trust.</strong> A fraud reviewer works faster with “new device, amount 9 times higher than usual” than with “score 0.93”.</li>
+      <li><strong>To follow the law.</strong> The GDPR (the EU privacy law) gives people “meaningful information about the logic involved” in important automated decisions. In 2025 the EU's highest court ruled on a credit
+        score (case <a href="https://curia.europa.eu/jcms/upload/docs/application/pdf/2025-02/cp250022en.pdf">C-203/22</a>): sending the formula is not enough, the person must be able to understand which of their data was used and how. In the US, a lender that says no must give
+        the specific main reasons. The EU AI Act adds more duties for uses such as credit scoring, most of them from December 2027 (as of late 2026). Ask a lawyer what applies to you.</li>
+    </ul>
+    <p>
+      Explanations come in two sizes. A <strong>global</strong> one describes the whole model: “missed payments matter most”. A <strong>local</strong> one describes one
+      row: “for you, the high debt matters most”. They can disagree, and both can be right.
+    </p>
+    <p>
+      The simplest way to an explanation is a simple model. In a linear model the coefficients already tell you the effect of each column, once the columns have the same scale
+      (<a href="regression.html#many">Regression</a> shows how to read them). If such a model is almost as good as a complex one, use it. The rest of this page is for models that you cannot read
+      directly, such as a few hundred trees.
+    </p>
+
+    <h2 id="global">Which columns matter overall?</h2>
+    <h3>The built-in importance of trees, and its bias</h3>
+    <p>
+      Random forests and boosted trees come with <code>feature_importances_</code>. It adds up how much each column helped when the trees were built.
+      It costs nothing, but it has two problems. It is measured on the training rows. And it favors columns with many different values, because they offer many places to
+      cut, and one of them fits the noise by luck.
+    </p>
+    <p>
+      How bad is this? The <a href="#code">code below</a> trains a random forest on simulated loans and adds a column of pure random numbers. The built-in importance ranks this useless column above missed payments,
+      which is the column that matters most.
+    </p>
+    <h3>Permutation importance</h3>
+    <p>
+      <strong>Permutation importance</strong> asks a direct question. Take the test rows and measure the score. Shuffle one column, so that its values land in the wrong rows. Measure the score again. The
+      drop shows how much the model relies on this column. It works for every model.
+    </p>
+    <div class="ig" role="group" aria-label="Built-in importance compared with permutation importance">
+      <p class="ig-title">The same random forest, two rankings</p>
+      <p class="ig-sub">Simulated loans, from the code below</p>
+      <div class="ig-cards">
+        <div class="ig-card t-bad"><div class="ig-h"><i class="ig-i i-warn" aria-hidden="true"></i>Built-in importance</div>
+          <div class="ig-bars" style="margin-top:10px">
+            <div class="ig-bar t-1" style="--v:100"><span>Debt</span><b>0.26</b></div>
+            <div class="ig-bar t-1" style="--v:83"><span>Card use</span><b>0.22</b></div>
+            <div class="ig-bar t-bad" style="--v:71"><span>Random numbers</span><b>0.18</b></div>
+            <div class="ig-bar t-1" style="--v:67"><span>Account age</span><b>0.17</b></div>
+            <div class="ig-bar t-1" style="--v:65"><span>Missed payments</span><b>0.17</b></div>
+          </div></div>
+        <div class="ig-card t-good"><div class="ig-h"><i class="ig-i i-check" aria-hidden="true"></i>Permutation importance</div>
+          <div class="ig-bars" style="margin-top:10px">
+            <div class="ig-bar t-1" style="--v:100"><span>Missed payments</span><b>0.19</b></div>
+            <div class="ig-bar t-1" style="--v:34"><span>Debt</span><b>0.07</b></div>
+            <div class="ig-bar t-1" style="--v:10"><span>Card use</span><b>0.02</b></div>
+            <div class="ig-bar t-1" style="--v:10"><span>Account age</span><b>0.02</b></div>
+            <div class="ig-bar t-bad" style="--v:0"><span>Random numbers</span><b>0.00</b></div>
+          </div></div>
+      </div>
+      <p class="ig-note">Built-in: share of the improvement during training. Permutation: loss of AUC on test rows after shuffling (AUC is a ranking score, 0.5 is guessing and 1 is perfect).</p>
+    </div>
+    <p>
+      <strong>The catch: related columns.</strong> In this data, card use is almost a copy of debt. When you shuffle debt, the model still reads card use, so debt looks less important than it is. Without the
+      card column, the importance of debt almost doubles, from 0.07 to 0.12. With two perfect copies, both can look useless. So shuffle related columns together as one group, or remove one of them first. Shuffling also creates
+      impossible rows, such as a high debt with an empty card.
+    </p>
+
+    <h2 id="pdp">How does one column change the prediction?</h2>
+    <p>
+      Importance says that debt matters, not in which direction. A <strong>partial dependence plot (PDP)</strong> does. Set the debt of all test rows to 20% of their income and average
+      the predictions. Do the same for 40%, 60% and 80%, and draw the line.
+    </p>
+    <p>
+      An average can hide opposite or uneven effects. An <strong>ICE plot</strong> (Individual Conditional Expectation) therefore draws one line per row. Here are the numbers for the boosted-tree model
+      from the code below. The ICE lines are summarized in two groups:
+    </p>
+    <div class="tablewrap">
+      <table>
+        <thead><tr><th>Predicted risk if debt is set to</th><th>20%</th><th>40%</th><th>60%</th><th>80%</th></tr></thead>
+        <tbody>
+          <tr><td>All customers (partial dependence)</td><td>6%</td><td>10%</td><td>27%</td><td>38%</td></tr>
+          <tr><td>Average ICE line, no missed payment</td><td>2%</td><td>3%</td><td>6%</td><td>10%</td></tr>
+          <tr><td>Average ICE line, one or more missed</td><td>10%</td><td>18%</td><td>49%</td><td>67%</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>
+      The average line suggests that debt matters the same for everyone. It does not. For customers with missed payments, more debt raises the risk far more. When the effect of one feature
+      depends on another one, this is called an <strong>interaction</strong>. The catch of both plots is again related columns: they also ask the model about combinations that do not exist.
+    </p>
+
+    <h2 id="shap">Why this prediction? SHAP by hand</h2>
+    <p>
+      Now one customer. The model below is tiny, so that you can check everything. It gives a risk in percent and has two features, each yes (1) or no (0):
+    </p>
+    <p><code>risk = 10 + 20 × missed + 10 × high_debt + 20 × missed × high_debt</code></p>
+    <p>
+      The last part is an interaction: both problems together add 20 extra. Our customer has both, so the risk is 60. We compare with four past customers, one of each kind, with
+      risks 10, 20, 30 and 60. Their average is 30. This is the <strong>base value</strong>. So the question is: how do we divide the 30 extra points between the two features?
+    </p>
+    <p>
+      The idea comes from game theory, from Lloyd Shapley in 1953. Several players win a prize together. How do you divide it fairly? Let the players enter the room one after another and write down
+      how much each one adds. That depends on the order. So take <em>all</em> orders and average.
+    </p>
+    <p>
+      A feature that has not entered yet is unknown. We fill it with the values of the comparison customers and average the predictions.
+    </p>
+    <div class="tablewrap">
+      <table>
+        <thead><tr><th>What we know about the customer</th><th>Calculation</th><th>Average risk</th></tr></thead>
+        <tbody>
+          <tr><td>Nothing</td><td>(10 + 20 + 30 + 60) / 4</td><td>30</td></tr>
+          <tr><td>Missed = 1</td><td>half of the others have low debt (30), half high (60)</td><td>45</td></tr>
+          <tr><td>High debt = 1</td><td>half have no missed payment (20), half have one (60)</td><td>40</td></tr>
+          <tr><td>Both</td><td>the prediction itself</td><td>60</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>Two features can enter in two orders:</p>
+    <div class="tablewrap">
+      <table>
+        <thead><tr><th>Order</th><th>Missed adds</th><th>High debt adds</th><th>Sum</th></tr></thead>
+        <tbody>
+          <tr><td>Missed first, then debt</td><td>45 − 30 = 15</td><td>60 − 45 = 15</td><td>30</td></tr>
+          <tr><td>Debt first, then missed</td><td>60 − 40 = 20</td><td>40 − 30 = 10</td><td>30</td></tr>
+          <tr><th>Average = Shapley value</th><th>17.5</th><th>12.5</th><th>30</th></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>
+      So the explanation reads: 30 (base) + 17.5 (missed payments) + 12.5 (high debt) = 60. Three properties make these numbers popular:
+    </p>
+    <ul>
+      <li><strong>They add up.</strong> Base value plus all contributions is always exactly the prediction.</li>
+      <li><strong>Unused features get 0.</strong> If the model ignores the shoe size, the shoe size has no share.</li>
+      <li><strong>Equal roles get equal shares.</strong> The extra 20 points of the interaction need both features, so each one gets part of it.</li>
+    </ul>
+    <p>
+      Now three features. The chart calculates the exact values: it goes through all 6 orders and fills unknown features from 200 simulated customers. The model has the same style as before:
+    </p>
+    <p>
+      <code>risk = 5 + 8 × missed payments + 0.25 × debt − 0.5 × account age (up to 10 years)</code>, plus <code>15</code> if there is a missed payment <em>and</em> the debt is above 40%.
+    </p>
+    <div class="viz" id="shapley" data-viz="shapley"></div>
+    <p>Three experiments:</p>
+    <ul>
+      <li>Set debt to 45%. Then change the order. In which order does debt get the most points? This is why one single order would not be fair.</li>
+      <li>Set missed payments to 0. Its bar points <em>down</em>. Zero missed payments is good news compared with the others, so it is a reason for a lower risk.</li>
+      <li>Compare with late payers only. The prediction stays the same, but the reasons change. A SHAP value always answers “compared with whom?”.</li>
+    </ul>
+
+    <h2 id="treeshap">SHAP in practice: TreeSHAP, units, LIME</h2>
+    <p>
+      With 3 features there are 8 combinations of known and unknown features. With 30 features there are about a billion. Two ways out:
+    </p>
+    <ul>
+      <li><strong>TreeSHAP</strong> uses the structure of the trees to get the exact values without trying all combinations. It is fast enough for millions of rows. In Python it is
+        <code>shap.TreeExplainer</code>, and XGBoost and LightGBM have it built in (<code>pred_contribs=True</code>, <code>pred_contrib=True</code>).</li>
+      <li><strong>Sampling</strong> tries only some combinations. It works for every model, but it is slower, and the values are estimates.</li>
+    </ul>
+    <p>
+      <strong>Watch the unit.</strong> For a yes/no target, TreeSHAP usually explains the <em>log-odds</em>, not the probability. Odds are “chance of yes divided by chance of no”, and log-odds are the logarithm of that. A log-odds value of 0 means 50%.
+      A contribution of +1.4 is therefore not “140%” and not “1.4 percentage points”. For people, ask for probabilities (<code>model_output="probability"</code> together with background rows), or show only the order of the reasons.
+    </p>
+    <p>
+      If you average the size of the SHAP values of a column over many rows, ignoring plus and minus, you get a global ranking too. Related columns share the credit here as well.
+    </p>
+    <p>
+      <strong>LIME</strong> (Local Interpretable Model-agnostic Explanations) is an older alternative. It creates many slightly changed copies of the row, asks the model for predictions, and fits a small linear model
+      to them, where closer copies count more. The coefficients are the explanation. It works for any model. The catch: the copies are random, and you must choose how close is “close”. Two runs can give different reasons for the same person.
+    </p>
+
+    <h2 id="counterfactual">What would have to change?</h2>
+    <p>
+      “Your debt added 24 points” does not help a customer much. “With a debt of 29% of your income and not 65%, the answer would have been yes” does. This is a <strong>counterfactual explanation</strong>: the smallest
+      change that flips the decision. You can find one with a plain search: change one feature in small steps, ask the model each time, and stop at the first yes.
+    </p>
+    <p>Three rules keep it honest:</p>
+    <ul>
+      <li>Change only what a person can change. Not the age, and not payments that were missed last year.</li>
+      <li>Stay realistic. “Zero debt and 30 years as a customer” flips the decision, but nobody can act on it.</li>
+      <li>Do not promise. The next decision may use a newer model or other data.</li>
+    </ul>
+
+    <h2 id="cause">Explanations are not causes</h2>
+    <p>
+      Every method on this page explains the <em>model</em>. None of them explains the <em>world</em>. An example: a model for customers who cancel says “called support 3 times” raises the risk. If you remove the phone number, the calls stop, and the model
+      predicts less risk. But customers called because the product broke. They will still leave. The calls are a sign of the problem, not its cause.
+    </p>
+    <p>
+      So a high SHAP value tells you “the model uses this column”. It does not tell you “change this, and the outcome changes”. For that you need an experiment, see <a href="../p1-ml-in-production/experiments.html">Experiments: A/B Tests, Bandits &amp; Uplift</a>.
+      And a convincing explanation does not make a model right. Bad models have clean SHAP plots too.
+    </p>
+
+    <h2 id="code">Code: from importance to reasons for a user</h2>
+    <p>
+      First the global view. The loans are simulated, so we know the truth: missed payments, debt and account age matter, card use is a noisy copy of debt, and the last column is random.
+    </p>
+    <div class="codewrap">
+      <div class="codewrap__bar"><span class="codewrap__lang">python</span><span>built-in importance against permutation importance</span><button class="copybtn" type="button">Copy</button></div>
+<pre data-run><code class="language-python">import numpy as np
+import pandas as pd
+from sklearn.ensemble import HistGradientBoostingClassifier, RandomForestClassifier
+from sklearn.inspection import partial_dependence, permutation_importance
+from sklearn.metrics import roc_auc_score
+from sklearn.model_selection import train_test_split
+
+rng = np.random.default_rng(0)
+n = 6000
+loans = pd.DataFrame({
+    "missed_payments": rng.poisson(0.7, n).clip(0, 5),
+    "debt_percent": (100 * rng.beta(2, 3, n)).round(1),
+    "account_years": rng.gamma(2, 4, n).clip(0, 40).round(1),
+})
+late = loans["missed_payments"] &gt;= 1
+score = (-4 + 0.7 * loans["missed_payments"] - 0.08 * loans["account_years"]
+         + 0.03 * loans["debt_percent"] * (1 + late))      # debt counts double after a missed payment
+not_repaid = (rng.random(n) &lt; 1 / (1 + np.exp(-score))).astype(int)
+loans["card_use_percent"] = (loans["debt_percent"] + rng.normal(0, 6, n)).clip(0, 100).round(1)
+loans["random_number"] = rng.random(n)
+
+X_train, X_test, y_train, y_test = train_test_split(loans, not_repaid, test_size=2000, random_state=0)
+
+def importances(columns):
+    forest = RandomForestClassifier(150, random_state=0, n_jobs=2).fit(X_train[columns], y_train)
+    shuffled = permutation_importance(forest, X_test[columns], y_test, scoring="roc_auc",
+                                      n_repeats=5, random_state=0, n_jobs=2)
+    return pd.DataFrame({"built_in": forest.feature_importances_,
+                         "permutation": shuffled.importances_mean}, index=columns).round(2)
+
+print(importances(list(loans.columns)))
+print(importances(["missed_payments", "debt_percent", "account_years"]))
+#&gt;                   built_in  permutation
+#&gt; missed_payments       0.17         0.19
+#&gt; debt_percent          0.26         0.07
+#&gt; account_years         0.17         0.02
+#&gt; card_use_percent      0.22         0.02
+#&gt; random_number         0.18         0.00
+#&gt;                  built_in  permutation
+#&gt; missed_payments      0.17         0.17
+#&gt; debt_percent         0.51         0.12
+#&gt; account_years        0.32         0.02</code></pre>
+    </div>
+    <p>
+      Now a boosted-tree model on the three useful columns. <code>monotonic_cst</code> gives it a rule: risk may never fall when debt or missed payments rise. Without it, small bumps in the trees can produce absurd advice such as “take on more debt”.
+    </p>
+    <div class="codewrap">
+      <div class="codewrap__bar"><span class="codewrap__lang">python</span><span>the model, and how debt changes its predictions</span><button class="copybtn" type="button">Copy</button></div>
+<pre data-run><code class="language-python">columns = ["missed_payments", "debt_percent", "account_years"]
+model = HistGradientBoostingClassifier(
+    max_iter=100, learning_rate=0.05, max_leaf_nodes=8, random_state=0,
+    monotonic_cst={"missed_payments": 1, "debt_percent": 1, "account_years": -1},
+).fit(X_train[columns], y_train)
+print(f"AUC on test rows: {roc_auc_score(y_test, model.predict_proba(X_test[columns])[:, 1]):.2f}")
+
+grid = np.array([20.0, 40.0, 60.0, 80.0])
+lines = partial_dependence(model, X_test[columns], ["debt_percent"], kind="both",
+                           custom_values={"debt_percent": grid}, response_method="predict_proba")
+one_line_per_row = lines["individual"][0]
+missed = (X_test["missed_payments"] &gt;= 1).to_numpy()
+print("all customers:   ", lines["average"][0].round(2))
+print("none missed:     ", one_line_per_row[~missed].mean(axis=0).round(2))
+print("1 or more missed:", one_line_per_row[missed].mean(axis=0).round(2))
+#&gt; AUC on test rows: 0.84
+#&gt; all customers:    [0.06 0.1  0.27 0.38]
+#&gt; none missed:      [0.02 0.03 0.06 0.1 ]
+#&gt; 1 or more missed: [0.1  0.18 0.49 0.67]</code></pre>
+    </div>
+    <p>Next, one customer: two missed payments, a debt of 65% and an account that is two years old. SHAP explains the probability, compared with 200 training rows:</p>
+    <div class="codewrap">
+      <div class="codewrap__bar"><span class="codewrap__lang">python</span><span>SHAP values for one customer</span><button class="copybtn" type="button">Copy</button></div>
+<pre data-run><code class="language-python">import shap
+
+customer = pd.DataFrame([[2, 65.0, 2.0]], columns=columns)
+background = shap.maskers.Independent(X_train[columns].sample(200, random_state=0), max_samples=200)
+
+def risk(rows):                                   # any function works: rows in, one number per row out
+    return model.predict_proba(pd.DataFrame(rows, columns=columns))[:, 1]
+
+why = shap.Explainer(risk, background, algorithm="exact")(customer)
+print(f"base value {why.base_values[0]:.3f}")
+for name, value in zip(columns, why.values[0]):
+    print(f"  {name}: {value:+.3f}")
+print(f"sum {why.base_values[0] + why.values[0].sum():.3f}, prediction {risk(customer)[0]:.3f}")
+#&gt; base value 0.172
+#&gt;   missed_payments: +0.256
+#&gt;   debt_percent: +0.239
+#&gt;   account_years: +0.072
+#&gt; sum 0.738, prediction 0.738
+
+# TreeSHAP explains the log-odds. The numbers add up too, but in another unit.
+fast = shap.TreeExplainer(model)(customer)
+print("log-odds: base", fast.base_values.round(2)[0], "contributions", fast.values[0].round(2))
+#&gt; log-odds: base -2.32 contributions [1.61 1.31 0.43]</code></pre>
+    </div>
+    <p>
+      In words: an average customer has a risk of 17%. The missed payments add 26 points, the debt 24, and the new account 7. Together that is 74%. The log-odds version gives the same order here, but
+      nobody outside the team can read “+1.61”.
+    </p>
+    <p>Last step: turn numbers into sentences. The texts are fixed and approved by people, and the code only selects them.</p>
+    <div class="codewrap">
+      <div class="codewrap__bar"><span class="codewrap__lang">python</span><span>reason codes and a counterfactual</span><button class="copybtn" type="button">Copy</button></div>
+<pre data-run><code class="language-python">LIMIT = 0.30                                      # above this risk the bank says no
+REASONS = {
+    "missed_payments": "You missed payments in the last 12 months.",
+    "debt_percent": "Your debt is high compared with your income.",
+    "account_years": "Your account is quite new.",
+}
+
+def explain(row):
+    values = shap.Explainer(risk, background, algorithm="exact")(row).values[0]
+    order = np.argsort(-values)                   # largest increase of the risk first
+    return [REASONS[columns[i]] for i in order if values[i] &gt; 0.02][:3]
+
+def debt_needed(row):                             # lower the debt step by step until the answer is yes
+    for debt in np.arange(row["debt_percent"].iloc[0], 0, -1):
+        if risk(row.assign(debt_percent=debt))[0] &lt; LIMIT:
+            return debt
+
+print("risk:", risk(customer)[0].round(2), "-&gt; declined")
+for reason in explain(customer):
+    print("-", reason)
+print("Highest debt for a yes:", debt_needed(customer), "percent of income")
+#&gt; risk: 0.74 -&gt; declined
+#&gt; - You missed payments in the last 12 months.
+#&gt; - Your debt is high compared with your income.
+#&gt; - Your account is quite new.
+#&gt; Highest debt for a yes: 29.0 percent of income</code></pre>
+    </div>
+    <p>
+      In a Java service you do not need a Python process for this. XGBoost4J returns TreeSHAP values next to the prediction. Store the reasons together with the model version, because you cannot
+      recreate them after the next training run:
+    </p>
+    <div class="codewrap">
+      <div class="codewrap__bar"><span class="codewrap__lang">java</span><span>reasons in a Java service, with XGBoost4J</span><button class="copybtn" type="button">Copy</button></div>
+<pre data-lang="java"><code class="language-java">// One row per customer. The last number in each row is the base value. Unit: log-odds.
+float[][] contributions = booster.predictContrib(rows, 0);     // 0 = use all trees
+
+float[] c = contributions[0];
+List&lt;String&gt; reasons = IntStream.range(0, c.length - 1)        // skip the base value
+    .filter(i -&gt; c[i] &gt; 0)                                     // only what raised the risk
+    .boxed()
+    .sorted(Comparator.comparingDouble((Integer i) -&gt; -c[i]))
+    .limit(3)
+    .map(REASON_CODES::get)                                    // List&lt;String&gt;, same order as the features
+    .toList();</code></pre>
+    </div>
+    <p><a href="../p1-ml-in-production/serving-from-java.html">Serving Models from Java &amp; Spring</a> shows the rest of such a service.</p>
+
+    <h2 id="mistakes">Common mistakes</h2>
+    <div class="ig" role="group" aria-label="Common mistakes when explaining models">
+      <div class="ig-cards">
+        <div class="ig-card t-bad"><div class="ig-h"><i class="ig-i i-x" aria-hidden="true"></i>Trusting built-in importance</div><div class="ig-d">It can rank random numbers near the top. Use permutation importance on test rows.</div></div>
+        <div class="ig-card t-bad"><div class="ig-h"><i class="ig-i i-x" aria-hidden="true"></i>Deleting every column near 0</div><div class="ig-d">Two related columns can both look unimportant. Remove one, train again, compare the score.</div></div>
+        <div class="ig-card t-bad"><div class="ig-h"><i class="ig-i i-x" aria-hidden="true"></i>Showing raw SHAP values to users</div><div class="ig-d">Log-odds mean nothing to them. Use short reasons, and say what they can change.</div></div>
+        <div class="ig-card t-bad"><div class="ig-h"><i class="ig-i i-x" aria-hidden="true"></i>Asking an LLM why</div><div class="ig-d">Its text sounds plausible but is not taken from your model. Let it only rephrase the calculated reasons.</div></div>
+      </div>
+    </div>
+
+    <h2 id="when">When to use which method</h2>
+    <div class="tablewrap">
+      <table>
+        <thead><tr><th>Question</th><th>Use</th><th>The catch</th></tr></thead>
+        <tbody>
+          <tr><td>Which columns does the model rely on?</td><td>Permutation importance on test rows</td><td>Related columns hide each other.</td></tr>
+          <tr><td>In which direction does a column work?</td><td>Partial dependence with ICE lines</td><td>Asks about combinations that may not exist.</td></tr>
+          <tr><td>Why this prediction?</td><td>SHAP</td><td>Depends on the comparison rows. Check the unit.</td></tr>
+          <tr><td>What can the person do?</td><td>Counterfactual</td><td>Only realistic changes, and no promise.</td></tr>
+          <tr><td>Must every decision be fully clear, at high stakes?</td><td>A linear model or a very small tree</td><td>May cost some accuracy. Measure how much.</td></tr>
+          <tr><td>What happens if we change something?</td><td>An experiment</td><td>No explanation method answers this.</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2 id="qa">Interview Q&amp;A</h2>
+    <details class="qa">
+      <summary class="qa__q"><span class="badge core">core</span>Explain SHAP to a developer in one minute.</summary>
+      <div class="qa__a">
+        <p>SHAP starts from the average prediction and divides the difference to this prediction between the features. Imagine revealing the features of a row one after another and noting how much the prediction moves each time. The order changes
+          the numbers, so SHAP averages over all orders. The result adds up exactly: base value plus contributions is the prediction.</p>
+        <p>For trees, TreeSHAP calculates this quickly. For a classifier the values are usually in log-odds. And they explain the model, not reality.</p>
+      </div>
+    </details>
+    <details class="qa">
+      <summary class="qa__q"><span class="badge core">core</span>What is wrong with <code>feature_importances_</code> of a random forest?</summary>
+      <div class="qa__a">
+        <p>It measures how much each column reduced impurity (the mix of classes in a node) while the trees were built. So it is based on training rows, where deep trees also fit noise. And columns with many different values get more chances to look useful. In our example a column of random numbers beat the most
+          important real column.</p>
+        <p>I use permutation importance on rows the model has not seen. I also like to add a random column as a check: everything that ranks below it is suspicious.</p>
+      </div>
+    </details>
+    <details class="qa">
+      <summary class="qa__q"><span class="badge trap">trap</span>Permutation importance says a column has importance 0. Can you delete it?</summary>
+      <div class="qa__a">
+        <p>Alone, probably. But if two columns carry the same information, both can show almost 0, because the model reads the other one when you shuffle the first. If I delete both, the score falls. So I look at groups of related columns, shuffle or remove them together, train again and compare on validation data.</p>
+        <p>Also check rare cases: a column may matter only for 1% of the rows, such as a fraud signal. An average over all rows hides that.</p>
+      </div>
+    </details>
+    <details class="qa">
+      <summary class="qa__q"><span class="badge trap">trap</span>SHAP says a long time on the pricing page raises the chance to buy. Should we make the page slower?</summary>
+      <div class="qa__a">
+        <p>No. SHAP says the model uses this column. Interested people stay longer, so time on the page is a sign of interest, not its cause. To find out if a change of the page raises sales, run an A/B test. Explanations are good for finding ideas and errors, not for predicting the effect of an action.</p>
+      </div>
+    </details>
+    <details class="qa">
+      <summary class="qa__q"><span class="badge trap">trap</span>Two teams explain the same prediction of the same model with SHAP and get different values. Is one wrong?</summary>
+      <div class="qa__a">
+        <p>Not necessarily. I would compare three things. The background rows: “compared with all customers” and “compared with approved customers” are different questions. The unit: log-odds or probability. And the way unknown features are filled: some versions break the link between related columns (interventional),
+          others follow the paths of the trees with the training row counts (<code>tree_path_dependent</code>). All of them add up to the prediction. Agree on one setting and write it down.</p>
+      </div>
+    </details>
+    <details class="qa">
+      <summary class="qa__q"><span class="badge senior">senior</span>Design the explanations for a credit model that thousands of people get decisions from.</summary>
+      <div class="qa__a">
+        <p>First I check if a simple model is close enough in quality. If not, I use boosted trees with monotonic constraints, so that more debt can never lower the risk. That also keeps the reasons sensible.</p>
+        <p>At decision time the service calculates the score and the TreeSHAP values in the same call, groups related columns (all debt columns become one reason), and maps the top positive groups to texts approved by legal and support teams. I store inputs, model version, score and reasons.
+          The background rows are fixed per model version, because the reasons depend on them.</p>
+        <p>I show the real main reasons, even if the person cannot change them, and add a counterfactual for something they can change. Then I test: do the reasons stay the same when the input changes a little? Do people understand them? And I watch how often each reason appears, because a sudden jump often means broken input data. Legal
+          requirements differ by country, so the texts go through legal review. An explanation does not show that a model is fair, so I check that separately (<a href="../p1-ml-in-production/fairness-and-privacy.html">Fairness &amp; Privacy</a>).</p>
+      </div>
+    </details>
+    <details class="qa">
+      <summary class="qa__q"><span class="badge senior">senior</span>Can an explanation be used to hide a biased model?</summary>
+      <div class="qa__a">
+        <p>Yes. If the model must not use a protected attribute, such as ethnic origin, it can use a proxy, such as the postal code. SHAP then shows “postal code”, which looks harmless. A plot of SHAP values also cannot show unequal error rates between groups. Researchers have even built models that detect the artificial rows of LIME and some SHAP versions, and
+          behave well only on those. So I compare outcomes and errors per group, and I treat explanations as one check among several.</p>
+      </div>
+    </details>
+
+    <div class="callout">
+      <div class="callout__title">Remember</div>
+      Permutation importance shows what a model relies on. SHAP divides one prediction fairly between the features, compared with a base value. Neither tells you what would happen in the world. Next,
+      <a href="../c2-more-problem-types/unsupervised-learning.html">Unsupervised Learning</a> looks at data that has no right answers to check against.
+    </div>
+
+  </main>
+  <script>
+  /* Exact Shapley values for a small model with three features. All 6 orders, unknown features filled from 200 rows. */
+  (function () {
+    var r = CBViz.rng(21), ALL = [], NAMES = ['Missed', 'Debt', 'Account'], LONG = ['missed payments', 'debt', 'account age'];
+    for (var i = 0; i < 200; i++) {
+      var u = r(), m = u < 0.5 ? 0 : u < 0.78 ? 1 : u < 0.92 ? 2 : 3;
+      ALL.push([m, Math.round(Math.max(0, Math.min(90, r.normal(35, 18)))), Math.round(Math.min(20, -6 * Math.log(1 - r())))]);
+    }
+    var LATE = ALL.filter(function (c) { return c[0] > 0; });
+    function model(m, d, a) { return 5 + 8 * m + 0.25 * d - 0.5 * Math.min(a, 10) + (m > 0 && d > 40 ? 15 : 0); }
+    var ORDERS = { '012': [0, 1, 2], '021': [0, 2, 1], '102': [1, 0, 2], '120': [1, 2, 0], '201': [2, 0, 1], '210': [2, 1, 0] };
+    // average prediction when only the features in "known" are taken from this customer
+    function value(x, known, rows) { return rows.reduce(function (s, b) { return s + model(known[0] ? x[0] : b[0], known[1] ? x[1] : b[1], known[2] ? x[2] : b[2]); }, 0) / rows.length; }
+    function shares(x, order, rows) {
+      var known = [false, false, false], before = value(x, known, rows), out = [0, 0, 0];
+      order.forEach(function (f) { known[f] = true; var now = value(x, known, rows); out[f] = now - before; before = now; });
+      return out;
+    }
+    CBViz.define('shapley', {
+      title: 'Exact Shapley values for one customer',
+      sub: 'Change the customer. The bars lead from the average risk to the risk of this customer. Simulated comparison customers.',
+      controls: [
+        { id: 'm', type: 'range', label: 'Missed payments', min: 0, max: 4, value: 2 },
+        { id: 'd', type: 'range', label: 'Debt (% of income)', min: 0, max: 90, value: 65 },
+        { id: 'a', type: 'range', label: 'Account age (years)', min: 0, max: 20, value: 2 },
+        { id: 'o', type: 'select', label: 'Order of the features', value: 'all', options: [{ value: 'all', text: 'Average of all 6' }, { value: '012', text: 'Missed, debt, account' }, { value: '021', text: 'Missed, account, debt' }, { value: '102', text: 'Debt, missed, account' }, { value: '120', text: 'Debt, account, missed' }, { value: '201', text: 'Account, missed, debt' }, { value: '210', text: 'Account, debt, missed' }] },
+        { id: 'b', type: 'buttons', label: 'Compared with', value: 'all', items: [{ text: 'Compare with all', value: 'all' }, { text: 'Only late payers', value: 'late' }] }
+      ],
+      legend: [{ color: 2, name: 'Raises the risk' }, { color: 1, name: 'Lowers the risk' }, { color: 'ink2', name: 'Average and prediction' }],
+      plots: [{ h: 320, label: 'Steps from the average risk to the prediction', x: { min: 0.4, max: 5.6, ticks: [{ at: 1, text: 'Average' }, { at: 2, text: 'Missed' }, { at: 3, text: 'Debt' }, { at: 4, text: 'Account' }, { at: 5, text: 'Result' }] }, y: { min: 0, max: 80, label: 'Risk (%)' } }],
+      draw: function (v, ui) {
+        var p = ui.plot(), x = [v.m, v.d, v.a], rows = v.b === 'late' ? LATE : ALL, base = value(x, [false, false, false], rows), out = model(v.m, v.d, v.a), phi = [0, 0, 0], debts = [];
+        Object.keys(ORDERS).forEach(function (k) { var s = shares(x, ORDERS[k], rows); debts.push(s[1]); s.forEach(function (q, f) { phi[f] += q / 6; }); });
+        if (v.o !== 'all') phi = shares(x, ORDERS[v.o], rows);
+        var sign = function (q) { return (Math.abs(q) < 0.05 ? '±' : q > 0 ? '+' : '−') + Math.abs(q).toFixed(1); };
+        p.bar(1, base, { color: 'ink2', w: 0.62, text: base.toFixed(1), tip: 'Average risk of the ' + rows.length + ' comparison customers' });
+        var at = base;
+        phi.forEach(function (q, f) {
+          var to = at + q;
+          p.seg(f + 1.31, at, f + 2.31, at, { color: 'ink2', dash: '3 3', width: 1.2 });
+          p.bar(f + 2, to, { y0: at, color: q >= 0 ? 2 : 1, w: 0.62, sharp: true, text: sign(q), tip: NAMES[f] + ': ' + sign(q) + ' points' });
+          at = to;
+        });
+        p.seg(4.31, at, 5.31, at, { color: 'ink2', dash: '3 3', width: 1.2 });
+        p.bar(5, out, { color: 'ink2', w: 0.62, text: out.toFixed(1), tip: 'Risk for this customer' });
+        ui.read({ 'Average risk (base value)': base.toFixed(1), 'Sum of the three steps': sign(phi[0] + phi[1] + phi[2]), 'Risk for this customer': out.toFixed(1) });
+        var top = [0, 1, 2].sort(function (a, b) { return Math.abs(phi[b]) - Math.abs(phi[a]); })[0], lo = Math.min.apply(null, debts), hi = Math.max.apply(null, debts), msg;
+        msg = v.o === 'all' ? 'The largest share comes from ' + LONG[top] + ': ' + sign(phi[top]) + ' points. ' : 'This is one single order, not the Shapley value. ';
+        if (v.o !== 'all') msg += 'Over all orders, debt gets between ' + sign(lo) + ' and ' + sign(hi) + ' points. Choose the average to be fair to every feature.';
+        else if (v.m > 0 && v.d > 40) msg += 'The extra 15 points need a missed payment and a debt above 40%, so both features share them.';
+        else if (v.b === 'late') msg += v.m === 0 ? 'Compared with late payers, having no missed payment lowers the risk a lot.' : 'Compared with other late payers, a missed payment is nothing special, so its share is smaller.';
+        else msg += v.m === 0 ? 'No missed payment is better than average, so this bar points down.' : 'The debt is not above 40%, so the extra 15 points do not apply. Move it up and watch both bars.';
+        ui.say(msg);
+      }
+    });
+  })();
+  </script>
+</body>
+</html>

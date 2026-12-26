@@ -1,0 +1,468 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Training at Scale — AI &amp; Machine Learning</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22>🧠</text></svg>">
+  <link rel="stylesheet" href="../assets/css/site.css">
+  <link rel="stylesheet" href="../assets/css/chrome.css">
+</head>
+<body data-page="m07-compute-and-scale/training-at-scale">
+<main id="content">
+
+  <h1>Training at Scale</h1>
+
+  <p>
+    Fully training a 7B model (7 billion parameters) needs 112 GB of memory, plus 10–30 GB of activations. One
+    data-center Graphics Processing Unit (GPU) such as the H100 has 80 GB. This page shows how
+    people train such models anyway. It covers three memory and speed
+    techniques for a single GPU. It then covers three ways to split
+    work across many GPUs (parallelism strategies). You learn the ideas, not the API of
+    one framework. Together they let 16,000 GPUs train one model.
+  </p>
+  <p>
+    It helps to know what fills the memory, from
+    <a href="model-memory-math.html">model memory math (M7.2)</a>. For each parameter,
+    training stores the weight, its gradient (how to change the weight), two running
+    averages kept by the Adam optimizer, and a 32-bit master copy of the weight. On top come the
+    activations, the results each layer computes. That page draws each item as a bar. For
+    every technique below, ask: "which bar does it shrink?"
+  </p>
+
+  <div class="keyterms" aria-label="Key terms on this page">
+    <div class="keyterms__title">Key terms on this page</div>
+    <dl>
+      <div><dt>Mixed precision</dt><dd>Doing the heavy math in 16-bit numbers and keeping a 32-bit copy of the weights for the updates.</dd></div>
+      <div><dt>Gradient accumulation</dt><dd>Adding up the gradients of several small batches before one weight update.</dd></div>
+      <div><dt>Gradient checkpointing</dt><dd>Saving only some activations and computing the rest again when they are needed.</dd></div>
+      <div><dt>Data parallelism</dt><dd>Every GPU holds the full model and works on a different part of the batch.</dd></div>
+      <div><dt>Tensor parallelism</dt><dd>Each weight matrix is cut into slices, one per GPU.</dd></div>
+      <div><dt>Pipeline parallelism</dt><dd>Each GPU holds some of the layers, like stations on an assembly line.</dd></div>
+      <div><dt>Sharding</dt><dd>Storing only a slice of the training data structures on each GPU. ZeRO and FSDP are two tools that do this.</dd></div>
+      <div><dt>All-reduce</dt><dd>A step in which the GPUs combine their gradients, so that all of them end up with the same average.</dd></div>
+    </dl>
+  </div>
+
+  <h2>Three techniques for training on a single GPU</h2>
+
+  <p>
+    <strong>Mixed precision.</strong> The GPU does the heavy math in bfloat16 (bf16), a
+    number format that takes 2 bytes. bf16 matrix multiplications run 2–4× faster than 32-bit float
+    (fp32) on the GPU's matrix units (tensor cores). But bf16 stores few digits. After 1.0, the next number it can store is about 1.008. Each
+    training step changes a weight by a tiny amount. So 1.0 + 0.001 rounds back to 1.0, and the change is lost. So the optimizer, the code that updates the weights, works on an fp32 master
+    copy. For a 7B model that copy costs +28 GB (7B × 4 bytes). You accept that cost to get the speed.
+  </p>
+  <p>
+    Why bf16 and not fp16, the other 16-bit format? fp16 cannot store very small numbers:
+    they become zero (underflow). To avoid that, fp16 training multiplies the loss by a
+    large factor first (loss scaling). bf16 covers the same range of sizes as fp32, so it
+    does not need this extra step. That is why the industry switched to it.
+  </p>
+  <p>
+    <strong>Gradient accumulation.</strong> Suppose only a batch of 4 examples fits in memory, but you
+    want a batch of 64. A bigger batch gives a less noisy gradient, because it averages over more
+    examples (<a href="../m03-neural-nets/gradient-descent-training-loop.html">the training loop, M3.3</a>). So run 16 small batches of 4 (micro-batches), add up
+    their gradients, then update the weights once. The math is the same as one big
+    batch. You pay in time instead of memory: 16 passes run one after another. It shrinks the activations bar, because
+    only 4 examples are in memory at once.
+  </p>
+  <p>
+    <strong>Gradient checkpointing.</strong> Training runs forward through the layers, then
+    backward to compute the gradients. The backward pass needs the activations from the
+    forward pass. With checkpointing, the model keeps only some of them
+    and recomputes the rest during the backward pass. The recomputing is about one extra forward pass. A training step is
+    normally one forward pass plus a backward pass that costs about twice as much. So 3 units of work become 4, or ~30% more compute.
+    In return, the activations bar shrinks by a large factor.
+  </p>
+  <p>
+    All three are one-line settings in the Trainer from Hugging Face (HF), a widely used
+    Python training tool.
+  </p>
+
+  <h2>Beyond one GPU: three ways to split the work</h2>
+
+  <figure class="anim" id="fig-par">
+    <div class="fig-title">Animation · Data, tensor, and pipeline parallelism</div>
+    <svg viewBox="0 0 640 420" aria-labelledby="fig-pp-t">
+      <title id="fig-pp-t">Three parallelism strategies over four GPUs</title>
+      <!-- data parallel -->
+      <g id="dp">
+        <text x="30" y="44" font-size="18" class="sv-ink" font-weight="700">① data parallel: copy the model, split the batch</text>
+        <g>
+          <rect x="30"  y="58" width="130" height="52" rx="10" fill="#dbeafe" stroke="#93c5fd" stroke-width="2"/>
+          <rect x="180" y="58" width="130" height="52" rx="10" fill="#dbeafe" stroke="#93c5fd" stroke-width="2"/>
+          <rect x="330" y="58" width="130" height="52" rx="10" fill="#dbeafe" stroke="#93c5fd" stroke-width="2"/>
+          <rect x="480" y="58" width="130" height="52" rx="10" fill="#dbeafe" stroke="#93c5fd" stroke-width="2"/>
+          <text x="95"  y="82" text-anchor="middle" font-size="17" fill="#1d4ed8">full model</text>
+          <text x="245" y="82" text-anchor="middle" font-size="17" fill="#1d4ed8">full model</text>
+          <text x="395" y="82" text-anchor="middle" font-size="17" fill="#1d4ed8">full model</text>
+          <text x="545" y="82" text-anchor="middle" font-size="17" fill="#1d4ed8">full model</text>
+          <text x="95"  y="102" text-anchor="middle" font-size="17" fill="#64748b">batch ¼</text>
+          <text x="245" y="102" text-anchor="middle" font-size="17" fill="#64748b">batch ¼</text>
+          <text x="395" y="102" text-anchor="middle" font-size="17" fill="#64748b">batch ¼</text>
+          <text x="545" y="102" text-anchor="middle" font-size="17" fill="#64748b">batch ¼</text>
+        </g>
+      </g>
+      <!-- tensor parallel -->
+      <g id="tp" class="sp-hide">
+        <text x="30" y="164" font-size="18" class="sv-ink" font-weight="700">② tensor parallel: split every MATRIX across GPUs</text>
+        <rect x="30" y="178" width="580" height="56" rx="10" fill="#fef3c7" stroke="#fcd34d" stroke-width="2"/>
+        <line x1="175" y1="178" x2="175" y2="234" stroke="#d97706" stroke-width="2" stroke-dasharray="6 4"/>
+        <line x1="320" y1="178" x2="320" y2="234" stroke="#d97706" stroke-width="2" stroke-dasharray="6 4"/>
+        <line x1="465" y1="178" x2="465" y2="234" stroke="#d97706" stroke-width="2" stroke-dasharray="6 4"/>
+        <text x="102" y="210" text-anchor="middle" font-size="17" fill="#b45309">W[:, 0:¼]</text>
+        <text x="247" y="210" text-anchor="middle" font-size="17" fill="#b45309">W[:, ¼:½]</text>
+        <text x="392" y="210" text-anchor="middle" font-size="17" fill="#b45309">W[:, ½:¾]</text>
+        <text x="537" y="210" text-anchor="middle" font-size="17" fill="#b45309">W[:, ¾:1]</text>
+        <text x="320" y="256" text-anchor="middle" font-size="17" fill="#64748b">each GPU computes a slice of every matmul; needs fast links</text>
+      </g>
+      <!-- pipeline parallel -->
+      <g id="pp" class="sp-hide">
+        <text x="30" y="300" font-size="18" class="sv-ink" font-weight="700">③ pipeline parallel: split the LAYERS across GPUs</text>
+        <g>
+          <rect x="30"  y="314" width="130" height="52" rx="10" fill="#d1fae5" stroke="#6ee7b7" stroke-width="2"/>
+          <rect x="180" y="314" width="130" height="52" rx="10" fill="#d1fae5" stroke="#6ee7b7" stroke-width="2"/>
+          <rect x="330" y="314" width="130" height="52" rx="10" fill="#d1fae5" stroke="#6ee7b7" stroke-width="2"/>
+          <rect x="480" y="314" width="130" height="52" rx="10" fill="#d1fae5" stroke="#6ee7b7" stroke-width="2"/>
+          <text x="95"  y="345" text-anchor="middle" font-size="17" fill="#047857">layers 1–8</text>
+          <text x="245" y="345" text-anchor="middle" font-size="17" fill="#047857">layers 9–16</text>
+          <text x="395" y="345" text-anchor="middle" font-size="17" fill="#047857">layers 17–24</text>
+          <text x="545" y="345" text-anchor="middle" font-size="17" fill="#047857">layers 25–32</text>
+        </g>
+        <line x1="162" y1="340" x2="176" y2="340" stroke="#059669" stroke-width="3" marker-end="url(#ts-g)"/>
+        <line x1="312" y1="340" x2="326" y2="340" stroke="#059669" stroke-width="3" marker-end="url(#ts-g)"/>
+        <line x1="462" y1="340" x2="476" y2="340" stroke="#059669" stroke-width="3" marker-end="url(#ts-g)"/>
+        <text x="320" y="392" text-anchor="middle" font-size="17" fill="#64748b">micro-batches follow each other, so every station stays busy</text>
+      </g>
+      <defs>
+        <marker id="ts-g" markerWidth="10" markerHeight="10" refX="8" refY="5" orient="auto"><path d="M0,0 L9,5 L0,10 z" fill="#059669"/></marker>
+      </defs>
+    </svg>
+    <p class="sp-caption" id="fig-pp-cap"></p>
+  </figure>
+
+  <script>
+    window.addEventListener("DOMContentLoaded", function () {
+      new StepPlayer({
+        svg: "#fig-par svg",
+        caption: "#fig-pp-cap",
+        steps: [
+          { caption: "① Data parallel: every GPU holds the FULL model, and the batch splits four ways. After the backward pass, the GPUs average their gradients (this exchange is called all-reduce) and all take the same step. It is easy to set up and scales well. It only works if the model fits on one GPU. Two tools called ZeRO and FSDP extend it by also splitting optimizer state and weights across the GPUs (explained below).", holdMs: 6600 },
+          { caption: "② Tensor parallel: the model does NOT fit, so each weight matrix is split across GPUs. Each GPU computes its slice of every matrix multiplication (M1.3: the columns of W are independent). GPUs swap partial results constantly, so this needs a very fast link such as NVLink, NVIDIA's direct GPU-to-GPU connection. Teams use it inside one machine.", show: ["#tp"], holdMs: 6600 },
+          { caption: "③ Pipeline parallel: split by LAYERS, like an assembly line. Activations flow from station to station. If you send one big batch, station 4 waits until stations 1 to 3 finish. So the batch is cut into micro-batches that follow each other through the line. The idle time that remains is called the 'bubble'. Teams use it across machines, where links are slower.", show: ["#pp"], holdMs: 6200 }
+        ]
+      });
+    });
+  </script>
+
+  <p>
+    Training the largest models (frontier training) combines all three, which is called
+    "3D parallelism":
+  </p>
+  <ul>
+    <li>tensor parallel inside a node (one server with 8 GPUs joined by NVLink, NVIDIA's
+    fast GPU-to-GPU link);</li>
+    <li>pipeline parallel across nodes;</li>
+    <li>data parallel across all the machines: each group of nodes holds one full copy of
+    the model.</li>
+  </ul>
+  <p>
+    Example: 64 GPUs in 8 nodes. Tensor parallelism splits each matrix across the 8 GPUs of a node.
+    Pipeline parallelism puts half of the layers on one node and half on another, so 2 nodes hold one copy of the model. That leaves
+    4 copies, and data parallelism gives each one a quarter of the batch.
+  </p>
+  <p>
+    Each GPU also uses the three single-GPU techniques. Recent runs split the work in even more
+    ways. Llama 3, for example, also split long texts across GPUs (context parallelism). Frameworks such
+    as FSDP, DeepSpeed and Megatron do most of this setup for you. Knowing the three
+    strategies still lets you follow infrastructure discussions and papers.
+  </p>
+
+  <h2>ZeRO / FSDP: data parallelism without the copies</h2>
+
+  <p>
+    Plain data parallelism wastes memory. Four GPUs hold
+    four <em>identical</em> copies of weights, gradients and optimizer state (Adam's
+    running averages). So you store the full training state from M7.2 four times. The two
+    tools in this section fix that, and you will see their names in many training configs.
+  </p>
+  <p>
+    DeepSpeed's <strong>Zero Redundancy Optimizer (ZeRO)</strong> and PyTorch's
+    <strong>Fully Sharded Data Parallel (FSDP)</strong> remove the copies. Each GPU keeps
+    only one slice (a shard) of each item. Splitting an item this way is called sharding.
+    There are three stages, and each one shards more. The numbers are for a 7B model on four GPUs, before activations. Plain
+    data parallelism needs 112 GB on each GPU:
+  </p>
+  <ul>
+    <li><strong>Stage 1</strong> shards the optimizer state. Each of four GPUs keeps ¼ of
+      Adam's running averages (called moments) and of the fp32 master weights. These 84 GB become 21 GB, so each GPU needs 49 GB.</li>
+    <li><strong>Stage 2</strong> also shards the gradients: 14 GB become 3.5 GB. Each GPU needs 38.5 GB.</li>
+    <li><strong>Stage 3</strong> also shards the bf16 weights: another 14 GB become 3.5 GB. Each GPU needs 28 GB. It stores only its slice.
+      When a layer runs, the GPUs collect its full weights from each other (all-gather),
+      use them, then drop them.</li>
+  </ul>
+  <p>
+    The memory of all the GPUs now works as one shared pool. The cost is communication: GPUs
+    must exchange data at every layer. FSDP became the default for mid-size labs for three
+    reasons. It is as simple to reason about as data parallelism. It saves most of the memory that tensor
+    parallelism would save. It does not require NVLink between every GPU. Tensor
+    parallelism is still better when a
+    <em>single layer</em> does not fit on one GPU, or when waiting for each layer to be collected costs too much time.
+  </p>
+
+  <div class="formula">
+    <div class="math">ZeRO-3 per-GPU bytes ≈ 16 · params / N_gpus + activations</div>
+    <div class="plain">
+      <b>In plain words:</b> full training stores about 16 bytes per parameter (M7.2).
+      Divide that total by the number of GPUs that share it. Add each GPU's own activations,
+      which are never sharded. Example: four GPUs training a 7B model need ~112 GB ÷ 4 ≈
+      28 GB each, plus activations. That fits on an 80 GB card with room to spare.
+    </div>
+  </div>
+
+  <figure class="anim" id="fig-zero">
+    <div class="fig-title">Animation · What each ZeRO stage splits</div>
+    <svg viewBox="0 0 640 400" aria-labelledby="fig-z-t">
+      <title id="fig-z-t">Optimizer, gradient and weight shards shrinking per-GPU memory across four GPUs</title>
+      <g id="z-base">
+        <text x="30" y="40" font-size="18" class="sv-ink" font-weight="700">4 GPUs, plain data parallel: everything × 4</text>
+        <g class="mono">
+          <text x="100" y="66" text-anchor="middle" font-size="17" fill="#64748b">GPU 1</text>
+          <text x="202" y="66" text-anchor="middle" font-size="17" fill="#64748b">GPU 2</text>
+          <text x="304" y="66" text-anchor="middle" font-size="17" fill="#64748b">GPU 3</text>
+          <text x="406" y="66" text-anchor="middle" font-size="17" fill="#64748b">GPU 4</text>
+        </g>
+        <!-- per-gpu stacks: optimizer (tall amber), grads (red), weights (blue) -->
+        <g>
+          <rect x="64"  y="78"  width="72" height="60" rx="6" fill="#d97706"/><rect x="166" y="78"  width="72" height="60" rx="6" fill="#d97706"/><rect x="268" y="78"  width="72" height="60" rx="6" fill="#d97706"/><rect x="370" y="78"  width="72" height="60" rx="6" fill="#d97706"/>
+          <rect x="64"  y="142" width="72" height="30" rx="6" fill="#dc2626"/><rect x="166" y="142" width="72" height="30" rx="6" fill="#dc2626"/><rect x="268" y="142" width="72" height="30" rx="6" fill="#dc2626"/><rect x="370" y="142" width="72" height="30" rx="6" fill="#dc2626"/>
+          <rect x="64"  y="176" width="72" height="30" rx="6" fill="#2563eb"/><rect x="166" y="176" width="72" height="30" rx="6" fill="#2563eb"/><rect x="268" y="176" width="72" height="30" rx="6" fill="#2563eb"/><rect x="370" y="176" width="72" height="30" rx="6" fill="#2563eb"/>
+        </g>
+        <text x="456" y="112" font-size="17" fill="#b45309">optimizer</text>
+        <text x="456" y="162" font-size="17" fill="#b91c1c">gradients</text>
+        <text x="456" y="196" font-size="17" fill="#1d4ed8">weights</text>
+      </g>
+      <g id="z-s1" class="sp-hide">
+        <rect x="64"  y="228" width="72" height="16" rx="5" fill="#d97706"/><rect x="166" y="228" width="72" height="16" rx="5" fill="#d97706"/><rect x="268" y="228" width="72" height="16" rx="5" fill="#d97706"/><rect x="370" y="228" width="72" height="16" rx="5" fill="#d97706"/>
+        <text x="30" y="241" font-size="17" fill="#b45309" font-weight="700">S1:</text>
+        <text x="456" y="241" font-size="17" fill="#64748b">¼ of Adam each</text>
+      </g>
+      <g id="z-s2" class="sp-hide">
+        <rect x="64"  y="252" width="72" height="10" rx="4" fill="#dc2626"/><rect x="166" y="252" width="72" height="10" rx="4" fill="#dc2626"/><rect x="268" y="252" width="72" height="10" rx="4" fill="#dc2626"/><rect x="370" y="252" width="72" height="10" rx="4" fill="#dc2626"/>
+        <text x="30" y="262" font-size="17" fill="#b91c1c" font-weight="700">S2:</text>
+        <text x="456" y="262" font-size="17" fill="#64748b">+ ¼ of gradients</text>
+      </g>
+      <g id="z-s3" class="sp-hide">
+        <rect x="64"  y="272" width="72" height="10" rx="4" fill="#2563eb"/><rect x="166" y="272" width="72" height="10" rx="4" fill="#2563eb"/><rect x="268" y="272" width="72" height="10" rx="4" fill="#2563eb"/><rect x="370" y="272" width="72" height="10" rx="4" fill="#2563eb"/>
+        <text x="30" y="282" font-size="17" fill="#1d4ed8" font-weight="700">S3:</text>
+        <text x="456" y="283" font-size="17" fill="#64748b">+ ¼ of weights</text>
+      </g>
+      <g id="z-meter" class="sp-hide">
+        <rect x="60" y="304" width="480" height="34" rx="9" fill="#d1fae5" stroke="#6ee7b7"/>
+        <text x="300" y="327" text-anchor="middle" font-size="17" fill="#047857" font-weight="700">per GPU: 112 GB → 28 GB, plus activations</text>
+      </g>
+      <g id="z-punch" class="sp-hide">
+        <rect x="60" y="348" width="480" height="34" rx="9" fill="#fef3c7" stroke="#fcd34d"/>
+        <text x="300" y="371" text-anchor="middle" font-size="17" fill="#92400e" font-weight="700">less memory per GPU, more data sent between GPUs</text>
+      </g>
+    </svg>
+    <p class="sp-caption" id="fig-z-cap"></p>
+  </figure>
+
+  <script>
+    window.addEventListener("DOMContentLoaded", function () {
+      new StepPlayer({
+        svg: "#fig-zero svg",
+        caption: "#fig-z-cap",
+        steps: [
+          { caption: "Plain data parallelism wastes memory: four GPUs hold four IDENTICAL copies of the whole training state. The optimizer bar (Adam's two running averages per weight plus the master copy, in fp32) is the tallest, and it appears four times." },
+          { caption: "ZeRO stage 1 shards the optimizer state. Each GPU keeps only its quarter of Adam's averages and updates only its quarter of the weights. The biggest bar shrinks 4×.", show: ["#z-s1"] },
+          { caption: "Stage 2 shards gradients the same way. The GPUs still sum their gradients. But each slice of the sum goes only to the GPU that owns it (reduce-scatter), instead of to every GPU (all-reduce).", show: ["#z-s2"] },
+          { caption: "Stage 3 (FSDP's full sharding) also splits the weights into quarters. When layer 7 runs, the GPUs gather its full weights, use them and drop them at once. Each layer is whole only while it computes.", show: ["#z-s3"] },
+          { caption: "The result: a 7B full fine-tune drops from ~112 GB per GPU to ~28 GB plus activations. Four 40 GB or 80 GB data-center cards can now train it.", show: ["#z-meter"] },
+          { caption: "In short: the GPUs share their total memory, and in return they send each other more data. When a single layer is too big even for this, or waiting time matters most, tensor parallelism takes over.", show: ["#z-punch"], holdMs: 6000 }
+        ]
+      });
+    });
+  </script>
+
+  <h2>What a real training run looks like</h2>
+
+  <p>
+    The loss is the number that measures the model's error during training. Papers show it falling in a
+    smooth curve. A real run is a long operation in which engineers step in all the time:
+  </p>
+  <ul>
+    <li><strong>Checkpoints every few hours.</strong> A checkpoint is a saved copy of the run, so
+      training can continue after a crash. (It is not related to gradient checkpointing above.) A 70B checkpoint with optimizer state
+      is ~1 TB, so even saving takes engineering.</li>
+    <li><strong>Loss spikes.</strong> The error suddenly jumps up. Teams skip the bad
+      batch, restore a checkpoint, or sometimes lower the learning rate.</li>
+    <li><strong>Routine hardware failure.</strong> With 16,000 GPUs, several fail
+      <em>every day</em>. Automated detect, restart and resume is core infrastructure.</li>
+    <li><strong>A changing data mix (data curriculum).</strong> Teams sometimes change the data mix late in
+      training, for example more code and high-quality text near the end.</li>
+  </ul>
+  <p>
+    The published loss curve does not show this work.
+  </p>
+
+  <div class="realnum callout">
+    <div class="co-head">Real numbers</div>
+    <p>
+      Meta's Llama 3 paper describes the 405B run on <strong>~16,000 H100s</strong>. In one 54-day period it counted
+      <strong>466 job interruptions</strong>, about one every 3 hours. Only 47 of them were planned maintenance. Most of the others (about 78%) came from
+      hardware such as GPUs and their High Bandwidth Memory (HBM). Compute was ≈ 3.8×10²⁵
+      floating-point operations (FLOPs). At 700 W each, the GPUs alone draw about 11 MW, as much as thousands of homes.
+    </p>
+    <p>
+      Compare a job you could run yourself. Quantized Low-Rank Adaptation (QLoRA) trains a small set of added
+      weights on top of a compressed model (<a href="../m08-fine-tuning/lora-and-peft.html">LoRA and QLoRA, M8.5</a>).
+      With an 8B model on one 24 GB card, it uses every
+      single-GPU technique on this page, through three lines of Trainer config. The ideas
+      are the same. The compute is roughly eight orders of magnitude smaller, about 100 million times (illustrative).
+    </p>
+    <p>
+      The ZeRO-3 arithmetic once more: 16 bytes/param × 7B ÷ 8 GPUs = <strong>14 GB per
+      GPU</strong>. That holds the full training state of a model that needs 112 GB in total.
+      So one 8-GPU node is enough, with room on each card for activations.
+    </p>
+  </div>
+
+  <div class="connect callout">
+    <div class="co-head">Connect the dots</div>
+    <p>
+      You can now read these three standard settings in any fine-tuning config:
+    </p>
+    <ul>
+      <li><code>bf16=True</code> turns on mixed precision.</li>
+      <li><code>gradient_accumulation_steps=8</code> gives big-batch math on a small card.</li>
+      <li><code>activation_checkpointing=True</code> uses more compute and less activation
+      memory. Older versions call it <code>gradient_checkpointing</code>.</li>
+    </ul>
+    <p>
+      A later lesson fine-tunes MiniLM, a small embedding model
+      (<a href="../m09-sentence-embeddings/evaluating-and-tuning-embeddings.html">tuning embeddings, M9.5</a>). It needs none of these settings. At 22M
+      parameters the model fits easily. Model size decides which part of this page applies to you.
+    </p>
+  </div>
+
+  <div class="build callout">
+    <div class="co-head">Build: check that gradient accumulation gives the same gradient</div>
+<pre data-run><code>import torch, torch.nn as nn
+
+torch.manual_seed(0)
+model_a = nn.Linear(10, 1)
+model_b = nn.Linear(10, 1)
+model_b.load_state_dict(model_a.state_dict())      # identical copies
+X, y = torch.randn(64, 10), torch.randn(64, 1)
+loss_fn = nn.MSELoss()
+
+# A: one big batch of 64
+loss_fn(model_a(X), y).backward()
+
+# B: 8 micro-batches of 8, gradients accumulating
+for i in range(8):
+    xb, yb = X[i*8:(i+1)*8], y[i*8:(i+1)*8]
+    (loss_fn(model_b(xb), yb) / 8).backward()       # divide by 8: mean of the 8 means
+
+print(torch.allclose(model_a.weight.grad, model_b.weight.grad, atol=1e-6))
+#> True
+</code></pre>
+    <p>
+      It prints <code>True</code> (the function allows for tiny rounding differences). Eight small backward passes, added up, equal one big
+      one. The batch gradient is an average over examples. If you average each of eight equal parts, then
+      average those eight results, you get the same number.
+      Data parallelism works for the same reason. There, each part is computed on a different
+      GPU, and the all-reduce step does the averaging. So one check covers two of this page's techniques.
+    </p>
+  </div>
+
+  <h2>If you remember one thing</h2>
+  <p>
+    On one GPU, use <strong>mixed precision, gradient accumulation and checkpointing</strong>.
+    The first gives speed, the second gives a larger effective batch, and the third saves memory. Across many GPUs,
+    there are three ways to split work:
+  </p>
+  <ul>
+    <li><strong>data parallel</strong>: copy the model, split the batch;</li>
+    <li><strong>tensor parallel</strong>: split the matrices, needs fast links;</li>
+    <li><strong>pipeline parallel</strong>: split the layers into an assembly line.</li>
+  </ul>
+  <p>
+    The largest training runs combine them. Real training runs also need saved checkpoints, a response to loss spikes and
+    automatic restarts after daily hardware failures.
+  </p>
+
+  <div class="interview">
+    <h2>Interview questions</h2>
+    <details>
+      <summary>Explain the three parallelism strategies and when each applies.</summary>
+      <div><ul>
+        <li><strong>Data parallel:</strong> copy the model, split the batch, and average gradients across GPUs (all-reduce). It is the default whenever the model fits on one GPU. ZeRO and FSDP extend it by sharding optimizer state, gradients and weights across the copies.</li>
+        <li><strong>Tensor parallel:</strong> split individual weight matrices. Every matrix multiplication then needs GPU-to-GPU communication. You need it when single layers do not fit. It only works over very fast links such as NVLink, so inside one node (one multi-GPU server).</li>
+        <li><strong>Pipeline parallel:</strong> give each GPU a contiguous range of layers. Send micro-batches through one after another to keep every GPU busy. It spans nodes where links are slower. Its cost is idle "bubble" time.</li>
+      </ul>
+      <p>Frontier runs combine all three (3D parallelism).</p></div>
+    </details>
+    <details>
+      <summary>Explain the three ZeRO stages and what each shards.</summary>
+      <div><p>All three stages keep data parallelism's structure: the batch splits across copies. They remove the duplicated memory.</p>
+      <ul>
+        <li><strong>Stage 1</strong> shards the optimizer state. Adam's fp32 running averages (moments) are 8 bytes per parameter, the largest item. Each GPU owns and updates 1/N of them.</li>
+        <li><strong>Stage 2</strong> also shards gradients. Each gradient slice goes to its owner (reduce-scatter) instead of to every GPU (all-reduce).</li>
+        <li><strong>Stage 3</strong> (close to FSDP full-shard) also shards the weights. The GPUs gather each layer's full weights right before its forward or backward pass, then free them.</li>
+      </ul>
+      <p>Memory per GPU approaches (total training state) / N, plus activations. The cost is extra communication per layer. In practice, HF Trainer's DeepSpeed stage 2/3 or FSDP settings name these stages directly.</p></div>
+    </details>
+    <details>
+      <summary>When does FSDP lose to tensor parallelism?</summary>
+      <div><ol>
+        <li>When one layer's computation does not fit, even briefly. FSDP still builds one full layer at a time. A giant matrix multiplication, such as in a very wide model or in the output layer that scores every vocabulary word, can exceed GPU memory regardless of sharding. Tensor parallelism splits the multiplication itself.</li>
+        <li>When speed matters and waiting for each layer to be gathered costs too much. Tensor parallelism exchanges smaller pieces of data over NVLink while it computes.</li>
+        <li>At frontier scale, where the answer is both. Teams use tensor parallelism inside a node and FSDP or data parallelism across nodes.</li>
+      </ol>
+      <p>Rule of thumb: use FSDP to save memory across nodes, and tensor parallelism to fit a single layer.</p></div>
+    </details>
+    <details>
+      <summary>Mixed precision: what's actually stored in what, and why bf16 over fp16?</summary>
+      <div><p>The GPU computes matrix multiplications and activations in 16-bit. The optimizer updates an fp32 master copy of the weights. Per-step updates are tiny, often well under 0.1% of the value. Neighboring bf16 numbers are 0.4–0.8% apart, so such an update would round to nothing. bf16 keeps fp32's 8-bit exponent, the part of the number that sets its size. So it has the same range with less precision. It handles very large and very small values. fp16 needs loss scaling for that (multiplying the loss so small gradients do not become zero). bf16 has fewer ways to fail, so it became the default on A100-class GPUs and newer, and on Tensor Processing Units (TPUs). One surprise: mixed precision INCREASES weight memory, because it stores 16-bit and 32-bit copies. You pay memory for speed.</p></div>
+    </details>
+    <details>
+      <summary>Gradient accumulation vs bigger batch — mathematically identical? Any gotchas?</summary>
+      <div><p>The gradient is the same if all micro-batches have the same size. The mean of micro-batch gradients equals the big-batch gradient, because the gradient of an average is the average of the gradients. The code above shows it. The gotchas:</p>
+      <ul>
+        <li>Divide each micro-batch loss by the number of accumulation steps, or average at the end.</li>
+        <li>For language models the loss is an average over tokens. If micro-batches hold different numbers of real tokens, the mean of their means is not the big-batch mean. Divide the summed loss by the total token count instead. The Hugging Face Trainer had this bug until late 2024.</li>
+        <li>BatchNorm, a layer that normalizes with batch-wide averages, sees different averages per micro-batch. This rarely matters for transformers. They use LayerNorm, which works per token (<a href="../m05-transformer/residuals-layernorm-ffn.html">M5.5</a>).</li>
+        <li>Some learning-rate schedules and loggers count steps differently.</li>
+        <li>Wall-clock time grows, because micro-batches run one after another.</li>
+      </ul>
+      <p>Accumulation gives you less noisy gradients. It does not train faster.</p></div>
+    </details>
+    <details>
+      <summary>Why is gradient checkpointing a compute-for-memory trade and when is it worth it?</summary>
+      <div><p>Backpropagation needs activations from the forward pass (<a href="../m03-neural-nets/backprop-intuition.html">backpropagation, M3.4</a>). Checkpointing saves them only at every √L-th layer boundary. It recomputes the rest during the backward pass. Here L is the number of layers. Activation memory drops about √L-fold, for roughly one extra forward pass (~30% more compute). It is worth it when activations dominate memory: long sequences, big batches, or large models on small cards. That covers almost every consumer-GPU fine-tune. It is not worth it when compute is the bottleneck and memory is spare.</p></div>
+    </details>
+    <details>
+      <summary>Why is frontier-scale training an infrastructure problem as much as an ML problem?</summary>
+      <div><p>At 10,000+ GPUs, the problems are mostly distributed-systems problems:</p>
+      <ul>
+        <li>Each GPU fails rarely, but with thousands of them something is always failing (low Mean Time Between Failures, MTBF). Llama 3 saw ~466 interruptions in 54 days, so checkpoint and resume must be automatic.</li>
+        <li>Checkpoints are terabytes, so storage bandwidth becomes a bottleneck.</li>
+        <li>The network layout (which machines have fast links) decides how to split the
+        model.</li>
+        <li>Loss spikes need automated detection and batch skipping.</li>
+        <li>Data pipelines must feed millions of tokens per second.</li>
+      </ul>
+      <p>The team settles the machine learning (ML) choices, such as architecture and objective, before launch. The run itself is distributed-systems engineering. </p></div>
+    </details>
+  </div>
+
+</main>
+<script src="../assets/js/manifest.js"></script>
+<script src="../assets/js/site.js"></script>
+<script src="../assets/js/stepplayer.js"></script>
+</body>
+</html>

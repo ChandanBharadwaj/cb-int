@@ -1,12 +1,12 @@
-# Infographics and interactive charts for the ML tracks
+# Infographics and interactive charts for the AI & Machine Learning course
 
 Files: `cb-ml/assets/viz/viz.css` and `viz.js`. No libraries. They follow the page theme, light and dark.
-Working examples: `cb-ml/ml-regression.html` (both charts and most infographics) and `cb-ml/p3-fitting-generalization.html`.
+Working examples: `cb-ml/c1-core-toolkit/regression.html` (both charts and most infographics) and `cb-ml/s1-foundations/overfitting-and-generalization.html`.
 
-Link them in `<head>` (path from the page; other tracks use `../../cb-ml/assets/viz/...`):
+Link them in `<head>` (lesson pages sit one folder below `cb-ml/`):
 
-    <link rel="stylesheet" href="assets/viz/viz.css">      after the track's own stylesheet
-    <script src="assets/viz/viz.js"></script>              only on pages with an interactive chart
+    <link rel="stylesheet" href="../assets/viz/viz.css">      after the page's own stylesheets
+    <script src="../assets/viz/viz.js"></script>              only on pages with an interactive chart
 
 ## Infographics (HTML only)
 Wrap in `<div class="ig" role="group" aria-label="...">`, optional `<p class="ig-title">`, `<p class="ig-sub">`, `<p class="ig-note">`.

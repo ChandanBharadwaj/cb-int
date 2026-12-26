@@ -1,0 +1,509 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Tokenization: BPE &amp; WordPiece — AI &amp; Machine Learning</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22>🧠</text></svg>">
+  <link rel="stylesheet" href="../assets/css/site.css">
+  <link rel="stylesheet" href="../assets/css/chrome.css">
+  <link rel="stylesheet" href="../assets/viz/viz.css">
+</head>
+<body data-page="m05-transformer/tokenization-bpe-wordpiece">
+<main id="content">
+
+  <h1>Tokenization: BPE &amp; WordPiece</h1>
+
+  <p>
+    Before a transformer can do anything, text must become a list of numbers.
+    Each number is an ID from a fixed vocabulary of text pieces called tokens.
+    This conversion step is tokenization. A token can be a whole word, part of a word, or
+    a punctuation mark. Tokenization explains several things people notice when they use LLMs:
+  </p>
+  <ul>
+    <li>Token counts never match word counts.</li>
+    <li>Models often miscount the letters in "strawberry".</li>
+    <li>Non-English text costs more per sentence.</li>
+    <li>Systems that split documents for search (such as Retrieval-Augmented Generation, RAG) measure the pieces in tokens, not words.</li>
+  </ul>
+  <p>
+    All four come from one small algorithm, covered below. It starts from single characters
+    and repeatedly joins the pair that appears together most often.
+  </p>
+
+  <div class="keyterms" aria-label="Key terms on this page">
+    <div class="keyterms__title">Key terms on this page</div>
+    <dl>
+      <div><dt>Token</dt><dd>One piece of text from the tokenizer's fixed list. It can be a word, part of a word or a punctuation mark.</dd></div>
+      <div><dt>Token ID</dt><dd>The number that stands for a token. This is all the model receives.</dd></div>
+      <div><dt>Vocabulary</dt><dd>The fixed list of all tokens a model knows.</dd></div>
+      <div><dt>Out-of-vocabulary <span class="abbr">(OOV)</span></dt><dd>A word that is not in the list and cannot be represented.</dd></div>
+      <div><dt>Subword</dt><dd>A piece between a character and a word, such as "un" or "ness".</dd></div>
+      <div><dt>Corpus</dt><dd>The text a tokenizer (or a model) is trained on.</dd></div>
+      <div><dt>Merge</dt><dd>Joining two neighboring pieces that often appear together into one new piece.</dd></div>
+      <div><dt>Byte-Pair Encoding <span class="abbr">(BPE)</span></dt><dd>The method that builds a vocabulary by merging the most frequent pair again and again.</dd></div>
+      <div><dt>WordPiece</dt><dd>A variant used by BERT. It prefers pairs that appear together more often than chance.</dd></div>
+    </dl>
+  </div>
+
+  <div class="ig" role="group" aria-label="The path of a sentence through a transformer">
+    <p class="ig-title">The path of a sentence through a transformer</p>
+    <ol class="ig-flow ig-col">
+      <li><div><div class="ig-h">Split</div><div class="ig-d">Text becomes tokens, and each token gets an id.</div></div></li>
+      <li><div><div class="ig-h"><a href="embeddings-and-positional-encoding.html">Look up</a></div><div class="ig-d">Each id becomes a vector, and its position is added.</div></div></li>
+      <li><div><div class="ig-h"><a href="self-attention-qkv.html">Mix</a></div><div class="ig-d">Self-attention lets every token collect information from the others.</div></div></li>
+      <li><div><div class="ig-h"><a href="residuals-layernorm-ffn.html">Process</a></div><div class="ig-d">A small network transforms each token on its own.</div></div></li>
+      <li><div><div class="ig-h"><a href="the-encoder-block-and-stacking.html">Repeat</a></div><div class="ig-d">Steps 3 and 4 run in every block, 6 to 100 times.</div></div></li>
+    </ol>
+  </div>
+
+  <aside class="depths" aria-label="Where else the course teaches this topic">
+    <p class="depths-title">Tokenization across the course</p>
+    <ul>
+      <li class="here"><span class="lvl">How it works</span><span><span class="what">How BPE and WordPiece build a vocabulary, step by step:</span> <strong>this page</strong>, <a href="../m05-transformer/embeddings-and-positional-encoding.html">Embeddings &amp; Positional Encoding (M5.2)</a></span></li>
+      <li><span class="lvl">Recap</span><span><span class="what">Tokens and embeddings on one page:</span> <a href="../m05-transformer/recap-tokens-and-embeddings.html">Recap: Tokens &amp; Embeddings on One Page (M5.9)</a></span></li>
+      <li><span class="lvl">On a task</span><span><span class="what">Tokenizers in code: truncation, padding, offsets:</span> <a href="../n01-text-foundations/tokenization-in-practice.html">Tokenization in Practice (N1.2)</a></span></li>
+    </ul>
+  </aside>
+
+  <h2>Why not words? Why not characters?</h2>
+
+  <p>
+    <strong>Whole words fail</strong> because a fixed word list cannot
+    cover a language that keeps growing (<a href="../m02-embeddings/embedding-properties-and-limits.html">Properties &amp; Limits of Embeddings, M2.4</a>). Words like "Kubernetes" and "COVID-19" fall outside it.
+    So do typos and German compound nouns. These out-of-vocabulary (OOV) words all map
+    to one useless <code>&lt;UNK&gt;</code> ("unknown") token.
+  </p>
+  <p>
+    <strong>Characters fail</strong> the opposite way. "understanding" becomes 13
+    inputs that each carry almost no meaning. Sequences get ~4–5x longer. The cost of
+    attention, the transformer's main step, grows with the square of sequence length
+    (O(n²), see <a href="../m04-sequences-attention/attention-is-born.html">Attention, M4.4</a>). So an input 5 times longer costs about 25 times more in that step.
+    The model must also learn from scratch that t-h-e spells a word.
+  </p>
+  <p>
+    The answer sits between the two: <strong>subwords</strong>. Frequent words stay
+    whole. Rare words split into reusable pieces, for example "un" + "happi" + "ness".
+  </p>
+
+  <h2>BPE: build a vocabulary by merging frequent pairs</h2>
+
+  <p>
+    <strong>Byte-Pair Encoding (BPE)</strong> builds the vocabulary from training text,
+    from small pieces up. It starts with single characters. Then it repeats one step:
+    <em>find the pair of neighboring tokens that appears most often in the training text (the corpus),
+    merge that pair into a new token, and add it to the vocabulary.</em> Typical runs do 30,000–200,000
+    merges. That loop is the entire algorithm:
+  </p>
+
+  <figure class="anim" id="fig-bpe">
+    <div class="fig-title">Animation · BPE learns its vocabulary, merge by merge</div>
+    <svg viewBox="0 0 640 400" aria-labelledby="fig-bpe-t">
+      <title id="fig-bpe-t">Byte pair encoding merges on a tiny corpus</title>
+      <text x="30" y="44" font-size="18" class="sv-ink" font-weight="700">tiny corpus: low ×5, lower ×2, newest ×6, widest ×3</text>
+      <!-- state rows -->
+      <g id="row0" class="mono">
+        <text x="30" y="88" font-size="17" fill="#64748b">start:</text>
+        <text id="txt0" x="110" y="88" font-size="17" class="sv-ink">l·o·w  l·o·w·e·r  n·e·w·e·s·t  w·i·d·e·s·t</text>
+      </g>
+      <g id="row1" class="sp-hide">
+        <rect x="24" y="108" width="592" height="36" rx="8" fill="#dbeafe"/>
+        <text x="30" y="132" font-size="17" fill="#1d4ed8" class="mono">merge 1: "e"+"s" (9×) → "es"&nbsp;&nbsp;n·e·w·es·t w·i·d·es·t</text>
+      </g>
+      <g id="row2" class="sp-hide">
+        <rect x="24" y="152" width="592" height="36" rx="8" fill="#dbeafe"/>
+        <text x="30" y="176" font-size="17" fill="#1d4ed8" class="mono">merge 2: "es"+"t" (9×) → "est"&nbsp;&nbsp;n·e·w·est w·i·d·est</text>
+      </g>
+      <g id="row3" class="sp-hide">
+        <rect x="24" y="196" width="592" height="36" rx="8" fill="#dbeafe"/>
+        <text x="30" y="220" font-size="17" fill="#1d4ed8" class="mono">merge 3: "l"+"o" (7×) → "lo" · 4: "lo"+"w" → "low"</text>
+      </g>
+      <g id="row4" class="sp-hide">
+        <rect x="24" y="240" width="592" height="36" rx="8" fill="#d1fae5"/>
+        <text x="30" y="264" font-size="17" fill="#047857" class="mono">vocab so far: characters + {es, est, lo, low}</text>
+      </g>
+      <g id="row5" class="sp-hide">
+        <rect x="24" y="292" width="592" height="72" rx="10" fill="#fef3c7" stroke="#fcd34d"/>
+        <text x="320" y="320" text-anchor="middle" font-size="17" fill="#92400e" font-weight="700">new word, never seen: "lowness" → low + n + es + s</text>
+        <text x="320" y="348" text-anchor="middle" font-size="17" fill="#92400e">no &lt;UNK&gt; here: any word made of these letters can be spelled</text>
+      </g>
+    </svg>
+    <p class="sp-caption" id="fig-bpe-cap"></p>
+  </figure>
+
+  <script>
+    window.addEventListener("DOMContentLoaded", function () {
+      new StepPlayer({
+        svg: "#fig-bpe svg",
+        caption: "#fig-bpe-cap",
+        steps: [
+          { caption: "Everything starts as single characters. They always stay in the vocabulary, so any word can still be spelled out." },
+          { caption: "Count every neighboring pair. 'e·s' appears 9 times: 6 in 'newest' and 3 in 'widest'. 's·t' also appears 9 times. No pair appears more often, so BPE takes the first of the two. Merge it, and 'es' joins the vocabulary.", show: ["#row1"] },
+          { caption: "Recount and merge again: 'es·t' appears 9 times and becomes 'est'. Nobody told the algorithm that '-est' is an English ending. Counting found it.", show: ["#row2"] },
+          { caption: "Two more merges, 7 times each, build 'lo' and then 'low'. A frequent word has become one whole token.", show: ["#row3"] },
+          { caption: "The vocabulary now holds the original characters plus the learned pieces. Common words are whole. Common word parts can be reused.", show: ["#row4"] },
+          { caption: "The benefit: a word it has never seen splits into known pieces. Rare, new, or misspelled words cost more tokens, but every word can be represented. This removed the out-of-vocabulary (OOV) problem.", show: ["#row5"], holdMs: 6000 }
+        ]
+      });
+    });
+  </script>
+
+  <p>
+    The whole algorithm fits in a short program.
+    This one uses the same tiny corpus as the animation:
+  </p>
+<pre data-run><code>from collections import Counter
+
+corpus = {"low": 5, "lower": 2, "newest": 6, "widest": 3}     # word: how often it occurs
+words  = {tuple(w): n for w, n in corpus.items()}              # start from single characters
+
+def join(word, pair):                      # replace every occurrence of the pair by one piece
+    out, i = [], 0
+    while i &lt; len(word):
+        if word[i:i+2] == pair:
+            out.append(word[i] + word[i+1]); i += 2
+        else:
+            out.append(word[i]); i += 1
+    return tuple(out)
+
+merges = []
+for step in range(4):
+    pairs = Counter()
+    for word, n in words.items():
+        for pair in zip(word, word[1:]):
+            pairs[pair] += n
+    best = max(pairs, key=pairs.get)       # most frequent pair; the first one found wins a tie
+    merges.append(best)
+    words = {join(w, best): n for w, n in words.items()}
+    print(step + 1, best, pairs[best])
+#&gt; 1 ('e', 's') 9
+#&gt; 2 ('es', 't') 9
+#&gt; 3 ('l', 'o') 7
+#&gt; 4 ('lo', 'w') 7
+
+def tokenize(text):                        # new text: apply the same merges in the same order
+    word = tuple(text)
+    for pair in merges:
+        word = join(word, pair)
+    return word
+
+print(tokenize("lowest"), tokenize("lowness"))
+#&gt; ('low', 'est') ('low', 'n', 'es', 's')
+</code></pre>
+  <p>
+    The last line splits two words that are not in the corpus. "lowest" becomes low + est.
+    "lowness" becomes low + n + es + s. The pieces are not always meaningful units, because the algorithm
+    only counts.
+  </p>
+
+  <p>
+    Real tokenizers run this loop on large collections of text, often gigabytes of it. The result is a
+    list of merges in the order they were learned, called the merge table: first <code>"t"+"h"</code>,
+    then <code>"th"+"e"</code>, and so on, down to merge 50,000. To tokenize new text, the tokenizer
+    splits it into characters and applies the merges in the same order. This is fast and always
+    gives the same output for the same input. The merge table <em>is</em> the tokenizer.
+  </p>
+
+  <h2>WordPiece vs BPE vs SentencePiece: what actually differs</h2>
+
+  <p>
+    The common subword tokenizers are close relatives of BPE, each with some rules changed.
+    You can often tell them apart by a visible mark in the tokens they output (the
+    "fingerprint" in the table below).
+  </p>
+  <ul>
+    <li>
+      <strong>WordPiece</strong> (used by BERT, Bidirectional Encoder Representations from
+      Transformers, and MiniLM, a small model that turns sentences into vectors) changes how it
+      picks the next merge. BPE merges the
+      most <em>frequent</em> pair. WordPiece merges the pair that appears together more
+      often than you would expect from how common each part is. So "th"+"e" ranks low, because
+      both parts appear everywhere. A pair like "##iz"+"##ation" ranks high, because
+      those parts mostly appear together. Its mark is the <code>##</code> prefix, which means
+      "this piece continues the word before it". It also splits new text differently. It does not replay merges.
+      It takes the longest piece in its vocabulary that fits the start of the word, then does the same with the rest.
+    </li>
+    <li>
+      <strong>Byte-level BPE</strong> (used by the Generative Pre-trained Transformer,
+      GPT, family) starts from the 256 possible byte values instead of characters.
+      So it can tokenize any string, including emoji, any writing system, or raw binary data.
+      Nothing is ever OOV. The downside: text in less common writing systems gets spelled out
+      byte by byte, which costs many tokens.
+    </li>
+    <li>
+      <strong>SentencePiece</strong> (used by T5 and the Llama 1/2 family) treats the
+      space as one more symbol. Its mark is <code>▁</code>, which shows where a word starts.
+      It does not assume spaces separate words, so it works for languages such as Thai
+      and Chinese that do not use spaces that way. SentencePiece is a software library, not one algorithm.
+      Llama 1/2 use its BPE mode. T5 uses its Unigram mode, which starts with a large set of pieces and removes
+      the least useful ones.
+    </li>
+  </ul>
+
+  <div class="formula">
+    <div class="math">BPE: merge argmax count(a,b) &nbsp;·&nbsp; WordPiece: merge argmax count(ab) / (count(a)·count(b))</div>
+    <div class="plain">
+      <b>In plain words:</b> count(a,b) is how often piece a is followed by piece b.
+      "argmax" means "pick the pair with the highest value". BPE picks the pair with the highest
+      count. WordPiece divides that count by how common each piece is on its own. So it prefers
+      pairs that appear together more often than chance would explain.
+      <br>Example with made-up counts: "t" occurs 1,000 times, "h" 500 times and "th" 300 times.
+      "q" occurs 20 times, "u" 200 times and "qu" 19 times. BPE merges "th" first (300 beats 19).
+      WordPiece compares 300 / (1,000·500) = 0.0006 with 19 / (20·200) = 0.0048, so it merges "qu" first.
+    </div>
+  </div>
+
+  <table>
+    <tr><th>Model family</th><th>Scheme</th><th>Vocab</th><th>Fingerprint</th></tr>
+    <tr><td>BERT / MiniLM</td><td>WordPiece</td><td>30,522</td><td><code>##</code> continuations</td></tr>
+    <tr><td>GPT-2 → GPT-4o</td><td>byte-level BPE</td><td>50k → 100k → 200k</td><td>leading-space tokens, zero OOV</td></tr>
+    <tr><td>Llama-3 / Qwen</td><td>byte-level BPE (large)</td><td>128k+</td><td>fewer tokens per word in non-English text</td></tr>
+    <tr><td>T5 / ALBERT</td><td>SentencePiece</td><td>30k–32k</td><td><code>▁</code> word-start marker</td></tr>
+  </table>
+
+  <h2>Four everyday effects of tokenization</h2>
+
+  <figure class="anim" id="fig-conseq">
+    <div class="fig-title">Animation · Four common questions, one cause</div>
+    <svg viewBox="0 0 640 420" aria-labelledby="fig-cq-t">
+      <title id="fig-cq-t">Tokenization explaining counting, pricing, multilingual costs and letter tasks</title>
+      <g id="c1">
+        <rect x="24" y="36" width="592" height="76" rx="12" fill="#f1f5f9" stroke="#cbd5e1"/>
+        <text x="40" y="64" font-size="17" class="sv-ink" font-weight="700">"strawberry" has how many r's?</text>
+        <text x="40" y="94" font-size="17" class="mono" fill="#1d4ed8">model sees [str][aw][berry]: 3 IDs, no letters</text>
+      </g>
+      <g id="c2" class="sp-hide">
+        <rect x="24" y="128" width="592" height="76" rx="12" fill="#f1f5f9" stroke="#cbd5e1"/>
+        <text x="40" y="156" font-size="17" class="sv-ink" font-weight="700">"why is my token count ≠ word count?"</text>
+        <text x="40" y="186" font-size="17" class="mono" fill="#1d4ed8">[I][ love][ Ku][ber][net][es] = 6 tokens, 3 words</text>
+      </g>
+      <g id="c3" class="sp-hide">
+        <rect x="24" y="220" width="592" height="76" rx="12" fill="#f1f5f9" stroke="#cbd5e1"/>
+        <text x="40" y="248" font-size="17" class="sv-ink" font-weight="700">"why does Hindi/Kannada text cost more?"</text>
+        <text x="40" y="278" font-size="17" class="mono" fill="#1d4ed8">English-heavy training text → few merges for others</text>
+      </g>
+      <g id="c4" class="sp-hide">
+        <rect x="24" y="312" width="592" height="76" rx="12" fill="#f1f5f9" stroke="#cbd5e1"/>
+        <text x="40" y="340" font-size="17" class="sv-ink" font-weight="700">"why do I chunk documents by tokens, not characters?"</text>
+        <text x="40" y="370" font-size="17" class="mono" fill="#1d4ed8">context window, price, input limit: all in tokens</text>
+      </g>
+    </svg>
+    <p class="sp-caption" id="fig-cq-cap"></p>
+  </figure>
+
+  <script>
+    window.addEventListener("DOMContentLoaded", function () {
+      new StepPlayer({
+        svg: "#fig-conseq svg",
+        caption: "#fig-cq-cap",
+        steps: [
+          { caption: "Models fail at counting letters because they never see letters. They see token IDs. GPT-4's tokenizer turns 'strawberry' into three of them. 'berry' arrives as one number, with no spelling inside it. It is like counting the r's in a word you have only heard spoken." },
+          { caption: "On average, one token is about ¾ of an English word. Common words take 1 token. Rare or technical words split into several: GPT-2's tokenizer cuts 'Kubernetes' into four pieces. Your Application Programming Interface (API) bill counts these tokens.", show: ["#c2"] },
+          { caption: "Languages with little text in the training data get few merges of their own, so their words split into more pieces. The same meaning often takes 2–4x more tokens, and much more with older tokenizers. The cost and the context used grow by the same factor.", show: ["#c3"] },
+          { caption: "RAG systems split documents into chunks measured in tokens for a reason. The model reads tokens, its context window (maximum input size) is counted in tokens, and you pay per token.", show: ["#c4"], holdMs: 5800 }
+        ]
+      });
+    });
+  </script>
+
+  <h2>Three more tokenizer problems to know about</h2>
+
+  <p>
+    These three are harder to notice than the four above.
+  </p>
+  <ul>
+    <li>
+      <strong>Digit splitting.</strong> "1234567" might tokenize as
+      <code>[123][45][67]</code> (GPT-2's tokenizer does this). The groups depend on which digit strings were common in the
+      training text, not on thousands and millions. So the model must do arithmetic on groups
+      of digits that have no numerical meaning. This is one reason models calculate better when told to write
+      digits separated by spaces. It is also why newer tokenizers (Llama-3 among them)
+      cap number tokens at 1–3 digits, and some use one token per digit.
+    </li>
+    <li>
+      <strong>Whitespace sensitivity.</strong> In byte-level BPE, <code>"hello"</code>
+      and <code>" hello"</code> are <em>different tokens</em>. Most words usually appear
+      with their leading space attached. A prompt that ends in the middle of a word, or with
+      an extra space, gets split into different tokens. That can measurably change the output.
+    </li>
+    <li>
+      <strong>Glitch tokens.</strong> Some vocabulary entries came from text that was
+      later removed from the training data, such as deleted web forums or old
+      usernames. The model almost never saw these tokens in training, so their embeddings
+      (the vectors that represent them) were never properly learned. Feeding one in produces
+      strange, unstable output.
+    </li>
+  </ul>
+  <p>
+    All three come from the same fact. The merges are learned once from a training text and then
+    never change. So the tokenizer <strong>permanently reflects what was common in that text</strong>.
+    Whatever was rare there always costs more tokens.
+  </p>
+
+  <figure class="anim" id="fig-langtax">
+    <div class="fig-title">Animation · The same sentence costs more tokens in some languages</div>
+    <svg viewBox="0 0 640 360" aria-labelledby="fig-lt-t">
+      <title id="fig-lt-t">The same meaning costing different token counts across languages</title>
+      <text x="30" y="40" font-size="18" class="sv-ink" font-weight="700">one sentence, three languages (GPT-4's tokenizer)</text>
+      <g id="lt-en">
+        <text x="30" y="86" font-size="17" class="mono" fill="#1d4ed8">English</text>
+        <rect x="150" y="68" width="25" height="30" rx="7" fill="#2563eb"/>
+        <text x="185" y="90" font-size="17" class="mono" fill="#1d4ed8">5 tokens</text>
+      </g>
+      <g id="lt-de" class="sp-hide">
+        <text x="30" y="146" font-size="17" class="mono" fill="#b45309">German</text>
+        <rect x="150" y="128" width="75" height="30" rx="7" fill="#d97706"/>
+        <text x="235" y="150" font-size="17" class="mono" fill="#b45309">15 tokens</text>
+      </g>
+      <g id="lt-kn" class="sp-hide">
+        <text x="30" y="206" font-size="17" class="mono" fill="#b91c1c">Kannada</text>
+        <rect x="150" y="188" width="410" height="30" rx="7" fill="#dc2626"/>
+        <text x="150" y="240" font-size="17" class="mono" fill="#b91c1c">82 tokens: 16× English</text>
+      </g>
+      <g id="lt-price" class="sp-hide">
+        <rect x="30" y="262" width="580" height="44" rx="10" fill="#fee2e2" stroke="#fca5a5"/>
+        <text x="320" y="283" text-anchor="middle" font-size="17" fill="#b91c1c" font-weight="700">same meaning: 16× the input cost, 16× the context used,</text>
+        <text x="320" y="301" text-anchor="middle" font-size="17" fill="#b91c1c">far fewer documents fit into one RAG prompt</text>
+      </g>
+      <g id="lt-punch" class="sp-hide">
+        <rect x="30" y="318" width="580" height="34" rx="8" fill="#fef3c7" stroke="#fcd34d"/>
+        <text x="320" y="341" text-anchor="middle" font-size="17" fill="#92400e" font-weight="700">GPT-4o's newer tokenizer: 5, 10 and 16 tokens</text>
+      </g>
+    </svg>
+    <p class="sp-caption" id="fig-lt-cap"></p>
+  </figure>
+
+  <script>
+    window.addEventListener("DOMContentLoaded", function () {
+      new StepPlayer({
+        svg: "#fig-langtax svg",
+        caption: "#fig-lt-cap",
+        steps: [
+          { caption: "'please review the attached invoice' takes 5 tokens with cl100k_base, GPT-4's tokenizer. English dominated the training text, so every common English word is one token." },
+          { caption: "The German version, 'bitte prüfen Sie die beigefügte Rechnung', takes 15. Its words split into several pieces, because the merge table contains few of them whole.", show: ["#lt-de"] },
+          { caption: "The Kannada version takes 82 tokens, about 16 times English. Writing systems that are rare in the training text get few merges, so the words are spelled out almost byte by byte. One Kannada character is 3 bytes.", show: ["#lt-kn"] },
+          { caption: "That multiplier has real effects. The API bill, the context budget, and the number of retrieved chunks that fit all change by that factor for the same meaning.", show: ["#lt-price"], holdMs: 5400 },
+          { caption: "A tokenizer always reflects the text it was trained on, and it does not change later. A new one can do better. GPT-4o's o200k_base has twice as many tokens and needs only 5, 10 and 16 for the same three sentences.", show: ["#lt-punch"], holdMs: 5600 }
+        ]
+      });
+    });
+  </script>
+
+  <div class="realnum callout">
+    <div class="co-head">Real numbers</div>
+    <p>
+      Take one sentence, <em>"The transformer architecture revolutionized NLP"</em>
+      (NLP is Natural Language Processing), and run it through three real tokenizers:
+    </p>
+    <ul>
+      <li>GPT-4o's <code>o200k_base</code> (200k vocabulary): <strong>6 tokens</strong>. "NLP" is one token here.</li>
+      <li>GPT-4's <code>cl100k_base</code> (100k vocabulary): <strong>7 tokens</strong>. "NLP" splits into N + LP.</li>
+      <li>BERT WordPiece (30k vocabulary): <strong>8 tokens</strong>: the, transform, ##er, architecture, revolution, ##ized, nl, ##p.</li>
+    </ul>
+    <p>
+      Rule of thumb for English: 1 token ≈ 4 characters ≈ 0.75 words.
+      Vocabulary size is a trade-off. A bigger vocabulary gives shorter sequences, so
+      attention costs less. But the embedding table grows. 100k tokens × 4,096 dimensions
+      ≈ <strong>400M parameters</strong> (learned numbers), before the first transformer layer runs.
+      (The embedding table stores one vector per token; the next page covers it.)
+      Llama-3 moved from a 32k to a 128k vocabulary, so the same text needs fewer tokens,
+      especially in languages other than English. So the choice of tokenizer directly affects what users pay and
+      how much text fits into the model.
+    </p>
+  </div>
+
+  <div class="connect callout">
+    <div class="co-head">Connect the dots</div>
+    <p>
+      MiniLM is a small model often used to turn text into vectors for search. Its config file says
+      <code>"vocab_size": 30522</code>. That is a WordPiece vocabulary. Each token gets a vector of
+      384 numbers, so the embedding table has 30,522 × 384 = 11.7M parameters. RAG systems that use
+      MiniLM must keep chunks short. The hard limit is 512 tokens. It comes from MiniLM's
+      <code>max_position_embeddings</code> setting, which <a href="embeddings-and-positional-encoding.html">the next page</a> explains.
+      The popular all-MiniLM-L6-v2 is set even lower by default: the sentence-transformers library cuts its input at 256 tokens. When an
+      LLM API returns a "context window exceeded" error, it is counting these same tokens.
+    </p>
+    <p>
+      The effect on a search system is lost accuracy with no error message. By the rule of thumb above, 256 tokens are about 190 words.
+      all-MiniLM-L6-v2 never reads the text after that point, so the search cannot find what the rest of a long chunk says.
+      With an LLM the same count sets the cost, because providers charge per token.
+    </p>
+  </div>
+
+  <div class="build callout">
+    <div class="co-head">Build: compare tokenizers on your own prompts</div>
+<pre><code># pip install tiktoken transformers
+import tiktoken
+from transformers import AutoTokenizer
+
+gpt4 = tiktoken.get_encoding("cl100k_base")
+bert = AutoTokenizer.from_pretrained("sentence-transformers/all-MiniLM-L6-v2")
+
+for text in ["The transformer architecture revolutionized NLP",
+             "unhappiness", "strawberry", "Kubernetes pod eviction",
+             "ಕನ್ನಡ ಭಾಷೆ"]:                       # try your own languages
+    g = [gpt4.decode([t]) for t in gpt4.encode(text)]
+    b = bert.tokenize(text)
+    print(f"\n{text!r}")
+    print(f"  GPT-4 ({len(g)} tok): {g}")
+    print(f"  BERT  ({len(b)} tok): {b}")
+</code></pre>
+    <p>
+      The script prints the pieces that a GPT-4 tokenizer and a WordPiece tokenizer make from the same text.
+      "strawberry" is three pieces in the first and one whole token in the second.
+      The WordPiece vocabulary has no Kannada characters, so that line comes back as <code>[UNK]</code>.
+      Try some text from your own work too. Look for technical terms that split into many tokens,
+      say 6. The model must work out the meaning of such a term from its pieces on every call.
+      This is one reason it can help to train a model further on text from your own field
+      (domain fine-tuning, <a href="../m08-fine-tuning/the-finetune-recipe.html">The Fine-tune Recipe, M8.2</a>).
+    </p>
+  </div>
+
+  <h2>If you remember one thing</h2>
+  <p>
+    A tokenizer uses a <strong>learned dictionary of text pieces</strong>. It is built by
+    merging frequent pairs again and again. Frequent words get one ID, and everything else is spelled
+    from pieces, so no word is ever out of vocabulary. Models see only these IDs, never
+    letters. All limits and prices are counted in tokens. The tokenizer's training
+    data decides which languages need more tokens. The IDs carry no meaning yet: the next page
+    turns each one into a vector.
+  </p>
+
+  <div class="interview">
+    <h2>Interview questions</h2>
+    <details>
+      <summary>Why do all modern Large Language Models (LLMs) use subword tokenization rather than words or characters?</summary>
+      <div><p>With whole words, the vocabulary never stops growing. That causes out-of-vocabulary (OOV) failures and huge embedding tables. Characters cover everything, but sequences get 4–5x longer, and attention cost grows with the square of length. Each character also carries almost no meaning. Subwords sit in between: about 30k–200k units. Frequent words stay whole, and rare words split into meaningful, reusable pieces. You get full coverage and moderate sequence lengths. Pieces such as "un" or "ness" also carry meaning that is shared between words.</p></div>
+    </details>
+    <details>
+      <summary>Walk through the BPE training algorithm and how inference-time tokenization works.</summary>
+      <div><p>Training: start the vocabulary with characters (or bytes). Count all adjacent token pairs in the corpus. Merge the most frequent pair into a new symbol and record the merge. Repeat until the vocabulary reaches the target size. Inference: split text into characters. Apply the recorded merges in their learned priority order until none apply. This is fast and gives the same output every time. The merge table is the tokenizer.</p></div>
+    </details>
+    <details>
+      <summary>Why can't LLMs reliably count letters or reverse words?</summary>
+      <div><p>They never see characters. The input is subword IDs. "berry" is one ID with one vector, and nothing in it shows the letters. The model can learn spelling facts only indirectly, from spelling-related text in its training data. That learning is unreliable. Counting and reversing letters need access to each character, which the tokenizer removed. Fixes: let the model call code (a tool call), or prompt it to spell the word out first.</p></div>
+    </details>
+    <details>
+      <summary>What are the trade-offs in choosing vocabulary size?</summary>
+      <div><p>A larger vocabulary has these benefits:</p><ul><li>Shorter sequences, so attention (O(n²) in length) costs less.</li><li>More content fits per context window.</li><li>More terms get a whole-word token.</li></ul><p>It also has costs:</p><ul><li>A bigger embedding table (vocab × d parameters), which can dominate small models.</li><li>Rare tokens appear seldom in training, so their vectors are learned badly.</li><li>The model must compute a probability for every token in the vocabulary at each step, so the output step costs more.</li></ul><p>A smaller vocabulary reverses each point. Typical sizes have grown with model size: 30k (BERT), 50k (GPT-2), 100k (GPT-4), then 128k–256k (Llama-3, GPT-4o, Gemma). One reason for that growth is to reduce the extra cost for languages other than English.</p></div>
+    </details>
+    <details>
+      <summary>How does byte-level BPE guarantee zero OOV, and at what cost?</summary>
+      <div><p>Its starting vocabulary is the 256 possible byte values, and every string is a sequence of bytes. In the worst case, any input is spelled out byte by byte, using tokens that always exist. So every character, emoji, or binary file can be represented. That is why GPT-family models never emit an &lt;UNK&gt; token. The costs: text the merge table does not know (rare scripts, new formats) turns into very long token sequences. That raises cost, uses more context, and lowers quality. Many characters take several bytes, and a single byte of one carries no meaning. The model must learn to put them back together. So every input can be represented, but not always efficiently.</p></div>
+    </details>
+    <details>
+      <summary>Why can a single leading space change a model's output, and what should prompt authors do about it?</summary>
+      <div><p>In byte-level BPE the space belongs to the token. <code>" hello"</code> and <code>"hello"</code> are different IDs with different learned embeddings. Most words were seen mid-sentence with a leading space. A trailing space at the end of a prompt, or a boundary that splits a word, pushes the text into rarer tokens. The model saw those less often in training, so output quality can drop. Practical rules:</p><ul><li>End prompts after a complete word or punctuation mark, with no trailing spaces.</li><li>Do not make the model start in the middle of a word.</li><li>When you debug strange output, print the token IDs. Text that was split in an unexpected way is a common cause that is easy to miss.</li></ul></div>
+    </details>
+    <details>
+      <summary>Your multilingual users report higher costs and worse quality than English users. Explain via tokenization.</summary>
+      <div><p>The tokenizer learned its merges on English-dominated data. English gets long, efficient merges. Other scripts split into many short tokens. The same content then often costs 2–4x more tokens, or far more with older tokenizers, which raises the bill directly. It also fills the context window faster. Each piece also carries less meaning, so the model has a harder job, which hurts quality. Ways to reduce this: pick models whose tokenizers were trained on balanced multilingual data, or use language-specific models. Newer tokenizers with larger vocabularies also shrink the gap: GPT-4o's needs far fewer tokens for Indian languages than GPT-4's did. This answer works well in interviews because it links a technical choice to cost and fairness that users notice.</p></div>
+    </details>
+  </div>
+
+</main>
+<script src="../assets/js/manifest.js"></script>
+<script src="../assets/js/site.js"></script>
+<script src="../assets/js/stepplayer.js"></script>
+</body>
+</html>

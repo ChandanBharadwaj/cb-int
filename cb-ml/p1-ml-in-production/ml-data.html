@@ -1,0 +1,695 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>ML Data in Production — AI &amp; Machine Learning</title>
+  <meta name="description" content="Why a model gets worse in the live service: training-serving skew measured, point-in-time correct training tables in Postgres, feature stores, streaming features, label delay, data checks, versioning and retraining.">
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22>🧠</text></svg>">
+  <link rel="stylesheet" href="../assets/styles.css">
+  <link rel="stylesheet" href="../assets/css/chrome.css">
+  <link rel="stylesheet" href="../assets/viz/viz.css">
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/styles/github-dark.min.css">
+  <script defer src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js"></script>
+  <script defer src="../assets/js/manifest.js"></script>
+  <script defer src="../assets/js/site.js"></script>
+  <script defer src="../assets/js/page.js"></script>
+  <script src="../assets/viz/viz.js"></script>
+</head>
+<body data-page="p1-ml-in-production/ml-data">
+  <main id="main">
+    <h1>ML Data in Production</h1>
+    <p class="lede">
+      The model was good in the notebook. Why is it worse in the live service, although nobody changed it? Which rows may a training table contain?
+      How do you count “declined attempts in the last 24 hours” the same way today and for a payment from last March?
+      Most problems of models in production are problems of their data. This page shows how they happen, with numbers, and how to prevent them.
+    </p>
+    <div class="prereq"><b>Read first</b> <a href="../c1-core-toolkit/feature-engineering.html">Feature Engineering</a> <span>·</span> <a href="mlops.html">MLOps &amp; Production</a></div>
+
+    <div class="callout ladder">
+      <div class="callout__title">Where this sits on the ladder</div>
+      <strong>The data layer under rung 2, classical ML.</strong> It is ordinary backend work: tables, timestamps, joins and tests.
+      A Postgres database and a nightly job are enough for many teams.
+      <div class="chips"><span class="chip cpu">CPU</span><span class="chip cost">cheap</span><span class="chip">Postgres first</span></div>
+    </div>
+
+    <div class="keyterms" aria-label="Key terms on this page">
+      <div class="keyterms__title">Key terms on this page</div>
+      <dl>
+        <div><dt>Feature</dt><dd>An input value of a model, such as “declined attempts in the last 24 hours”.</dd></div>
+        <div><dt>Label</dt><dd>The right answer for a past row, such as “this payment was fraud”.</dd></div>
+        <div><dt>Training-serving skew</dt><dd>The model gets different feature values in the live service than in training, for the same situation.</dd></div>
+        <div><dt>Point-in-time correct</dt><dd>Each training row contains only what was known at the moment of the prediction.</dd></div>
+        <div><dt>As-of join</dt><dd>A join that takes the newest value from before a given time, not the current value.</dd></div>
+        <div><dt>Event time</dt><dd>When something happened. The time when your system stored it can be hours later.</dd></div>
+        <div><dt>Data leakage</dt><dd>Training data contains information that will not exist when the model has to predict.</dd></div>
+        <div><dt>Feature store</dt><dd>A system that defines, computes, stores and serves features for training and for live use.</dd></div>
+        <div><dt>Label delay</dt><dd>The time between a prediction and the moment you learn the right answer.</dd></div>
+        <div><dt>Backfill</dt><dd>Computing a value for past dates, for example a new feature for the last two years.</dd></div>
+      </dl>
+    </div>
+
+    <nav class="toc" aria-label="On this page">
+      <div class="toc__title">On this page</div>
+      <ol>
+        <li><a href="#skew">Training-serving skew: two versions of one feature</a></li>
+        <li><a href="#pit">Point-in-time correct training tables</a></li>
+        <li><a href="#clocks">Two clocks: when it happened and when you knew</a></li>
+        <li><a href="#log">Log and wait: store what the model saw</a></li>
+        <li><a href="#store">Feature stores, and when Postgres is enough</a></li>
+        <li><a href="#stream">Batch and streaming features</a></li>
+        <li><a href="#labels">Label delay: the newest rows are not finished</a></li>
+        <li><a href="#checks">Data checks are tests</a></li>
+        <li><a href="#version">Version data, features and models together</a></li>
+        <li><a href="#retrain">Retraining: when, on what, and who wins</a></li>
+        <li><a href="#backfill">Backfill and deletion requests</a></li>
+        <li><a href="#mistakes">Common mistakes</a></li>
+        <li><a href="#when">What to build first</a></li>
+        <li><a href="#qa">Interview Q&amp;A</a></li>
+      </ol>
+    </nav>
+    <h2 id="skew">Training-serving skew: two versions of one feature</h2>
+    <p>
+      The example on this page is a model that scores card payments. A high score sends the payment to a person for review. One of its features is the number
+      of <em>declined attempts in the last 24 hours</em>.
+    </p>
+    <p>
+      In many teams this feature exists twice. A data scientist computes it in Python for the training table. A backend developer writes it again in Java or SQL
+      for the live service. The two versions look the same but differ in a detail. That difference is <strong>training-serving skew</strong>. The model learned rules for one kind of
+      number and now receives another kind. Nothing crashes, and no log shows an error.
+    </p>
+    <div class="ig" role="group" aria-label="Four common causes of training-serving skew">
+      <p class="ig-title">Four ways the two versions drift apart</p>
+      <div class="ig-cards">
+        <div class="ig-card t-1"><div class="ig-h"><i class="ig-i i-split" aria-hidden="true"></i>Two code paths</div><div class="ig-d">“Last 24 hours” in Python, “since midnight” in Java. Or one side counts the current payment and the other does not.</div></div>
+        <div class="ig-card t-2"><div class="ig-h"><i class="ig-i i-clock" aria-hidden="true"></i>Time zones</div><div class="ig-d">The training table uses UTC (the world standard time). The live service uses the local clock of the shop.</div></div>
+        <div class="ig-card t-3"><div class="ig-h"><i class="ig-i i-data" aria-hidden="true"></i>Late data</div><div class="ig-d">Months later the table is complete. At prediction time some events had not arrived yet.</div></div>
+        <div class="ig-card t-warn"><div class="ig-h"><i class="ig-i i-warn" aria-hidden="true"></i>Different defaults</div><div class="ig-d">A missing value is NaN (“not a number”) in training, but 0 in the live request.</div></div>
+      </div>
+    </div>
+    <p>
+      How much does that hurt? The code below simulates 60,000 payments and trains a model on January to April. Then it scores May and June five times. The first run uses correct features.
+      The other runs repeat one of the mistakes, and the last run makes all three.
+      The result is described with <strong>AUC</strong>: the chance that a fraud gets a higher score than a normal payment, where 0.5 is guessing and 1 is perfect.
+    </p>
+    <div class="codewrap">
+      <div class="codewrap__bar"><span class="codewrap__lang">python</span><span>what skew does to a model that did not change</span><button class="copybtn" type="button">Copy</button></div>
+<pre data-run><code class="language-python">import numpy as np
+import pandas as pd
+from sklearn.ensemble import HistGradientBoostingClassifier
+from sklearn.metrics import roc_auc_score
+
+# Simulated raw data: one row per payment. Fraud is more likely at night, after declined
+# attempts, and when the amount is far above the usual one.
+rng = np.random.default_rng(3)
+n = 60_000
+raw = pd.DataFrame({
+    "paid_at": pd.Timestamp("2026-01-01", tz="UTC")
+               + pd.to_timedelta(rng.integers(0, 180 * 1440, n), unit="min"),
+    "amount": rng.lognormal(3.6, 0.9, n).round(2),
+    # 15% are new customers without a usual amount
+    "usual_amount": np.where(rng.random(n) &lt; 0.15, np.nan, rng.lognormal(3.6, 0.6, n).round(2)),
+    "declined_24h": rng.poisson(0.5, n),
+})
+night = raw["paid_at"].dt.hour &lt; 5
+ratio = np.log(raw["amount"] / raw["usual_amount"]).fillna(0)
+p = 1 / (1 + np.exp(-(-6.3 + 1.5 * night + 1.0 * raw["declined_24h"] + 1.1 * ratio)))
+fraud = (rng.random(n) &lt; p).to_numpy()
+# 40% of the declined attempts reach the database too late for the live service.
+raw["declined_arrived"] = rng.binomial(raw["declined_24h"], 0.6)
+
+def training_features(raw):                    # written in Python by the data scientist
+    return pd.DataFrame({"hour": raw["paid_at"].dt.hour, "amount": raw["amount"],
+                         "usual_amount": raw["usual_amount"], "declined_24h": raw["declined_24h"]})
+
+# Three differences that a second, hand-written version for the live service can have:
+def local_clock(f): return f.assign(hour=raw["paid_at"].dt.tz_convert("Europe/Berlin").dt.hour)
+def zero_default(f): return f.assign(usual_amount=f["usual_amount"].fillna(0))
+def late_events(f): return f.assign(declined_24h=raw["declined_arrived"])
+
+past = (raw["paid_at"] &lt; "2026-05-01").to_numpy()   # train on January to April, test on May, June
+X = training_features(raw)
+model = HistGradientBoostingClassifier(max_iter=80, learning_rate=0.06, max_leaf_nodes=8,
+                                       random_state=0).fit(X[past], fraud[past])
+limit = np.quantile(model.predict_proba(X[~past])[:, 1], 0.98)       # review the riskiest 2%
+
+live = {
+    "same features as in training": X,
+    "hour from the local clock": local_clock(X),
+    "missing value sent as 0": zero_default(X),
+    "events that arrive late": late_events(X),
+    "all three": late_events(zero_default(local_clock(X))),
+}
+for name, features in live.items():
+    s = model.predict_proba(features[~past])[:, 1]
+    flagged = s &gt;= limit
+    found, total = fraud[~past][flagged].sum(), fraud[~past].sum()
+    print(f"{name}: AUC {roc_auc_score(fraud[~past], s):.3f}, "
+          f"reviewed {flagged.mean():.1%}, fraud found {found} of {total}")
+#&gt; same features as in training: AUC 0.840, reviewed 2.0%, fraud found 68 of 246
+#&gt; hour from the local clock: AUC 0.814, reviewed 2.0%, fraud found 52 of 246
+#&gt; missing value sent as 0: AUC 0.817, reviewed 5.4%, fraud found 79 of 246
+#&gt; events that arrive late: AUC 0.822, reviewed 1.1%, fraud found 45 of 246
+#&gt; all three: AUC 0.772, reviewed 4.3%, fraud found 40 of 246</code></pre>
+    </div>
+    <p>
+      The AUC drops look harmless, from 0.840 to between 0.814 and 0.822. The daily work changes much more. The limit for a review was chosen so that 2% of the payments go to a person. With missing values sent as 0,
+      5.4% go there, so the team has 2.7 times the work. With late events only 1.1% are reviewed, and 45 frauds are found instead of 68. All three together mean twice the work and 40 frauds found.
+    </p>
+    <div class="callout">
+      <div class="callout__title">Three defenses</div>
+      Compute each feature with <strong>one shared definition</strong>. <strong>Log the values</strong> that the live model received. <strong>Compare</strong> the two regularly. The next sections build all three.
+    </div>
+
+    <h2 id="pit">Point-in-time correct training tables</h2>
+    <p>
+      A training row must look exactly like the live request looked at that moment. The usual way to break this rule is a plain join. Here is a small example. Customers have a risk level.
+      Support raises it to 3 after a confirmed fraud.
+    </p>
+    <div class="codewrap">
+      <div class="codewrap__bar"><span class="codewrap__lang">sql</span><span>three payments and the history of the risk level</span><button class="copybtn" type="button">Copy</button></div>
+<pre data-lang="sql"><code class="language-sql">CREATE TABLE payments (               -- the rows to score, with the answer
+  id bigint PRIMARY KEY, customer_id bigint NOT NULL,
+  paid_at timestamptz NOT NULL, amount numeric(12,2) NOT NULL, is_fraud boolean);
+CREATE TABLE risk_level (             -- a new row for every change, nothing is overwritten
+  customer_id bigint NOT NULL, level int NOT NULL, valid_from timestamptz NOT NULL,
+  PRIMARY KEY (customer_id, valid_from));
+
+INSERT INTO payments VALUES
+  (1, 7, '2026-06-02 09:00+00',  40, false),
+  (2, 7, '2026-06-05 14:00+00', 900, true),
+  (3, 8, '2026-06-05 16:00+00',  25, false);
+INSERT INTO risk_level VALUES
+  (7, 0, '2026-01-01 00:00+00'),
+  (7, 3, '2026-06-05 18:00+00'),      -- support confirmed the fraud and raised the level
+  (8, 1, '2026-03-01 00:00+00');</code></pre>
+    </div>
+    <p>Payment 2 is the fraud. It happened on June 5 at 14:00. The level went up at 18:00, <em>because of</em> this fraud. Now join the two tables:</p>
+    <div class="codewrap">
+      <div class="codewrap__bar"><span class="codewrap__lang">sql</span><span>wrong: the current value</span><button class="copybtn" type="button">Copy</button></div>
+<pre data-lang="sql"><code class="language-sql">-- WRONG: gives every payment the level the customer has today.
+SELECT p.id, p.is_fraud, r.level
+FROM   payments p
+JOIN  (SELECT DISTINCT ON (customer_id) customer_id, level
+       FROM   risk_level
+       ORDER  BY customer_id, valid_from DESC) r USING (customer_id)
+ORDER  BY p.id;</code></pre>
+    </div>
+    <p>And the correct version. It looks up the level separately for each payment:</p>
+    <div class="codewrap">
+      <div class="codewrap__bar"><span class="codewrap__lang">sql</span><span>right: an as-of join</span><button class="copybtn" type="button">Copy</button></div>
+<pre data-lang="sql"><code class="language-sql">-- RIGHT: for each payment, the newest level that already existed at that moment.
+SELECT p.id, p.is_fraud, r.level
+FROM   payments p
+LEFT   JOIN LATERAL (
+         SELECT level
+         FROM   risk_level
+         WHERE  customer_id = p.customer_id
+         AND    valid_from  &lt; p.paid_at        -- the line that prevents the leak
+         ORDER  BY valid_from DESC
+         LIMIT  1) r ON true
+ORDER  BY p.id;</code></pre>
+    </div>
+    <div class="tablewrap">
+      <table>
+        <thead><tr><th>Payment</th><th>Customer</th><th>Paid at</th><th>Fraud?</th><th>Wrong query</th><th>Right query</th></tr></thead>
+        <tbody>
+          <tr><td>1</td><td>7</td><td>June 2, 09:00</td><td>no</td><td><strong>3</strong></td><td>0</td></tr>
+          <tr><td>2</td><td>7</td><td>June 5, 14:00</td><td>yes</td><td><strong>3</strong></td><td>0</td></tr>
+          <tr><td>3</td><td>8</td><td>June 5, 16:00</td><td>no</td><td>1</td><td>1</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>
+      The wrong table teaches the model “level 3 means fraud”. That works very well in every offline test, because the test rows have the same mistake. In the live service the level is still 0 when
+      the fraudulent payment arrives, so the rule never helps. This is <strong>data leakage</strong> from the future.
+    </p>
+    <p>
+      The right query needs two things. You must keep the <strong>history</strong>: a new row for every change, no overwriting. And it needs an index on
+      <code>(customer_id, valid_from)</code>, which the primary key already provides here. In a test with 200,000 payments and 400,000 level changes, Postgres 16 needed 1.7 seconds on our machine.
+      <a href="../../atlas/sql/lateral-top-n.html">LATERAL and top-N queries</a> explains the join type. In pandas the same join is one call:
+    </p>
+    <div class="codewrap">
+      <div class="codewrap__bar"><span class="codewrap__lang">python</span><span>the same as-of join in pandas</span><button class="copybtn" type="button">Copy</button></div>
+<pre data-run><code class="language-python">import pandas as pd
+
+payments = pd.DataFrame({
+    "id": [1, 2, 3], "customer_id": [7, 7, 8],
+    "paid_at": pd.to_datetime(["2026-06-02 09:00", "2026-06-05 14:00", "2026-06-05 16:00"], utc=True)})
+risk = pd.DataFrame({
+    "customer_id": [7, 7, 8], "level": [0, 3, 1],
+    "valid_from": pd.to_datetime(["2026-01-01 00:00", "2026-06-05 18:00", "2026-03-01 00:00"], utc=True)})
+
+# Both tables must be sorted by time. For each payment: the newest level strictly before it.
+table = pd.merge_asof(payments.sort_values("paid_at"), risk.sort_values("valid_from"),
+                      left_on="paid_at", right_on="valid_from", by="customer_id",
+                      allow_exact_matches=False)
+print(dict(zip(table["id"], table["level"])))
+#&gt; {1: 0, 2: 0, 3: 1}</code></pre>
+    </div>
+
+    <h2 id="clocks">Two clocks: when it happened and when you knew</h2>
+    <p>
+      The comparison <code>happened_at &lt; paid_at</code> is still not enough. A card terminal can be offline and deliver its events hours later. In June you see the event in the table and assume the model
+      could use it. It could not. So store two times for every event: <code>happened_at</code> (event time) and <code>recorded_at</code> (when your database got it).
+    </p>
+    <div class="codewrap">
+      <div class="codewrap__bar"><span class="codewrap__lang">sql</span><span>an event table with two clocks</span><button class="copybtn" type="button">Copy</button></div>
+<pre data-lang="sql"><code class="language-sql">CREATE TABLE declined_attempts (
+  customer_id bigint NOT NULL,
+  happened_at timestamptz NOT NULL,                  -- when it happened (event time)
+  recorded_at timestamptz NOT NULL DEFAULT now());   -- when our database got it</code></pre>
+    </div>
+    <p>
+      Customer 7 has seven declined attempts. The one from 11:00 arrived at 15:00. Move the payment time and compare three ways to count.
+      The correct count uses attempts from the last 24 hours that were already recorded.
+    </p>
+    <div class="viz" id="as-of" data-viz="as-of"></div>
+    <p>These are the three versions in SQL, for the payment at 14:00:</p>
+    <div class="codewrap">
+      <div class="codewrap__bar"><span class="codewrap__lang">sql</span><span>three ways to count, only the last one is correct</span><button class="copybtn" type="button">Copy</button></div>
+<pre data-lang="sql"><code class="language-sql">SELECT p.id,
+       count(*) FILTER (WHERE d.happened_at::date = p.paid_at::date)      AS whole_day,
+       count(*) FILTER (WHERE d.happened_at &gt;= p.paid_at - interval '24 hours'
+                        AND   d.happened_at &lt;  p.paid_at)                 AS by_event_time,
+       count(*) FILTER (WHERE d.happened_at &gt;= p.paid_at - interval '24 hours'
+                        AND   d.happened_at &lt;  p.paid_at
+                        AND   d.recorded_at &lt;  p.paid_at)                 AS known_then
+FROM   payments p
+JOIN   declined_attempts d USING (customer_id)
+WHERE  p.id = 2
+GROUP  BY p.id;
+
+--  id | whole_day | by_event_time | known_then
+--   2 |         6 |             4 |          3</code></pre>
+    </div>
+    <p>
+      The first version counts two attempts from the future. It is common, because daily tables with one row per customer and date invite this join. Its result also changes with the time zone of the database session. The second version has the right window, but it
+      includes the late attempt. The third version equals what the live service saw.
+    </p>
+    <p>
+      Now give this logic one home. A Postgres function takes a customer and a time. The live service calls it with <code>now()</code>. The training job calls it for every past payment:
+    </p>
+    <div class="codewrap">
+      <div class="codewrap__bar"><span class="codewrap__lang">sql</span><span>one definition for training and for live use</span><button class="copybtn" type="button">Copy</button></div>
+<pre data-lang="sql"><code class="language-sql">CREATE FUNCTION payment_features(customer bigint, at timestamptz)
+RETURNS TABLE (risk_level int, declined_24h bigint)
+LANGUAGE sql STABLE AS $$
+  SELECT (SELECT r.level FROM risk_level r
+          WHERE  r.customer_id = customer AND r.valid_from &lt; at
+          ORDER  BY r.valid_from DESC LIMIT 1),
+         (SELECT count(*) FROM declined_attempts d
+          WHERE  d.customer_id = customer
+          AND    d.happened_at &gt;= at - interval '24 hours'
+          AND    d.happened_at &lt;  at
+          AND    d.recorded_at &lt;  at)
+$$;
+
+-- Live, for one customer:
+SELECT * FROM payment_features(7, now());
+
+-- Training table, for all past payments:
+SELECT p.id, p.is_fraud, f.*
+FROM   payments p
+CROSS  JOIN LATERAL payment_features(p.customer_id, p.paid_at) AS f
+ORDER  BY p.id;
+
+--  id | is_fraud | risk_level | declined_24h
+--   1 | f        |          0 |            0
+--   2 | t        |          0 |            3
+--   3 | f        |          1 |            0</code></pre>
+    </div>
+
+    <h2 id="log">Log and wait: store what the model saw</h2>
+    <p>
+      There is an even safer way to get training data. When the live service predicts, it saves the exact feature values. Weeks later the labels arrive, and you join them to the saved rows.
+      This is called <strong>log and wait</strong>. Skew is impossible for these rows, because the training values <em>are</em> the live values.
+    </p>
+    <div class="codewrap">
+      <div class="codewrap__bar"><span class="codewrap__lang">sql</span><span>one row per prediction</span><button class="copybtn" type="button">Copy</button></div>
+<pre data-lang="sql"><code class="language-sql">CREATE TABLE prediction_log (
+  prediction_id   uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  payment_id      bigint      NOT NULL,
+  customer_id     bigint      NOT NULL,           -- needed for deletion requests
+  predicted_at    timestamptz NOT NULL DEFAULT now(),
+  model_version   text        NOT NULL,           -- fraud-2026-12-01
+  feature_version text        NOT NULL,           -- version of the feature code
+  features        jsonb       NOT NULL,           -- what the model received; missing is null
+  score           real        NOT NULL,
+  decision        text        NOT NULL            -- review, accept
+);
+CREATE INDEX ON prediction_log (customer_id);</code></pre>
+    </div>
+    <ul>
+      <li><strong>The catch:</strong> a new feature has no logged history. You must wait until enough rows exist, or rebuild the past with an as-of query.</li>
+      <li><strong>Another catch:</strong> a bug in the live feature is logged too. You get a consistent table with a wrong value.</li>
+      <li><strong>Cost:</strong> one row per prediction adds up. Partition the table by month, and delete old partitions on a schedule.</li>
+    </ul>
+    <p>The log also gives you a skew alarm. Rebuild the feature for past payments and count the differences:</p>
+    <div class="codewrap">
+      <div class="codewrap__bar"><span class="codewrap__lang">sql</span><span>a daily skew check</span><button class="copybtn" type="button">Copy</button></div>
+<pre data-lang="sql"><code class="language-sql">-- Rebuild the feature for past payments and compare it with the value that was logged live.
+WITH rebuilt AS (
+  SELECT p.id AS payment_id, count(d.customer_id) AS declined_24h
+  FROM   payments p
+  LEFT   JOIN declined_attempts d ON d.customer_id = p.customer_id
+                                 AND d.happened_at &gt;= p.paid_at - interval '24 hours'
+                                 AND d.happened_at &lt;  p.paid_at
+  GROUP  BY p.id)
+SELECT count(*)                                                  AS predictions,
+       count(*) FILTER (WHERE (l.features-&gt;&gt;'declined_24h')::int
+                              IS DISTINCT FROM r.declined_24h)   AS different
+FROM   prediction_log l
+JOIN   rebuilt r USING (payment_id);
+
+--  predictions | different
+--            3 |         2</code></pre>
+    </div>
+    <p>
+      In our example, two of three rows differ, for two reasons. For payment 2 the log says 3 and the rebuilt value is 4: this query forgot <code>recorded_at</code>, so it counts the late attempt.
+      For payment 3 we let the live service log <em>missing</em> where the rebuilt value is 0: a different default. <code>IS DISTINCT FROM</code> matters here, because a normal <code>&lt;&gt;</code> skips missing values.
+    </p>
+
+    <h2 id="store">Feature stores, and when Postgres is enough</h2>
+    <p>
+      A <strong>feature store</strong> packages these ideas as a product. Feast is a well-known open-source one, and the large cloud ML platforms include their own. It usually has three parts:
+    </p>
+    <ul>
+      <li><strong>Definitions.</strong> Each feature is described once, with an owner and a version. Both sides use this description.</li>
+      <li><strong>An offline store.</strong> The full history in a data warehouse or data lake. It answers “what was the value for these million customers at these times?” with as-of joins.</li>
+      <li><strong>An online store.</strong> Only the newest value per customer, in a fast key-value database such as Redis. It answers “give me 50 features for customer 7” in a few milliseconds.</li>
+    </ul>
+    <p>
+      A job copies new values from the offline to the online store. The price is another system to run, and a new source of skew: the online copy can be old. It also cannot repair a wrong definition.
+    </p>
+    <div class="ig" role="group" aria-label="Which feature setup to choose">
+      <p class="ig-title">Which setup do you need?</p>
+      <ul class="ig-decide">
+        <li><div><div class="ig-h">One or two models, data already in Postgres</div><div class="ig-d">A query with an index answers in milliseconds.</div></div><span class="ig-pick t-good"><i class="ig-i i-data" aria-hidden="true"></i>Table + one shared function</span></li>
+        <li><div><div class="ig-h">Features are slow to compute, but may be hours old</div><div class="ig-d">Average spending over a year, for example.</div></div><span class="ig-pick t-1"><i class="ig-i i-clock" aria-hidden="true"></i>Nightly feature table in Postgres</span></li>
+        <li><div><div class="ig-h">The value must be seconds old, at a high event rate</div><div class="ig-d">Attempts in the last ten minutes, thousands of events per second.</div></div><span class="ig-pick t-2"><i class="ig-i i-repeat" aria-hidden="true"></i>Streaming job + online table</span></li>
+        <li><div><div class="ig-h">Many teams and models share features</div><div class="ig-d">People rebuild the same feature again and again.</div></div><span class="ig-pick t-3"><i class="ig-i i-layers" aria-hidden="true"></i>Feature store</span></li>
+      </ul>
+    </div>
+
+    <h2 id="stream">Batch and streaming features</h2>
+    <p>
+      A <strong>batch</strong> feature is computed by a scheduled job, for example every night. A <strong>streaming</strong> feature is updated with every event, usually from a log of events such as Kafka.
+      A third option is often forgotten: compute the value <strong>on request</strong> with a query, as the function above does.
+    </p>
+    <div class="tablewrap">
+      <table>
+        <thead><tr><th>Kind</th><th>How old is the value?</th><th>Good for</th><th>The catch</th></tr></thead>
+        <tbody>
+          <tr><td>Batch</td><td>Hours to a day</td><td>Long averages, customer profile</td><td>Training must use yesterday’s value too, not today’s.</td></tr>
+          <tr><td>On request</td><td>None, it reads the newest rows</td><td>Counts over a few hundred indexed rows</td><td>Adds database time to each prediction.</td></tr>
+          <tr><td>Streaming</td><td>Seconds</td><td>Short windows with many events</td><td>State, late events and restarts need care.</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>
+      A streaming job counts events in <strong>windows</strong>, for example one count per hour. It must decide how long to wait for late events. Kafka Streams calls this waiting time the <strong>grace period</strong>:
+    </p>
+    <div class="codewrap">
+      <div class="codewrap__bar"><span class="codewrap__lang">java</span><span>Kafka Streams 4.4: count per customer and hour (imports left out)</span><button class="copybtn" type="button">Copy</button></div>
+<pre data-lang="java"><code class="language-java">class DeclinedAttempts {
+
+    /** Counts declined attempts per customer and hour. Key: customer id. */
+    static void define(StreamsBuilder builder) {
+        // One window per hour. Wait 15 more minutes for late events.
+        var hours = TimeWindows.ofSizeAndGrace(Duration.ofHours(1), Duration.ofMinutes(15));
+        builder.stream("declined-attempts", Consumed.with(Serdes.String(), Serdes.String()))
+               .groupByKey()
+               .windowedBy(hours)          // by the time in the event, not the arrival time
+               .count()
+               .toStream((window, count) -&gt; window.key() + "@" + window.window().startTime())
+               .to("declined-per-hour", Produced.with(Serdes.String(), Serdes.Long()));
+    }
+}</code></pre>
+    </div>
+    <p>We sent six events for customer 7 through this job with the Kafka test driver, in this order of arrival:</p>
+    <div class="tablewrap">
+      <table>
+        <thead><tr><th>Event time</th><td>10:30</td><td>10:55</td><td>11:05</td><td>10:50</td><td>11:20</td><td>10:58</td></tr></thead>
+        <tbody><tr><th>New count</th><td>10h: 1</td><td>10h: 2</td><td>11h: 1</td><td>10h: 3</td><td>11h: 2</td><td>dropped</td></tr></tbody>
+      </table>
+    </div>
+    <p>
+      The window from 10:00 to 11:00 stays open until the newest event time passes 11:15. The event from 10:50 arrives while the newest time is 11:05, so it still counts. The event from 10:58 arrives after 11:20 and is dropped.
+      Only a metric (<code>dropped-records-total</code>) shows it. A batch job over the full table later finds 4 events for that hour, and the live model saw 3. That is late-data skew again.
+      So train on logged values, or rebuild with <code>recorded_at</code>. <a href="../../atlas/kafka/kafka-streams.html">Kafka Streams</a> covers state and restarts.
+    </p>
+
+    <h2 id="labels">Label delay: the newest rows are not finished</h2>
+    <p>
+      Card owners report fraud days or weeks after the payment. A payment from yesterday without a report is not “no fraud”. It is “not known yet”. If you mark it as normal, the model learns that new fraud patterns are fine.
+    </p>
+    <div class="ig" role="group" aria-label="Share of fraud reports that have arrived after some days">
+      <p class="ig-title">How much of the fraud is known after some days?</p>
+      <p class="ig-sub">Illustrative: reports arrive after 20 days on average, with exponential waiting times.</p>
+      <div class="ig-bars">
+        <div class="ig-bar t-bad" style="--v:30"><span>7 days</span><b>30%</b></div>
+        <div class="ig-bar t-warn" style="--v:50"><span>14 days</span><b>50%</b></div>
+        <div class="ig-bar t-warn" style="--v:78"><span>30 days</span><b>78%</b></div>
+        <div class="ig-bar t-good" style="--v:95"><span>60 days</span><b>95%</b></div>
+        <div class="ig-bar t-good" style="--v:99"><span>90 days</span><b>99%</b></div>
+      </div>
+      <p class="ig-note">Measure this curve on your own old data. It tells you how long to wait.</p>
+    </div>
+    <ul>
+      <li><strong>Wait before you train.</strong> Use only payments older than, say, 60 days. Store when the label arrived (<code>label_recorded_at</code>), and leave unfinished rows as NULL.</li>
+      <li><strong>Do not add only the early frauds</strong> of recent weeks. Known frauds without the matching normal rows make fraud look more frequent than it is.</li>
+      <li><strong>Watch something faster</strong> in the meantime: the share of reviews, the score distribution, and the reviewers’ decisions.</li>
+      <li><strong>Your own decisions hide labels.</strong> If a payment is blocked, you never learn whether it was fraud. Let a small random share of the blockable payments through, if the business accepts the cost.</li>
+    </ul>
+
+    <h2 id="checks">Data checks are tests</h2>
+    <p>
+      Code has tests that stop a bad release. Give data the same: checks that run after each load and stop the job. Five checks find most problems: the <strong>schema</strong> (column names and types), <strong>value ranges</strong>,
+      the <strong>share of missing values</strong>, the <strong>number of rows</strong>, and <strong>how fresh</strong> the newest row is. Postgres guards the schema itself. The rest fits in one query:
+    </p>
+    <div class="codewrap">
+      <div class="codewrap__bar"><span class="codewrap__lang">sql</span><span>data checks that return only the failures</span><button class="copybtn" type="button">Copy</button></div>
+<pre data-lang="sql"><code class="language-sql">-- Every row returned is a failed check. The job stops when there is at least one.
+WITH day AS (
+  SELECT * FROM payments
+  WHERE  paid_at &gt;= DATE '2026-06-05' AND paid_at &lt; DATE '2026-06-06'),
+stats AS (
+  SELECT count(*)                                   AS n,
+         count(*) FILTER (WHERE amount &lt;= 0)        AS bad_amount,
+         count(*) FILTER (WHERE is_fraud IS NULL)   AS no_label,
+         count(*) - count(DISTINCT id)              AS duplicates,
+         max(paid_at)                               AS newest
+  FROM day)
+SELECT c.*
+FROM   stats s
+CROSS  JOIN LATERAL (VALUES
+  ('row count between 1,000 and 5,000', s.n BETWEEN 1000 AND 5000, s.n::text),
+  ('no amount of 0 or less',            s.bad_amount = 0,          s.bad_amount::text),
+  ('at most 2% without a label',        s.no_label &lt;= 0.02 * s.n,  s.no_label::text),
+  ('no duplicate ids',                  s.duplicates = 0,          s.duplicates::text),
+  ('newest row is from the evening',    s.newest &gt;= TIMESTAMP '2026-06-05 22:00', s.newest::text)
+) AS c (check_name, ok, found)
+WHERE  c.ok IS NOT TRUE;                            -- a NULL result also fails</code></pre>
+    </div>
+    <p>On our three-payment example, two checks fail as they should: there are only 2 rows for that day, and the newest one is from 16:00.</p>
+    <ul>
+      <li><strong>Choose limits from history.</strong> If normal days have 2,000 to 4,000 rows, alert outside 1,000 to 5,000. A limit that fails every week will be ignored.</li>
+      <li><strong>Check both sides.</strong> Run the range and null checks on the logged live features too, not only on the training table.</li>
+      <li><strong>Decide what a failure means.</strong> For training: stop, and keep the old model. For live requests: use a fallback, because the customer is waiting.</li>
+    </ul>
+    <p>Slow changes, where each day looks valid but the average moves, need a <a href="mlops.html#drift">drift check</a>.</p>
+
+    <h2 id="version">Version data, features and models together</h2>
+    <p>Six months from now somebody asks: “Why did the model reject this payment?” You can answer if four versions are linked:</p>
+    <div class="tablewrap">
+      <table>
+        <thead><tr><th>What</th><th>A simple way</th><th>Why</th></tr></thead>
+        <tbody>
+          <tr><td>Data</td><td>Save the training table as a dated Parquet file (a compact column format), plus its hash</td><td>The live tables keep changing. The same query gives different rows next month.</td></tr>
+          <tr><td>Features</td><td>The git tag of the feature code. A changed meaning gets a new name: <code>declined_24h_v2</code></td><td>An old model must keep receiving the old meaning.</td></tr>
+          <tr><td>Model</td><td>One folder per version with model, feature list, threshold and scores</td><td>You can go back within minutes.</td></tr>
+          <tr><td>Prediction</td><td><code>model_version</code> and <code>feature_version</code> in each log row</td><td>Links a decision to everything above.</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>
+      The most common accident: someone “fixes” a feature in place, and the running model now gets values it was not trained on. Add the new version next to the old one, train on it, then remove the old one.
+      Tools such as MLflow keep these links for you: <a href="../../atlas/databricks/dbx-mlflow.html">MLflow</a> shows how.
+    </p>
+
+    <h2 id="retrain">Retraining: when, on what, and who wins</h2>
+    <p>
+      <strong>On a schedule or on a trigger?</strong> A schedule, for example monthly, is easy to plan and keeps the process tested. A trigger starts training when a metric drops or a feature moves. It reacts faster, but
+      with a label delay the metric itself is weeks old. A good start: a monthly schedule, and an alert that asks a person to look. An automatic start on drift can train on broken data, so the data checks must run first.
+    </p>
+    <p>
+      <strong>Champion and challenger.</strong> The running model is the champion. The new one is the challenger. Compare both on the <em>same recent rows</em>, which neither has seen in training. The challenger must win by a margin you
+      set before. Then it runs in <a href="mlops.html#deploy">shadow mode or as a canary</a>. A new model is not better because it is newer: it can lose because of a bad data week.
+    </p>
+    <p>
+      <strong>How much history?</strong> More rows reduce noise, but old rows describe an old world. Treat the length as a setting and test it. Train on the last 3, 6, 12 and 24 months, and
+      score each model on the month that follows. Repeat for several months, because one month can mislead. Two limits: cover a full year if the behavior is seasonal, and give older rows a smaller weight if you need them for volume.
+    </p>
+
+    <h2 id="backfill">Backfill and deletion requests</h2>
+    <p>
+      <strong>Backfill</strong> means computing a new feature for the past, so that you can train today. Call the shared function with old timestamps. Three rules:
+    </p>
+    <ul>
+      <li>It is only honest if the history exists. If a column was overwritten, its old values are gone, and the backfill leaks today’s state.</li>
+      <li>If you import old events now, <code>recorded_at</code> is today for all of them. Set it to a realistic arrival time, for example event time plus the usual delay. Mark these rows as imported.</li>
+      <li>Work in small ranges, write to a new table, and make each step repeatable. Compare a few days with logged values before you use the result.</li>
+    </ul>
+    <p>
+      <strong>Deletion requests.</strong> Privacy laws such as the EU’s GDPR (General Data Protection Regulation) let people ask you to delete their data. Copies hide in many places here: event tables, the feature table, the online store, the prediction log and
+      saved training files. That is why <code>prediction_log</code> has an indexed <code>customer_id</code>. Practical steps:
+    </p>
+    <ul>
+      <li>Keep a list of all places, and one job that deletes by customer id in all of them. Give raw logs an end date.</li>
+      <li>Files are hard to edit. Store training files with an internal key instead of a name or email, and rewrite or expire them on a schedule.</li>
+      <li>What about the trained model? With a tree model, regular retraining without the deleted rows is the usual practical answer. Ask your legal team if this is enough in your case.
+        <a href="fairness-and-privacy.html">Fairness &amp; Privacy</a> explains what a model can reveal about its training rows.</li>
+    </ul>
+
+    <h2 id="mistakes">Common mistakes</h2>
+    <div class="ig" role="group" aria-label="Common mistakes with ML data in production">
+      <div class="ig-cards">
+        <div class="ig-card t-bad"><div class="ig-h"><i class="ig-i i-x" aria-hidden="true"></i>Joining the current value</div><div class="ig-d">Customer status, risk level or total spending as of today. Use the value from before the prediction.</div></div>
+        <div class="ig-card t-bad"><div class="ig-h"><i class="ig-i i-x" aria-hidden="true"></i>Trusting a great score</div><div class="ig-d">A jump from 0.84 to 0.99 is usually a leak. Look at the most important feature first.</div></div>
+        <div class="ig-card t-bad"><div class="ig-h"><i class="ig-i i-x" aria-hidden="true"></i>Filling gaps with 0</div><div class="ig-d">“No earlier payment” and “0 hours since the last payment” are opposite situations.</div></div>
+        <div class="ig-card t-bad"><div class="ig-h"><i class="ig-i i-x" aria-hidden="true"></i>Not logging the inputs</div><div class="ig-d">A score alone explains nothing. Save the feature values and versions with it.</div></div>
+      </div>
+    </div>
+
+    <h2 id="when">What to build first</h2>
+    <div class="tablewrap">
+      <table>
+        <thead><tr><th>Your situation</th><th>Build this</th><th>Leave out for now</th></tr></thead>
+        <tbody>
+          <tr><td>First model, scores once per night</td><td>As-of SQL, data checks, saved training file</td><td>Kafka, feature store. With one batch query for both uses there is little room for skew.</td></tr>
+          <tr><td>First model behind a live endpoint</td><td>Shared SQL function, prediction log, daily skew check</td><td>Online store, unless you measured that Postgres is too slow</td></tr>
+          <tr><td>Decisions depend on the last few minutes</td><td>One streaming job, logged features</td><td>Moving all other features to streaming</td></tr>
+          <tr><td>Ten models in four teams</td><td>A feature store with owners and versions</td><td>Features without a user: remove them</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2 id="qa">Interview Q&amp;A</h2>
+    <details class="qa">
+      <summary class="qa__q"><span class="badge core">core</span>What is training-serving skew, and how do you prevent it?</summary>
+      <div class="qa__a">
+        <p>The model receives different feature values live than in training, for the same situation. Typical causes are two implementations, time zones, events that arrive late, and different defaults for missing values. It
+          is dangerous because nothing fails: the scores are only a bit wrong.</p>
+        <p>I prevent it with one shared feature definition for both sides. I log the features at prediction time and train on the log where possible. And I run a daily comparison of logged and rebuilt values, with an alert on the share of
+          differences.</p>
+      </div>
+    </details>
+    <details class="qa">
+      <summary class="qa__q"><span class="badge core">core</span>What does “point-in-time correct” mean? How do you do it in SQL?</summary>
+      <div class="qa__a">
+        <p>Every training row contains only information that was available at its prediction time. In Postgres I join the history table with <code>LEFT JOIN LATERAL</code>, filter <code>valid_from &lt; prediction_time</code>,
+          sort by <code>valid_from DESC</code> and take one row. For counts I use a time window that ends at the prediction time. The table must keep history. If values are overwritten, no query can bring them back.</p>
+      </div>
+    </details>
+    <details class="qa">
+      <summary class="qa__q"><span class="badge trap">trap</span>You filter on event time before the prediction. Can the table still leak?</summary>
+      <div class="qa__a">
+        <p>Yes. An event can happen before the prediction and arrive after it, for example from an offline device or a delayed nightly file. The training table contains it, the live service did not. So I also store the arrival time and filter on
+          <code>recorded_at</code>. The same problem exists for corrections: if a row was updated later, I need the value from before the update.</p>
+      </div>
+    </details>
+    <details class="qa">
+      <summary class="qa__q"><span class="badge trap">trap</span>We bought a feature store. Is skew solved?</summary>
+      <div class="qa__a">
+        <p>Not completely. It gives both sides the same definition and does the as-of joins. These problems remain:</p>
+        <ul>
+          <li>The online copy can be older than the training data assumes.</li>
+          <li>Events can arrive late, and the store only handles this if the arrival time is recorded.</li>
+          <li>The client can still turn a missing value into 0, or compute a last step such as a ratio by itself.</li>
+        </ul>
+        <p>So I still log what the model received, and compare.</p>
+      </div>
+    </details>
+    <details class="qa">
+      <summary class="qa__q"><span class="badge senior">senior</span>Fraud labels arrive up to 90 days late. How do you train and monitor?</summary>
+      <div class="qa__a">
+        <p>First I measure the delay on old data: which share of frauds is known after 14, 30 and 60 days. Then I train only on rows that are old enough, for example 60 days if 95% are known by then. Unfinished rows stay unlabeled. I never count them as normal.</p>
+        <p>For monitoring I use fast signals: feature distributions, score distribution, the share sent to review, and the reviewers’ decisions. When a month of labels is complete, I compute the real metrics for that month. If patterns change fast, I accept a
+          shorter wait and correct for the missing share, or combine the model with rules that people can change the same day.</p>
+      </div>
+    </details>
+    <details class="qa">
+      <summary class="qa__q"><span class="badge senior">senior</span>When would you choose a Postgres table over Kafka and an online store?</summary>
+      <div class="qa__a">
+        <p>When the value can be read with an indexed query within the latency budget. A count over a few hundred rows of one customer takes about a millisecond. The query always sees the newest committed rows, so there is no copy that can be old. It is one system that the team already
+          runs and backs up.</p>
+        <p>I would move to streaming when the event rate or the window size makes the query too slow, or when the events are not in the database at all. I would measure that first, and move only the features that need it.</p>
+      </div>
+    </details>
+    <details class="qa">
+      <summary class="qa__q"><span class="badge senior">senior</span>The new model has a better AUC than the running one. Do you release it?</summary>
+      <div class="qa__a">
+        <p>Not yet. I check that both were scored on the same recent rows, that neither saw these rows in training, and that the labels are complete. Then I look at the metric we act on, such as fraud found at 2% reviews, and at important groups. The gain should be larger than the variation between
+          weeks.</p>
+        <p>Next comes shadow mode with live features. It finds skew that no offline test can show. After that a small share of traffic, with the old version ready to take over.</p>
+      </div>
+    </details>
+
+    <div class="callout">
+      <div class="callout__title">Remember</div>
+      Train on what was known at that moment, not on what you know today. Define each feature once, log what the live model saw, and compare the two. Next,
+      <a href="serving-from-java.html">Serving Models from Java &amp; Spring</a> puts a model of this kind behind a Spring Boot endpoint.
+    </div>
+
+  </main>
+  <script>
+  /* Chart: which events a correct and a leaking count use, for a payment time the reader can move.
+     Hours are counted from Friday, June 5, 00:00. */
+  (function () {
+    var EVENTS = [[-12, -12], [8, 8], [10.5, 10.5], [11, 15], [13, 13], [16, 16], [20, 20]], CHANGE = 18, FROM = -13, TO = 24;
+    function at(h) { return (h < 0 ? 'on Thursday' : 'on Friday') + ' at ' + clock(h).slice(4); }
+    function clock(h) { var d = h < 0 ? 'Thu ' : 'Fri ', m = ((h % 24) + 24) % 24; if (h === 24) return 'Fri 24:00'; return d + String(Math.floor(m)).padStart(2, '0') + ':' + (m % 1 ? '30' : '00'); }
+    var USE = {
+      day: function (e) { return e[0] >= 0 && e[0] < 24; },                                    // same calendar day
+      event: function (e, t) { return e[0] >= t - 24 && e[0] < t; },                           // happened in the window
+      known: function (e, t) { return e[0] >= t - 24 && e[0] < t && e[1] < t; }                // and already recorded
+    };
+    function count(q, t) { return EVENTS.filter(function (e) { return USE[q](e, t); }).length; }
+    CBViz.define('as-of', {
+      title: 'What did we know when the payment came in?',
+      sub: 'Each mark is one declined attempt of customer 7. The shaded band is the 24 hours before the payment. The line at the bottom is the risk level.',
+      controls: [
+        { id: 'q', type: 'buttons', label: 'Way to count', value: 'day', items: [{ text: 'Whole day', value: 'day' }, { text: 'By event time', value: 'event' }, { text: 'Known at that time', value: 'known' }] },
+        { id: 't', type: 'range', label: 'Time of the payment', min: 6, max: 23.5, step: 0.5, value: 14, fmt: clock }
+      ],
+      legend: [{ color: 'good', name: 'Counted, correct', shape: 'circle' }, { color: 'bad', name: 'Counted, but not known yet', shape: 'cross' }, { color: 'warn', name: 'Missed', shape: 'triangle' }, { color: 'ink2', name: 'Not counted, correct', shape: 'ring' }],
+      plots: [{ h: 285, top: 22, label: 'Timeline of seven declined attempts and the risk level, with a movable payment time',
+        x: { min: FROM, max: TO, ticks: [{ at: -12, text: 'Thu 12h' }, { at: 0, text: 'Fri 0h' }, { at: 6, text: '6h' }, { at: 12, text: '12h' }, { at: 18, text: '18h' }, { at: 23.4, text: '24h' }] },
+        y: { min: -0.9, max: 7.7, hide: true } }],
+      draw: function (v, ui) {
+        var p = ui.plot(), t = v.t, leak = 0, miss = 0;
+        p.rect(Math.max(FROM, t - 24), 0.45, t, 7.7, { color: 'ink2', opacity: 0.12 });
+        EVENTS.forEach(function (e, i) {
+          var y = 7 - i, use = USE[v.q](e, t), ok = USE.known(e, t), late = e[1] > e[0];
+          if (use && !ok) leak++; if (!use && ok) miss++;
+          if (late) { p.arrow(e[0], y, e[1], y, { color: 'ink2', width: 1.5, dash: '4 3' }); p.text(e[1], y, 'arrived 15:00', { dx: 5, dy: 4, size: 12 }); }
+          p.dots([{ x: e[0], y: y, color: use ? (ok ? 'good' : 'bad') : ok ? 'warn' : 'ink2', shape: use ? (ok ? 'circle' : 'cross') : ok ? 'triangle' : 'ring',
+            tip: 'Happened: ' + clock(e[0]) + '\nRecorded: ' + clock(e[1]) }], { r: 6 });
+        });
+        p.seg(FROM, 0, CHANGE, 0, { color: 1, width: 5 }); p.seg(CHANGE, 0, TO, 0, { color: 2, width: 5 });
+        p.text(FROM, 0, 'risk level 0', { dy: 17 }); p.text(CHANGE, 0, 'level 3', { dy: 17 });
+        p.vline(t, 'payment', { color: 'acc', dy: -5 });
+        var n = count(v.q, t), right = count('known', t), lvl = t > CHANGE ? 3 : 0;
+        ui.read({ 'This count returns': n, 'Correct value': right, 'Risk level: correct / joined today': lvl + ' / 3' });
+        var s = v.q === 'known' ? 'This is what the live service saw ' + at(t) + ': ' + right + ' attempts.' + (t > 11 && t <= 15 ? ' The attempt from 11:00 is left out, because it arrives only at 15:00.' : ' Move the time to between 11:30 and 15:00 to see the late attempt being left out.')
+          : leak || miss ? (v.q === 'day' ? 'Counting the whole day gives ' + n + ' instead of ' + right + '.' : 'The window is right, but the count is ' + n + ' instead of ' + right + '.') +
+            (leak ? ' ' + (leak === 1 ? 'One attempt was' : ['Two', 'Three', 'Four', 'Five', 'Six'][leak - 2] + ' attempts were') + ' not known yet ' + at(t) + '.' : '') + (miss ? ' One attempt from Thursday was missed.' : '')
+          : 'For a payment ' + at(t) + ' this count is correct, but only by luck. Move the time to see it fail.';
+        ui.say(s);
+      }
+    });
+  })();
+  </script>
+</body>
+</html>

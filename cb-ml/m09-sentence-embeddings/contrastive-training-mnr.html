@@ -1,0 +1,372 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Contrastive Training &amp; MNR Loss — AI &amp; Machine Learning</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22>🧠</text></svg>">
+  <link rel="stylesheet" href="../assets/css/site.css">
+  <link rel="stylesheet" href="../assets/css/chrome.css">
+</head>
+<body data-page="m09-sentence-embeddings/contrastive-training-mnr">
+<main id="content">
+
+  <h1>Contrastive Training &amp; MNR Loss</h1>
+
+  <p>
+    This page explains how a sentence-embedding model learns that "reset my password" and "I forgot
+    my login" belong together. The example is all-MiniLM, a small, popular model that turns a text
+    into a vector (a list of numbers). It was trained with <strong>a billion sentence pairs, and
+    a loss where every batch supplies its own wrong answers (negatives) at no extra cost</strong>. A loss is
+    the error score that training tries to lower. A batch is a group of examples processed
+    together.
+  </p>
+  <p>
+    Three earlier ideas meet here. Read these pages first if they are new to you:
+  </p>
+  <ul>
+    <li><a href="../m02-embeddings/negative-sampling.html">negative sampling (M2.3)</a>: pull real pairs together and push fake pairs apart;</li>
+    <li><a href="siamese-networks-sbert.html">siamese networks (M9.2)</a>: one encoder turns each text into a vector on its own;</li>
+    <li><a href="from-tokens-to-a-sentence-vector.html">the cone problem (M9.1)</a>: without this training, all sentence vectors
+      point almost the same way, so every pair looks similar.</li>
+  </ul>
+
+  <div class="keyterms" aria-label="Key terms on this page">
+    <div class="keyterms__title">Key terms on this page</div>
+    <dl>
+      <div><dt>Contrastive training</dt><dd>Training by comparison: vectors of matching texts move together, others move apart.</dd></div>
+      <div><dt>Anchor and positive</dt><dd>A text and another text that belongs with it, such as a question and its answer.</dd></div>
+      <div><dt>Negative</dt><dd>A text that does not belong to the anchor.</dd></div>
+      <div><dt>Multiple Negatives Ranking loss <span class="abbr">(MNR)</span></dt><dd>Each anchor must pick its own positive among all positives in the batch.</dd></div>
+      <div><dt>In-batch negatives</dt><dd>The positives of the other pairs in the batch, used as wrong answers.</dd></div>
+      <div><dt>Hard negative</dt><dd>A wrong answer that looks right, for example a page on the same topic.</dd></div>
+      <div><dt>False negative</dt><dd>A correct answer that the loss treats as wrong.</dd></div>
+      <div><dt>Temperature <span class="abbr">(τ)</span></dt><dd>A number that divides the scores before softmax. A small value makes differences count more.</dd></div>
+    </dl>
+  </div>
+
+  <aside class="depths" aria-label="Where else the course teaches this topic">
+    <p class="depths-title">Embeddings and vector search across the course</p>
+    <ul>
+      <li class="here"><span class="lvl">How it works</span><span><span class="what">How all-MiniLM turns a sentence into one vector, and how to choose a model:</span> <a href="../m09-sentence-embeddings/from-tokens-to-a-sentence-vector.html">From Tokens to a Sentence Vector (M9.1)</a>, <a href="../m09-sentence-embeddings/siamese-networks-sbert.html">Siamese Networks &amp; SBERT (M9.2)</a>, <strong>this page</strong>, <a href="../m09-sentence-embeddings/evaluating-and-tuning-embeddings.html">Evaluating &amp; Tuning Embeddings (M9.5)</a>, <a href="../m09-sentence-embeddings/embeddings-in-production.html">Embeddings in Production (M9.6)</a>, <a href="../m09-sentence-embeddings/embedding-models-and-choosing-a-family.html">Embedding Models &amp; Choosing a Family (M9.7)</a></span></li>
+      <li><span class="lvl">On a task</span><span><span class="what">Similarity and duplicate detection:</span> <a href="../n05-similarity-search/semantic-similarity-and-dedup.html">Semantic Similarity &amp; Dedup (N5.1)</a></span></li>
+      <li><span class="lvl">In an app</span><span><span class="what">Choosing and running a vector database:</span> <a href="../a1-llm-applications/vector-databases.html">Vector DBs &amp; Embeddings (A1.2)</a></span></li>
+      <li><span class="lvl">In production</span><span><span class="what">Search as a complete service:</span> <a href="../p3-end-to-end-systems/semantic-search.html">Semantic Product &amp; Knowledge Search (P3.4)</a></span></li>
+    </ul>
+  </aside>
+
+  <h2>The data: a billion text pairs that nobody labeled by hand</h2>
+
+  <p>
+    Contrastive training teaches a model by comparing examples: these two belong together, those
+    two do not. It needs (anchor, positive) pairs. The anchor is any text, such as a question.
+    The positive is a text that <em>belongs with it</em>, such as its answer. Nobody labeled a
+    billion pairs by hand. They were <strong>collected from websites and datasets that already
+    connect texts</strong>. Learning from structure that is already in the data is called
+    self-supervision. word2vec does it with neighboring words
+    (<a href="../m02-embeddings/word2vec-skip-gram.html">word2vec (M2.2)</a>). Sources include:
+  </p>
+  <ul>
+    <li>question-answer pairs from Stack Exchange and Yahoo Answers;</li>
+    <li>duplicate-question pairs from Quora;</li>
+    <li>(comment, reply) pairs from Reddit;</li>
+    <li>citation pairs from scientific papers;</li>
+    <li>two captions of the same image.</li>
+  </ul>
+  <p>
+    The all-MiniLM model card lists the full set: 32 datasets, <strong>1.17 billion
+    pairs</strong>. The variety is deliberate. A model trained only on question-answer pairs is good only at
+    matching questions to answers. A model trained on all of these sources is general-purpose.
+    That is what "all-" in the name refers to.
+  </p>
+
+  <h2>MNR loss: use the rest of the batch as wrong answers</h2>
+
+  <p>
+    The model also needs <em>negatives</em>: texts that do not belong to the anchor. Without them it
+    could give every text the same vector and still match every pair. word2vec picks random fake
+    pairs for this (M2.3). Multiple Negatives Ranking (MNR) loss,
+    <strong>MultipleNegativesRankingLoss</strong> in code, uses a cheaper source. Take a batch of
+    32 questions with their 32 answers. <em>The answers to the other 31 questions are wrong
+    answers for yours</em>. So each anchor gets 1 positive and 31 negatives. They cost nothing
+    extra, because all 32 answers are turned into vectors anyway. Training then works like this:
+  </p>
+  <ol>
+    <li>Compare every anchor with every positive. This gives a 32×32 grid of similarity scores
+      (<a href="../m01-math/dot-product-similarity.html">dot product and similarity (M1.2)</a>). The true pairs are on the diagonal.</li>
+    <li>Treat each row as a multiple-choice question: which of the 32 answers belongs to this
+      anchor?</li>
+    <li>Turn the row into probabilities with softmax. Then use cross-entropy, a loss that is low when
+      the correct choice gets a high probability (<a href="../m03-neural-nets/softmax-and-cross-entropy.html">softmax and cross-entropy (M3.2)</a>). Training
+      raises the diagonal cell and lowers the rest of the row.</li>
+  </ol>
+
+  <figure class="anim" id="fig-mnr">
+    <div class="fig-title">Animation · MNR on a batch of four</div>
+    <svg viewBox="0 0 640 440" aria-labelledby="fig-mn-t">
+      <title id="fig-mn-t">In-batch similarity matrix with diagonal pulled up and off-diagonal pushed down</title>
+      <text x="320" y="32" text-anchor="middle" font-size="17" class="sv-ink" font-weight="700">batch of 4 pairs → all questions × all answers similarity grid</text>
+      <!-- row labels: questions -->
+      <g font-size="17" fill="#1d4ed8" class="mono">
+        <text x="150" y="120" text-anchor="end">"reset pw?"</text>
+        <text x="150" y="190" text-anchor="end">"refund how?"</text>
+        <text x="150" y="260" text-anchor="end">"rate limit?"</text>
+        <text x="150" y="330" text-anchor="end">"enable 2FA?"</text>
+      </g>
+      <!-- col labels -->
+      <g font-size="17" fill="#b45309" class="mono">
+        <text x="215" y="70" text-anchor="middle">ans₁</text>
+        <text x="320" y="70" text-anchor="middle">ans₂</text>
+        <text x="425" y="70" text-anchor="middle">ans₃</text>
+        <text x="530" y="70" text-anchor="middle">ans₄</text>
+      </g>
+      <!-- 4x4 cells -->
+      <g id="cells" class="mono">
+        <rect id="d1" x="170" y="90" width="90" height="46" rx="8" fill="#f1f5f9" stroke="#cbd5e1"/><text id="dt1" x="215" y="120" text-anchor="middle" font-size="17" class="sv-ink">.41</text>
+        <rect x="275" y="90" width="90" height="46" rx="8" fill="#f1f5f9" stroke="#cbd5e1"/><text id="o12" x="320" y="120" text-anchor="middle" font-size="17" class="sv-ink">.28</text>
+        <rect x="380" y="90" width="90" height="46" rx="8" fill="#f1f5f9" stroke="#cbd5e1"/><text id="o13" x="425" y="120" text-anchor="middle" font-size="17" class="sv-ink">.19</text>
+        <rect x="485" y="90" width="90" height="46" rx="8" fill="#f1f5f9" stroke="#cbd5e1"/><text id="o14" x="530" y="120" text-anchor="middle" font-size="17" class="sv-ink">.33</text>
+
+        <rect x="170" y="160" width="90" height="46" rx="8" fill="#f1f5f9" stroke="#cbd5e1"/><text x="215" y="190" text-anchor="middle" font-size="17" class="sv-ink">.22</text>
+        <rect id="d2" x="275" y="160" width="90" height="46" rx="8" fill="#f1f5f9" stroke="#cbd5e1"/><text id="dt2" x="320" y="190" text-anchor="middle" font-size="17" class="sv-ink">.45</text>
+        <rect x="380" y="160" width="90" height="46" rx="8" fill="#f1f5f9" stroke="#cbd5e1"/><text x="425" y="190" text-anchor="middle" font-size="17" class="sv-ink">.17</text>
+        <rect x="485" y="160" width="90" height="46" rx="8" fill="#f1f5f9" stroke="#cbd5e1"/><text x="530" y="190" text-anchor="middle" font-size="17" class="sv-ink">.25</text>
+
+        <rect x="170" y="230" width="90" height="46" rx="8" fill="#f1f5f9" stroke="#cbd5e1"/><text x="215" y="260" text-anchor="middle" font-size="17" class="sv-ink">.15</text>
+        <rect x="275" y="230" width="90" height="46" rx="8" fill="#f1f5f9" stroke="#cbd5e1"/><text x="320" y="260" text-anchor="middle" font-size="17" class="sv-ink">.21</text>
+        <rect id="d3" x="380" y="230" width="90" height="46" rx="8" fill="#f1f5f9" stroke="#cbd5e1"/><text id="dt3" x="425" y="260" text-anchor="middle" font-size="17" class="sv-ink">.38</text>
+        <rect x="485" y="230" width="90" height="46" rx="8" fill="#f1f5f9" stroke="#cbd5e1"/><text x="530" y="260" text-anchor="middle" font-size="17" class="sv-ink">.19</text>
+
+        <rect x="170" y="300" width="90" height="46" rx="8" fill="#f1f5f9" stroke="#cbd5e1"/><text x="215" y="330" text-anchor="middle" font-size="17" class="sv-ink">.30</text>
+        <rect x="275" y="300" width="90" height="46" rx="8" fill="#f1f5f9" stroke="#cbd5e1"/><text x="320" y="330" text-anchor="middle" font-size="17" class="sv-ink">.24</text>
+        <rect x="380" y="300" width="90" height="46" rx="8" fill="#f1f5f9" stroke="#cbd5e1"/><text x="425" y="330" text-anchor="middle" font-size="17" class="sv-ink">.20</text>
+        <rect id="d4" x="485" y="300" width="90" height="46" rx="8" fill="#f1f5f9" stroke="#cbd5e1"/><text id="dt4" x="530" y="330" text-anchor="middle" font-size="17" class="sv-ink">.42</text>
+      </g>
+      <g id="verdict9" class="sp-hide">
+        <rect x="60" y="376" width="520" height="52" rx="12" fill="#dbeafe" stroke="#93c5fd"/>
+        <text x="320" y="398" text-anchor="middle" font-size="17" fill="#1d4ed8" font-weight="700">each row: softmax, then cross-entropy on the diagonal</text>
+        <text x="320" y="420" text-anchor="middle" font-size="17" fill="#1d4ed8">each row is a small search: find your own answer</text>
+      </g>
+    </svg>
+    <p class="sp-caption" id="fig-mn-cap"></p>
+  </figure>
+
+  <script>
+    window.addEventListener("DOMContentLoaded", function () {
+      new StepPlayer({
+        svg: "#fig-mnr svg",
+        caption: "#fig-mn-cap",
+        steps: [
+          { caption: "Four (question, answer) pairs enter as one batch. The encoder turns all eight texts into vectors, and dot products fill the 4×4 grid. Before training, the true pairs on the diagonal score only a little higher than the wrong ones." },
+          { caption: "The training signal: each row is a 4-way classification that asks 'which answer belongs to MY question?' The diagonal cell is the correct class. Training PULLS the diagonal pairs together…",
+            addClass: { "#d1": "sv-hl", "#d2": "sv-hl", "#d3": "sv-hl", "#d4": "sv-hl" },
+            attrs: { "#dt1": { textContent: ".78", fill: "#047857" }, "#dt2": { textContent: ".81", fill: "#047857" },
+                     "#dt3": { textContent: ".74", fill: "#047857" }, "#dt4": { textContent: ".79", fill: "#047857" },
+                     "#d1": { fill: "#d1fae5", stroke: "#059669" }, "#d2": { fill: "#d1fae5", stroke: "#059669" },
+                     "#d3": { fill: "#d1fae5", stroke: "#059669" }, "#d4": { fill: "#d1fae5", stroke: "#059669" } }, holdMs: 6400 },
+          { caption: "…and PUSH every off-diagonal cell down (the drawing shows it for the first row). At batch size 32, each anchor gets 31 negatives. There is no need to sample fake pairs, because the batch itself provides them.",
+            attrs: { "#o12": { textContent: ".06", fill: "#b91c1c" }, "#o13": { textContent: ".03", fill: "#b91c1c" }, "#o14": { textContent: ".08", fill: "#b91c1c" } }, holdMs: 6000 },
+          { caption: "Repeat this with batches drawn from a collection of a billion pairs. The vectors, which first pointed almost the same way, spread out in all directions. Cosine then measures how related two texts are. This is how all-MiniLM learned where to place texts.", show: ["#verdict9"], holdMs: 6600 }
+        ]
+      });
+    });
+  </script>
+
+  <div class="formula">
+    <div class="math">L = −log [ e^(sim(qᵢ,aᵢ)/τ) / Σⱼ e^(sim(qᵢ,aⱼ)/τ) ]</div>
+    <div class="plain">
+      <b>In plain words:</b> sim(qᵢ, aᵢ) is the similarity of question i and its own answer.
+      Σⱼ adds up the same term for all answers in the batch. So the fraction is the probability that
+      the model picks the right answer. −log makes the loss small when that probability is near 1.
+      τ (tau) is the temperature. The scores are divided by it, and a smaller τ makes the
+      differences between them count more. Look at what this trains: <b>a small version of
+      search</b>, "find the right answer among wrong ones". That is why these embeddings work
+      well for real search.
+    </div>
+  </div>
+
+  <p>
+    Here is the first row of the animation as a calculation, with τ = 0.05. Before training, the
+    question scores .41 with its own answer and .28, .19 and .33 with the wrong ones. After training
+    the scores are .78, .06, .03 and .08:
+  </p>
+
+<pre data-run><code>import numpy as np
+
+def row_loss(cosines, correct=0, tau=0.05):
+    z = np.array(cosines) / tau               # stretch the small differences
+    p = np.exp(z) / np.exp(z).sum()           # softmax: scores -&gt; probabilities
+    return p.round(3), -np.log(p[correct])    # low loss = correct answer is likely
+
+for name, row in [("before", [.41, .28, .19, .33]),
+                  ("after ", [.78, .06, .03, .08])]:
+    p, loss = row_loss(row)
+    print(name, "p(correct) =", p[0], " loss =", round(loss, 4))
+#&gt; before p(correct) = 0.779  loss = 0.2492
+#&gt; after  p(correct) = 1.0  loss = 0.0
+</code></pre>
+
+  <p>
+    With only three wrong answers, this row is almost solved after training: the loss is near 0, so
+    there is nothing left to learn from it. The next section explains what to do about that.
+  </p>
+
+  <h2>What this loss needs: large batches, hard negatives, no duplicates</h2>
+
+  <p>
+    <strong>1. Bigger batches make the task harder, and the model learns more.</strong> With a batch
+    of 32, the right answer must beat 31 wrong ones. CLIP, a model that matches images with
+    captions, used a batch of 32,768. There the right caption must beat 32,767 others. The more
+    wrong answers there are, the more precise the model must be. So this kind of training wants very
+    large batches, which need a lot of GPU memory. Gradient caching gets around this. It
+    processes a large batch in small parts but computes the loss over all of it
+    (<a href="../m07-compute-and-scale/training-at-scale.html">training at scale (M7.3)</a> covers related tricks). Papers on embeddings nearly always test the
+    effect of batch size.
+  </p>
+  <p>
+    <strong>2. Random negatives stop teaching.</strong> Late in training, the model easily sees
+    that a refund answer does not fit a password question. An error near zero gives almost no
+    correction to learn from. Progress then comes from <strong>hard negatives</strong>: wrong
+    answers that <em>look</em> right. For "How do I reset my password?", a hard negative is a page
+    about password length rules. One way to find them is a keyword search (BM25 is the standard
+    formula). Take top results that are not the answer, and add them to the
+    batches. word2vec showed the same thing: the quality of the negatives decides
+    the quality of the vectors (M2.3, where words were sampled by frequency^0.75). You will apply
+    this to your own documents in <a href="evaluating-and-tuning-embeddings.html">evaluating and tuning embeddings (M9.5)</a>.
+  </p>
+  <p>
+    <strong>3. The loss can push correct answers away (false negatives).</strong> MNR
+    <em>assumes</em> every pair off the diagonal is unrelated. Suppose two duplicate questions
+    from Quora land in one batch. Each question's row now holds a second <em>correct</em>
+    answer, and the loss pushes it away. The model gets a high loss for a right answer. With a billion
+    diverse pairs, this is rare. It is common when you fine-tune on your own data (M9.5), because
+    a set of support tickets may repeat the same twenty topics. Ways to reduce it:
+  </p>
+  <ul>
+    <li>remove duplicate pairs before training;</li>
+    <li>sample batches so that same-topic pairs are spread across batches;</li>
+    <li>use a debiased contrastive loss, a version of the loss that corrects for likely false
+      negatives.</li>
+  </ul>
+  <p>
+    The symptom to watch for: the results stop improving early. Or they get worse on queries about
+    the most frequent topics, which should be the easiest ones.
+  </p>
+
+  <div class="realnum callout">
+    <div class="co-head">Real numbers</div>
+    <p>
+      How all-MiniLM-L6-v2 was trained, from its model card (documentation page):
+    </p>
+    <ul>
+      <li><strong>1.17B pairs</strong> across 32 datasets: Reddit 727M, S2ORC citations (scientific papers)
+        116M, WikiAnswers 77M, Stack Exchange ~68M, and more;</li>
+      <li>MNR loss with batch size <strong>1024</strong>, so 1023 negatives per anchor;</li>
+      <li>100k steps, sequence length 128 tokens. That is 100,000 × 1024 ≈ 102M pairs, so training saw
+        less than a tenth of the collected pairs (sampled with a weight per dataset);</li>
+      <li>trained on a TPU v3-8 (a Google chip system for training) during a 2021 community event of
+        Hugging Face, the company that hosts these models.</li>
+    </ul>
+    <p>
+      The whole recipe is public. After this page you can read every line of it.
+    </p>
+  </div>
+
+  <div class="connect callout">
+    <div class="co-head">Connect the dots</div>
+    <p>
+      word2vec (2013) and MiniLM (2021) use the same idea. word2vec took <em>word</em> pairs from
+      words that stand close together. MiniLM took <em>sentence</em> pairs that websites had
+      already connected. Both pull real pairs together and push fake pairs apart. In MiniLM's case
+      each training step is a small search: find your answer among wrong ones. A
+      Retrieval-Augmented Generation (RAG) system does the same search on real documents, then
+      gives the results to a language model. So the model spent 100k steps practicing the
+      job that it does there.
+    </p>
+    <p>
+      The effect on a real system is search accuracy at a low cost. After this training a model with 22M parameters can do the search step alone,
+      and the LLM is needed only after the results are found. The batch size is part of that accuracy:
+      with 1024 pairs per batch each question had to beat 1023 wrong answers, and a smaller batch gives an easier task and a weaker model.
+    </p>
+  </div>
+
+  <div class="build callout">
+    <div class="co-head">Build: write the MNR loss in 15 lines</div>
+<pre><code>import torch, torch.nn.functional as F
+from sentence_transformers import SentenceTransformer
+
+model = SentenceTransformer("all-MiniLM-L6-v2")
+
+qs = ["how do I reset my password",
+      "what is your refund policy",
+      "api rate limit details",
+      "enable two factor auth"]
+ans = ["Open Settings → Security → Reset Password.",
+       "Returns are accepted within 30 days of purchase.",
+       "You may send up to 100 requests per minute.",
+       "Add a second login step under Account → 2FA."]
+
+Q = torch.tensor(model.encode(qs, normalize_embeddings=True))
+A = torch.tensor(model.encode(ans, normalize_embeddings=True))
+
+sim = Q @ A.T / 0.05                        # the grid, divided by the temperature
+labels = torch.arange(len(qs))              # correct class = diagonal
+loss = F.cross_entropy(sim, labels)         # this line is the MNR loss
+
+print("similarity grid:\n", (Q @ A.T).round(decimals=2))
+print("row argmax == diagonal?", (sim.argmax(1) == labels).all().item())
+print("MNR loss:", round(loss.item(), 4))   # low: MiniLM was trained this way
+</code></pre>
+    <p>
+      The highest score in each row should be on the diagonal, because this is the exact task the
+      model was trained on. This code computes the loss once and does not train anything. These 15
+      lines are the core of
+      <code>MultipleNegativesRankingLoss</code>. In M9.5 you will train with this loss on pairs from your
+      own documents and measure the gain in recall@5 (the share of queries whose
+      correct answer appears in the top 5).
+    </p>
+  </div>
+
+  <h2>If you remember one thing</h2>
+  <p>
+    all-MiniLM learned where to place texts through <strong>MNR loss over a billion collected
+    pairs</strong>. Compare every anchor in the batch with every positive. Then train the model to
+    pick the right one in each row. The other answers in the batch serve as wrong answers at no
+    extra cost. Bigger batches make the task harder, and hard negatives keep it useful. Each step
+    is a small search task, which is why the resulting vectors are good for search.
+  </p>
+
+  <div class="interview">
+    <h2>Interview questions</h2>
+    <details>
+      <summary>Explain MultipleNegativesRankingLoss precisely.</summary>
+      <div><p>Take a batch of (anchor, positive) pairs and embed all of them. Compute the similarity of every anchor with every positive, and divide by a temperature. Apply softmax and cross-entropy to each row, with the diagonal cell as the correct class. Each anchor must score its own positive above the batch's other positives, which act as negatives at no extra cost. So it is a contrastive loss (pull true pairs together, push others apart). It is also a classification with as many classes as the batch has pairs. It directly simulates retrieval.</p></div>
+    </details>
+    <details>
+      <summary>With in-batch negatives, why does batch size affect the quality of the model?</summary>
+      <div><p>Each anchor gets batch size − 1 negatives. Larger batches therefore pose harder problems: beat 1023 distractors instead of 31. Ideally, each anchor would be compared with all texts that exist, which is far too expensive. A larger batch is a better sample of that full comparison. In practice, retrieval quality rises with contrastive batch size. That explains recipes with batches of 1k or more and CLIP's 32k batches. Gradient caching (GradCache, CachedMultipleNegativesRankingLoss in sentence-transformers) simulates such batches on small GPUs. At some point, more random negatives help less, because they are all easy. That is the signal to add hard negatives.</p></div>
+    </details>
+    <details>
+      <summary>What are hard negatives and why do they matter more as training progresses?</summary>
+      <div><p>Hard negatives are plausible but wrong. Examples: high-scoring keyword-search (BM25) results that are not answers, near-paraphrases with one fact changed, and passages on the same topic with a different intent. Early in training, random negatives are enough because the model gets most cases wrong. Later the model handles the easy cases, and random negatives give an error, and so a correction, near zero. Progress then needs wrong answers that the model still finds hard to reject. You can find them with BM25 or among the current model's own mistakes. This is often the data change that helps embedding fine-tuning most. The catch is false negatives: true pairs wrongly used as negatives. They push matching texts apart.</p></div>
+    </details>
+    <details>
+      <summary>What goes wrong with in-batch false negatives, and how do you mitigate them?</summary>
+      <div><p>MNR treats every off-diagonal pair in the batch as a negative. But two pairs about the same thing can land in one batch, such as duplicate questions or text pieces on the same topic. The loss then pushes an anchor away from a correct answer. One step pulls matching texts together and another pushes them apart. Effects: training stops improving early, and search finds fewer correct results on the most frequent topics. Ways to reduce it:</p><ul><li>remove near-duplicates from the training pairs;</li><li>sample batches by topic, spreading same-topic pairs across batches;</li><li>filter with a stronger model (a teacher): let it score the off-diagonal cells, and drop unusually high ones or give them less weight;</li><li>use a debiased contrastive loss, which corrects for likely false negatives.</li></ul><p>Scale matters. With a billion diverse web pairs, such cases are very rare. The risk is mainly for fine-tuning on a small set of documents from one field, not for MiniLM's original training.</p></div>
+    </details>
+    <details>
+      <summary>Why does the temperature τ appear in contrastive losses and what does changing it do?</summary>
+      <div><p>Cosines lie in [−1, 1]. For scores that close together, softmax gives almost equal probabilities. Dividing by τ ≈ 0.01–0.1 stretches the scores, so the differences count. With τ = 0.05, the cosines 0.8 and 0.6 become 16 and 12. A lower τ makes training focus on the hardest negatives, but training is less stable. A higher τ treats all negatives more equally. τ is often learned during training, as in CLIP.</p></div>
+    </details>
+    <details>
+      <summary>Where did a billion training pairs come from without labeling?</summary>
+      <div><p>From structure that already existed (self-supervision). Online platforms already record which texts belong together. Examples: (question, accepted answer) from Stack Exchange, duplicate questions from Quora, (comment, reply) from Reddit, abstracts of a paper and a paper it cites, and pairs of captions for one image. Each source adds a different KIND of similarity. The mixture is why "all-" models generalize across tasks. word2vec's windows and GPT's next-token labels use the same principle (M2.2, <a href="../m06-model-families/pretraining-the-big-idea.html">M6.1</a>): find structure in existing data that already gives you the label, then collect it at scale.</p></div>
+    </details>
+  </div>
+
+</main>
+<script src="../assets/js/manifest.js"></script>
+<script src="../assets/js/site.js"></script>
+<script src="../assets/js/stepplayer.js"></script>
+</body>
+</html>

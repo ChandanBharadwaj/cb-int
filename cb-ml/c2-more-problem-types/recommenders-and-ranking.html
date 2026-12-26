@@ -1,0 +1,606 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Recommenders &amp; Ranking — AI &amp; Machine Learning</title>
+  <meta name="description" content="Recommenders for beginners: products bought together in SQL, collaborative filtering and matrix factorization by hand, learning to rank, NDCG worked out, cold start and feedback loops.">
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22>🧠</text></svg>">
+  <link rel="stylesheet" href="../assets/styles.css">
+  <link rel="stylesheet" href="../assets/css/chrome.css">
+  <link rel="stylesheet" href="../assets/viz/viz.css">
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/styles/github-dark.min.css">
+  <script defer src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js"></script>
+  <script defer src="../assets/js/manifest.js"></script>
+  <script defer src="../assets/js/site.js"></script>
+  <script defer src="../assets/js/page.js"></script>
+  <script src="../assets/viz/viz.js"></script>
+</head>
+<body data-page="c2-more-problem-types/recommenders-and-ranking">
+  <main id="main">
+    <h1>Recommenders &amp; Ranking</h1>
+    <p class="lede">
+      What goes in the “You may also like” row? Which ten of 50,000 products does this customer see first? Which articles open the feed? Each
+      answer is an ordered list, and the system that builds it is called a <strong>recommender</strong>. This page starts with four customers
+      and four products. By the end you can build a first version in SQL, train a better one, and measure whether the list is good.
+    </p>
+    <div class="prereq"><b>Read first</b> <a href="../s1-foundations/what-is-ml.html">What is Machine Learning?</a> <span>·</span> <a href="../c1-core-toolkit/metrics-and-evaluation.html">Metrics &amp; Evaluation</a> <span>·</span> <a href="../c1-core-toolkit/boosted-trees.html">Boosted Trees</a> (for the ranking part)</div>
+
+    <div class="callout ladder">
+      <div class="callout__title">Where this sits on the ladder</div>
+      <strong>Rung 1 to 2: a SQL query, then classical ML.</strong> “Bought together” needs no training at all. The models on this page train in
+      seconds to minutes on a CPU. Neural versions come later, when you have millions of customers or many new products.
+      <div class="chips"><span class="chip cpu">CPU</span><span class="chip cost">cheap</span><span class="chip">e.g. shop, feed, search results</span></div>
+    </div>
+
+    <div class="keyterms" aria-label="Key terms on this page">
+      <div class="keyterms__title">Key terms on this page</div>
+      <dl>
+        <div><dt>Candidate generation</dt><dd>The first, fast step: reduce all products to a few hundred that might fit. Also called retrieval.</dd></div>
+        <div><dt>Ranking</dt><dd>The second, more careful step: put those few hundred in the best order.</dd></div>
+        <div><dt>Implicit feedback</dt><dd>Behavior such as clicks and purchases. Explicit feedback is a stated opinion, such as four stars.</dd></div>
+        <div><dt>Collaborative filtering</dt><dd>Recommending from the behavior of many customers, without knowing anything about the products.</dd></div>
+        <div><dt>Matrix factorization</dt><dd>Describing each customer and each product with a short list of numbers, so that multiplying the two lists predicts interest.</dd></div>
+        <div><dt>Embedding</dt><dd>A list of numbers that stands for a thing, such as a product. Similar things get similar numbers.</dd></div>
+        <div><dt>Learning to rank</dt><dd>Training a model to order a list, not to predict a value for each item alone.</dd></div>
+        <div><dt>Normalized Discounted Cumulative Gain <span class="abbr">(NDCG)</span></dt><dd>A list score from 0 to 1. Good items count more when they stand higher.</dd></div>
+        <div><dt>Cold start</dt><dd>A new customer or product has no history, so there is nothing to learn from yet.</dd></div>
+        <div><dt>Position bias</dt><dd>Items at the top get more clicks because they are at the top, not because they are better.</dd></div>
+      </dl>
+    </div>
+
+    <nav class="toc" aria-label="On this page">
+      <div class="toc__title">On this page</div>
+      <ol>
+        <li><a href="#task">The task, and why it takes two stages</a></li>
+        <li><a href="#feedback">What the system learns from</a></li>
+        <li><a href="#baseline">Two starting points: popular, and bought together</a></li>
+        <li><a href="#item-item">Item-item collaborative filtering by hand</a></li>
+        <li><a href="#factorization">Matrix factorization</a></li>
+        <li><a href="#content">Using product content: embeddings and two towers</a></li>
+        <li><a href="#ltr">Learning to rank</a></li>
+        <li><a href="#metrics">Measure a list: recall@k to NDCG</a></li>
+        <li><a href="#time">Split by time</a></li>
+        <li><a href="#cold">Cold start</a></li>
+        <li><a href="#bias">Position bias and feedback loops</a></li>
+        <li><a href="#code">Code: four recommenders compared</a></li>
+        <li><a href="#mistakes">Common mistakes</a></li>
+        <li><a href="#when">When to use which approach</a></li>
+        <li><a href="#qa">Interview Q&amp;A</a></li>
+      </ol>
+    </nav>
+
+    <h2 id="task">The task, and why it takes two stages</h2>
+    <p>
+      The input is a customer, sometimes with a situation such as “looking at a laptop now”. The output is a short ordered list of products. In principle you
+      could score every product with your best model and sort. With 50,000 products and 0.1 ms per score, that takes 5 seconds for each page view.
+      So real systems first reduce the catalog with a cheap method, and use the expensive model only on what is left.
+    </p>
+    <div class="ig" role="group" aria-label="The steps from a full catalog to ten products on the page">
+      <p class="ig-title">From 50,000 products to 10</p>
+      <p class="ig-sub">Sizes are illustrative.</p>
+      <ol class="ig-flow">
+        <li class="t-1"><div><div class="ig-h">Whole catalog</div><div class="ig-num">50,000</div><div class="ig-d">All products in the shop.</div></div></li>
+        <li class="t-1"><div><div class="ig-h">Candidates</div><div class="ig-num">300</div><div class="ig-d">Several cheap sources: bought together, similar, popular. Goal: miss nothing good.</div></div></li>
+        <li class="t-2"><div><div class="ig-h">Ranking</div><div class="ig-num">300 sorted</div><div class="ig-d">A model with many features scores each candidate. Goal: the best ones first.</div></div></li>
+        <li class="t-good"><div><div class="ig-h">Business rules</div><div class="ig-num">10 shown</div><div class="ig-d">Drop sold-out and already bought products. Avoid ten nearly equal ones.</div></div></li>
+      </ol>
+    </div>
+    <p>
+      The catch: ranking cannot repair a missing candidate. If the right product is not among the 300, it will never be shown. So measure each stage on its own. The document search in <a href="../m12-your-stack/rag-internals.html">RAG Internals</a> has the same two stages.
+    </p>
+
+    <h2 id="feedback">What the system learns from</h2>
+    <p>
+      <strong>Explicit feedback</strong> is a stated opinion: stars, or a thumbs up. It is clear, but few people give it, and mostly about things they chose
+      themselves. <strong>Implicit feedback</strong> is behavior: views, clicks, purchases, minutes watched. There is much more of it, so most systems use it.
+    </p>
+    <p>
+      The catch is what is missing. A purchase is a fairly clear yes. No purchase is not a no: maybe the customer never saw the product. So implicit
+      data has positive examples and unknown ones, but no real negatives. Every method below has to deal with that.
+    </p>
+
+    <h2 id="baseline">Two starting points: popular, and bought together</h2>
+    <p>
+      <strong>Popularity.</strong> Show everyone the products that sold most in the last week. This is the baseline that each model must beat, and it is harder to beat than
+      it looks. The catch: everyone sees the same products.
+    </p>
+    <p>
+      <strong>Bought together.</strong> For each product, count what its buyers also bought. Raw counts mislead, because bestsellers appear next to everything.
+      Take 10,000 customers. 200 of them bought a grill, and of those 200:
+    </p>
+    <ul>
+      <li>100 also bought garbage bags. That is 50%, but 50% of <em>all</em> customers buy garbage bags. 50 / 50 = 1: the grill changes nothing.</li>
+      <li>40 also bought charcoal. That is 20%, but only 1% of all customers buy charcoal. 20 / 1 = 20: grill buyers are 20 times as likely to want it.</li>
+    </ul>
+    <p>
+      This ratio is called <strong>lift</strong>. Postgres can compute it, and your Spring service then reads a small table:
+    </p>
+    <div class="codewrap">
+      <div class="codewrap__bar"><span class="codewrap__lang">sql</span><span>products bought together, in Postgres</span><button class="copybtn" type="button">Copy</button></div>
+<pre data-lang="sql"><code class="language-sql">-- One row per customer and product, last 180 days.
+CREATE MATERIALIZED VIEW bought_together AS
+WITH bought AS (
+  SELECT DISTINCT o.customer_id, i.product_id
+  FROM   orders o JOIN order_items i USING (order_id)
+  WHERE  o.created_at &gt;= now() - interval '180 days'
+),
+buyers AS (SELECT product_id, count(*) AS n FROM bought GROUP BY product_id),
+everyone AS (SELECT count(DISTINCT customer_id) AS n FROM bought)
+SELECT a.product_id,
+       b.product_id                                   AS suggestion,
+       count(*)                                       AS together,
+       round(count(*)::numeric * e.n / (na.n * nb.n), 2) AS lift
+FROM   bought a
+JOIN   bought b   ON b.customer_id = a.customer_id AND b.product_id &lt;&gt; a.product_id
+JOIN   buyers na  ON na.product_id = a.product_id
+JOIN   buyers nb  ON nb.product_id = b.product_id
+CROSS  JOIN everyone e
+GROUP  BY a.product_id, b.product_id, na.n, nb.n, e.n
+HAVING count(*) &gt;= 20;                                -- fewer is mostly chance
+
+-- The page for product 42:
+SELECT suggestion FROM bought_together WHERE product_id = 42 ORDER BY lift DESC LIMIT 10;</code></pre>
+    </div>
+    <p>
+      Two catches. Without the <code>HAVING</code> line, two rare products bought once by the same person get a huge lift. And the self-join (the table joined with itself) grows with the square of the
+      basket: a business account with 1,000 products creates 999,000 pairs, so leave such accounts out. Refresh the view at night.
+    </p>
+
+    <h2 id="item-item">Item-item collaborative filtering by hand</h2>
+    <p>
+      “Bought together” looks at one product. <strong>Item-item collaborative filtering</strong> uses everything a customer has bought. It compares products by who bought them.
+      The numbers here are made up: 1 means bought, a dot means not bought.
+    </p>
+    <div class="tablewrap">
+      <table>
+        <thead><tr><th></th><th>Laptop</th><th>Mouse</th><th>Keyboard</th><th>Kettle</th></tr></thead>
+        <tbody>
+          <tr><th>Ana</th><td>1</td><td>1</td><td>1</td><td>·</td></tr>
+          <tr><th>Ben</th><td>1</td><td>1</td><td>·</td><td>·</td></tr>
+          <tr><th>Cem</th><td>·</td><td>1</td><td>1</td><td>·</td></tr>
+          <tr><th>Dia</th><td>1</td><td>·</td><td>·</td><td>1</td></tr>
+          <tr><th>Buyers</th><td>3</td><td>3</td><td>2</td><td>1</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>What should Ben see: the keyboard or the kettle? First, measure how similar two products are:</p>
+    <p><code>similarity = customers who bought both / √(buyers of A × buyers of B)</code></p>
+    <p>
+      In words: shared buyers, divided by an average of the two buyer counts, so that bestsellers get no advantage. This is the <strong>cosine similarity</strong> of the two columns. It is 1
+      for products with exactly the same buyers and 0 for products that share none.
+    </p>
+    <ul>
+      <li>Keyboard and laptop: 1 shared buyer (Ana), 1 / √(2 × 3) = <strong>0.41</strong>.</li>
+      <li>Keyboard and mouse: 2 shared buyers, 2 / √(2 × 3) = <strong>0.82</strong>.</li>
+      <li>Kettle and laptop: 1 shared buyer (Dia), 1 / √(1 × 3) = <strong>0.58</strong>.</li>
+      <li>Kettle and mouse: no shared buyer, <strong>0</strong>.</li>
+    </ul>
+    <p>
+      Now add up the similarities to what Ben already has, the laptop and the mouse. Keyboard: 0.41 + 0.82 = <strong>1.22</strong> (rounded at the end). Kettle: 0.58 + 0 = <strong>0.58</strong>. Ben sees the keyboard.
+    </p>
+    <p>
+      The catch is in the third line. The kettle looks closer to the laptop than the keyboard does, and the reason is one single customer. With real data, ignore pairs with only a few shared
+      buyers. The method is still popular: it is fast, and it can explain itself (“because you bought a mouse”).
+    </p>
+
+    <h2 id="factorization">Matrix factorization</h2>
+    <p>
+      Item-item only sees products that share a buyer. If nobody bought both a trackpad and a keyboard, their similarity is 0, although both belong to an office desk.
+      <strong>Matrix factorization</strong> solves this with a detour. It gives each customer and each product a short list of numbers, called <strong>factors</strong>. The
+      predicted interest is the product of the two lists: multiply position by position, then add.
+    </p>
+    <p>
+      Say there are two factors, and we happen to be able to name them “computer” and “kitchen”. Ben is (1.0, 0.1), the keyboard is (0.9, 0.0) and the kettle is (0.1, 1.0) (illustrative numbers).
+      Ben and the keyboard: 1.0 × 0.9 + 0.1 × 0.0 = 0.90. Ben and the kettle: 1.0 × 0.1 + 0.1 × 1.0 = 0.20. In reality, training finds the factors, and they rarely have a clean meaning.
+    </p>
+    <p>
+      How are they found? One common method is <strong>Alternating Least Squares (ALS)</strong>. Start with random factors. Keep the product factors fixed and solve for the best customer factors. Then keep those
+      fixed and solve for the products. Repeat. Each half is a small <a href="../c1-core-toolkit/regression.html">regression</a> with a direct solution.
+    </p>
+    <p>
+      For purchases there is one more setting: how much the empty cells count. Each empty cell gets the target 0, but with a small weight, because it means “unknown”, not “no”. Try it on the same table.
+      Press <em>Next step</em> a few times and watch the row for Ben. Then move the slider to 0%.
+    </p>
+    <div class="viz" id="mf" data-viz="mf"></div>
+    <p>
+      With 0%, everything gets a high score. The model only ever saw the value 1, so “always 1” is a perfect answer. The empty cells teach it to say no.
+    </p>
+    <p>
+      An alternative is <strong>Bayesian Personalized Ranking (BPR)</strong>. It does not predict 0 or 1. It takes a bought product and a random product that was not bought, and changes the factors so that the bought one scores higher.
+      So it learns the order directly. The catch for both: settings such as the number of factors and the penalty must be tuned, as the code below shows.
+    </p>
+
+    <h2 id="content">Using product content: embeddings and two towers</h2>
+    <p>
+      All methods so far know only who bought what. A product added this morning has no buyers, so they cannot recommend it. <strong>Content-based</strong> methods use the product itself: title,
+      category, price, picture. Turn the text into an <a href="../a1-llm-applications/vector-databases.html">embedding</a>, then recommend products that are close to what the customer liked. The catch: it recommends more of the
+      same. After a laptop you get other laptops, not a mouse.
+    </p>
+    <p>
+      A <strong>two-tower model</strong> combines both ideas. One neural network (a tower) turns the customer’s history and profile into a list of, say, 128 numbers. A second one does the same for a
+      product. They are trained together, so that a customer and a product they really bought get a high product of the two lists. It is matrix factorization with factors computed from
+      features, so a new product gets its factors at once.
+    </p>
+    <p>
+      The product side can be computed in advance and stored in an index such as <code>pgvector</code>. At request time you compute one customer vector and search for the nearest products. That makes it a good <em>candidate</em> source.
+      Its weakness is that the two sides never see each other before the final multiplication, so it cannot learn “this customer, this product, this price today”. The ranking stage does that. The same
+      design for text is explained in <a href="../m09-sentence-embeddings/siamese-networks-sbert.html">Siamese Networks &amp; SBERT</a>.
+    </p>
+
+    <h2 id="ltr">Learning to rank</h2>
+    <p>
+      The ranking model gets one row per customer and candidate, with features such as the item-item score, price, stock, time of day and the customer’s usual price level. What should it learn? There are three choices:
+    </p>
+    <div class="ig" role="group" aria-label="Three ways to train a ranking model">
+      <div class="ig-cards">
+        <div class="ig-card t-1"><div class="ig-h"><i class="ig-i i-target" aria-hidden="true"></i>Pointwise</div>
+          <ul><li>Predict a value per item, such as the chance of a purchase. Then sort.</li><li>Simple, and the number itself is useful.</li><li>Spends effort on items nobody will see.</li></ul></div>
+        <div class="ig-card t-2"><div class="ig-h"><i class="ig-i i-split" aria-hidden="true"></i>Pairwise</div>
+          <ul><li>Learn which of two items should stand higher.</li><li>Only the order counts, as in a real list.</li><li>A mistake at rank 80 hurts as much as one at rank 1.</li></ul></div>
+        <div class="ig-card t-3"><div class="ig-h"><i class="ig-i i-layers" aria-hidden="true"></i>Listwise</div>
+          <ul><li>Improve a score of the whole list, such as NDCG.</li><li>Mistakes at the top cost most.</li><li>Scores mean nothing outside their own list.</li></ul></div>
+      </div>
+    </div>
+    <p>
+      <strong>LambdaMART</strong> is the usual choice for tables of features. It is a set of <a href="../c1-core-toolkit/boosted-trees.html">boosted trees</a> trained on pairs, and each pair is weighted by how much NDCG (next section) would change if you swapped
+      the two items. So a swap at the top counts a lot and one at the bottom almost nothing, which gives it the listwise goal. LightGBM calls it <code>lambdarank</code>, XGBoost <code>rank:ndcg</code>.
+    </p>
+
+    <h2 id="metrics">Measure a list: recall@k to NDCG</h2>
+    <p>
+      One list with five products, and what the customer did later. We grade it: bought = 3, put in the cart = 2, clicked = 1, ignored = 0. The grades are your own choice.
+    </p>
+    <div class="tablewrap">
+      <table>
+        <thead><tr><th>Position</th><td>1</td><td>2</td><td>3</td><td>4</td><td>5</td></tr></thead>
+        <tbody>
+          <tr><th>Product</th><td>Cable</td><td>Keyboard</td><td>Lamp</td><td>Webcam</td><td>Headset</td></tr>
+          <tr><th>Grade</th><td>0</td><td>3</td><td>0</td><td>1</td><td>2</td></tr>
+          <tr><th>Discount: 1 / log₂(position + 1)</th><td>1.00</td><td>0.63</td><td>0.50</td><td>0.43</td><td>0.39</td></tr>
+          <tr><th>Grade × discount</th><td>0</td><td>1.89</td><td>0</td><td>0.43</td><td>0.77</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>The first four measures only ask “relevant or not”. Three products are relevant here (grade above 0).</p>
+    <ul>
+      <li><strong>Precision@3</strong>: which share of the first 3 is relevant? Only the keyboard, so 1 / 3 = 0.33.</li>
+      <li><strong>Recall@3</strong>: which share of all relevant products is in the first 3? Also 1 / 3 = 0.33. Use recall for the candidate stage: with k = 300 it says how much you missed.</li>
+      <li><strong>Mean Reciprocal Rank (MRR)</strong>: 1 divided by the position of the first relevant product, averaged over customers. Here 1 / 2 = 0.5. If a second customer has a hit at position 1, the average is (0.5 + 1) / 2 = 0.75.
+        Good when one right answer is enough.</li>
+      <li><strong>Mean Average Precision (MAP)</strong>: take the precision at each relevant position and average them. Here 1/2, 2/4 and 3/5, so (0.5 + 0.5 + 0.6) / 3 = 0.53. Then average over customers.</li>
+    </ul>
+    <p><strong>NDCG</strong> also uses the grades. There are three steps:</p>
+    <ol>
+      <li>Add up grade × discount: 1.89 + 0.43 + 0.77 = 3.10. This is the DCG. The discount makes a product worth less the lower it stands.</li>
+      <li>Do the same for the perfect order 3, 2, 1, 0, 0: 3 × 1.00 + 2 × 0.63 + 1 × 0.50 = 4.76.</li>
+      <li>Divide: 3.10 / 4.76 = <strong>0.65</strong>. A perfect list has 1.</li>
+    </ol>
+    <p>Change the order yourself. Can you find a move that changes NDCG but not precision or MRR?</p>
+    <div class="viz" id="ndcg" data-viz="ndcg"></div>
+    <p>
+      A detail that causes confusion: many tools use 2<sup>grade</sup> − 1 as the gain (7, 3, 1) and not the grade itself (3, 2, 1). LightGBM and XGBoost do so by default. scikit-learn’s
+      <code>ndcg_score</code> uses the grade as it is. Our list gets 0.64 with one and 0.65 with the other. On other lists the gap is larger, so compare only numbers from the same formula.
+    </p>
+
+    <h2 id="time">Split by time</h2>
+    <p>
+      Test a recommender as it will be used: learn from everything before a date, then predict what each customer does after it. With a random split, the model may learn from August purchases and be tested on July. It then knows in advance which product will become popular, and the score is too good.
+      More on this in <a href="../c1-core-toolkit/validation-and-tuning.html">Validation &amp; Hyperparameter Tuning</a>.
+    </p>
+
+    <h2 id="cold">Cold start</h2>
+    <ul>
+      <li><strong>New customer.</strong> Show popular products, or ask for two or three interests. After two clicks in the session, item-item already works.</li>
+      <li><strong>New product.</strong> Use content: text, category, price. Give it a few places in the list on purpose, so that it can collect its first clicks.</li>
+      <li><strong>New shop.</strong> No behavior at all. Start with lists chosen by people and with content similarity.</li>
+    </ul>
+
+    <h2 id="bias">Position bias and feedback loops</h2>
+    <p>
+      Your click log does not say what customers like. It says what they clicked <em>among the things you showed</em>. Three problems follow.
+    </p>
+    <ul>
+      <li><strong>Position bias.</strong> People look at the top first. Suppose everyone looks at position 1 but only 20% look at position 5 (illustrative). Then 10 clicks at position 5 suggest as much interest as 50 clicks at position 1.
+        One repair is to weight each click by 1 / (share of people who looked), here 1 / 0.2 = 5. This is called <strong>inverse propensity weighting</strong>. To learn the shares, swap positions at random for a small part of the traffic. Cap the weights, or one click at position 40 decides everything.</li>
+      <li><strong>Popularity bias.</strong> Popular products have more data, so models recommend them even more. Track how many different products you show (<strong>coverage</strong>).</li>
+      <li><strong>Feedback loop.</strong> What you show gets clicks, clicks become training data, and the next model shows it again. A good product that was never shown stays invisible, and no offline test will tell you.</li>
+    </ul>
+    <p>
+      The way out is <strong>exploration</strong>: keep a small share of places for products the model is unsure about. <a href="../p1-ml-in-production/experiments.html#bandits">Bandits</a> do this in a controlled way.
+      And because the test data comes from the old system, offline scores can only choose candidates for a real test. The final answer is an <a href="../p1-ml-in-production/experiments.html">A/B test</a>, or
+      interleaving, where one list mixes the results of two rankers.
+    </p>
+
+    <h2 id="code">Code: four recommenders compared</h2>
+    <p>
+      The data is simulated: 2,000 customers, 300 products and six hidden topics. Each customer has a past, and buys three more products “next week”. Those three are the test. The test asks how many of the three are in a list of ten. Random lists reach a recall@10 of about 0.035.
+    </p>
+    <div class="codewrap">
+      <div class="codewrap__bar"><span class="codewrap__lang">python</span><span>popularity against item-item</span><button class="copybtn" type="button">Copy</button></div>
+<pre data-run><code class="language-python">import numpy as np
+
+rng = np.random.default_rng(3)
+users, items, topics = 2000, 300, 6
+taste = rng.dirichlet(np.full(topics, 0.3), users)     # what each customer likes
+theme = rng.dirichlet(np.full(topics, 0.2), items)     # what each product is about
+appeal = rng.lognormal(0, 0.8, items)                  # some products sell well to everyone
+chance = (0.03 + taste @ theme.T) * appeal
+on_sale = rng.random(items) &lt; 0.15                     # next week's offers
+
+past, future = np.zeros((users, items)), np.zeros((users, items))
+for u in range(users):
+    p = chance[u] / chance[u].sum()
+    past[u, rng.choice(items, 4 + rng.poisson(10), replace=False, p=p)] = 1
+    p = chance[u] * (1 + 2 * on_sale) * (past[u] == 0)     # an offer triples the chance
+    future[u, rng.choice(items, 3, replace=False, p=p / p.sum())] = 1
+
+def report(name, scores, who=slice(None), k=10):
+    scores = np.where(past &gt; 0, -np.inf, scores)[who]      # never show what they already have
+    top = np.argsort(-scores, axis=1)[:, :k]
+    hit = np.take_along_axis(future[who], top, axis=1)     # 1 where a shown product was bought
+    discount = 1 / np.log2(np.arange(2, k + 2))
+    ndcg = (hit @ discount).mean() / discount[:3].sum()    # best case: 3 hits at the top
+    print(f"{name}: recall@10 {hit.sum(1).mean() / 3:.3f}, NDCG@10 {ndcg:.3f}, "
+          f"{len(np.unique(top))} different products shown")
+
+popularity = np.tile(past.sum(0), (users, 1))              # same score for everyone
+together = past.T @ past                                   # shared buyers for each pair
+buyers = np.diag(together).copy()
+similar = together / np.sqrt(np.outer(buyers, buyers))
+np.fill_diagonal(similar, 0)
+item_item = past @ similar                                 # sum over what the customer has
+
+report("popularity", popularity)
+report("item-item", item_item)
+#> popularity: recall@10 0.134, NDCG@10 0.099, 18 different products shown
+#> item-item: recall@10 0.163, NDCG@10 0.116, 73 different products shown</code></pre>
+    </div>
+    <p>Next, matrix factorization with ALS, once with weak settings and once with better ones:</p>
+    <div class="codewrap">
+      <div class="codewrap__bar"><span class="codewrap__lang">python</span><span>matrix factorization for purchases</span><button class="copybtn" type="button">Copy</button></div>
+<pre data-run><code class="language-python">def factorize(k=8, unseen=0.1, penalty=5, rounds=10):
+    A = rng.normal(0, 0.1, (users, k))                     # customer factors
+    B = rng.normal(0, 0.1, (items, k))                     # product factors
+
+    def solve(F, table):                                   # best factors while F stays fixed
+        base = unseen * F.T @ F + penalty * np.eye(k)      # empty cells count a little
+        return np.array([np.linalg.solve(base + (1 - unseen) * F[row &gt; 0].T @ F[row &gt; 0],
+                                         F[row &gt; 0].sum(0)) for row in table])
+    for _ in range(rounds):
+        A = solve(B, past)
+        B = solve(A, past.T)
+    return A @ B.T
+
+report("weak settings", factorize(unseen=0.01, penalty=0.01))
+factors = factorize()
+report("better settings", factors)
+#> weak settings: recall@10 0.060, NDCG@10 0.035, 284 different products shown
+#> better settings: recall@10 0.179, NDCG@10 0.128, 120 different products shown</code></pre>
+    </div>
+    <p>
+      With weak settings, the “smarter” model finds less than half of what the popularity list finds. It is overfitting: with almost no penalty, the factors describe noise. With better settings it wins, and it shows 120 different
+      products where popularity shows 18. We chose those settings by looking at this test. In real work, tune on an earlier week.
+    </p>
+    <p>
+      Now the second stage. The first three methods learned from the past, so they do not know next week’s offers. A ranker can use that as a feature. It learns from the first 1,000 customers and is tested on the others.
+    </p>
+    <div class="codewrap">
+      <div class="codewrap__bar"><span class="codewrap__lang">python</span><span>LambdaMART on 60 candidates per customer</span><button class="copybtn" type="button">Copy</button></div>
+<pre data-run><code class="language-python">import lightgbm as lgb
+
+C = 60                                                     # candidates per customer
+candidates = np.argsort(-np.where(past &gt; 0, -np.inf, item_item), axis=1)[:, :C]
+row, col = np.repeat(np.arange(users), C), candidates.ravel()
+X = np.c_[item_item[row, col], factors[row, col], popularity[row, col], on_sale[col]]
+y = future[row, col]
+print(f"purchases that are among the candidates: {y.sum() / future.sum():.0%}")
+
+train = row &lt; 1000
+ranker = lgb.LGBMRanker(objective="lambdarank", n_estimators=100, learning_rate=0.05,
+                        num_leaves=7, random_state=0, n_jobs=2, verbose=-1)
+ranker.fit(X[train], y[train], group=np.full(1000, C))     # one list of 60 rows per customer
+
+final = np.full((users, items), -1e9)                      # not a candidate: never shown
+final[row, col] = ranker.predict(X)
+test = slice(1000, 2000)
+report("factors alone", factors, test)
+report("two stages", final, test)
+#> purchases that are among the candidates: 52%
+#> factors alone: recall@10 0.178, NDCG@10 0.129, 114 different products shown
+#> two stages: recall@10 0.222, NDCG@10 0.163, 100 different products shown</code></pre>
+    </div>
+    <p>
+      The ranker raises NDCG from 0.129 to 0.163, because it knows something the first stage could not know. We also ran it without the offer feature: 0.137, so about three quarters of the gain was gone. A second stage pays off mostly through new information, not through a more complex model.
+      Also read the first line. Only 52% of the purchases are among the 60 candidates, so no ranker can get past a recall of 0.52.
+    </p>
+
+    <h2 id="mistakes">Common mistakes</h2>
+    <div class="ig" role="group" aria-label="Common mistakes with recommenders and what to do instead">
+      <div class="ig-cards">
+        <div class="ig-card t-bad"><div class="ig-h"><i class="ig-i i-x" aria-hidden="true"></i>No popularity baseline</div><div class="ig-d">An NDCG of 0.12 says nothing alone. Print the popularity score next to it, every time.</div></div>
+        <div class="ig-card t-bad"><div class="ig-h"><i class="ig-i i-x" aria-hidden="true"></i>Treating “not bought” as “no”</div><div class="ig-d">Most products were never seen. Give empty cells a small weight, or compare pairs.</div></div>
+        <div class="ig-card t-bad"><div class="ig-h"><i class="ig-i i-x" aria-hidden="true"></i>Not logging what was shown</div><div class="ig-d">Without the shown list and its positions, you cannot correct for position later. Log it from day one.</div></div>
+        <div class="ig-card t-bad"><div class="ig-h"><i class="ig-i i-x" aria-hidden="true"></i>Only counting clicks</div><div class="ig-d">Clicks reward loud pictures and titles. Also watch purchases, returns and how often people come back.</div></div>
+      </div>
+    </div>
+
+    <h2 id="when">When to use which approach</h2>
+    <div class="tablewrap">
+      <table>
+        <thead><tr><th>Your situation</th><th>Start with</th><th>The catch</th></tr></thead>
+        <tbody>
+          <tr><td>First version, or no user history</td><td>Popular this week, per category</td><td>Same list for everyone.</td></tr>
+          <tr><td>Product pages in a shop</td><td>Bought together, in SQL</td><td>Needs enough shared buyers per pair.</td></tr>
+          <tr><td>Customers with some history</td><td>Item-item, then ALS</td><td>Tune ALS, or it can lose to popularity.</td></tr>
+          <tr><td>Many new items every day (news, ads)</td><td>Content embeddings or two towers</td><td>More training data and infrastructure.</td></tr>
+          <tr><td>Good candidates, poor order</td><td>LambdaMART on features</td><td>Needs logs of shown lists.</td></tr>
+          <tr><td>Fewer than about 50 products</td><td>No recommender. Sort by hand or by sales.</td><td>Customers can look through all of them.</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2 id="qa">Interview Q&amp;A</h2>
+    <details class="qa">
+      <summary class="qa__q"><span class="badge core">core</span>What is the difference between collaborative filtering and content-based recommendation?</summary>
+      <div class="qa__a">
+        <p>Collaborative filtering uses only behavior: who bought or clicked what. It can find surprising links, such as laptop and backpack, because people buy them together. It fails for new products and customers.
+          Content-based methods use the properties of the item, such as text and category. They work for a product with no buyers, but they recommend more of the same. Real systems use both as candidate sources and let a ranking model combine them.</p>
+      </div>
+    </details>
+    <details class="qa">
+      <summary class="qa__q"><span class="badge core">core</span>When do you use NDCG, MRR and recall@k?</summary>
+      <div class="qa__a">
+        <p>Recall@k for the candidate stage, with a large k: did we keep the right items at all? The order does not matter there. NDCG for the final list, when several items are relevant, some more than others, and higher places matter more.
+          MRR when one correct result is enough, such as a help search: it looks only at the first relevant position and ignores everything after it.</p>
+        <p>I would also report coverage, the number of different items shown. A model can win a little NDCG by showing everyone the same bestsellers.</p>
+      </div>
+    </details>
+    <details class="qa">
+      <summary class="qa__q"><span class="badge trap">trap</span>We have star ratings. Why not train a model to predict stars, with a low RMSE, and sort by it?</summary>
+      <div class="qa__a">
+        <p>RMSE (the typical size of the rating error) treats all items equally. The list only shows the top ten, so an error on an item at rank 5,000 does not matter, but RMSE counts it the same. A model with a lower RMSE can have a worse top ten.</p>
+        <p>Also, ratings exist only for items people chose to rate, and people mostly choose things they expect to like. A model trained on them has seen few items the customer would hate. I would use implicit feedback, train for order, and measure recall@k and NDCG@k.</p>
+      </div>
+    </details>
+    <details class="qa">
+      <summary class="qa__q"><span class="badge trap">trap</span>NDCG on test data went up 5%, but the A/B test shows no change. What happened?</summary>
+      <div class="qa__a">
+        <p>Several causes are likely, and I would check them in this order:</p>
+        <ul>
+          <li>The test data comes from the old system. A new model gets no credit for good items the old one never showed, and extra credit for copying the old one.</li>
+          <li>Leakage: a random split, or a feature that is only known after the click.</li>
+          <li>The gain is where nobody looks, or for items the customer would have bought anyway.</li>
+          <li>The features differ between training and live traffic, or the slower page cancels the gain.</li>
+          <li>The A/B test is too small to see the effect. Check its confidence interval before you say “no change”.</li>
+        </ul>
+      </div>
+    </details>
+    <details class="qa">
+      <summary class="qa__q"><span class="badge senior">senior</span>Design recommendations for the home page of a shop with 5 million products and a 200 ms limit.</summary>
+      <div class="qa__a">
+        <p>Two stages. Candidates come from several sources in parallel: item-item from recent views (a precomputed table), a two-tower model with a nearest-neighbor index, popular items per category, and a few new products. Together a few hundred.
+          Remove duplicates, sold-out and already bought items. Fetch features in one batch, score with boosted trees, then apply a diversity rule, such as at most three per category.</p>
+        <p>Rough budget: 40 ms candidates, 30 ms features, 20 ms scoring, the rest for network and reserve. If something fails or is late, return the popular list from a cache. Log the shown items, their positions, the feature values and the model version. Those
+          logs are the next training set. Release with an A/B test on revenue per visitor, with page speed and returns as limits that must not get worse.</p>
+      </div>
+    </details>
+    <details class="qa">
+      <summary class="qa__q"><span class="badge senior">senior</span>Why does LambdaMART work, although NDCG has no useful gradient?</summary>
+      <div class="qa__a">
+        <p>Training needs to know in which direction to move each score. NDCG depends only on the order. A tiny change in a score usually changes nothing, and then the order jumps. So its slope is zero or undefined.
+          LambdaMART starts from a pairwise loss that is smooth, and multiplies the push on each pair by the change in NDCG if the two items were swapped.</p>
+        <p>With our example: swapping a grade 3 item and a grade 0 item between places 1 and 2 changes the DCG by 3 × (1 − 0.63) = 1.11. Swapping grades 2 and 1 between places 4 and 5 changes it by 1 × (0.43 − 0.39) = 0.04. The first pair gets about 25 times the push.</p>
+      </div>
+    </details>
+
+    <div class="callout">
+      <div class="callout__title">Remember</div>
+      Collect candidates cheaply, then rank them carefully. Start with popularity and “bought together”, split by time, and measure recall for the candidates and NDCG for the final list. Your logs show only what you chose to show, so confirm with a live test.
+      Next, <a href="survival-analysis.html">Survival Analysis</a> predicts not whether something will happen, but when.
+    </div>
+
+  </main>
+  <script>
+  /* Chart 1: matrix factorization of the 4 x 4 purchase table, by alternating least squares. */
+  (function () {
+    var WHO = ['Ana', 'Ben', 'Cem', 'Dia'], WHAT = ['Laptop', 'Mouse', 'Keyboard', 'Kettle'];
+    var R = [[1, 1, 1, 0], [1, 1, 0, 0], [0, 1, 1, 0], [1, 0, 0, 1]], LAM = 0.05;
+    function turn(M) { return M[0].map(function (_, j) { return M.map(function (r) { return r[j]; }); }); }
+    // best two factors for every row while F stays fixed (a 2 x 2 linear system)
+    function solve(F, table, w) {
+      return table.map(function (r) {
+        var a = LAM, b = 0, d = LAM, p = 0, q = 0;
+        r.forEach(function (t, j) { var c = t ? 1 : w, f = F[j]; a += c * f[0] * f[0]; b += c * f[0] * f[1]; d += c * f[1] * f[1]; p += c * t * f[0]; q += c * t * f[1]; });
+        var det = a * d - b * b; return [(d * p - b * q) / det, (a * q - b * p) / det];
+      });
+    }
+    function train(steps, w) {
+      var r = CBViz.rng(33), rand = function () { return [r.normal(0, 0.5), r.normal(0, 0.5)]; };
+      var A = WHO.map(rand), B = WHAT.map(rand), T = turn(R);
+      for (var s = 1; s <= steps; s++) { if (s % 2) A = solve(B, R, w); else B = solve(A, T, w); }
+      return A.map(function (a) { return B.map(function (b) { return a[0] * b[0] + a[1] * b[1]; }); });
+    }
+    CBViz.define('mf', {
+      title: 'Two factors learn the table',
+      sub: 'Each cell shows the predicted interest. Cells with a frame were really bought. Stronger blue means a higher score.',
+      init: function (ui) { ui.state.steps = 0; },
+      controls: [
+        { id: 'w', type: 'range', label: 'How much an empty cell counts', min: 0, max: 100, step: 5, value: 10, fmt: function (x) { return x + '%'; } },
+        { type: 'buttons', items: [
+          { text: 'Next step', run: function (ui) { ui.state.steps = Math.min(60, ui.state.steps + 1); } },
+          { text: '20 steps', run: function (ui) { ui.state.steps = Math.min(60, ui.state.steps + 20); } },
+          { text: 'Start again', run: function (ui) { ui.state.steps = 0; ui.set('w', 10); } }
+        ] }
+      ],
+      plots: [{ h: 250, top: 28, label: 'Table of four customers and four products with the predicted interest in each cell', x: { min: 0, max: 4.7, hide: true }, y: { min: 0, max: 4, hide: true } }],
+      draw: function (v, ui) {
+        var p = ui.plot(), n = ui.state.steps, S = train(n, v.w / 100), err = 0, c = 0;
+        WHAT.forEach(function (t, j) { p.text(j + 1.2, 4, t, { anchor: 'middle', dy: -8, bold: true, size: 12 }); });
+        WHO.forEach(function (t, i) { p.text(0.02, 3.5 - i, t, { dy: 4, bold: true }); });
+        S.forEach(function (row, i) { row.forEach(function (s, j) {
+          var o = Math.max(0.03, Math.min(0.6, s * 0.55)), x = j + 0.72, y = 3 - i;
+          p.rect(x, y + 0.06, x + 0.96, y + 0.94, { color: 1, opacity: o, rx: 6, tip: WHO[i] + ' and ' + WHAT[j] + ': ' + (R[i][j] ? 'bought' : 'not bought') + '\nPredicted interest: ' + s.toFixed(2) });
+          if (R[i][j]) { p.rect(x, y + 0.06, x + 0.96, y + 0.94, { color: 'none', opacity: 1, rx: 6, stroke: 'ink' }); err += Math.abs(1 - s); c++; }
+          p.text(x + 0.48, y + 0.5, s.toFixed(2).replace('-', '−'), { anchor: 'middle', dy: 5, bold: !!R[i][j], halo: false, size: 14 });
+        }); });
+        var k = S[1][2], t = S[1][3];
+        ui.read({ 'Step': n, 'Ben and the keyboard': k.toFixed(2).replace('-', '−'), 'Ben and the kettle': t.toFixed(2).replace('-', '−'), 'Average error on bought cells': (err / c).toFixed(2) });
+        ui.say(n === 0 ? 'The factors are random, so the scores mean nothing yet. Press “Next step”.' :
+          v.w === 0 && n >= 8 ? 'Empty cells do not count, so the model never sees a “no”. It scores almost every cell near 1, also the ones that were not bought. Such a list helps nobody.' :
+          (n % 2 ? 'Step ' + n + ' solved for the customers and kept the products fixed. ' : 'Step ' + n + ' solved for the products and kept the customers fixed. ') +
+          (k > t + 0.05 ? 'Ben’s keyboard now scores higher than the kettle, although he bought neither. The model learned this from Ana and Cem.' : 'For Ben, the keyboard is not ahead of the kettle yet. Continue.'));
+      }
+    });
+  })();
+
+  /* Chart 2: reorder five products and see the ranking metrics. */
+  (function () {
+    var ITEMS = { cable: ['Cable', 0], keyboard: ['Keyboard', 3], lamp: ['Lamp', 0], webcam: ['Webcam', 1], headset: ['Headset', 2] };
+    var START = ['cable', 'keyboard', 'lamp', 'webcam', 'headset'], DID = ['ignored', 'clicked', 'in the cart', 'bought'];
+    var disc = function (i) { return 1 / Math.log2(i + 2); }, g = function (id) { return ITEMS[id][1]; };
+    function dcg(list, k) { return list.slice(0, k).reduce(function (s, id, i) { return s + g(id) * disc(i); }, 0); }
+    function sorted(dir) { return START.slice().sort(function (a, b) { return dir * (g(b) - g(a)); }); }
+    function move(ui, by) {
+      var o = ui.values.order, i = o.indexOf(ui.values.item), j = i + by; if (j < 0 || j > 4) return;
+      o = o.slice(); o[i] = o[j]; o[j] = ui.values.item; ui.values.order = o;
+    }
+    CBViz.define('ndcg', {
+      title: 'Reorder the list and watch the scores',
+      sub: 'The pale bar is the grade. The solid bar is what is left after the discount for its position. Click a product to move it up.',
+      init: function (ui) { ui.values.order = START.slice(); },
+      controls: [
+        { id: 'item', type: 'select', label: 'Product to move', value: 'headset', options: START.map(function (id) { return { value: id, text: ITEMS[id][0] + ' (' + DID[ITEMS[id][1]] + ', grade ' + ITEMS[id][1] + ')' }; }) },
+        { id: 'k', type: 'range', label: 'Count the first k products, k', min: 1, max: 5, value: 5 },
+        { type: 'buttons', items: [
+          { text: 'Move up', run: function (ui) { move(ui, -1); } }, { text: 'Move down', run: function (ui) { move(ui, 1); } },
+          { text: 'Best order', run: function (ui) { ui.values.order = sorted(1); } }, { text: 'Worst order', run: function (ui) { ui.values.order = sorted(-1); } },
+          { text: 'Start again', run: function (ui) { ui.values.order = START.slice(); ui.set('k', 5); } }
+        ] }
+      ],
+      plots: [{ h: 270, label: 'Grade and discounted gain of the product at each position',
+        x: function (v) { return { min: 0.5, max: 5.5, label: 'Position 1 to 5, from left to right', ticks: (v.order || START).map(function (id, i) { return { at: i + 1, text: ITEMS[id][0] }; }) }; },
+        y: { min: 0, max: 3.5, ticks: [0, 1, 2, 3], label: 'Grade' },
+        click: function (x, y, ui) { var i = Math.round(x) - 1; if (i >= 0 && i < 5) { ui.set('item', ui.values.order[i]); move(ui, -1); } } }],
+      draw: function (v, ui) {
+        var p = ui.plot(), o = v.order, rel = 0, first = 0;
+        if (v.k < 5) p.rect(v.k + 0.5, 0, 5.5, 3.5, { color: 'ink2', opacity: 0.1 }).text(5.45, 3.5, 'not counted', { anchor: 'end', dy: 14, color: 'ink2' });
+        o.forEach(function (id, i) {
+          var a = g(id), val = a * disc(i);
+          if (a) p.bar(i + 1, a, { color: 1, opacity: 0.22, w: 0.62 });
+          if (a) p.bar(i + 1, val, { color: 1, w: 0.62, text: val.toFixed(2), tip: ITEMS[id][0] + ': ' + DID[a] + '\n' + a + ' × ' + disc(i).toFixed(2) + ' = ' + val.toFixed(2) });
+          else p.text(i + 1, 0, '0', { anchor: 'middle', dy: -8, bold: true });
+          if (a && i < v.k) { rel++; if (!first) first = i + 1; }
+        });
+        var d = dcg(o, v.k), best = dcg(sorted(1), v.k), n = d / best, f = function (x) { return x.toFixed(2); };
+        var key = 'NDCG@' + v.k, out = {}; out[key] = f(n); out['Precision@' + v.k] = f(rel / v.k); out['Recall@' + v.k] = f(rel / 3); out['Reciprocal rank'] = f(first ? 1 / first : 0); ui.read(out);
+        ui.say(n > 0.9999 ? 'No order has a higher NDCG@' + v.k + '. ' + (v.k < 3 ? 'But the recall is only ' + f(rel / 3) + ', because ' + (3 - rel) + ' of the 3 relevant products ' + (3 - rel === 1 ? 'is' : 'are') + ' not counted.' : 'The products stand in the order of their grades.') :
+          'DCG ' + f(d) + ' divided by the best possible ' + f(best) + ' gives ' + f(n) + '. ' +
+          (v.k === 5 ? 'Precision@5 and recall@5 stay the same in every order, because the same five products are counted. Only NDCG and the reciprocal rank see the order.' :
+            rel === 0 ? 'None of the first ' + v.k + ' products is relevant, so all four scores are 0.' : 'Precision and recall ask only which products are inside the first ' + v.k + '. NDCG also asks where they stand and how good they are.'));
+      }
+    });
+  })();
+  </script>
+</body>
+</html>

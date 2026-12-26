@@ -1,0 +1,811 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Classical Models: LogReg, NB, SVM, fastText — AI &amp; Machine Learning</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22>🧠</text></svg>">
+  <link rel="stylesheet" href="../assets/css/site.css">
+  <link rel="stylesheet" href="../assets/css/chrome.css">
+</head>
+<body data-page="n01-text-foundations/classical-models">
+<main id="content">
+
+  <h1>Classical Models: LogReg, NB, SVM, fastText</h1>
+
+  <p>
+    A text classifier reads a text and picks a label for it, such as "billing" or "shipping".
+    The classic way has two steps. First count the words in the text. Then add up one learned weight per word for each label.
+    The label with the highest total wins.
+    Such models are called linear models on sparse features. Sparse means most word counts are zero.
+    They are old, but still widely used, for four reasons:
+  </p>
+  <ul>
+    <li>They train in seconds to minutes on a CPU.</li>
+    <li>They predict in microseconds.</li>
+    <li>They explain each decision term by term.</li>
+    <li>They fit in a few megabytes.</li>
+  </ul>
+  <p>
+    This page covers Naive Bayes (NB), logistic regression (LogReg), linear Support Vector Machines (SVMs) and fastText.
+    It shows how to tune them with a scikit-learn Pipeline and how to read their coefficients.
+    It ends with a comparison against two heavier options.
+    One is a fine-tuned encoder: a pretrained neural model trained further on your labels. The other is a Large Language Model (LLM).
+    You will then know when a classical model is the right one to ship, and when it is only a baseline to beat.
+  </p>
+
+  <div class="keyterms" aria-label="Key terms on this page">
+    <div class="keyterms__title">Key terms on this page</div>
+    <dl>
+      <div><dt>Linear model</dt><dd>A model that adds up one learned weight per feature. The label with the highest total wins.</dd></div>
+      <div><dt>Naive Bayes <span class="abbr">(NB)</span></dt><dd>A model that counts how typical each word is for each class.</dd></div>
+      <div><dt>Logistic regression <span class="abbr">(LogReg)</span></dt><dd>A linear model whose total is turned into a probability.</dd></div>
+      <div><dt>Support vector machine <span class="abbr">(SVM)</span></dt><dd>A linear model that learns only from the examples close to the border between two classes.</dd></div>
+      <div><dt>Regularization</dt><dd>A penalty on large weights. It keeps the model from memorizing the training data.</dd></div>
+      <div><dt>Cross-validation</dt><dd>Training and testing several times on different parts of the training data, then averaging the scores.</dd></div>
+      <div><dt>Data leakage</dt><dd>Test information that slips into training. The score then looks better than it is.</dd></div>
+      <div><dt>Calibration</dt><dd>Adjusting scores so that a score of 0.9 is right about 90% of the time.</dd></div>
+      <div><dt>Out-of-fold prediction</dt><dd>A prediction for a row by a model that did not train on that row.</dd></div>
+    </dl>
+  </div>
+
+  <div class="connect callout">
+    <div class="co-head">Recap</div>
+    <p>
+      Logistic regression computes a weighted sum of features and turns it into a probability between 0 and 1.
+      It learns the weights from labeled data.
+      A penalty on large weights (regularization) keeps them small, so the model does not memorize the training data.
+      <a href="../s1-foundations/classical-ml.html">Classical Machine Learning</a> teaches that foundation, plus trees and boosting on tabular data.
+      Static word vectors give each word one fixed vector.
+      They come from word2vec-style training, explained in
+      <a href="../m02-embeddings/word2vec-skip-gram.html">word2vec: Skip-Gram internals</a>.
+      The features here are TF-IDF weights (Term Frequency-Inverse Document Frequency).
+      A word gets a high weight if it is frequent in this text and rare in the others.
+      The lesson on classical features (<a href="classical-features-tfidf-bm25.html">N1.3</a>) builds them step by step.
+    </p>
+  </div>
+
+  <h2>Pipeline at a glance</h2>
+
+  <div class="flow-title">Training</div>
+  <div class="flow" role="list" aria-label="Classical text classifier training">
+    <div class="stage in" role="listitem">
+      <span class="st-name">Split</span>
+      <span class="st-lib">train_test_split · StratifiedKFold</span>
+      <span class="st-note">same label mix in each part</span>
+    </div>
+    <div class="stage" role="listitem">
+      <span class="st-name">Vectorize</span>
+      <span class="st-lib">TfidfVectorizer</span>
+      <span class="st-note">text → sparse CSR</span>
+    </div>
+    <div class="stage" role="listitem">
+      <span class="st-name">Fit model</span>
+      <span class="st-lib">ComplementNB · LogisticRegression · LinearSVC</span>
+      <span class="st-note">weights per (term, class)</span>
+    </div>
+    <div class="stage" role="listitem">
+      <span class="st-name">Tune</span>
+      <span class="st-lib">Pipeline · GridSearchCV</span>
+      <span class="st-note">vectorizer + model together</span>
+    </div>
+    <div class="stage alt" role="listitem">
+      <span class="st-name">Calibrate</span>
+      <span class="st-lib">CalibratedClassifierCV</span>
+      <span class="st-note">scores → trustworthy probabilities</span>
+    </div>
+    <div class="stage" role="listitem">
+      <span class="st-name">Explain</span>
+      <span class="st-lib">coef_ · feature names</span>
+      <span class="st-note">top terms per class</span>
+    </div>
+    <div class="stage out" role="listitem">
+      <span class="st-name">Save</span>
+      <span class="st-lib">skops · joblib · skl2onnx</span>
+      <span class="st-note">one artifact: vectorizer + model</span>
+    </div>
+  </div>
+
+  <div class="flow-title">Serving</div>
+  <div class="flow" role="list" aria-label="Classical text classifier serving">
+    <div class="stage in" role="listitem">
+      <span class="st-name">Request</span>
+      <span class="st-lib">fastapi</span>
+      <span class="st-note">raw text</span>
+    </div>
+    <div class="stage" role="listitem">
+      <span class="st-name">Clean</span>
+      <span class="st-lib">textprep.clean (N1.1)</span>
+      <span class="st-note">same version as training</span>
+    </div>
+    <div class="stage" role="listitem">
+      <span class="st-name">Predict</span>
+      <span class="st-lib">pipe.predict_proba · fasttext.predict</span>
+      <span class="st-note">microseconds on CPU</span>
+    </div>
+    <div class="stage out" role="listitem">
+      <span class="st-name">Threshold &amp; route</span>
+      <span class="st-lib">per-class thresholds</span>
+      <span class="st-note">label, or "unsure" → fallback</span>
+    </div>
+  </div>
+
+  <p>
+    In the first box, the split is stratified: every part keeps the same share of each label.
+    CSR in the second box is a compact storage format for tables that are mostly zeros.
+  </p>
+
+  <h2>1. Naive Bayes: Multinomial and Complement</h2>
+
+  <p>
+    <strong>Multinomial Naive Bayes (MNB)</strong> learns how often each word occurs in each class.
+    For a new text, it asks which class would most likely produce these words.
+    It scores a document by log P(class) + Σ count(w) · log P(w | class).
+    In words: start with how common the class is. Then, for each word w, add how typical that word is for the class, once per occurrence.
+    The "naive" part is the assumption that, within a class, words occur independently of each other.
+    That is false: "credit" and "card" often come together.
+    The model still works, because it only needs to put the right class first. The probabilities themselves can be off.
+  </p>
+  <p>
+    Training is one counting pass, so MNB is the fastest model on this page.
+    It is also strong with very little data.
+    <code>alpha</code> adds a small count to every word (Laplace smoothing).
+    Without it, one unseen word would give a class a probability of zero.
+  </p>
+  <p>
+    A small example shows the arithmetic. It has three billing tickets and two shipping tickets:
+  </p>
+
+<pre data-run><code>from sklearn.feature_extraction.text import CountVectorizer
+from sklearn.naive_bayes import MultinomialNB
+
+texts = ["refund my card", "refund the double charge", "charge on my card",   # billing
+         "where is my parcel", "parcel not delivered"]                        # shipping
+labels = ["billing"] * 3 + ["shipping"] * 2
+
+counts = CountVectorizer()
+nb_small = MultinomialNB(alpha=1.0).fit(counts.fit_transform(texts), labels)
+
+# P(word | class) = (count in class + alpha) / (all words in class + alpha * vocabulary size)
+print("refund in billing :", round((2 + 1) / (11 + 12), 3))
+#> refund in billing : 0.13
+print("refund in shipping:", round((0 + 1) / (7 + 12), 3))
+#> refund in shipping: 0.053
+print(nb_small.predict_proba(counts.transform(["refund my parcel"])).round(2))
+#> [[0.56 0.44]]</code></pre>
+
+  <p>
+    "refund" is 2.5 times as typical for billing as for shipping. "parcel" pulls the other way, more strongly.
+    Billing still wins with 0.56, because it starts with 3 of the 5 tickets and "my" is also a little more common there.
+    With so few examples the answer is a close call, and the 0.56 says so.
+  </p>
+  <p>
+    <strong>Complement Naive Bayes (CNB)</strong> estimates each class's weights from the documents of all the <em>other</em> classes.
+    It learns how "not billing" looks, and picks the class whose opposite fits worst.
+    This helps when some classes are much smaller than others (imbalanced classes).
+    A small class has few documents of its own, but all the other classes together have many.
+    CNB usually beats MNB on text, so make it your default NB.
+    Both give probabilities that are too extreme, close to 0 or 1, even when the model is wrong.
+    Do not use them with a fixed cut-off (threshold) without calibration.
+  </p>
+  <p>
+    The code trains both on the same tickets. It uses TF-IDF weights instead of plain counts, which works well in practice.
+    It prints a report with precision, recall and F1 per label.
+    Precision is how often a predicted label is right. Recall is how many texts of that label were found. F1 combines the two.
+  </p>
+
+<pre><code>import pandas as pd
+from sklearn.model_selection import train_test_split
+from sklearn.feature_extraction.text import TfidfVectorizer
+from sklearn.naive_bayes import ComplementNB, MultinomialNB
+from sklearn.pipeline import make_pipeline
+from sklearn.metrics import classification_report
+
+df = pd.read_parquet("clean/tickets_v2026.11.1.parquet")       # columns: text, label
+X_tr, X_te, y_tr, y_te = train_test_split(df["text"], df["label"], test_size=0.2,
+                                          stratify=df["label"], random_state=42)
+
+for nb in (MultinomialNB(alpha=0.1), ComplementNB(alpha=0.3)):
+    pipe = make_pipeline(TfidfVectorizer(ngram_range=(1, 2), min_df=2, sublinear_tf=True), nb)
+    pipe.fit(X_tr, y_tr)                                       # seconds, even for 1M rows
+    print(type(nb).__name__)
+    print(classification_report(y_te, pipe.predict(X_te), digits=3))</code></pre>
+
+  <h2>2. Logistic regression</h2>
+
+  <p>
+    Logistic regression on TF-IDF features is the default classical text classifier.
+    It is accurate and gives usable probabilities.
+    Each coefficient (learned weight) reads as "how much this term pushes toward this class".
+  </p>
+  <p>
+    For two classes, the model adds up value × weight for every term, plus a constant.
+    It then turns the total z into a probability with 1 / (1 + e<sup>−z</sup>).
+    Say "refund" adds 1.2, "card" adds 0.6 and the constant is −0.3. The total is 1.5, and the probability of billing is 0.82.
+    A total of 0 gives exactly 0.5.
+  </p>
+  <p>
+    A hyperparameter is a setting you choose before training. The one that always matters here is <code>C</code>.
+    It controls the penalty on large weights. A smaller C means a stronger penalty and smaller weights.
+    On text, C is often higher than on tabular data: 1 to 20.
+    Each word appears in few documents, so a useful word needs a larger weight to have an effect.
+    scikit-learn 1.10 (December 2026) renames this setting. It deprecates <code>C</code> in favor of <code>alpha</code>, where alpha = 1 / C.
+    So <code>C=8</code> becomes <code>alpha=0.125</code>, and a larger alpha means a stronger penalty.
+    <code>C</code> still works, with a warning, until version 1.14. <code>LinearSVC</code> keeps <code>C</code>.
+  </p>
+  <p>
+    For more than two classes, the <code>lbfgs</code> and <code>saga</code> solvers use the multinomial (softmax) loss automatically.
+  </p>
+
+<pre><code>from sklearn.linear_model import LogisticRegression
+
+logreg = make_pipeline(
+    TfidfVectorizer(ngram_range=(1, 2), min_df=2, max_df=0.9, sublinear_tf=True),
+    LogisticRegression(
+        C=8.0,                       # scikit-learn 1.10 and later: alpha=0.125 (1 / C)
+        solver="saga",               # scales to large sparse data; "liblinear" for small binary
+        class_weight="balanced",     # up-weight rare classes in the loss
+        max_iter=3000,
+    ),
+)
+logreg.fit(X_tr, y_tr)
+proba = logreg.predict_proba(X_te)            # rows sum to 1, reasonably calibrated
+print(logreg.classes_, proba[0].round(3))
+
+# The penalty type is set with l1_ratio: 0 = L2, 1 = L1, in between = a mix (elastic net).
+# scikit-learn 1.8 deprecated the older `penalty=` argument, and 1.10 removed it. Pin your version.
+sparse_lr = LogisticRegression(C=4.0, l1_ratio=1.0, solver="saga", max_iter=3000)  # L1: many weights become 0</code></pre>
+
+  <h2>3. Linear SVM: LinearSVC and SGDClassifier</h2>
+
+  <p>
+    A linear <strong>support vector machine</strong> learns the same kind of weight vector as logistic regression.
+    The loss is the error measure that training tries to lower. An SVM uses the hinge loss.
+    It ignores examples that are well on the correct side.
+    Only examples near the line between two classes (the decision boundary), or on the wrong side, change the weights.
+  </p>
+  <p>
+    The <strong>margin</strong> of an example is its score, counted as positive on the correct side.
+    The hinge loss is 1 − margin, and never less than 0.
+    <code>LinearSVC</code> squares it by default (<code>loss="squared_hinge"</code>), so big mistakes count more.
+    The table shows the loss for three examples. Log loss is the one logistic regression uses.
+  </p>
+
+  <table class="libs">
+    <tr><th>Example</th><th>Margin</th><th>Hinge</th><th>Squared hinge</th><th>Log loss</th></tr>
+    <tr><td>Far on the right side</td><td>2</td><td>0</td><td>0</td><td>0.13</td></tr>
+    <tr><td>Right, but close to the border</td><td>0.5</td><td>0.5</td><td>0.25</td><td>0.47</td></tr>
+    <tr><td>Wrong side</td><td>−1</td><td>2</td><td>4</td><td>1.31</td></tr>
+  </table>
+
+  <p>
+    The first row shows the difference. The SVM is finished with that example, but logistic regression still pulls on it a little.
+  </p>
+  <p>
+    On TF-IDF with its many columns, a linear SVM is often the most accurate linear model, by a small amount.
+    <code>LinearSVC</code> (built on the liblinear library) is the standard implementation.
+  </p>
+  <p>
+    <code>LinearSVC</code> has no <code>predict_proba</code>.
+    Its <code>decision_function</code> returns scores that grow with the distance from the boundary. They are not probabilities: they can be negative or larger than 1.
+    Wrap it in <code>CalibratedClassifierCV</code> when you need probabilities for thresholds or routing.
+  </p>
+  <p>
+    <code>SGDClassifier</code> fits the same linear models with stochastic gradient descent (SGD): it corrects the weights a little after each example.
+    The <code>loss</code> argument picks the model:
+  </p>
+  <ul>
+    <li><code>loss="hinge"</code> gives a linear SVM.</li>
+    <li><code>"log_loss"</code> gives logistic regression.</li>
+    <li><code>"modified_huber"</code> gives an SVM-like model that also outputs probabilities.</li>
+  </ul>
+  <p>
+    Use it when the data does not fit in memory. Its <code>partial_fit</code> method learns from one chunk of data at a time.
+    Combine it with <code>HashingVectorizer</code>, which turns words into columns with a hash function and needs no stored vocabulary.
+  </p>
+  <p>
+    The first half of the code trains an SVM with calibrated probabilities. The second half learns from a file read in chunks.
+  </p>
+
+<pre><code>from sklearn.svm import LinearSVC
+from sklearn.calibration import CalibratedClassifierCV
+from sklearn.linear_model import SGDClassifier
+from sklearn.feature_extraction.text import HashingVectorizer
+import numpy as np
+
+# --- LinearSVC, calibrated so we get probabilities
+svm = make_pipeline(
+    TfidfVectorizer(ngram_range=(1, 2), min_df=2, sublinear_tf=True),
+    CalibratedClassifierCV(LinearSVC(C=0.5), method="sigmoid", cv=5),
+)
+svm.fit(X_tr, y_tr)
+print(svm.predict_proba(X_te[:1]).round(3))
+
+# --- Out-of-core: stream 50M rows in chunks, constant memory
+hv = HashingVectorizer(n_features=2**21, ngram_range=(1, 2), alternate_sign=False)
+sgd = SGDClassifier(loss="modified_huber", alpha=1e-6, class_weight=None)
+classes = np.array(sorted(df["label"].unique()))      # partial_fit needs all classes up front
+
+for chunk in pd.read_csv("s3_export/tickets_all.csv", chunksize=200_000):
+    Xc = hv.transform(chunk["text"].fillna(""))
+    sgd.partial_fit(Xc, chunk["label"], classes=classes)
+
+print(sgd.predict_proba(hv.transform(["charged twice, please refund"])).round(2))</code></pre>
+
+  <h2>4. Tune with Pipeline + GridSearchCV</h2>
+
+  <p>
+    Cross-validation splits the training data into equal parts (folds), here 5.
+    It trains on four, tests on the fifth, and repeats until each fold has been the test once.
+    <code>GridSearchCV</code> does this for every combination of settings and keeps the best one.
+  </p>
+  <p>
+    Tune the vectorizer and the model <em>together</em>, inside cross-validation.
+    Put the vectorizer in the <code>Pipeline</code>, which chains both steps into one object.
+    Each round then learns its vocabulary and word weights only from its own training part.
+    Otherwise words from the test fold would influence training, and the score would be too high (leakage).
+  </p>
+  <p>
+    In the code, <code>clf__C</code> means "the setting C of the step named clf".
+    A grid parameter can even be a whole model, so one search can compare model families.
+    Count the runs before you start. The grid below has 12 + 3 + 3 = 18 combinations. With 5 folds that is 90 training runs.
+    When classes are imbalanced, score with macro-F1, the average F1 across classes.
+    Small classes then count as much as big ones
+    (classification metrics, <a href="../n07-evaluation/classification-metrics.html">N7.2</a>).
+  </p>
+
+<pre><code>from sklearn.model_selection import GridSearchCV, StratifiedKFold
+from sklearn.pipeline import Pipeline
+
+pipe = Pipeline([
+    ("tfidf", TfidfVectorizer(sublinear_tf=True, min_df=2)),
+    ("clf", LogisticRegression(max_iter=3000)),
+])
+
+param_grid = [
+    {   # logistic regression (scikit-learn 1.10+: use "clf__alpha": [1, 0.25, 0.0625])
+        "tfidf__ngram_range": [(1, 1), (1, 2)],
+        "tfidf__max_df": [0.9, 1.0],
+        "clf": [LogisticRegression(max_iter=3000, solver="saga", class_weight="balanced")],
+        "clf__C": [1, 4, 16],
+    },
+    {   # linear SVM
+        "tfidf__ngram_range": [(1, 2)],
+        "clf": [LinearSVC(class_weight="balanced")],
+        "clf__C": [0.1, 0.5, 2],
+    },
+    {   # Complement NB
+        "tfidf__ngram_range": [(1, 2)],
+        "clf": [ComplementNB()],
+        "clf__alpha": [0.1, 0.3, 1.0],
+    },
+]
+
+search = GridSearchCV(pipe, param_grid, scoring="f1_macro", n_jobs=-1, verbose=1,
+                      cv=StratifiedKFold(n_splits=5, shuffle=True, random_state=0))
+search.fit(X_tr, y_tr)
+
+print(search.best_score_.round(3), search.best_params_)
+best = search.best_estimator_                      # refit on all of X_tr with the best params
+print(classification_report(y_te, best.predict(X_te), digits=3))
+# The test set is used exactly once, after the settings are chosen.</code></pre>
+
+  <h2>5. Read the coefficients</h2>
+
+  <p>
+    A linear model's score for a class is a sum of (feature value × weight).
+    You can therefore read the reasons for a decision from the weights, at two levels.
+  </p>
+  <ul>
+    <li><strong>For the whole model</strong> (global), the largest positive weights for a class are the terms that most indicate it.
+      This is a fast sanity check.
+      If "unsubscribe" is the top term for "billing", your labels or data have a problem.</li>
+    <li><strong>For one prediction</strong> (local), multiply the document's feature values by the weights.
+      You get each term's contribution to that prediction.
+      This is what a compliance reviewer or a support agent needs to see.</li>
+  </ul>
+
+<pre><code>import numpy as np
+
+vec = best.named_steps["tfidf"]
+clf = best.named_steps["clf"]                       # assume LogisticRegression won
+terms = vec.get_feature_names_out()
+
+# --- Global: top terms per class (3+ classes; with 2 classes, coef_ has one row, for classes_[1])
+for k, label in enumerate(clf.classes_):
+    w = clf.coef_[k]
+    top = np.argsort(w)[::-1][:8]
+    print(f"{label:&gt;10}: " + ", ".join(terms[top]))
+#    billing: refund, charged, invoice, charged twice, payment, card, debit, overcharged  (illustrative)
+
+# --- Local: why did THIS ticket get its label?
+def explain(text: str, n: int = 6) -&gt; list[tuple[str, float]]:
+    x = vec.transform([text]).tocsr()               # 1 x V sparse row
+    k = int(np.argmax(clf.predict_proba(x)))
+    contrib = x.data * clf.coef_[k, x.indices]      # value * weight, only for present terms
+    order = np.argsort(contrib)[::-1][:n]
+    return [(terms[x.indices[i]], round(float(contrib[i]), 3)) for i in order]
+
+print(explain("I was charged twice, please refund the duplicate payment"))
+# [('charged twice', 0.91), ('refund', 0.74), ('duplicate', 0.40), ...]   (illustrative)</code></pre>
+
+  <p>
+    For SVMs, read <code>coef_</code> the same way, on the inner <code>LinearSVC</code> before calibration.
+    For Naive Bayes, use <code>feature_log_prob_</code>.
+    If you need a standard tool, use <code>shap</code>, a library that explains predictions. Its <code>LinearExplainer</code> gives the same kind of per-term contributions, compared with an average prediction.
+  </p>
+
+  <h2>6. fastText supervised</h2>
+
+  <p>
+    fastText's classifier (Joulin et al., 2016) learns one vector (embedding) per word and per word pair, and averages them over the text.
+    A final linear layer with softmax turns the average into one probability per label.
+    It can also use <strong>pieces of words</strong> (character n-grams, set with <code>minn</code>/<code>maxn</code>).
+    With them, a typo or a new word form still shares most pieces with the correct word.
+    An unseen word still gets a vector built from its pieces.
+  </p>
+  <p>
+    It trains on millions of examples in minutes on a CPU.
+    It predicts a short text in microseconds.
+    A quantized model, with weights stored at lower precision, can be a few megabytes.
+    Accuracy is usually close to TF-IDF plus logistic regression, and sometimes better with lots of data.
+    Its <strong>autotune</strong> mode searches hyperparameters against a validation file within a time budget.
+    It can also aim for a given model size.
+  </p>
+  <p>
+    fastText reads a plain text file with the label at the start of each line.
+    The code writes that file, then shows both ways to train: with your own settings, and with autotune.
+  </p>
+
+<pre><code>import fasttext        # see N1.1: use a NumPy-2-compatible build such as fasttext-numpy2
+
+# --- Data format: one example per line, labels prefixed with __label__, no newlines in text
+def write_ft(path: str, texts, labels) -&gt; None:
+    with open(path, "w", encoding="utf-8") as f:
+        for t, y in zip(texts, labels):
+            f.write(f"__label__{y} {' '.join(t.split())}\n")
+
+# Autotune picks its settings on the validation file, so cut that file from the training data.
+# The test file is used once, at the end.
+X_fit, X_val, y_fit, y_val = train_test_split(X_tr, y_tr, test_size=0.15, stratify=y_tr, random_state=0)
+write_ft("ft/train.txt", X_fit, y_fit)
+write_ft("ft/valid.txt", X_val, y_val)
+write_ft("ft/test.txt", X_te, y_te)
+
+# --- Manual hyperparameters
+model = fasttext.train_supervised(
+    input="ft/train.txt", lr=0.5, epoch=25, wordNgrams=2, dim=100,
+    minn=2, maxn=5,                  # character n-gram sub-words
+    loss="softmax")                  # "ova" (one-vs-all) for multi-label
+
+# --- Or autotune: searches lr, epoch, wordNgrams, dim, ... for 10 minutes, targets a 2 MB model
+model = fasttext.train_supervised(
+    input="ft/train.txt", autotuneValidationFile="ft/valid.txt",
+    autotuneDuration=600, autotuneModelSize="2M")
+
+n, precision_at_1, recall_at_1 = model.test("ft/test.txt")     # rows that no choice was based on
+print(n, round(precision_at_1, 3))                             # one label per text: this is accuracy
+
+labels, probs = model.predict("charged twice please refund", k=2)
+print(labels, probs.round(3))       # ('__label__billing', '__label__account') [0.94 0.03]  (illustrative)
+
+model.save_model("models/ticket_ft.ftz")   # autotuned + quantized; plain models save as .bin
+# Without autotune, shrink manually:  model.quantize(input="ft/train.txt", retrain=True)</code></pre>
+
+  <p>
+    Why three files? Autotune tries many settings and keeps the ones that score best on the validation file.
+    Some of that win is luck on exactly those rows, so the validation score is too high.
+    Only a file that no choice was based on shows how the model does on new text.
+  </p>
+
+  <h2>7. Averaged static word vectors as features</h2>
+
+  <p>
+    Another cheap option averages pretrained static word vectors into one vector per text.
+    A static vector is the same for a word in every sentence.
+    You can download such vectors: GloVe, word2vec or fastText's <code>cc.en.300</code>.
+    You then train logistic regression on that dense vector.
+    It captures some synonyms that TF-IDF misses, such as "refund" near "reimbursement".
+  </p>
+  <p>
+    Averaging has costs.
+    It loses word order and negation. In a long text, many different words average out to a vector that says little.
+    On its own, it rarely beats TF-IDF on a supervised task.
+    It works best <em>concatenated</em> with TF-IDF, or for tiny datasets.
+    <strong>model2vec</strong> static models are a current, stronger version of the same idea.
+    They take a sentence-transformer, a neural model that turns sentences into vectors, and boil it down to one stored vector per token (distillation).
+    At prediction time the code only looks up and averages vectors, so it costs close to nothing.
+    The code shows both versions.
+  </p>
+
+<pre><code>import numpy as np
+from gensim.models import KeyedVectors
+from model2vec import StaticModel
+from sklearn.linear_model import LogisticRegression
+
+# --- Classic: average GloVe/word2vec/fastText vectors (gensim KeyedVectors format)
+kv = KeyedVectors.load("vectors/glove-wiki-gigaword-300.kv")
+
+def mean_vector(text: str) -&gt; np.ndarray:
+    words = [w for w in text.lower().split() if w in kv.key_to_index]
+    return np.mean(kv[words], axis=0) if words else np.zeros(kv.vector_size, dtype=np.float32)
+
+Xv_tr = np.vstack([mean_vector(t) for t in X_tr])
+
+# --- Modern: model2vec static embeddings, sub-millisecond on CPU
+m2v = StaticModel.from_pretrained("minishlab/potion-base-8M")
+Xm_tr = m2v.encode(list(X_tr))                     # shape (n, 256)
+Xm_te = m2v.encode(list(X_te))
+
+clf_vec = LogisticRegression(C=2.0, max_iter=2000, class_weight="balanced").fit(Xm_tr, y_tr)
+print(classification_report(y_te, clf_vec.predict(Xm_te), digits=3))</code></pre>
+
+  <h2>8. Gradient boosting on text features</h2>
+
+  <p>
+    Gradient boosting trains many small decision trees, each one correcting the errors of those before it.
+    Libraries such as LightGBM and XGBoost do this. They are usually the best choice for tabular data, so teams try them on TF-IDF too.
+    The result is usually equal or worse accuracy, slower training and a larger model.
+    The reason is how trees work.
+    A tree splits on one feature at a time.
+    Text evidence is spread thinly over thousands of sparse terms, each present in a small fraction of documents.
+    Trees need many splits to get close to what a linear model gets from one weighted sum.
+  </p>
+  <p>
+    Boosting is the right tool when text is <em>one input among many</em>.
+    Feed it a few strong features derived from the text, next to tabular features. For example:
+  </p>
+  <ul>
+    <li>text features: the probability from a linear text model, a sentiment score, the text length,</li>
+    <li>tabular features: customer tier, amount, account age.</li>
+  </ul>
+  <p>
+    The probability must be <strong>out-of-fold</strong>: predicted by a model that did not train on that row.
+    A model looks too good on rows it has already seen, and the trees would then trust it too much.
+    The code uses <code>cross_val_predict</code> for this.
+  </p>
+
+<pre><code>import lightgbm as lgb
+from sklearn.model_selection import cross_val_predict
+
+# 1) Text model -&gt; out-of-fold probabilities (never in-sample, or the booster overfits to them)
+text_model = make_pipeline(TfidfVectorizer(ngram_range=(1, 2), min_df=2, sublinear_tf=True),
+                           LogisticRegression(C=8.0, max_iter=3000))
+oof = cross_val_predict(text_model, df["text"], df["is_churn_risk"], cv=5, method="predict_proba")[:, 1]
+
+# 2) Stack with tabular features
+tab = df[["customer_tier", "order_value", "tickets_last_90d", "account_age_days"]].copy()
+tab["customer_tier"] = tab["customer_tier"].astype("category")
+tab["text_risk"] = oof
+tab["text_len"] = df["text"].str.len()
+
+booster = lgb.LGBMClassifier(n_estimators=400, learning_rate=0.05, num_leaves=31)
+booster.fit(tab, df["is_churn_risk"])
+print(dict(zip(tab.columns, booster.feature_importances_)))
+# At serving time: text_risk comes from text_model fitted on ALL training data.</code></pre>
+
+  <h2>9. How they compare</h2>
+
+  <p>
+    The table is qualitative.
+    It assumes a typical single-label task, such as ticket routing, with short to medium texts.
+    Real numbers depend on your data, so measure on your own gold set, a set of examples with hand-checked labels
+    (eval design, <a href="../n07-evaluation/eval-design-and-gold-sets.html">N7.1</a>).
+    Zero-shot in the last row means a prompt with no examples. Few-shot means a prompt with a few.
+  </p>
+
+  <table class="libs">
+    <tr><th>Approach</th><th>Labeled data needed</th><th>Training</th><th>Inference (CPU)</th><th>Accuracy ceiling</th><th>Interpretability</th></tr>
+    <tr><td>Complement NB + TF-IDF</td><td>Tens to hundreds per class</td><td>Seconds</td><td>Microseconds</td><td>Lowest. Good on short text and small data.</td><td>High</td></tr>
+    <tr><td>LogReg / linear SVM + TF-IDF</td><td>Hundreds to thousands per class</td><td>Seconds to minutes</td><td>Microseconds to well under 1 ms</td><td>Good. Strong on keyword-driven tasks.</td><td>High: per-term weights</td></tr>
+    <tr><td>fastText supervised</td><td>Thousands or more; best with millions</td><td>Minutes</td><td>Microseconds</td><td>Similar to LogReg. Better with big data and typos.</td><td>Medium</td></tr>
+    <tr><td>Static vectors / model2vec + LogReg</td><td>Hundreds or more</td><td>Seconds</td><td>Under a millisecond</td><td>Similar to TF-IDF. Better on synonyms.</td><td>Low to medium</td></tr>
+    <tr><td>Fine-tuned encoder (<a href="../n02-classification/fine-tuned-encoder-classifier.html">N2.4</a>)</td><td>Hundreds to thousands in total (SetFit, a method for small data: tens)</td><td>Minutes to hours on a GPU</td><td>Milliseconds to tens of ms. Less on a GPU or in the ONNX format.</td><td>High: handles context, negation, paraphrase</td><td>Low. You only get estimates of which words mattered.</td></tr>
+    <tr><td>LLM zero/few-shot (<a href="../n02-classification/zero-shot-nli-and-llm.html">N2.5</a>)</td><td>None to a few examples</td><td>None</td><td>Hundreds of ms to seconds, plus a cost per token</td><td>High on nuanced tasks. A fine-tuned encoder can beat it on narrow ones.</td><td>The model can write a reason, but it may not be the real one</td></tr>
+  </table>
+
+  <div class="keypoint callout">
+    <div class="co-head">When a classical model is the correct production answer</div>
+    <ul>
+      <li><strong>High throughput on CPU.</strong> A linear model handles thousands to tens of thousands of short texts per second per core.
+        The exact rate depends on text length and n-gram settings.</li>
+      <li><strong>Strict latency.</strong> Budgets of a millisecond or less, for example inside a request path or on a small device.</li>
+      <li><strong>Regulated or audited decisions.</strong> Every prediction must be explained in terms a reviewer can check.</li>
+      <li><strong>Very high volume.</strong> Scoring billions of documents in a batch job, where GPU cost would dominate.</li>
+      <li><strong>Keyword-driven tasks.</strong> The label mostly depends on which terms are present, and a fine-tuned encoder adds only a point or two.</li>
+      <li><strong>The first stage of a cascade.</strong> The cheap model answers what it is sure about. Only uncertain items go on to a transformer or an LLM
+        (intent router, <a href="../p3-end-to-end-systems/intent-router-with-llm-fallback.html">P3.7</a>).</li>
+    </ul>
+  </div>
+
+  <h2>10. Save, load and serve</h2>
+
+  <p>
+    Save the whole <code>Pipeline</code> (vectorizer plus model) as one artifact.
+    Never save the model alone. Its weights belong to numbered columns, and only the vectorizer knows which word each column stands for.
+    Three formats are common:
+  </p>
+  <ul>
+    <li><code>joblib</code> is the traditional format, but it uses pickle, Python's own object format.
+      Loading a pickle file can run any code hidden in it.
+      It also loads reliably only with the same scikit-learn version.</li>
+    <li><code>skops</code> stores the same objects in a safer format.
+      It refuses unknown types unless you explicitly trust them.
+      That matters when models move between teams or come from a registry.</li>
+    <li><code>skl2onnx</code> converts many pipelines, including <code>TfidfVectorizer</code>, to the Open Neural Network Exchange (ONNX) format.
+      ONNX Runtime then serves them from Java, C# or C++.
+      Check that predictions match on a test set.
+      When they differ, the usual cause is the regex that splits text into words.</li>
+  </ul>
+  <p>
+    The first block saves and loads the model in two formats. The second block is a small web service around it.
+    If the top probability is below the label's threshold, the service answers "unsure", so another system can take over.
+  </p>
+
+<pre><code>import joblib
+import sklearn
+import skops.io as sio
+
+# --- joblib: simple, but pickle-based. Only load files you produced yourself.
+joblib.dump(best, "models/ticket_router.joblib", compress=3)
+same = joblib.load("models/ticket_router.joblib")
+
+# --- skops: safe loading with an explicit list of trusted types
+sio.dump(best, "models/ticket_router.skops")
+unknown = sio.get_untrusted_types(file="models/ticket_router.skops")
+print(unknown)                     # review this list; numpy/sklearn types are trusted by default
+loaded = sio.load("models/ticket_router.skops", trusted=unknown)
+
+# --- Record what is needed to reproduce and load it
+meta = {"sklearn": sklearn.__version__, "clean_version": "2026.11.1",
+        "classes": list(best.classes_), "cv_f1_macro": float(search.best_score_)}</code></pre>
+
+<pre><code># service.py -- FastAPI, CPU only; run with several uvicorn workers
+import json
+import numpy as np
+import skops.io as sio
+from fastapi import FastAPI
+from pydantic import BaseModel
+from textprep import clean, CLEAN_VERSION
+
+TRUSTED_TYPES = json.load(open("models/trusted_types.json"))          # reviewed when the model was registered
+PIPE = sio.load("models/ticket_router.skops", trusted=TRUSTED_TYPES)
+THRESHOLDS = {"billing": 0.55, "shipping": 0.60, "technical": 0.50}   # tuned on validation (N2.6)
+
+app = FastAPI()
+
+class Ticket(BaseModel):
+    text: str
+
+@app.post("/route")
+def route(t: Ticket) -&gt; dict:
+    proba = PIPE.predict_proba([clean(t.text)])[0]
+    k = int(np.argmax(proba))
+    label, p = PIPE.classes_[k], float(proba[k])
+    if p &lt; THRESHOLDS.get(label, 0.5):
+        return {"label": "unsure", "p": p, "fallback": "encoder_or_llm"}
+    return {"label": label, "p": round(p, 3), "clean_version": CLEAN_VERSION}
+
+# Batch scoring is the same call on a list: PIPE.predict_proba(list_of_texts)</code></pre>
+
+  <h2>Libraries on this page</h2>
+
+  <table class="libs">
+    <tr><th>Library</th><th>What it does here</th><th>Alternative</th></tr>
+    <tr><td>scikit-learn</td><td>NB, LogisticRegression, LinearSVC, SGDClassifier, Pipeline, GridSearchCV, calibration</td><td>Spark ML (LogisticRegression, NaiveBayes) for training on a cluster</td></tr>
+    <tr><td>fasttext</td><td>Supervised classifier with sub-word n-grams, autotune and quantization</td><td>Vowpal Wabbit (a fast linear learner); floret (spaCy's fastText fork)</td></tr>
+    <tr><td>gensim, model2vec</td><td>Static word vectors and static sentence embeddings as features</td><td>sentence-transformers (vectors depend on the sentence; heavier)</td></tr>
+    <tr><td>lightgbm</td><td>Boosting on text-derived plus tabular features</td><td>XGBoost, CatBoost (has built-in text features)</td></tr>
+    <tr><td>skops, joblib</td><td>Save the fitted Pipeline</td><td>MLflow sklearn flavor (wraps these)</td></tr>
+    <tr><td>skl2onnx + onnxruntime</td><td>Export the Pipeline to ONNX for Java or C# serving</td><td>Reimplement the linear scoring in Java from exported weights</td></tr>
+    <tr><td>shap</td><td>Standard per-prediction attributions</td><td>Manual coefficient × value (shown above)</td></tr>
+    <tr><td>fastapi, pydantic</td><td>HTTP serving with request validation</td><td>Embedding the model in a batch Spark job</td></tr>
+  </table>
+
+  <h2>In production</h2>
+
+  <ul>
+    <li><strong>Footprint.</strong> A TF-IDF plus logistic regression pipeline is typically a few to a few hundred megabytes.
+      The vocabulary takes most of that space.
+      <code>min_df</code>, <code>max_features</code> or hashing shrink it.
+      A quantized fastText model can be a few MB.</li>
+    <li><strong>Latency.</strong> Most of the time goes into splitting text into words, not into the weighted sum.
+      Batch calls where you can.
+      In a request path, one prediction typically takes well under a millisecond on one core.
+      Measure with your own texts.</li>
+    <li><strong>Retraining is cheap, so do it often.</strong> Weekly or daily retrains on fresh labels are practical.
+      They keep the model up to date when the incoming text changes (drift).
+      A heavier model that is retrained rarely may fall behind
+      (monitoring drift, <a href="../p2-serving-text-models/monitoring-drift-and-feedback.html">P2.4</a>).</li>
+    <li><strong>Pin versions.</strong> scikit-learn objects are not guaranteed to load across versions.
+      The LogisticRegression settings also changed: version 1.10 removed <code>penalty</code> and deprecated <code>C</code> in favor of <code>alpha</code>.
+      Store the version with the artifact and test loading in Continuous Integration (CI).</li>
+    <li><strong>Keep it as a baseline even after you move on.</strong> When a fine-tuned encoder ships, keep the linear model's score in your evaluation report.
+      If the bigger model's lead suddenly shrinks after a data change, check the bigger model for a bug.</li>
+  </ul>
+
+  <div class="pitfall callout">
+    <div class="co-head">Pitfalls</div>
+    <p><strong>Vectorizer fitted outside cross-validation.</strong> Say you fit TF-IDF on all data and then run GridSearchCV on the matrix. The vocabulary and word weights then already contain information from the validation folds, and scores come out too high. Put the vectorizer in the Pipeline.</p>
+    <p><strong>Using a threshold on uncalibrated scores.</strong> Naive Bayes probabilities are too extreme, and SVM margins are not probabilities. Calibrate with <code>CalibratedClassifierCV</code> before you use a fixed threshold.</p>
+    <p><strong>Saving only the classifier.</strong> The model's columns mean nothing without the exact vectorizer. Save the whole Pipeline and the cleaning version together.</p>
+    <p><strong>Loading untrusted pickles.</strong> <code>joblib.load</code> on a file from elsewhere can execute code. Use skops with a reviewed list of trusted types, or load only from your own registry.</p>
+    <p><strong>Using boosting on raw TF-IDF.</strong> It is slower and rarely more accurate than a linear model. Use boosting to combine a text score with tabular features.</p>
+  </div>
+
+  <div class="xref callout">
+    <div class="co-head">Go deeper</div>
+    <ul>
+      <li><span class="trk">Part 1 · Foundations</span> <a href="../s1-foundations/classical-ml.html">Classical Machine Learning</a>: logistic regression, trees and boosting from first principles.</li>
+      <li><span class="trk">Part 1 · Foundations</span> <a href="../s1-foundations/when-to-use-ml.html">When to use ML</a>: the ladder from rules to classical ML, deep learning and LLMs.</li>
+      <li><span class="trk">Part 3 · Missing Middle</span> <a href="../m02-embeddings/word2vec-skip-gram.html">word2vec: Skip-Gram internals</a>: where static word vectors come from.</li>
+      <li><span class="trk">Interview Atlas</span> <a href="../../atlas/python/fastapi.html">FastAPI</a>: the serving framework used above.</li>
+    </ul>
+  </div>
+
+  <h2>If you remember one thing</h2>
+
+  <p>
+    TF-IDF plus logistic regression or a linear SVM, tuned as one Pipeline, is the baseline every text classifier must beat.
+    For high-volume, low-latency, CPU-only or audited decisions, it is often the model you ship.
+    Know its limit: it sees which words occur, not how they relate. It also cannot tell that two different words mean the same.
+    When you need more, keep it as the fast first stage in front of a heavier model.
+  </p>
+
+  <div class="interview">
+    <h2>Interview questions</h2>
+
+    <details>
+      <summary>You need a text classifier this week. What do you build first and why?</summary>
+      <div>
+        <p>I build a scikit-learn Pipeline of TfidfVectorizer and logistic regression or LinearSVC. The vectorizer uses single words and word pairs. It dampens repeated words (sublinear tf) and drops terms found in only one document (a min_df of 2). I tune it with GridSearchCV on macro-F1, with the same label mix in every fold (stratified). It trains in minutes on a CPU and gives a real number for how hard the task is. Its coefficients show whether the labels make sense. If the result is good enough and the task is keyword-driven, this may be what ships. If not, it is the baseline a fine-tuned encoder must beat, by enough to justify its cost.</p>
+      </div>
+    </details>
+
+    <details>
+      <summary>Multinomial versus Complement Naive Bayes: when would you use either?</summary>
+      <div>
+        <p>Both are counting models that train in one pass. Both do well with little data and short texts. Multinomial NB estimates each class's word distribution from that class's documents, so small classes get noisy estimates. Complement NB estimates from all the other classes' documents. Each estimate then uses much more data and holds up better under class imbalance. CNB usually beats MNB on text, so it is my default NB. Both give overconfident probabilities, so I calibrate before I apply a threshold.</p>
+      </div>
+    </details>
+
+    <details>
+      <summary>How do you explain a prediction from a TF-IDF + logistic regression model?</summary>
+      <div>
+        <p>The raw score (logit) for a class is a constant plus a sum over terms of TF-IDF value times class weight. Each term's contribution is therefore value times weight. Sorting the contributions shows which terms drove the decision, and in which direction. Globally, the largest weights per class show which terms indicate it. That is also a quick check for problems. If an email signature is a top term, the model learned from the template, not from the content. If a standard tool is required, SHAP's LinearExplainer gives the same breakdown relative to a baseline.</p>
+      </div>
+    </details>
+
+    <details>
+      <summary>Why is gradient boosting usually a poor choice on TF-IDF features, and where does it fit?</summary>
+      <div>
+        <p>Trees split on one feature at a time. Text evidence is spread across thousands of sparse terms, each weak on its own. A tree ensemble needs many splits to approximate a weighted sum that a linear model learns directly. It ends up slower, larger and usually no more accurate. Boosting fits when text is one signal among tabular features. I train a linear text model and use its probabilities as a feature. They must be out-of-fold, meaning predicted by a model that did not train on that row. LightGBM then combines that feature with numeric and categorical features.</p>
+      </div>
+    </details>
+
+    <details>
+      <summary>When is fastText a better choice than scikit-learn's linear models?</summary>
+      <div>
+        <p>I would pick fastText in three cases:</p>
+        <ul>
+          <li>The training set is very large, millions of examples or more, and I want fast training without a sparse matrix in memory.</li>
+          <li>The text is noisy, with typos and varied word forms, where character n-gram sub-words help.</li>
+          <li>I need a tiny model. A quantized fastText model can be a few megabytes.</li>
+        </ul>
+        <p>Autotune also makes hyperparameter search easy. The downsides are explanations that are harder to read and a harder installation. The official repository is archived, and the last wheel needs a workaround for NumPy 2.</p>
+      </div>
+    </details>
+
+    <details>
+      <summary>How do you persist and serve a scikit-learn text model safely?</summary>
+      <div>
+        <p>I save the entire Pipeline, vectorizer and model together, with skops. Loading then refuses unknown types unless I list them as trusted. In the registry I store the scikit-learn version, cleaning version, classes and evaluation score next to it. The service loads the Pipeline once at startup and applies the same cleaning function. It calls <code>predict_proba</code> and applies per-class thresholds tuned on validation data. Below threshold it returns "unsure", so a heavier model or a human can take over. For a Java service I would export to ONNX with skl2onnx and check that predictions match on a test set.</p>
+      </div>
+    </details>
+  </div>
+
+</main>
+<script src="../assets/js/manifest.js"></script>
+<script src="../assets/js/site.js"></script>
+</body>
+</html>

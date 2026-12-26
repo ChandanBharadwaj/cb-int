@@ -1,0 +1,699 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Vector DBs &amp; Embeddings — AI &amp; Machine Learning</title>
+  <meta name="description" content="How semantic search works: embeddings, similarity measures, HNSW and IVF indexes, smaller vectors, filters and pgvector, with commented code.">
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22>🧠</text></svg>">
+  <link rel="stylesheet" href="../assets/styles.css">
+  <link rel="stylesheet" href="../assets/css/chrome.css">
+  <link rel="stylesheet" href="../assets/viz/viz.css">
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/styles/github-dark.min.css">
+  <script defer src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js"></script>
+  <script defer src="../assets/js/manifest.js"></script>
+  <script defer src="../assets/js/site.js"></script>
+  <script defer src="../assets/js/page.js"></script>
+  <script src="../assets/viz/viz.js"></script>
+</head>
+<body data-page="a1-llm-applications/vector-databases">
+  <main id="main">
+    <h1>Vector DBs &amp; Embeddings</h1>
+    <p class="lede">
+      A vector database is the storage engine under semantic search and Retrieval-Augmented Generation (<a href="../glossary.html#rag">RAG</a>).
+      <a href="../glossary.html#embedding">Embeddings</a> turn meaning into points in space.
+      A vector database finds the nearest points among millions in milliseconds.
+      The rest works like the data infrastructure you already run, with one new operation: “find similar” instead of “find equal”.
+      You may already have one: the <code>pgvector</code> extension adds this to Postgres.
+      You have built the search by hand already: sentence vectors in Module M9, and an index inside a RAG pipeline in <a href="../m12-your-stack/rag-internals.html">RAG Internals (M12.1)</a>.
+      This page adds the design decisions for a product: which index type, which database, how much memory, and what filters and access rules do to the results.
+    </p>
+    <div class="prereq"><b>Read first</b> <a href="../m09-sentence-embeddings/from-tokens-to-a-sentence-vector.html">From Tokens to a Sentence Vector (M9.1)</a> <span>·</span> <a href="../m09-sentence-embeddings/embeddings-in-production.html">Embeddings in Production (M9.6)</a> <span>·</span> <a href="../m12-your-stack/rag-internals.html">RAG Internals (M12.1)</a></div>
+
+    <div class="callout ladder">
+      <div class="callout__title">Where this sits on the ladder</div>
+      <strong>Infrastructure, not a model.</strong> A vector index is cheap: it needs mostly <a href="../glossary.html#cpu">CPU</a> and RAM.
+      It powers features on rungs 2 to 4: semantic search, RAG retrieval, deduplication, recommendations, and clustering.
+      You can use it without any Large Language Model (<a href="../glossary.html#llm">LLM</a>) on top.
+      <div class="chips">
+        <span class="chip cpu">CPU + RAM</span>
+        <span class="chip cost">cheap at scale</span>
+        <span class="chip">similarity search</span>
+      </div>
+    </div>
+
+    <div class="keyterms" aria-label="Key terms on this page">
+      <div class="keyterms__title">Key terms on this page</div>
+      <dl>
+        <div><dt>Vector</dt><dd>A list of numbers. Here, each vector stands for the meaning of one piece of text.</dd></div>
+        <div><dt>Embedding</dt><dd>A vector made by a model so that similar meanings get similar numbers.</dd></div>
+        <div><dt>Cosine similarity</dt><dd>A score for how closely two vectors point in the same direction. 1 means the same direction.</dd></div>
+        <div><dt>Approximate Nearest Neighbor <span class="abbr">(ANN)</span></dt><dd>A fast search that finds almost all of the closest vectors, without checking every one.</dd></div>
+        <div><dt>Recall</dt><dd>Of the true closest vectors, the share that the search actually found.</dd></div>
+        <div><dt>Hierarchical Navigable Small World <span class="abbr">(HNSW)</span></dt><dd>An index that links each vector to its neighbors and walks those links to the answer.</dd></div>
+        <div><dt>Inverted File <span class="abbr">(IVF)</span></dt><dd>An index that sorts vectors into groups and searches only the closest groups.</dd></div>
+        <div><dt>pgvector</dt><dd>A Postgres extension that adds a vector column type, distance operators and both index types.</dd></div>
+        <div><dt>Quantization</dt><dd>Storing numbers with fewer bits. It saves memory and loses a little precision.</dd></div>
+        <div><dt>Metadata</dt><dd>Extra facts stored with each vector, such as customer, date or permissions.</dd></div>
+      </dl>
+    </div>
+
+    <nav class="toc" aria-label="On this page">
+      <div class="toc__title">On this page</div>
+      <ol>
+        <li><a href="#embeddings">Embeddings: similar meanings sit close together</a></li>
+        <li><a href="#similarity">Similarity metrics</a></li>
+        <li><a href="#ann">Why ANN, not brute force</a></li>
+        <li><a href="#indexes">HNSW vs IVF</a></li>
+        <li><a href="#pgvector">Vector search in Postgres (pgvector)</a></li>
+        <li><a href="#quant">Quantization &amp; dimensionality</a></li>
+        <li><a href="#metadata">Metadata filtering &amp; hybrid</a></li>
+        <li><a href="#qa">Interview Q&amp;A</a></li>
+        <li><a href="#code">Code: build &amp; query an index</a></li>
+      </ol>
+    </nav>
+
+    <!-- ===== Embeddings ===== -->
+    <aside class="depths" aria-label="Where else the course teaches this topic">
+      <p class="depths-title">Embeddings and vector search across the course</p>
+      <ul>
+        <li><span class="lvl">How it works</span><span><span class="what">How all-MiniLM turns a sentence into one vector, and how to choose a model:</span> <a href="../m09-sentence-embeddings/from-tokens-to-a-sentence-vector.html">From Tokens to a Sentence Vector (M9.1)</a>, <a href="../m09-sentence-embeddings/siamese-networks-sbert.html">Siamese Networks &amp; SBERT (M9.2)</a>, <a href="../m09-sentence-embeddings/contrastive-training-mnr.html">Contrastive Training &amp; MNR Loss (M9.3)</a>, <a href="../m09-sentence-embeddings/evaluating-and-tuning-embeddings.html">Evaluating &amp; Tuning Embeddings (M9.5)</a>, <a href="../m09-sentence-embeddings/embeddings-in-production.html">Embeddings in Production (M9.6)</a>, <a href="../m09-sentence-embeddings/embedding-models-and-choosing-a-family.html">Embedding Models &amp; Choosing a Family (M9.7)</a></span></li>
+        <li><span class="lvl">On a task</span><span><span class="what">Similarity and duplicate detection:</span> <a href="../n05-similarity-search/semantic-similarity-and-dedup.html">Semantic Similarity &amp; Dedup (N5.1)</a></span></li>
+        <li class="here"><span class="lvl">In an app</span><span><span class="what">Choosing and running a vector database:</span> <strong>this page</strong></span></li>
+        <li><span class="lvl">In production</span><span><span class="what">Search as a complete service:</span> <a href="../p3-end-to-end-systems/semantic-search.html">Semantic Product &amp; Knowledge Search (P3.4)</a></span></li>
+      </ul>
+    </aside>
+
+    <h2 id="embeddings">Embeddings: similar meanings sit close together</h2>
+    <p>
+      A short recap of Module M9. An <strong>embedding</strong> is a fixed-length list of numbers (a vector), typically 384–1536 long.
+      It represents the <em>meaning</em> of text, an image, or audio as a point in high-dimensional space.
+      The embedding model is trained so that <strong>things with similar meaning land near each other</strong>.
+      “How do I reset my password?” sits close to “I forgot my login”, though the only words they share are “I” and “my”.
+    </p>
+    <p>
+      A program needs this because SQL <code>LIKE</code> and keyword search compare letters. They cannot see that two different sentences ask for the same thing.
+      The catch: the numbers have no readable meaning. You cannot say what the 17th number stands for. You can only compare whole vectors.
+      You saw how a model learns to place texts this way in
+      <a href="../m09-sentence-embeddings/from-tokens-to-a-sentence-vector.html">From Tokens to a Sentence Vector (M9.1)</a> and
+      <a href="../m09-sentence-embeddings/contrastive-training-mnr.html">Contrastive Training &amp; MNR Loss (M9.3)</a>.
+    </p>
+
+    <div class="figure">
+      <svg viewBox="0 0 400 220" role="img" aria-label="Embedding space: related concepts cluster together; a query finds its nearest neighbors">
+        <rect x="10" y="10" width="380" height="200" rx="10" fill="none" stroke="var(--border,#2a3140)"/>
+        <!-- cluster 1: billing -->
+        <g fill="#7c8cff">
+          <circle cx="90" cy="60" r="6"/><circle cx="115" cy="80" r="6"/><circle cx="75" cy="95" r="6"/>
+        </g>
+        <text x="95" y="40" font-size="10" fill="#7c8cff" text-anchor="middle">billing</text>
+        <!-- cluster 2: login -->
+        <g fill="#38bdf8">
+          <circle cx="300" cy="150" r="6"/><circle cx="325" cy="130" r="6"/><circle cx="285" cy="175" r="6"/>
+        </g>
+        <text x="305" y="115" font-size="10" fill="#38bdf8" text-anchor="middle">login / auth</text>
+        <!-- cluster 3: shipping -->
+        <g fill="#3fb950">
+          <circle cx="300" cy="55" r="6"/><circle cx="320" cy="75" r="6"/>
+        </g>
+        <text x="315" y="40" font-size="10" fill="#3fb950" text-anchor="middle">shipping</text>
+        <!-- query point + neighbor links -->
+        <circle cx="305" cy="150" r="9" fill="none" stroke="#f0b429" stroke-width="2" class="anim-pulse"/>
+        <g stroke="#f0b429" stroke-width="1.4" class="anim-flow" fill="none">
+          <line x1="305" y1="150" x2="325" y2="130"/>
+          <line x1="305" y1="150" x2="285" y2="175"/>
+        </g>
+        <text x="200" y="205" text-anchor="middle" font-size="10" fill="var(--text-muted,#9aa7b8)">query (gold) → its nearest neighbors are the “login” cluster</text>
+      </svg>
+      <div class="figure__cap">Similar meanings cluster together. Search becomes “find the points nearest to the query’s embedding.” Nearness stands in for relevance.</div>
+    </div>
+
+    <div class="callout deeper">
+      <div class="callout__title">Choosing an embedding model</div>
+      A bigger model is not always better. Compare models on:
+      <ul>
+        <li><strong>Domain fit</strong>: general text, code, or legal.</li>
+        <li><strong>Dimensionality</strong>: more dimensions mean more storage and slower search.</li>
+        <li><strong>Context length</strong>: the longest text it can turn into one vector.</li>
+        <li><strong>Cost</strong>: run it locally or pay per API call.</li>
+      </ul>
+      Check the Massive Text Embedding Benchmark (MTEB) leaderboard, then test on <em>your</em> data.
+      A model with a high rank there can do worse on your own documents.
+      Most important: <strong>the same model must embed both documents and queries.</strong>
+      Each model has its own space, so vectors from two models cannot be compared, even when they have the same length.
+      A new model therefore means embedding every document again.
+      <a href="../m09-sentence-embeddings/embedding-models-and-choosing-a-family.html">Embedding Models &amp; Choosing a Family (M9.7)</a> compares the model families, and M9.6 shows how to change the model in a running system.
+    </div>
+
+    <!-- ===== Similarity ===== -->
+    <h2 id="similarity">Similarity metrics</h2>
+    <p>
+      A <strong>similarity metric</strong> turns two vectors into one number that says how alike they are. Three are in common use.
+      Two words first: the <strong>magnitude</strong> of a vector is its length as an arrow.
+      The <strong>dot product</strong> multiplies the two vectors position by position and adds the results.
+      <a href="../m01-math/dot-product-similarity.html">Dot Product: Measuring Similarity (M1.2)</a> worked through both by hand.
+      Here the question is which metric to set in the database.
+    </p>
+    <div class="tablewrap">
+      <table>
+        <thead><tr><th>Metric</th><th>Measures</th><th>Use when</th></tr></thead>
+        <tbody>
+          <tr><td><strong>Cosine similarity</strong></td><td>Angle between vectors (ignores magnitude)</td><td>The default for text embeddings</td></tr>
+          <tr><td><strong>Dot product</strong></td><td>Angle <em>and</em> magnitude</td><td>Vectors are scaled to length 1 (then it equals cosine and is cheaper), or the model was trained for dot product</td></tr>
+          <tr><td><strong>Euclidean (L2)</strong></td><td>Straight-line distance</td><td>The model was trained for it, or the numbers are real distances, such as map positions</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>The example uses made-up vectors with three numbers, so you can check the sums by hand:</p>
+    <div class="codewrap">
+      <div class="codewrap__bar"><span class="codewrap__lang">python</span><span>three similarity metrics on three small vectors</span><button class="copybtn" type="button">Copy</button></div>
+<pre data-run><code class="language-python">import numpy as np
+
+reset  = np.array([0.9, 0.1, 0.2])   # "How do I reset my password?"
+login  = np.array([1.6, 0.4, 0.2])   # "I forgot my login" (a longer vector)
+refund = np.array([0.1, 0.9, 0.3])   # "Can I get my money back?"
+
+def cosine(a, b):
+    return a @ b / (np.linalg.norm(a) * np.linalg.norm(b))    # @ is the dot product
+
+print("reset vs login :", round(cosine(reset, login), 2))
+print("reset vs refund:", round(cosine(reset, refund), 2))
+#&gt; reset vs login : 0.99
+#&gt; reset vs refund: 0.27
+
+unit = lambda v: v / np.linalg.norm(v)       # scale a vector to length 1
+a, b = unit(reset), unit(login)
+print("dot product    :", round(a @ b, 2))   # now the same as cosine
+print("squared L2     :", round(((a - b) ** 2).sum(), 3), "=", round(2 - 2 * (a @ b), 3))
+#&gt; dot product    : 0.99
+#&gt; squared L2     : 0.027 = 0.027
+</code></pre>
+    </div>
+    <div class="callout warn">
+      <div class="callout__title">The normalization shortcut</div>
+      If you scale every vector to length 1 (<strong>L2-normalize</strong>), cosine similarity and dot product give the same ranking.
+      A dot product is cheaper to compute. So most pipelines normalize once at index time and use dot product afterward.
+      L2 distance gives that ranking too: the last line of the code shows that squared L2 is 2 − 2 × the dot product.
+      The bug appears when you skip the normalization. Then dot product and L2 also react to vector length.
+      Nothing errors, but the ranking differs from the one the model was trained for, and recall drops.
+    </div>
+
+    <!-- ===== ANN ===== -->
+    <h2 id="ann">Why ANN, not brute force</h2>
+    <p>
+      Comparing a query against every vector is called <strong>exact</strong> or flat search. It costs
+      <code>O(n·d)</code> per query: the number of vectors n times the numbers per vector d.
+      For 1 million vectors of 768 numbers, that is 768 million multiplications and 3 GB of memory to read, for one question.
+      On a few CPU cores this takes about 50–100 ms. Up to about 100,000 vectors it takes a few milliseconds, and you need no index.
+    </p>
+    <p>
+      <strong>Approximate Nearest Neighbor (<a href="../glossary.html#ann">ANN</a>)</strong> indexes compare the query with a small part of the vectors, often 1% or less.
+      In exchange, they give up a little recall. With common settings they find ~95–99% of the true neighbors, in around a millisecond when the index is in memory.
+    </p>
+    <p>
+      Recall is easy to measure. Run 200 real queries twice: once exact, once with the index.
+      If the exact top 10 and the index top 10 share 9 results, recall for that query is 0.9. Average over all queries.
+      This tradeoff between recall and speed is the main setting of every vector database.
+    </p>
+
+    <!-- ===== Indexes ===== -->
+    <h2 id="indexes">HNSW vs IVF: the two common index types</h2>
+    <p>
+      M12.1 introduced HNSW as the graph behind fast vector search. This section puts it next to the second common index type and names the settings that you tune.
+    </p>
+    <p>
+      <strong>HNSW is a graph.</strong> Each vector is a node, linked to a few of its nearest neighbors (<code>M</code> links, often 16).
+      A search starts at one node. It moves to whichever linked neighbor is closest to the query, and repeats until no neighbor is closer.
+      Starting far away would take many small steps. So a few nodes also appear in upper layers, where links are long.
+      The search starts at the top and goes down one layer each time it cannot get closer.
+    </p>
+    <div class="figure">
+      <svg viewBox="0 0 420 180" role="img" aria-label="HNSW: a layered navigable small-world graph traversed from a coarse top layer down to the base">
+        <text x="210" y="16" text-anchor="middle" font-size="11" fill="var(--text-muted,#9aa7b8)">HNSW: hop through a graph, coarse → fine</text>
+        <!-- top layer (sparse) -->
+        <g stroke="#7c8cff" stroke-width="1" fill="#7c8cff">
+          <line x1="60" y1="45" x2="200" y2="45"/><line x1="200" y1="45" x2="340" y2="45"/>
+          <circle cx="60" cy="45" r="5"/><circle cx="200" cy="45" r="5"/><circle cx="340" cy="45" r="5"/>
+        </g>
+        <text x="8" y="49" font-size="9" fill="var(--text-muted,#9aa7b8)">layer 2</text>
+        <!-- mid layer -->
+        <g stroke="#38bdf8" stroke-width="1" fill="#38bdf8" opacity="0.85">
+          <line x1="60" y1="95" x2="130" y2="95"/><line x1="130" y1="95" x2="200" y2="95"/><line x1="200" y1="95" x2="270" y2="95"/><line x1="270" y1="95" x2="340" y2="95"/>
+          <circle cx="60" cy="95" r="4"/><circle cx="130" cy="95" r="4"/><circle cx="200" cy="95" r="4"/><circle cx="270" cy="95" r="4"/><circle cx="340" cy="95" r="4"/>
+        </g>
+        <text x="8" y="99" font-size="9" fill="var(--text-muted,#9aa7b8)">layer 1</text>
+        <!-- base layer (dense) -->
+        <g stroke="var(--border-strong,#3a4457)" stroke-width="0.8" fill="var(--text-muted,#9aa7b8)">
+          <line x1="50" y1="150" x2="110" y2="150"/><line x1="110" y1="150" x2="170" y2="150"/><line x1="170" y1="150" x2="230" y2="150"/><line x1="230" y1="150" x2="290" y2="150"/><line x1="290" y1="150" x2="350" y2="150"/>
+          <circle cx="50" cy="150" r="3"/><circle cx="110" cy="150" r="3"/><circle cx="170" cy="150" r="3"/><circle cx="230" cy="150" r="3"/><circle cx="290" cy="150" r="3"/><circle cx="350" cy="150" r="3"/>
+        </g>
+        <text x="8" y="154" font-size="9" fill="var(--text-muted,#9aa7b8)">layer 0</text>
+        <!-- descent arrows -->
+        <g stroke="#f0b429" stroke-width="1.6" class="anim-flow" fill="none">
+          <line x1="200" y1="50" x2="200" y2="90"/><line x1="200" y1="100" x2="270" y2="146"/>
+        </g>
+      </svg>
+      <div class="figure__cap">Hierarchical Navigable Small World (<a href="../glossary.html#hnsw">HNSW</a>) search walks a multi-layer graph. It takes a few big jumps in the sparse top layers and small steps in the dense bottom layer. It reaches the right neighborhood in roughly logarithmic time.</div>
+    </div>
+    <p>
+      One query-time setting decides the quality: <code>ef_search</code>, the number of best candidates the search keeps while it walks.
+      With 40 candidates it can miss a neighbor that it finds with 200, but it does more comparisons.
+    </p>
+    <p>
+      <strong>IVF is a set of groups.</strong> Inverted File (<a href="../glossary.html#ivf">IVF</a>) first runs k-means, a method that finds groups of nearby points
+      (see <a href="../s1-foundations/classical-ml.html">Classical Machine Learning</a>).
+      Each group has a center and a list of its vectors. A query is compared with all centers first, then only with the vectors in the closest groups.
+      The number of groups it opens is called <code>nprobe</code>, or probes. It works like a library: find the right shelf, then read only the titles on that shelf.
+    </p>
+    <p>
+      The weak point is the border between two groups. A true neighbor may sit in the group next door, which the search did not open.
+      The chart shows this on simulated points with two numbers each:
+    </p>
+    <div class="viz" id="ivf" data-viz="ivf"></div>
+    <p>
+      Real vectors have hundreds of numbers, so a query lies near many borders at once and needs more probes.
+      Here is the same index in 32 dimensions, in about 25 lines:
+    </p>
+    <div class="codewrap">
+      <div class="codewrap__bar"><span class="codewrap__lang">python</span><span>an IVF index from scratch: recall for four nprobe values</span><button class="copybtn" type="button">Copy</button></div>
+<pre data-run><code class="language-python">import numpy as np
+from sklearn.cluster import KMeans
+
+rng = np.random.default_rng(0)
+centers = rng.normal(size=(100, 32))
+X = centers[rng.integers(0, 100, 20_000)] + rng.normal(0, 1.1, (20_000, 32))    # stored vectors
+Q = X[rng.choice(20_000, 200, replace=False)] + rng.normal(0, 0.3, (200, 32))   # 200 queries
+
+def top10(q, rows):                                  # exact search inside the given rows
+    d = ((X[rows] - q) ** 2).sum(axis=1)
+    return rows[np.argsort(d)[:10]]
+
+truth = [set(top10(q, np.arange(len(X)))) for q in Q]    # the real 10 nearest
+
+# Build: find 100 centers. Each vector goes into the list of its closest center.
+km = KMeans(100, n_init=1, random_state=0).fit(X)
+lists = [np.where(km.labels_ == c)[0] for c in range(100)]
+
+for nprobe in (1, 5, 20, 100):
+    recall = compared = 0
+    for q, t in zip(Q, truth):
+        closest = np.argsort(((km.cluster_centers_ - q) ** 2).sum(axis=1))[:nprobe]
+        rows = np.concatenate([lists[c] for c in closest])
+        recall += len(t &amp; set(top10(q, rows))) / 10 / len(Q)
+        compared += len(rows) / len(Q)
+    print(f"nprobe={nprobe:&lt;3} recall={recall:.2f}  vectors compared={compared:,.0f}")
+#&gt; nprobe=1   recall=0.79  vectors compared=208
+#&gt; nprobe=5   recall=0.92  vectors compared=1,044
+#&gt; nprobe=20  recall=0.99  vectors compared=4,260
+#&gt; nprobe=100 recall=1.00  vectors compared=20,000
+</code></pre>
+    </div>
+
+    <div class="ig" role="group" aria-label="Flat search, HNSW and IVF compared">
+      <p class="ig-title">Three ways to search the same vectors</p>
+      <div class="ig-cards">
+        <div class="ig-card t-3"><div class="ig-h"><i class="ig-i i-search" aria-hidden="true"></i>Flat (no index)</div>
+          <ul><li>Compares with every vector.</li><li><strong>Good for:</strong> up to ~100,000 vectors, and for measuring the recall of the other two.</li><li><strong>Catch:</strong> time grows with every row you add.</li></ul></div>
+        <div class="ig-card t-1"><div class="ig-h"><i class="ig-i i-layers" aria-hidden="true"></i>HNSW</div>
+          <ul><li>Walks a graph of neighbors.</li><li><strong>Good for:</strong> most cases. High recall, fast, accepts new rows at any time.</li><li><strong>Catch:</strong> slow to build, and the graph needs extra memory.</li></ul></div>
+        <div class="ig-card t-2"><div class="ig-h"><i class="ig-i i-split" aria-hidden="true"></i>IVF</div>
+          <ul><li>Opens only the closest groups.</li><li><strong>Good for:</strong> very large sets that change little. Small and quick to build.</li><li><strong>Catch:</strong> lower recall at the same speed. Groups go out of date when the data changes.</li></ul></div>
+      </div>
+    </div>
+    <p>
+      For a picture of the layers in motion, go back to the animation in <a href="../m12-your-stack/rag-internals.html">RAG Internals (M12.1)</a>.
+      <a href="../m09-sentence-embeddings/embeddings-in-production.html">Embeddings in Production (M9.6)</a> explains how to choose the settings.
+    </p>
+
+    <!-- ===== pgvector ===== -->
+    <h2 id="pgvector">Vector search in Postgres (pgvector)</h2>
+    <p>
+      <strong>pgvector</strong> is an open-source Postgres extension. It adds a <code>vector</code> column type, distance operators and both index types.
+      Your vectors then live next to your other columns. Transactions, joins, backups and permissions work as before.
+    </p>
+    <div class="codewrap">
+      <div class="codewrap__bar"><span class="codewrap__lang">sql</span><span>table, insert and index</span><button class="copybtn" type="button">Copy</button></div>
+<pre data-lang="sql"><code class="language-sql">CREATE EXTENSION IF NOT EXISTS vector;
+
+-- One row per chunk: a short piece of a document
+CREATE TABLE chunk (
+  id         bigserial PRIMARY KEY,
+  tenant_id  int  NOT NULL,            -- the customer who owns this text
+  created_at date NOT NULL,
+  content    text NOT NULL,
+  embedding  vector(384) NOT NULL      -- 384 = output length of the embedding model
+);
+
+-- Your program calls the embedding model and sends the vector as text: '[0.12,-0.03,...]'
+INSERT INTO chunk (tenant_id, created_at, content, embedding)
+VALUES ($1, $2, $3, $4::vector);
+
+-- Load the rows first, then build the index. That is much faster than the other way round.
+CREATE INDEX chunk_embedding_hnsw ON chunk
+  USING hnsw (embedding vector_cosine_ops)
+  WITH (m = 16, ef_construction = 64);   -- the defaults, written out
+
+CREATE INDEX chunk_tenant ON chunk (tenant_id);
+</code></pre>
+    </div>
+    <p>
+      The search is an ordinary query. <code>&lt;=&gt;</code> is the cosine <em>distance</em> operator: 0 means the same direction, so smaller is better.
+      Similarity is 1 minus the distance.
+    </p>
+    <div class="codewrap">
+      <div class="codewrap__bar"><span class="codewrap__lang">sql</span><span>the five closest chunks of one customer</span><button class="copybtn" type="button">Copy</button></div>
+<pre data-lang="sql"><code class="language-sql">BEGIN;
+SET LOCAL hnsw.ef_search = 100;                   -- candidates to keep. The default is 40
+SET LOCAL hnsw.iterative_scan = strict_order;     -- keep searching until LIMIT is filled
+
+SELECT id, content, 1 - (embedding &lt;=&gt; $1::vector) AS similarity
+FROM chunk
+WHERE tenant_id = $2                              -- from the login session, not the prompt
+  AND created_at &gt;= date '2026-01-01'
+ORDER BY embedding &lt;=&gt; $1::vector                 -- only this form can use the index
+LIMIT 5;
+COMMIT;
+</code></pre>
+    </div>
+    <p>Four details cause most of the trouble:</p>
+    <ul>
+      <li><strong>The operator must match the index.</strong> <code>vector_cosine_ops</code> serves <code>&lt;=&gt;</code>.
+        L2 distance is <code>&lt;-&gt;</code> with <code>vector_l2_ops</code>. Negative inner product is <code>&lt;#&gt;</code> with <code>vector_ip_ops</code>.
+        With the wrong pair, Postgres reads the whole table and gives no error. <code>EXPLAIN</code> shows it.</li>
+      <li><strong>Order by the distance itself.</strong> <code>ORDER BY similarity DESC</code> returns the same rows but cannot use the index.</li>
+      <li><strong>Index limits.</strong> A <code>vector</code> column can have at most 2,000 dimensions in an HNSW or IVF index.
+        For a 3,072-dimension model, use <code>halfvec</code> (16-bit numbers, up to 4,000 dimensions).</li>
+      <li><strong>IVF works too:</strong> <code>USING ivfflat (embedding vector_cosine_ops) WITH (lists = 1000)</code>.
+        The pgvector advice is rows / 1000 lists up to 1 million rows, and <code>SET ivfflat.probes</code> to about √lists.
+        The default is 1 probe. Build it after loading, because the groups come from the rows that exist at that moment.</li>
+    </ul>
+    <div class="ig" role="group" aria-label="Where to store vectors: Postgres or a separate system">
+      <p class="ig-title">Where should the vectors live?</p>
+      <ul class="ig-decide">
+        <li><div><div class="ig-h">Your data is already in Postgres</div><div class="ig-d">Up to a few million vectors, normal web traffic.</div></div><span class="ig-pick t-good"><i class="ig-i i-data" aria-hidden="true"></i>pgvector</span></li>
+        <li><div><div class="ig-h">Under ~100,000 vectors that rarely change</div><div class="ig-d">For example the documentation of one product.</div></div><span class="ig-pick t-3"><i class="ig-i i-search" aria-hidden="true"></i>Flat search, no index</span></li>
+        <li><div><div class="ig-h">You already run Elasticsearch or OpenSearch</div><div class="ig-d">You want keyword and vector search in one query.</div></div><span class="ig-pick t-1"><i class="ig-i i-layers" aria-hidden="true"></i>Its vector field</span></li>
+        <li><div><div class="ig-h">Tens of millions of vectors, or strict filters at high load</div><div class="ig-d">The index no longer fits in the memory of your main database.</div></div><span class="ig-pick t-2"><i class="ig-i i-split" aria-hidden="true"></i>A dedicated system, e.g. Qdrant or Milvus</span></li>
+      </ul>
+      <p class="ig-note">The sizes are rough guides. Measure with your own data before you add a second system to operate.</p>
+    </div>
+    <p>
+      <a href="../m12-your-stack/reranking-and-retrieval-quality.html">Hybrid Search, Re-ranking &amp; Retrieval Quality (M12.2)</a> showed what to do with these rows next: merge them with keyword results and re-rank them.
+      More SQL: <a href="../../atlas/sql/pgvector-similarity-search.html">pgvector &amp; similarity search</a> covers the database side.
+    </p>
+
+    <!-- ===== Quantization ===== -->
+    <h2 id="quant">Quantization &amp; dimensionality</h2>
+    <p>
+      An index is fast only while it fits in memory. Millions of float32 vectors (4 bytes per number) use a lot of it: 1M × 768 dims × 4 bytes ≈ 3 GB.
+      Ten million chunks need 30 GB before the graph is added. There are two ways to shrink this:
+    </p>
+    <ul>
+      <li><strong><a href="../glossary.html#quantization">Quantization</a></strong>: store vectors in lower precision.
+        <strong>Scalar</strong> quantization (float32→int8) makes vectors ~4× smaller with a small recall loss.
+        <strong>Binary</strong> quantization keeps one bit per number: is it positive or negative? That is 32× smaller and much less exact.
+        <strong>Product Quantization (PQ)</strong> cuts each vector into short pieces and stores, for each piece, the number of the most similar entry in a small table.
+        It compresses much more than int8, for billion-vector collections, with a larger recall loss.</li>
+      <li><strong>Dimensionality</strong>: fewer dimensions mean less storage and faster search.
+        Some models (Matryoshka embeddings) let you <em>cut off</em> trailing dimensions while losing quality gradually.</li>
+    </ul>
+    <div class="ig" role="group" aria-label="Memory for one million vectors in four number formats">
+      <p class="ig-title">One million vectors with 768 numbers each</p>
+      <div class="ig-bars">
+        <div class="ig-bar" style="--v:100"><span>float32, 4 bytes per number (<code>vector</code>)</span><b>3.07 GB</b></div>
+        <div class="ig-bar" style="--v:50"><span>float16, 2 bytes per number (<code>halfvec</code>)</span><b>1.54 GB</b></div>
+        <div class="ig-bar" style="--v:25"><span>int8, 1 byte per number</span><b>0.77 GB</b></div>
+        <div class="ig-bar" style="--v:3.1"><span>binary, 1 bit per number</span><b>0.10 GB</b></div>
+      </div>
+      <p class="ig-note">Vectors only. The links of an HNSW graph add roughly 0.15 GB per million vectors with M = 16.</p>
+    </div>
+    <p>
+      Precision that is lost can often be recovered with <strong>rescoring</strong>. Search the small vectors for the best 200 candidates.
+      Then sort those 200 again with their full float32 vectors. The slow, exact comparison runs 200 times instead of a million times.
+      In Postgres, start with <code>halfvec</code>. It halves the size, and the recall loss is usually too small to measure.
+      M9.6 measured the recall loss for int8 and binary on an example.
+    </p>
+
+    <!-- ===== Metadata ===== -->
+    <h2 id="metadata">Metadata filtering &amp; hybrid</h2>
+    <p>
+      Most real searches need more than similarity. You attach <strong>metadata</strong> to each vector: tenant, date, document type, permissions.
+      Then you filter on it, for example “nearest chunks <em>from this customer, newer than January, that this user may read</em>.”
+      This is also how you enforce <strong>multi-tenancy and access control</strong> in a shared index.
+      Without it, one customer’s data shows up in another customer’s results.
+      You can also combine vector results with keyword results for <strong>hybrid search</strong>.
+      M12.1 introduced both filters and hybrid search, and M12.2 merged the two result lists.
+      This section is about what a filter does inside a real database.
+    </p>
+    <div class="callout warn">
+      <div class="callout__title">Filters can break ANN recall</div>
+      A strict metadata filter on an approximate graph can remove the neighbors the search walks through.
+      Recall then drops sharply, and you may get fewer than <code>k</code> results, the number you asked for.
+      The <a href="#metadata-numbers">example below</a> shows this in numbers.
+      Test recall <em>with</em> your filters applied, not only without them.
+    </div>
+    <h3 id="metadata-numbers">What a filter does to the results</h3>
+    <p>
+      In pgvector the filter runs <em>after</em> the index scan. The index returns 40 candidates (the default <code>ef_search</code>), and then <code>WHERE</code> removes the wrong ones.
+      Suppose a customer owns 1% of the rows. Of 40 candidates, about 0.4 belong to this customer.
+      A test with 20,000 simulated vectors asked for the 10 nearest rows of a customer with 1% of the data:
+    </p>
+    <div class="tablewrap">
+      <table>
+        <thead><tr><th>Setting</th><th>Rows returned (10 wanted)</th></tr></thead>
+        <tbody>
+          <tr><td><code>hnsw.iterative_scan = off</code> (the default)</td><td>1.3 on average (one of them is the row whose vector was the query)</td></tr>
+          <tr><td><code>hnsw.iterative_scan = strict_order</code> or <code>relaxed_order</code></td><td>10</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>There are three ways to handle a filter. Which one fits depends on how many rows pass it:</p>
+    <ul>
+      <li><strong>Few rows pass</strong> (a small customer, some thousand rows): filter first with a normal index on <code>tenant_id</code>, then compare with every remaining row. The result is exact.
+        The Postgres planner can choose this by itself if that index exists. In the test above it did, once the index was there.</li>
+      <li><strong>A medium share passes:</strong> search the vector index and keep going until enough rows pass. This is <code>iterative_scan</code>, available since pgvector 0.8.
+        It gives up after <code>hnsw.max_scan_tuples</code> rows (20,000 by default), so a very rare value can still return too few.</li>
+      <li><strong>The filter is always the same column:</strong> give each value its own index, with table partitions per customer or a partial index
+        (<code>CREATE INDEX ... WHERE tenant_id = 42</code>).</li>
+    </ul>
+
+    <!-- ===== Q&A ===== -->
+    <h2 id="qa">Interview Q&amp;A</h2>
+
+    <details class="qa">
+      <summary class="qa__q"><span class="badge core">core</span>What is a vector database and why not use Postgres?</summary>
+      <div class="qa__a">
+        <p>
+          A vector database stores embeddings and answers <em>nearest-neighbor</em> queries fast, using ANN indexes (HNSW, IVF).
+          A regular database is built for exact matches and range queries.
+          Scanning millions of vectors for similarity on every request is too slow.
+          However, the <code>pgvector</code> extension adds ANN indexes to Postgres and works well up to millions of vectors.
+          Filters, joins, transactions and backups stay in one place.
+          So Postgres with pgvector is often the right, cheaper answer before a dedicated system.
+          I would move to one when the index outgrows the database's memory, or when search load slows down the main application.
+        </p>
+      </div>
+    </details>
+
+    <details class="qa">
+      <summary class="qa__q"><span class="badge trap">trap</span>Cosine vs dot product — does it matter?</summary>
+      <div class="qa__a">
+        <p>
+          Cosine measures angle only. Dot product also includes magnitude.
+          If your vectors are L2-normalized, both give identical rankings, and dot product is cheaper.
+          So pipelines normalize once and use dot product.
+          L2 distance gives that ranking too on normalized vectors.
+          The bug to avoid: vectors that are not normalized, searched with dot product or L2, when the model was trained for cosine.
+          No error appears, but recall drops.
+        </p>
+      </div>
+    </details>
+
+    <details class="qa">
+      <summary class="qa__q"><span class="badge senior">senior</span>Explain the recall-vs-latency tradeoff in ANN indexes.</summary>
+      <div class="qa__a">
+        <p>
+          ANN is approximate on purpose. It skips most of the space to be fast, so it sometimes misses a true nearest neighbor.
+          Index parameters control the tradeoff.
+          For HNSW, higher <code>ef_search</code> (how many candidates the search keeps) or <code>M</code> (how many links each vector has) explores more of the graph: better recall, but more latency, and for <code>M</code> also more memory.
+          For IVF, a higher <code>nprobe</code> searches more clusters: better recall, slower search.
+          You tune these to hit a target recall (say 98%) within your latency target.
+          Every setting trades one for the other.
+        </p>
+      </div>
+    </details>
+
+    <details class="qa">
+      <summary class="qa__q"><span class="badge senior">senior</span>How do you do access control in a shared vector index?</summary>
+      <div class="qa__a">
+        <p>
+          Store authorization metadata with each vector: tenant id, allowed roles, document Access Control Lists (ACLs).
+          Apply it as a filter at query time, so users only retrieve chunks they may see.
+          For strict isolation, give each tenant its own namespace or collection.
+          The risk to name: naive filtering on an approximate index can lower recall, so measure recall with the filters applied.
+          Never rely on the LLM prompt to enforce permissions.
+        </p>
+      </div>
+    </details>
+
+    <details class="qa">
+      <summary class="qa__q"><span class="badge core">core</span>When would you quantize your vectors?</summary>
+      <div class="qa__a">
+        <p>
+          Quantize when memory or cost is the bottleneck.
+          Scalar quantization (int8) cuts storage ~4× with a small recall loss, a good default at scale.
+          Product quantization compresses much further for billion-vector collections, with a larger recall loss.
+          Below a few million vectors you rarely need it: full precision is fine and simpler.
+          Measure recall before and after you quantize.
+        </p>
+      </div>
+    </details>
+
+    <!-- ===== Code ===== -->
+    <h2 id="code">Code: build &amp; query a vector index</h2>
+    <p>
+      This builds a real ANN index with FAISS (Facebook AI Similarity Search) in three steps: embed, add, search.
+      FAISS is a library, not a database: the index lives in the memory of your process.
+      The code also normalizes vectors, so inner product (another name for the dot product) equals cosine similarity.
+      This is the engine behind the retrieve step of the RAG pipeline you built in M12.1.
+    </p>
+
+    <div class="codewrap">
+      <div class="codewrap__bar"><span class="codewrap__lang">python</span><span>build an HNSW index and query it (FAISS)</span><button class="copybtn" type="button">Copy</button></div>
+<pre><code class="language-python"># A vector index in memory with FAISS.
+# pip install faiss-cpu sentence-transformers numpy
+import faiss
+import numpy as np
+from sentence_transformers import SentenceTransformer
+
+docs = [
+    "How do I reset my password?",
+    "Our refund policy lasts 30 days.",
+    "Login fails with a 403 error.",
+    "The Pro plan includes 10 seats.",
+]
+
+model = SentenceTransformer("all-MiniLM-L6-v2")
+# normalize_embeddings=True -> unit vectors, so INNER PRODUCT == cosine similarity.
+vecs = model.encode(docs, normalize_embeddings=True).astype("float32")
+dim = vecs.shape[1]                       # 384 for this model
+
+# --- Build an HNSW index (good recall/speed default) ------------------------
+# 32 = M, the links per vector. Higher means better recall and more memory.
+index = faiss.IndexHNSWFlat(dim, 32, faiss.METRIC_INNER_PRODUCT)
+index.hnsw.efConstruction = 200           # candidates checked per insert (build time)
+index.hnsw.efSearch = 64                  # candidates kept per query (search time)
+index.add(vecs)                           # index now holds all document vectors
+
+# --- Query ------------------------------------------------------------------
+def search(query: str, k: int = 2):
+    q = model.encode([query], normalize_embeddings=True).astype("float32")  # SAME model!
+    scores, ids = index.search(q, k)      # returns (similarities, indices)
+    return [(docs[i], float(s)) for i, s in zip(ids[0], scores[0])]
+
+for doc, score in search("I can't log in"):
+    print(f"{score:.3f}  {doc}")
+# 0.616  Login fails with a 403 error.
+# 0.530  How do I reset my password?
+# "log in" and "Login fails" match by meaning. The other two documents score below 0.04.
+
+# In production you also need metadata filters, storage on disk, updates and deletes.
+# A database such as Postgres with pgvector gives you those. The search idea stays the same.
+</code></pre>
+    </div>
+
+    <div class="callout">
+      <div class="callout__title">Connect it to what you know</div>
+      A vector index is a copy of data that has its original somewhere else, like a search index or a read replica.
+      If you lose it, you can build it again from the documents.
+      An offline batch job (for example in Spark) computes embeddings and bulk-loads them.
+      The serving path sends low-latency similarity queries.
+      This is the usual build-versus-serve split. The only new idea is “nearest” replacing “equals.”
+      The next page, <a href="agents.html">Agents &amp; Tool Use (A1.3)</a>, turns from search to actions: a model that calls your functions in a loop.
+    </div>
+
+  </main>
+  <script>
+  /* Chart: an IVF index on simulated 2-D points. k-means builds the groups; the query opens the closest ones. */
+  (function () {
+    var W = 1.5, N = 400, r = CBViz.rng(11), PTS = [], C = [];
+    for (var b = 0; b < 7; b++) C.push([0.12 + r() * (W - 0.24), 0.12 + r() * 0.76]);
+    while (PTS.length < N) {
+      var c = C[r.int(7)], q = r() < 0.35 ? [r() * W, r()] : [r.normal(c[0], 0.11), r.normal(c[1], 0.1)];
+      if (q[0] > 0.01 && q[0] < W - 0.01 && q[1] > 0.01 && q[1] < 0.99) PTS.push(q);
+    }
+    function d2(a, b) { var x = a[0] - b[0], y = a[1] - b[1]; return x * x + y * y; }
+    function order(q, list) { return list.map(function (p, i) { return [d2(q, p), i]; }).sort(function (a, b) { return a[0] - b[0]; }).map(function (e) { return e[1]; }); }
+    var QS = []; for (var i = 0; i < 200; i++) { var s = PTS[r.int(N)]; QS.push([s[0] + r.normal(0, 0.02), s[1] + r.normal(0, 0.02)]); }
+    var cache = {};
+    function build(k) {                                      // k-means, 25 rounds
+      if (cache[k]) return cache[k];
+      var g = CBViz.rng(k + 3), cen = [], own = [], i, t;
+      for (i = 0; i < k; i++) cen.push(PTS[g.int(N)].slice());
+      for (t = 0; t < 25; t++) {
+        var sum = cen.map(function () { return [0, 0, 0]; });
+        PTS.forEach(function (p, j) { var best = 0; for (i = 1; i < k; i++) if (d2(p, cen[i]) < d2(p, cen[best])) best = i; own[j] = best; sum[best][0] += p[0]; sum[best][1] += p[1]; sum[best][2]++; });
+        cen = cen.map(function (c, i) { return sum[i][2] ? [sum[i][0] / sum[i][2], sum[i][1] / sum[i][2]] : c; });
+      }
+      PTS.forEach(function (p, j) { var best = 0; for (i = 1; i < k; i++) if (d2(p, cen[i]) < d2(p, cen[best])) best = i; own[j] = best; });
+      var size = cen.map(function () { return 0; }); own.forEach(function (o) { size[o]++; });
+      var cells = cen.map(function (c, i) {                  // the area that is closest to center i
+        var poly = [[0, 0], [W, 0], [W, 1], [0, 1]];
+        cen.forEach(function (o, j) {
+          if (j === i || !poly.length) return;
+          var side = function (p) { return d2(p, o) - d2(p, c); }, out = [];
+          poly.forEach(function (a, n) { var b = poly[(n + 1) % poly.length], u = side(a), v = side(b); if (u >= 0) out.push(a); if (u * v < 0) { var f = u / (u - v); out.push([a[0] + f * (b[0] - a[0]), a[1] + f * (b[1] - a[1])]); } });
+          poly = out;
+        });
+        return poly;
+      });
+      var curve = []; for (i = 0; i < k; i++) curve.push([0, 0]);
+      QS.forEach(function (q) {
+        var o = order(q, cen), top = order(q, PTS).slice(0, 10), n = k, hit = 0;
+        o.forEach(function (c, i) { n += size[c]; top.forEach(function (t) { if (own[t] === c) hit++; }); curve[i][0] += n / QS.length; curve[i][1] += hit / 10 / QS.length; });
+      });
+      return (cache[k] = { cen: cen, own: own, size: size, cells: cells, curve: curve });
+    }
+    CBViz.define('ivf', {
+      title: 'Search only the closest groups',
+      sub: '400 simulated points. The query wants its 10 nearest. Open more groups, or click anywhere to move the query.',
+      init: function (ui) { ui.state.q = [1.1, 0.33]; ui.state.n = 0; },
+      controls: [
+        { id: 'p', type: 'range', label: 'Groups opened (nprobe)', min: 1, max: 12, value: 1 },
+        { id: 'k', type: 'range', label: 'Groups in the index (lists)', min: 4, max: 40, step: 4, value: 20 },
+        { type: 'buttons', label: 'Query', items: [{ text: 'Another query', run: function (ui) { ui.state.q = QS[ui.state.n++ % QS.length].slice(); } }] }
+      ],
+      legend: [{ color: 'warn', name: 'Query', shape: 'square' }, { color: 1, name: 'Point in an opened group', shape: 'circle' }, { color: 'ink2', name: 'Point not looked at', shape: 'circle' }, { color: 'good', name: 'True neighbor, found', shape: 'ring' }, { color: 'bad', name: 'True neighbor, missed', shape: 'cross' }],
+      plots: [
+        { id: 'map', label: 'Points in groups, the query, and which of its ten nearest points are found', h: function (w) { return Math.round((w - 8) / W + 8); }, x: { min: 0, max: W, hide: true }, y: { min: 0, max: 1, hide: true }, click: function (x, y, ui) { ui.state.q = [x, y]; } },
+        { id: 'curve', h: 220, label: 'Average recall against the number of comparisons', x: { min: 0, max: 450, label: 'Comparisons per query (centers + points)', ticks: [0, 100, 200, 300, 400] }, y: { min: 0.4, max: 1, label: 'Average recall over 200 queries (axis starts at 0.4)' } }
+      ],
+      draw: function (v, ui) {
+        var ix = build(v.k), q = ui.state.q, np = Math.min(v.p, v.k), open = order(q, ix.cen).slice(0, np), m = ui.plot('map');
+        var top = order(q, PTS).slice(0, 10), found = 0, comp = v.k;
+        ix.cells.forEach(function (c, i) {
+          if (c.length < 3) return;
+          if (open.indexOf(i) >= 0) m.area(c, { color: 1, base: [c[0]], opacity: 0.13 });
+          m.line(c.concat([c[0]]), { color: 'ink2', width: 1, opacity: 0.45 });
+        });
+        open.forEach(function (o) { comp += ix.size[o]; });
+        var on = [], off = [];
+        PTS.forEach(function (p, i) { (open.indexOf(ix.own[i]) >= 0 ? on : off).push(p); });
+        m.dots(off, { color: 'ink2', r: 2.6, opacity: 0.3 }); m.dots(on, { color: 1, r: 3.4 });
+        top.forEach(function (t) { var ok = open.indexOf(ix.own[t]) >= 0; if (ok) found++; m.dots([PTS[t]], ok ? { color: 'good', shape: 'ring', r: 6 } : { color: 'bad', shape: 'cross', r: 4.5 }); });
+        m.dots([q], { color: 'warn', shape: 'square', r: 5.5 }); m.text(q[0], q[1], 'query', { anchor: 'middle', dy: -13, bold: true });
+        var c = ui.plot('curve'), at = ix.curve[np - 1];
+        c.vline(400, 'exact search');
+        c.line(ix.curve, { color: 1, name: 'Average recall', width: 2.5 }); c.dots([at], { color: 1, r: 6 });
+        c.text(at[0], at[1], 'nprobe = ' + np, { dx: 10, dy: 16, bold: true });
+        ui.read({ 'Recall for this query': found + ' of 10', 'Comparisons (exact search: 400)': comp, 'Average recall, 200 queries': at[1].toFixed(2) });
+        ui.say((v.p > v.k ? 'There are only ' + v.k + ' groups, so all of them are open. ' : '') + (comp >= 400 ? 'Every group is open. The result is exact, but this costs more than having no index, because the centers are compared too.' :
+          found < 10 ? 'The search missed ' + (10 - found) + ' of the 10 true neighbors (crosses). They are in groups that it did not open. Raise nprobe by one and watch which crosses turn into rings.' :
+          np === 1 ? 'This query lies well inside one group, so opening one group is enough. Click near a border between two groups and compare.' :
+          'All 10 neighbors are found with ' + comp + ' comparisons instead of 400. For the average query, recall is ' + at[1].toFixed(2) + '. More groups opened would mean more comparisons for little gain.'));
+      }
+    });
+  })();
+  </script>
+</body>
+</html>

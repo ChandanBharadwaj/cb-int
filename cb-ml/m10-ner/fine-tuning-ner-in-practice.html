@@ -1,0 +1,554 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Fine-tuning NER &amp; GLiNER in Practice — AI &amp; Machine Learning</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22>🧠</text></svg>">
+  <link rel="stylesheet" href="../assets/css/site.css">
+  <link rel="stylesheet" href="../assets/css/chrome.css">
+</head>
+<body data-page="m10-ner/fine-tuning-ner-in-practice">
+<main id="content">
+
+  <h1>Fine-tuning NER &amp; GLiNER in Practice</h1>
+
+  <p>
+    Named Entity Recognition (NER) finds items such as names, dates and invoice numbers in text and gives each
+    one a type. GLiNER is a model that does this for any type you name, without training
+    (<a href="gliner-architecture.html">GLiNER's architecture, M10.2</a>). Using a model without training it on your types is called zero-shot.
+  </p>
+  <p>
+    Zero-shot on <em>your</em> documents, GLiNER typically scores around 0.6
+    F1. F1 is one number that combines how many of its answers are right with how many entities it finds; 1.0 is
+    perfect. That is a good start without any labeled data, but not good enough for most real
+    systems. This page shows how to get from 0.6 to 0.85. The steps are ordered by cost:
+  </p>
+  <ol>
+    <li>write better label names, which is free;</li>
+    <li>label a few hundred documents;</li>
+    <li>fine-tune the model on them.</li>
+  </ol>
+  <p>
+    The page also shows how to read the model's errors, because they tell you which step you need. And it
+    explains a risk: after fine-tuning, GLiNER can get worse at types it was not tuned on.
+  </p>
+
+  <div class="keyterms" aria-label="Key terms on this page">
+    <div class="keyterms__title">Key terms on this page</div>
+    <dl>
+      <div><dt>Zero-shot</dt><dd>Using the model on your types without training it on them.</dd></div>
+      <div><dt>Label name</dt><dd>The words you give GLiNER for an entity type. The wording decides what it finds.</dd></div>
+      <div><dt>Threshold</dt><dd>The lowest score a match may have and still be kept.</dd></div>
+      <div><dt>Precision and recall</dt><dd>Precision is the share of predictions that are right. Recall is the share of real entities that were found.</dd></div>
+      <div><dt>F1</dt><dd>One score that combines precision and recall, from 0 to 1 (or 0 to 100).</dd></div>
+      <div><dt>Gold</dt><dd>The correct answers, marked by a person.</dd></div>
+      <div><dt>Pre-annotation</dt><dd>The model marks the entities first, and a person only corrects them.</dd></div>
+      <div><dt>Micro and macro F1</dt><dd>Two averages over types. Micro counts every span once, macro counts every type once.</dd></div>
+      <div><dt>Zero-shot forgetting</dt><dd>After fine-tuning, the model gets worse at types that were not in the training data.</dd></div>
+    </dl>
+  </div>
+
+
+  <aside class="depths" aria-label="Where else the course teaches this topic">
+    <p class="depths-title">Finding entities in text across the course</p>
+    <ul>
+      <li class="here"><span class="lvl">How it works</span><span><span class="what">How GLiNER matches text spans to label names:</span> <a href="../m10-ner/ner-as-token-classification.html">NER as Token Classification (M10.1)</a>, <a href="../m10-ner/gliner-architecture.html">How GLiNER Finds Entities by Similarity (M10.2)</a>, <strong>this page</strong>, <a href="../m10-ner/gliner-vs-llm-extraction.html">Extracting Entities: GLiNER or an LLM? (M10.4)</a></span></li>
+      <li><span class="lvl">On a task</span><span><span class="what">Extraction pipelines and personal data:</span> <a href="../n03-extraction/ner-and-gliner-pipelines.html">NER &amp; GLiNER Pipelines (N3.1)</a>, <a href="../n03-extraction/pii-detection-and-redaction.html">PII Detection &amp; Redaction (N3.3)</a></span></li>
+      <li><span class="lvl">In production</span><span><span class="what">Whole documents, end to end:</span> <a href="../p3-end-to-end-systems/document-extraction.html">Document Extraction (P3.3)</a></span></li>
+    </ul>
+  </aside>
+
+  <h2>Step 0, free: improve the label names and thresholds</h2>
+
+  <p>
+    GLiNER turns your label <em>text</em> into a vector (a list of numbers) and compares it with
+    the vector of each span. A span is a piece of text of one or more tokens. So <strong>the label names act as prompts</strong>, and their
+    wording changes results a lot. <code>"date"</code> matches every date in an invoice:
+    issue date, due date, delivery date. All of them are dates. With <code>"invoice due
+    date"</code>, the label's vector is closest to the one span you want. A single word with several meanings as a label ("charge": a fee? a battery? a
+    criminal charge?) pulls in wrong matches. A more specific phrase removes them.
+  </p>
+  <p>
+    The second free setting is the <strong>confidence threshold</strong>. GLiNER gives each match a score
+    from 0 to 1 and keeps only scores above the threshold. A threshold per
+    <em>label</em> works better than one value for all. "Email address" has a clear
+    pattern and scores high when right. "Product complaint" is vague and scores lower
+    even when right. So the two labels need different thresholds.
+  </p>
+  <p>
+    Take twenty examples that you have checked by hand. Spend an hour trying label names and
+    thresholds on them. This often adds 5–10 F1 points (on a scale of 0–100). No other step gives you so much for so little work.
+  </p>
+  <p>
+    One caution: settings chosen on twenty examples always look a little too good on those same twenty. Check the final choice on
+    other documents.
+  </p>
+
+  <figure class="anim" id="fig-labelprompt">
+    <div class="fig-title">Animation · How the label name changes the result</div>
+    <svg viewBox="0 0 640 400" aria-labelledby="fig-lp-t">
+      <title id="fig-lp-t">A vague label matching every date, a specific label matching only the right span</title>
+      <g id="lp-doc" class="mono">
+        <text x="30" y="36" font-size="17" class="sv-ink" font-weight="700">invoice text, three date-shaped spans:</text>
+        <rect x="30" y="48" width="580" height="36" rx="8" fill="#f1f5f9" stroke="#cbd5e1"/>
+        <text x="45" y="72" font-size="17" class="sv-ink">"Issued 2024-03-01, sent 2024-03-07, due 2024-03-31"</text>
+      </g>
+      <g id="lp-vague" class="sp-hide">
+        <rect x="30" y="100" width="180" height="36" rx="9" fill="#fee2e2" stroke="#fca5a5" stroke-width="2"/>
+        <text x="120" y="124" text-anchor="middle" font-size="17" class="mono" fill="#b91c1c">label: "date"</text>
+        <g class="mono">
+          <text x="120" y="164" text-anchor="middle" font-size="17" fill="#b91c1c">03-01 ✓ .61</text>
+          <text x="320" y="164" text-anchor="middle" font-size="17" fill="#b91c1c">03-07 ✓ .58</text>
+          <text x="520" y="164" text-anchor="middle" font-size="17" fill="#b91c1c">03-31 ✓ .60</text>
+        </g>
+        <text x="320" y="192" text-anchor="middle" font-size="17" fill="#b91c1c">all three match, and all three are dates</text>
+      </g>
+      <g id="lp-specific" class="sp-hide">
+        <rect x="30" y="212" width="280" height="36" rx="9" fill="#d1fae5" stroke="#059669" stroke-width="2"/>
+        <text x="170" y="236" text-anchor="middle" font-size="17" class="mono" fill="#047857">label: "invoice due date"</text>
+        <g class="mono">
+          <text x="120" y="276" text-anchor="middle" font-size="17" fill="#94a3b8">03-01 · .31</text>
+          <text x="320" y="276" text-anchor="middle" font-size="17" fill="#94a3b8">03-07 · .28</text>
+          <text x="520" y="276" text-anchor="middle" font-size="17" fill="#047857" font-weight="700">03-31 ✓ .64</text>
+        </g>
+        <text x="320" y="302" text-anchor="middle" font-size="17" fill="#047857">only the right date is above the threshold of 0.5</text>
+      </g>
+      <g id="lp-thresh" class="sp-hide">
+        <rect x="30" y="320" width="360" height="34" rx="9" fill="#fef3c7" stroke="#fcd34d"/>
+        <text x="210" y="343" text-anchor="middle" font-size="17" fill="#92400e" font-weight="700">lower threshold: more found, more wrong</text>
+      </g>
+      <g id="lp-punch" class="sp-hide">
+        <rect x="404" y="320" width="206" height="34" rx="9" fill="#dbeafe" stroke="#93c5fd"/>
+        <text x="507" y="343" text-anchor="middle" font-size="17" fill="#1d4ed8" font-weight="700">one threshold per label</text>
+        <text x="320" y="384" text-anchor="middle" font-size="17" fill="#1d4ed8" font-weight="700">try label names and thresholds before any training</text>
+      </g>
+    </svg>
+    <p class="sp-caption" id="fig-lp-cap"></p>
+  </figure>
+
+  <script>
+    window.addEventListener("DOMContentLoaded", function () {
+      new StepPlayer({
+        svg: "#fig-labelprompt svg",
+        caption: "#fig-lp-cap",
+        steps: [
+          { caption: "One invoice has three date-shaped spans, and you want exactly one: the due date." },
+          { caption: "Label 'date': all three spans clear the threshold, correctly, because each IS a date. The model did exactly what the label asked. The label was not specific enough.", show: ["#lp-vague"], holdMs: 6000 },
+          { caption: "Label 'invoice due date': the more specific phrase gives a different label vector. The scores change, and only the due date is above the threshold. The model is the same. Only the label changed.", show: ["#lp-specific"], holdMs: 6000 },
+          { caption: "A lower threshold finds more entities but also returns more wrong ones. A higher threshold does the opposite. This is the trade-off between recall (how many you find) and precision (how many are right) from M3.6. Per-LABEL thresholds work better than one global value, because different label types score on different scales.", show: ["#lp-thresh"], holdMs: 5600 },
+          { caption: "The rule for step 0: improve label text and thresholds on twenty hand-checked examples BEFORE you think about training. It often adds 5–10 F1 for about one hour of work.", show: ["#lp-punch"], holdMs: 6000 }
+        ]
+      });
+    });
+  </script>
+
+  <h2>Step 1: label a few hundred documents, with the model's help</h2>
+
+  <p>
+    When better label names no longer help, you need examples with correct answers. Marking them is called
+    annotation. It costs far
+    less today than it did for older NER models ($0.05–0.30 per entity, see <a href="ner-as-token-classification.html">classic NER, M10.1</a>). The reason: <strong>the
+    model you are improving can make a first version of its own training data</strong>. This is called
+    pre-annotation. The loop works like this:
+  </p>
+  <ol>
+    <li>Run the current GLiNER over unlabeled documents.</li>
+    <li>A human <em>corrects</em> the pre-annotations instead of labeling from scratch.
+      Illustratively, verifying a highlighted span takes ~6 seconds, while finding and
+      marking one takes ~40.</li>
+    <li>The corrections become training data.</li>
+    <li>The fine-tuned model pre-annotates the next batch more accurately, so the cost
+      per example keeps falling.</li>
+  </ol>
+  <p>
+    There is one catch. People tend to accept what is already highlighted, and they overlook entities that the model missed. So ask the
+    annotator to read the whole text, and label a few documents without any pre-annotation as a check.
+  </p>
+  <p>
+    A practical target is <strong>100–500 documents</strong>. Count documents, not
+    sentences. The model learns most from seeing many different entities. Your real documents also include headers,
+    tables and standard text (boilerplate) that you would miss if you picked single sentences. Two rules from
+    <a href="../m08-fine-tuning/the-finetune-recipe.html">the fine-tune recipe (M8.2)</a> apply directly:
+  </p>
+  <ul>
+    <li>Write a labeling guideline that settles the edge cases, such as "does the
+      currency symbol belong to the amount?".</li>
+    <li>Have two people label the same few documents and measure how often they agree. If two
+      people reach only 0.9 F1 against each other, a score far above 0.9 is not realistic for the model.</li>
+  </ul>
+
+  <figure class="anim" id="fig-nerloop">
+    <div class="fig-title">Animation · The annotation loop: the model labels, a person
+    corrects</div>
+    <svg viewBox="0 0 640 400" aria-labelledby="fig-nl-t">
+      <title id="fig-nl-t">Model pre-annotation and human correction feeding training in a loop</title>
+      <g id="nl-docs">
+        <rect x="30" y="44" width="170" height="60" rx="12" fill="#f1f5f9" stroke="#cbd5e1" stroke-width="2"/>
+        <text x="115" y="70" text-anchor="middle" font-size="17" class="sv-ink" font-weight="700">unlabeled docs</text>
+        <text x="115" y="92" text-anchor="middle" font-size="17" fill="#64748b">your real ones</text>
+      </g>
+      <g id="nl-pre" class="sp-hide">
+        <line x1="204" y1="74" x2="240" y2="74" stroke="#94a3b8" stroke-width="3" marker-end="url(#nl-a)"/>
+        <rect x="246" y="44" width="180" height="60" rx="12" fill="#dbeafe" stroke="#93c5fd" stroke-width="2"/>
+        <text x="336" y="70" text-anchor="middle" font-size="17" fill="#1d4ed8" font-weight="700">GLiNER labels first</text>
+        <text x="336" y="92" text-anchor="middle" font-size="17" fill="#1d4ed8">spans + confidences</text>
+      </g>
+      <g id="nl-human" class="sp-hide">
+        <line x1="430" y1="74" x2="466" y2="74" stroke="#94a3b8" stroke-width="3" marker-end="url(#nl-a)"/>
+        <rect x="472" y="44" width="140" height="60" rx="12" fill="#d1fae5" stroke="#6ee7b7" stroke-width="2"/>
+        <text x="542" y="70" text-anchor="middle" font-size="17" fill="#047857" font-weight="700">human corrects</text>
+        <text x="542" y="92" text-anchor="middle" font-size="17" fill="#047857">✓ ✗ + missed</text>
+      </g>
+      <g id="nl-timer" class="sp-hide">
+        <rect x="120" y="140" width="400" height="44" rx="10" fill="#fef3c7" stroke="#fcd34d"/>
+        <text x="320" y="158" text-anchor="middle" font-size="17" fill="#92400e" font-weight="700">check a span: ~6 s · find one: ~40 s</text>
+        <text x="320" y="178" text-anchor="middle" font-size="17" fill="#92400e">so labeling takes ~6× less time</text>
+      </g>
+      <g id="nl-train" class="sp-hide">
+        <rect x="180" y="212" width="280" height="52" rx="12" fill="#dbeafe" stroke="#2563eb" stroke-width="2"/>
+        <text x="320" y="234" text-anchor="middle" font-size="17" fill="#1d4ed8" font-weight="700">corrections → training data</text>
+        <text x="320" y="256" text-anchor="middle" font-size="17" fill="#1d4ed8">fine-tune (M8.2's recipe)</text>
+      </g>
+      <g id="nl-loop" class="sp-hide">
+        <path d="M 180 240 C 60 240, 40 130, 100 108" fill="none" stroke="#059669" stroke-width="3.5" stroke-dasharray="8 5" marker-end="url(#nl-g)"/>
+        <text x="96" y="268" text-anchor="middle" font-size="17" fill="#047857" font-weight="700">better model,</text>
+        <text x="96" y="287" text-anchor="middle" font-size="17" fill="#047857" font-weight="700">better labels</text>
+      </g>
+      <g id="nl-punch" class="sp-hide">
+        <rect x="30" y="296" width="580" height="52" rx="12" fill="#dbeafe" stroke="#93c5fd"/>
+        <text x="320" y="318" text-anchor="middle" font-size="17" fill="#1d4ed8" font-weight="700">each round of labeling costs less,</text>
+        <text x="320" y="340" text-anchor="middle" font-size="17" fill="#1d4ed8">because the model makes fewer mistakes</text>
+      </g>
+      <defs>
+        <marker id="nl-a" markerWidth="10" markerHeight="10" refX="8" refY="5" orient="auto"><path d="M0,0 L9,5 L0,10 z" fill="#94a3b8"/></marker>
+        <marker id="nl-g" markerWidth="10" markerHeight="10" refX="8" refY="5" orient="auto"><path d="M0,0 L9,5 L0,10 z" fill="#059669"/></marker>
+      </defs>
+    </svg>
+    <p class="sp-caption" id="fig-nl-cap"></p>
+  </figure>
+
+  <script>
+    window.addEventListener("DOMContentLoaded", function () {
+      new StepPlayer({
+        svg: "#fig-nerloop svg",
+        caption: "#fig-nl-cap",
+        steps: [
+          { caption: "Start with what you have plenty of: real, unlabeled documents from your actual pipeline, including tables, headers and boilerplate." },
+          { caption: "The current GLiNER pre-annotates them, marking every span it finds with a confidence score. At 0.6 F1, much of its work is already right.", show: ["#nl-pre"] },
+          { caption: "A human reviews each span: confirm, reject, fix boundaries, and add what it missed. Correcting is a different task from creating, and a much faster one.", show: ["#nl-human"] },
+          { caption: "Six seconds to verify a highlighted span vs forty to find one from scratch (illustrative). So labeling costs about 6 times less than doing everything by hand (~6×).", show: ["#nl-timer"], holdMs: 5800 },
+          { caption: "Corrections become the fine-tuning set. The normal rules apply (M8.2): written guidelines, two annotators on some documents, and test documents that you never train on.", show: ["#nl-train"] },
+          { caption: "Then the loop starts again. The fine-tuned model pre-annotates round two better, so round two's corrections cost less. Each batch is cheaper than the last, so budget for falling costs, not a straight line.", show: ["#nl-loop", "#nl-punch"], holdMs: 6200 }
+        ]
+      });
+    });
+  </script>
+
+  <h2>Step 2: fine-tune GLiNER, or train a classic NER model?</h2>
+
+  <p>
+    With a few hundred corrected documents, you have two options.
+  </p>
+  <p>
+    <strong>Fine-tune GLiNER.</strong> This is usually the right choice. You can still add any new
+    entity type later by writing its name. Your examples teach the model two things: your types, and
+    <em>where your spans start and end</em>, for example whether "Ltd." belongs to a company name.
+  </p>
+  <p>
+    <strong>Train a classic NER model</strong> in three cases. Such a model has a fixed output layer (head) that gives every
+    token one label from a fixed list (M10.1).
+  </p>
+  <ul>
+    <li>your list of types will not change;</li>
+    <li>you need every millisecond, because the fixed head does less work;</li>
+    <li>you run on small devices with little memory (edge devices).</li>
+  </ul>
+  <p>
+    Fine-tuning GLiNER has one special risk, <strong>zero-shot forgetting</strong>. Training can overwrite skills a
+    model had before (catastrophic forgetting, <a href="../m08-fine-tuning/transfer-learning-and-heads.html">M8.1</a>). Here the skill at risk is the one you chose GLiNER for. Fine-tune only on your five types, and the
+    model gets measurably worse at finding <em>types it has not been trained on</em>.
+    For example (illustrative), F1 on your five types rises from 0.62 to 0.84, while F1 on ten other types falls from 0.60 to 0.41.
+  </p>
+  <p>
+    To prevent it, mix some general NER data with many different types, similar to the original training data,
+    into your fine-tuning set. To detect it, keep a test with entity <em>types</em> that are not in
+    your training data. New documents with the same types are not enough: they cannot show this problem.
+  </p>
+  <p>
+    After fine-tuning, choose the threshold of every label again. The training changes how high the scores are, so a threshold that was right for
+    the old model can drop good matches or keep bad ones.
+  </p>
+
+  <h2>How to measure so that the result holds in production</h2>
+
+  <p>
+    Use span-level exact-match F1 (M10.1): a prediction counts only if its text and its type are both exactly right.
+    Then look at the result in two more ways, because one overall number hides problems.
+  </p>
+  <p>
+    <strong>F1 per type.</strong> Your overall average can look good while "contract
+    clause reference" is at 0.3. There are two ways to average over types, micro and macro (<a href="../m03-neural-nets/measuring-models.html">measuring models, M3.6</a>). They give different numbers when
+    some types are much more common than others, so report both. The formula below explains them.
+  </p>
+  <p>
+    <strong>Kind of error.</strong> Put every error into one of four groups:
+  </p>
+  <ul>
+    <li><em>boundary</em>: right entity, wrong edges ("Acme Corp" vs "Acme Corp.");</li>
+    <li><em>type confusion</em>: right span, wrong label;</li>
+    <li><em>full miss</em>: a real entity with no prediction at all;</li>
+    <li><em>extra span</em>: a prediction where there is no entity.</li>
+  </ul>
+  <p>
+    In practice, boundary errors are the largest group, and they are the cheapest to fix.
+    You need a clear rule, such as "a period at the end is not part of the name". Apply it in the guideline and in code, and most of
+    them are fixed without a single new label. Extra spans often go away with a higher threshold or a more specific label name. Full misses are the group that needs more data.
+  </p>
+  <p>
+    One more rule: put whole <em>documents</em> in the test set, never single sentences.
+    Suppose one sentence of an invoice is in the training data and another in the test data. The model has then already
+    seen that company name, so your score looks better than it really is.
+  </p>
+
+  <div class="formula">
+    <div class="math">micro-F1: pool all spans, then score &nbsp;·&nbsp; macro-F1: score per type, then average</div>
+    <div class="plain">
+      <b>In plain words:</b> micro-F1 counts every span once, so common types decide
+      the result. Macro-F1 gives every type the same weight, so a rare type counts as much as a common one. A pipeline
+      can pass on micro-F1 while failing its rarest, most valuable type, and no error
+      shows. Report both, and set your alerts on macro-F1.
+    </div>
+  </div>
+
+  <p>
+    An example with invented counts. TP (true positive) means a correct prediction, FP (false positive) a wrong one and FN (false negative) a
+    missed entity:
+  </p>
+
+<pre data-run><code>counts = {                      # type: (TP, FP, FN)
+    "date":            (950, 50, 50),    # common and easy
+    "contract clause": (10,  20, 30),    # rare and hard
+}
+
+def f1(tp, fp, fn):
+    return 2 * tp / (2 * tp + fp + fn)   # the same as 2PR / (P + R)
+
+per_type = {name: f1(*c) for name, c in counts.items()}
+micro = f1(*[sum(column) for column in zip(*counts.values())])
+macro = sum(per_type.values()) / len(per_type)
+
+for name, score in per_type.items():
+    print(f"{name:16s} F1 {score:.2f}")
+print(f"micro F1 {micro:.2f}   macro F1 {macro:.2f}")
+#> date             F1 0.95
+#> contract clause  F1 0.29
+#> micro F1 0.93   macro F1 0.62
+</code></pre>
+  <p>
+    The micro-F1 of 0.93 looks ready for production, while the clause extractor fails most of the time. The macro-F1 of 0.62 shows that
+    something is wrong, and the F1 per type shows what.
+  </p>
+
+  <figure class="anim" id="fig-boundary">
+    <div class="fig-title">Animation · Three common kinds of NER errors</div>
+    <svg viewBox="0 0 640 380" aria-labelledby="fig-bd-t">
+      <title id="fig-bd-t">Predicted versus gold spans bucketed into boundary, type and miss errors</title>
+      <g id="bd-spans" class="mono">
+        <text x="30" y="36" font-size="17" class="sv-ink" font-weight="700">predictions vs gold, one document:</text>
+        <rect x="30" y="50" width="280" height="34" rx="8" fill="#dbeafe" stroke="#93c5fd"/>
+        <text x="45" y="73" font-size="17" fill="#1d4ed8">pred: [Acme Corp] · ORG</text>
+        <rect x="330" y="50" width="280" height="34" rx="8" fill="#d1fae5" stroke="#6ee7b7"/>
+        <text x="345" y="73" font-size="17" fill="#047857">gold: [Acme Corp.] · ORG</text>
+      </g>
+      <g id="bd-b" class="sp-hide">
+        <rect x="30" y="96" width="580" height="34" rx="8" fill="#fee2e2" stroke="#fca5a5"/>
+        <text x="320" y="119" text-anchor="middle" font-size="17" fill="#b91c1c" font-weight="700">boundary error: one missing period, so the score is 0</text>
+      </g>
+      <g id="bd-t" class="sp-hide">
+        <g class="mono">
+          <rect x="30" y="142" width="280" height="34" rx="8" fill="#dbeafe" stroke="#93c5fd"/>
+          <text x="45" y="165" font-size="17" fill="#1d4ed8">pred: [2024-03-31] · issue date</text>
+          <rect x="330" y="142" width="280" height="34" rx="8" fill="#d1fae5" stroke="#6ee7b7"/>
+          <text x="345" y="165" font-size="17" fill="#047857">gold: [2024-03-31] · due date</text>
+        </g>
+        <text x="320" y="198" text-anchor="middle" font-size="17" fill="#b45309" font-weight="700">type confusion: right span, wrong label</text>
+      </g>
+      <g id="bd-m" class="sp-hide">
+        <g class="mono">
+          <rect x="30" y="212" width="280" height="34" rx="8" fill="#f1f5f9" stroke="#cbd5e1"/>
+          <text x="45" y="235" font-size="17" fill="#94a3b8">pred: (nothing)</text>
+          <rect x="330" y="212" width="280" height="34" rx="8" fill="#d1fae5" stroke="#6ee7b7"/>
+          <text x="345" y="235" font-size="17" fill="#047857">gold: [PO-88231] · PO number</text>
+        </g>
+        <text x="320" y="268" text-anchor="middle" font-size="17" fill="#64748b" font-weight="700">full miss: the model found nothing here</text>
+      </g>
+      <g id="bd-pie" class="sp-hide">
+        <rect x="30" y="284" width="580" height="34" rx="9" fill="#fef3c7" stroke="#fcd34d"/>
+        <text x="320" y="307" text-anchor="middle" font-size="17" fill="#92400e" font-weight="700">example: boundary 50% · type 20% · miss 30%</text>
+      </g>
+      <g id="bd-punch" class="sp-hide">
+        <rect x="30" y="328" width="580" height="42" rx="10" fill="#dbeafe" stroke="#93c5fd"/>
+        <text x="320" y="348" text-anchor="middle" font-size="17" fill="#1d4ed8" font-weight="700">sort your errors before you label more data:</text>
+        <text x="320" y="366" text-anchor="middle" font-size="17" fill="#1d4ed8">rules fix boundaries, better labels fix types, data fixes misses</text>
+      </g>
+    </svg>
+    <p class="sp-caption" id="fig-bd-cap"></p>
+  </figure>
+
+  <script>
+    window.addEventListener("DOMContentLoaded", function () {
+      new StepPlayer({
+        svg: "#fig-boundary svg",
+        caption: "#fig-bd-cap",
+        steps: [
+          { caption: "Error 1: the prediction and the gold span (the correct answer) differ only by one period at the end. With exact-match scoring (M10.1) this scores zero. It counts twice: as a false positive and as a false negative.", holdMs: 6000 },
+          { caption: "This is a BOUNDARY error. The model found the entity, but the edges disagree. The cause is usually an unclear labeling rule or the way text is split into tokens, not the model's understanding.", show: ["#bd-b"] },
+          { caption: "Error 2: TYPE confusion, a perfect span with the wrong label. With GLiNER this often means two label names are too similar. Make the label text more specific first.", show: ["#bd-t"], holdMs: 5600 },
+          { caption: "Error 3: the FULL MISS, with no prediction at all. It is the only kind that reliably means 'the model needs more or better examples of this'.", show: ["#bd-m"] },
+          { caption: "Read 50 errors by hand, and boundary errors usually make up the largest share (illustrative split shown). That is good news: the largest group is the cheapest to fix.", show: ["#bd-pie"], holdMs: 5400 },
+          { caption: "The main rule: sort your errors into these groups BEFORE you pay for more data. Rules fix boundaries. Label text and guidelines fix confusion. Then you pay for new labels only where they are needed: the misses. (A fourth kind, an extra span where there is no entity, usually needs a higher threshold.)", show: ["#bd-punch"], holdMs: 6200 }
+        ]
+      });
+    });
+  </script>
+
+  <h2>All steps in order of cost</h2>
+
+  <p>
+    Start at the top. Go to the next step only if the result is not good enough:
+  </p>
+  <ol>
+    <li><strong>GLiNER without training, with better label names and a threshold per label.</strong> Hours of
+      work, no cost. Often enough for internal tools.</li>
+    <li><strong>A few hundred documents, labeled with the model's help, and a GLiNER fine-tune with
+      mixed data.</strong> Days of work and about one GPU-hour. This step brings most of the way from 0.6 to
+      0.85.</li>
+    <li><strong>A classic NER model with fixed types</strong>, when the list of types will not change and
+      speed matters most.</li>
+    <li><strong>A Large Language Model (LLM)</strong> for values that you cannot copy from the text, because they must be
+      calculated or judged, such as "total <em>after</em> discount". The
+      <a href="gliner-vs-llm-extraction.html">next page (M10.4)</a> compares the two.</li>
+  </ol>
+
+  <div class="realnum callout">
+    <div class="co-head">Real numbers</div>
+    <p>
+      A commonly reported pattern across GLiNER deployments (illustrative; your numbers
+      will differ):
+    </p>
+    <ul>
+      <li>zero-shot on documents unlike its training data: ≈ <strong>55–65 span-F1</strong>;</li>
+      <li>label and threshold engineering: ≈ <strong>+5–10</strong>;</li>
+      <li>fine-tuning on 200–500 corrected documents: ≈ <strong>high 70s to mid
+        80s</strong>. That comes close to a classic model trained on much more labeled data, at a fraction of
+        the labeling cost.</li>
+    </ul>
+    <p>
+      Compute: GLiNER-medium has ~200M parameters including its large embedding table
+      (the paper's count, ~90M, excludes it). A full fine-tune takes <strong>minutes to
+      an hour on one consumer GPU</strong>. You do not need memory-saving methods such as
+      LoRA (<a href="../m08-fine-tuning/lora-and-peft.html">M8.5</a>). Annotation: the pre-annotation loop is ≈ <strong>6× cheaper</strong> per
+      span than labeling from scratch. Say 300 documents have 20 entities each, so 6,000 in total. Checking them at 6 seconds takes 10 hours. Finding them from scratch at
+      40 seconds takes 67 hours.
+    </p>
+  </div>
+
+  <div class="connect callout">
+    <div class="co-head">Connect the dots</div>
+    <p>
+      Every step uses an idea from an earlier lesson:
+    </p>
+    <ul>
+      <li>label names are queries in GLiNER's similarity grid (M10.2);</li>
+      <li>thresholds trade precision against recall (M3.6);</li>
+      <li>in the annotation loop a model writes the training data, as in <a href="../m08-fine-tuning/instruction-tuning-sft.html">instruction tuning (M8.3)</a>, but a person checks it;</li>
+      <li>forgetting, and mixing in general data to prevent it, come from M8.1;</li>
+      <li>separate test data and clean labels come from M8.2.</li>
+    </ul>
+    <p>
+      Applied machine learning often looks like this: few new ideas,
+      and the right existing tool for each problem.
+    </p>
+  </div>
+
+  <div class="build callout">
+    <div class="co-head">Build: find the best threshold on your own documents</div>
+<pre><code># pip install gliner
+from gliner import GLiNER
+
+model = GLiNER.from_pretrained("urchade/gliner_medium-v2.1")
+
+# 20 hand-labeled examples of YOUR documents:
+examples = [
+    {"text": "Invoice INV-2201 issued 2024-03-01, payment due 2024-03-31.",
+     "gold": {("INV-2201", "invoice number"), ("2024-03-31", "invoice due date")}},
+    # ... 19 more ...
+]
+labels = ["invoice number", "invoice due date", "purchase order number"]
+
+for th in [0.2, 0.3, 0.4, 0.5, 0.6]:
+    tp = fp = fn = 0
+    for ex in examples:
+        pred = {(e["text"], e["label"])
+                for e in model.predict_entities(ex["text"], labels, threshold=th)}
+        tp += len(pred &amp; ex["gold"]); fp += len(pred - ex["gold"]); fn += len(ex["gold"] - pred)
+    p = tp / (tp + fp + 1e-9); r = tp / (tp + fn + 1e-9)
+    print(f"threshold {th}: P {p:.2f} R {r:.2f} F1 {2*p*r/(p+r+1e-9):.2f}")
+
+# Then rename "invoice due date" to "date" in labels and in gold, and run it again.
+# Precision falls, because the issue date now matches too. That is step 0, measured.
+#
+# Fine-tuning (step 2) uses the training code of the gliner library. It expects
+# word positions, not strings (the end word is included):
+#   {"tokenized_text": ["Invoice", "INV-2201", "issued", ...],
+#    "ner": [[1, 1, "invoice number"], ...]}
+</code></pre>
+    <p>
+      P is precision and R is recall. With twenty examples and a loop you can test the two cheapest improvements on the page:
+      the threshold and the label names. The code counts each (text, label) pair once per document, which is enough for this test. When neither helps any more,
+      you know that you need fine-tuning. You can use the same code to measure the fine-tuned model.
+    </p>
+  </div>
+
+  <h2>If you remember one thing</h2>
+  <p>
+    Work in order of cost: <strong>label text and per-label thresholds (free), then
+    documents labeled with the model's help (cheap), then a GLiNER fine-tune with mixed data (an
+    hour of GPU)</strong>. Let the kinds of errors, not guesses, decide the next step. Boundary
+    errors need rules. Confusion needs better labels. Extra spans need a higher threshold. Only misses need data. Protect
+    the zero-shot ability you chose GLiNER for with mixed training data and an
+    evaluation on <em>types</em> that are not in the training data. You go from 0.6 to 0.85 step by step, with the same
+    model.
+  </p>
+
+  <div class="interview">
+    <h2>Interview questions</h2>
+    <details>
+      <summary>You have zero labeled data and need domain NER in production in a week. Plan it.</summary>
+      <div><ul><li>Day 1: run zero-shot GLiNER with carefully phrased labels. Hand-check 20 documents to build a small evaluation set. Try several thresholds for each label.</li><li>Day 2: iterate label text against that set (the free +5–10 F1). Pick a threshold per type, based on the precision/recall trade-off your use case needs.</li><li>Days 3–4: run the pre-annotation loop. GLiNER labels 100–200 real documents, and a domain expert corrects them (~6 s per span to verify). Write the guideline as edge cases appear.</li><li>Day 5: fine-tune GLiNER on the corrections mixed with general NER data. Measure F1 per type on DOCUMENTS that were not used for training, and check TYPES that were not used either. Then choose the threshold of each label again: fine-tuning changes the scores, so the old thresholds no longer fit. Use documents outside the test set for that.</li></ul><p>The order matters more than any single number: measure early, do the free steps first, and let the errors show what to label.</p></div>
+    </details>
+    <details>
+      <summary>Fine-tuning GLiNER vs training a BERT token-classification head: what are the trade-offs?</summary>
+      <div><p>Fine-tuned GLiNER can still find any type you name. A new type costs a few words, with no labeling project and no change to the model. Your few hundred examples teach it both your types AND where your spans start and end. The costs: slightly more work per prediction (it must encode the labels and compare every span) and the risk of zero-shot forgetting (getting worse at types it was not tuned on).</p><p>A classic head (M10.1) is smaller and faster: one matrix applied to each token's vector. If the list of types never changes and you have good labels, it can score slightly higher. But every change to the list means new labels and retraining, and it cannot find types it was not trained on.</p><p>Decision rule: a list of types that changes → GLiNER. A fixed list with strict limits on speed or memory → a classic head. Many stacks run both: GLiNER for exploration, and classic heads for the two stable, high-volume types.</p></div>
+    </details>
+    <details>
+      <summary>Why are boundary errors the most common NER errors, and how do you fix them cheaply?</summary>
+      <div><p>It is often unclear where a span starts or ends. Examples: punctuation at the end, articles ("the FDA"), units and symbols ("$1,200" vs "1,200"), and multiword names ("Acme Corp." with or without the period). Annotators disagree there too. So the model learns from inconsistent labels, and the test labels are inconsistent as well. Exact-match scoring then counts each almost-right span as two errors: a false positive (FP) and a false negative (FN). So boundary mistakes cost a lot of F1. Fixes that need no new data:</p><ul><li>decide every edge case in the guideline, and correct existing labels to match it;</li><li>apply fixed rules in code after prediction: treat punctuation at the end the same way every time, and make spans start and end at token boundaries, using the character positions from the tokenizer (offset mappings, M10.1);</li><li>measure again how often annotators agree after you update the guideline.</li></ul><p>Teams often recover several F1 points this way before spending anything on annotation.</p></div>
+    </details>
+    <details>
+      <summary>How do you stop a fine-tuned GLiNER from losing its zero-shot ability, and how would you even detect the loss?</summary>
+      <div><p>The cause: if you train only on your few types, the model becomes too specialized in them. This is catastrophic forgetting (M8.1). It damages the very ability that makes GLiNER different. Prevention:</p><ul><li>mix diverse general NER data, similar to the model's original training data, into the fine-tuning set at some ratio (for example 1:1 to 1:4);</li><li>keep the learning rate low and the epochs few (M8.2);</li><li>optionally, let the part that encodes labels change less than the part that encodes spans.</li></ul><p>Teams often forget to check for the loss. Build a test with entity TYPES that appear nowhere in your fine-tuning labels. Measure F1 on them before and after fine-tuning, and accept only a small drop. New documents with your own types cannot show this failure; only new types can.</p></div>
+    </details>
+    <details>
+      <summary>Micro vs macro F1 for a multi-type extractor: when does each mislead?</summary>
+      <div><p>Micro-F1 pools all spans before scoring, so frequent types dominate. A system that scores well on "date" (10k instances) and fails "contract clause" (40 instances) still posts a high micro-F1. That misleads exactly when rare types carry the business value, which is usual: nobody builds a pipeline to find easy dates. Macro-F1 weights every type's score equally, so it protects rare types. But it misleads the other way. A type with only 20 instances can change by ±10 points by chance and move the average, and adding an easy type raises it. In practice: report both, set alerts on macro, and read the F1 of each type before either average. Remember that numbers from few examples are uncertain (M8.2). Compute a confidence interval (the range the true value probably lies in) before you decide anything from them.</p></div>
+    </details>
+  </div>
+
+</main>
+<script src="../assets/js/manifest.js"></script>
+<script src="../assets/js/site.js"></script>
+<script src="../assets/js/stepplayer.js"></script>
+</body>
+</html>

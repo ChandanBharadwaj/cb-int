@@ -1,0 +1,469 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Quantization &amp; the Inference Stack — AI &amp; Machine Learning</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22>🧠</text></svg>">
+  <link rel="stylesheet" href="../assets/css/site.css">
+  <link rel="stylesheet" href="../assets/css/chrome.css">
+</head>
+<body data-page="m11-llm-era/quantization-and-inference-stack">
+<main id="content">
+
+  <h1>Quantization &amp; the Inference Stack</h1>
+
+  <p>
+    A language model with 8 billion parameters (learned numbers, also called weights) needs 16 GB of memory in 16-bit floating point (fp16), at 2 bytes per number (<a href="../m07-compute-and-scale/model-memory-math.html">model memory math (M7.2)</a>).
+    Yet people run such models on laptops with 8 GB, using free programs such as Ollama.
+    This works because of <strong>quantization</strong>: storing each of those 8 billion numbers with fewer bits.
+    This page covers three things:
+  </p>
+  <ul>
+    <li>what "4-bit" does to a single number;</li>
+    <li>why the quality loss is small;</li>
+    <li>which file format to choose when you run a model yourself: GGUF, GPTQ, AWQ and others.</li>
+  </ul>
+
+  <div class="keyterms" aria-label="Key terms on this page">
+    <div class="keyterms__title">Key terms on this page</div>
+    <dl>
+      <div><dt>Quantization</dt><dd>Storing each number with fewer bits, by rounding it to one of a few allowed values.</dd></div>
+      <div><dt>Weights and activations</dt><dd>Weights are the fixed, learned numbers. Activations are the values the model computes for each input.</dd></div>
+      <div><dt>int8 and int4</dt><dd>Integer formats with 256 and 16 possible values.</dd></div>
+      <div><dt>Scale</dt><dd>The distance between two allowed values. Each group of weights stores its own scale.</dd></div>
+      <div><dt>Outlier</dt><dd>A value much larger than the rest. It stretches a shared scale.</dd></div>
+      <div><dt>GGUF</dt><dd>The file format of llama.cpp and Ollama, for running models on ordinary computers.</dd></div>
+      <div><dt>Calibration</dt><dd>Running sample texts through the model to see which rounding does the least harm.</dd></div>
+      <div><dt>FlashAttention</dt><dd>Exact attention, computed in small tiles, so the full score table is never stored.</dd></div>
+      <div><dt>Speculative decoding</dt><dd>A small model guesses the next tokens, and the big model checks them in one pass.</dd></div>
+    </dl>
+  </div>
+
+  <aside class="depths" aria-label="Where else the course teaches this topic">
+    <p class="depths-title">Speed, memory and cost across the course</p>
+    <ul>
+      <li class="here"><span class="lvl">How it works</span><span><span class="what">The arithmetic: memory, the KV cache, quantization:</span> <a href="../m07-compute-and-scale/model-memory-math.html">Model Memory Math (M7.2)</a>, <a href="../m07-compute-and-scale/inference-economics.html">Inference Costs: Speed, Memory &amp; Price (M7.5)</a>, <a href="../m11-llm-era/context-windows-and-kv-cache.html">Context Windows &amp; the KV Cache (M11.2)</a>, <strong>this page</strong></span></li>
+      <li><span class="lvl">In production</span><span><span class="what">Serving with a latency target and a budget:</span> <a href="../p2-serving-text-models/serving-encoders.html">Serving Encoders (P2.1)</a>, <a href="../p2-serving-text-models/serving-llms-and-cost-control.html">Serving LLMs &amp; Cost Control (P2.2)</a></span></li>
+    </ul>
+  </aside>
+
+  <h2>What quantization does: round each weight to fewer possible values</h2>
+
+  <p>
+    A weight is a number, say 0.2734.
+    Think of a number line with marks (notches) at every value that a format can store.
+    32-bit floating point (fp32) has billions of notches.
+    That is far more precision than needed, because training finds only approximate values anyway (<a href="../m03-neural-nets/gradient-descent-training-loop.html">the training loop (M3.3)</a>).
+    fp16 still has plenty of notches.
+    8-bit integers (int8) have only 256 notches, and 4-bit integers (int4) have only <strong>16</strong>.
+  </p>
+  <p>
+    Quantization moves every weight to its nearest notch and stores only the number of that notch.
+    Each move adds a small rounding error, and the model's outputs shift slightly.
+    In exchange, the model shrinks 4–8× compared with fp32.
+    Quality drops surprisingly little.
+    Each output of the network is a sum over thousands of weights. Some are rounded up and some down, so the errors mostly cancel out.
+  </p>
+  <p>
+    The code below does this for four weights. The largest one, 1.0, sets the distance between the notches:
+    1/127 for 8 bits and 1/7 for 4 bits. (It uses 7 steps on each side of zero.)
+    With 8 bits, 0.2734 comes back as 0.276. With 4 bits, it comes back as 0.286, and the small weight 0.05 becomes 0.
+    With 2 bits only three values are left (−1, 0 and 1), and 0.2734 becomes 0 as well:
+  </p>
+
+<pre data-run><code>import numpy as np
+
+def quantize(w, bits):
+    steps = 2 ** (bits - 1) - 1              # 127 for 8 bits, 7 for 4 bits, 1 for 2 bits
+    scale = np.abs(w).max() / steps          # distance between two notches
+    q = np.round(w / scale).astype(int)      # the small integers that are stored
+    return q, q * scale                      # stored integers, and the values they stand for
+
+w = np.array([0.2734, -0.61, 0.05, 1.0])
+for bits in (8, 4, 2):
+    q, back = quantize(w, bits)
+    print(bits, "bits:", q, "-&gt;", back.round(3))
+#&gt; 8 bits: [ 35 -77   6 127] -&gt; [ 0.276 -0.606  0.047  1.   ]
+#&gt; 4 bits: [ 2 -4  0  7] -&gt; [ 0.286 -0.571  0.     1.   ]
+#&gt; 2 bits: [ 0 -1  0  1] -&gt; [ 0. -1.  0.  1.]
+</code></pre>
+
+  <figure class="anim" id="fig-notch">
+    <div class="fig-title">Animation · Rounding one weight to fewer and fewer possible values</div>
+    <svg viewBox="0 0 640 400" aria-labelledby="fig-notch-t">
+      <title id="fig-notch-t">A weight value snapping to fewer and fewer notches as precision drops</title>
+      <text x="320" y="32" text-anchor="middle" font-size="18" class="sv-ink" font-weight="700">one weight: 0.2734…</text>
+      <!-- fp16 line -->
+      <text x="60" y="70" text-anchor="middle" font-size="15" fill="#64748b">0</text><text x="580" y="70" text-anchor="middle" font-size="15" fill="#64748b">0.5</text>
+      <g id="n-fp16">
+        <line x1="60" y1="90" x2="580" y2="90" stroke="#94a3b8" stroke-width="2"/>
+        <g stroke="#94a3b8" stroke-width="1.5">
+          <line x1="60" y1="84" x2="60" y2="96"/><line x1="64" y1="84" x2="64" y2="96"/><line x1="68" y1="84" x2="68" y2="96"/><line x1="72" y1="84" x2="72" y2="96"/><line x1="76" y1="84" x2="76" y2="96"/><line x1="80" y1="84" x2="80" y2="96"/><line x1="84" y1="84" x2="84" y2="96"/><line x1="88" y1="84" x2="88" y2="96"/><line x1="92" y1="84" x2="92" y2="96"/><line x1="96" y1="84" x2="96" y2="96"/><line x1="100" y1="84" x2="100" y2="96"/><line x1="104" y1="84" x2="104" y2="96"/><line x1="108" y1="84" x2="108" y2="96"/><line x1="112" y1="84" x2="112" y2="96"/><line x1="116" y1="84" x2="116" y2="96"/><line x1="120" y1="84" x2="120" y2="96"/><line x1="124" y1="84" x2="124" y2="96"/><line x1="128" y1="84" x2="128" y2="96"/><line x1="132" y1="84" x2="132" y2="96"/><line x1="136" y1="84" x2="136" y2="96"/><line x1="140" y1="84" x2="140" y2="96"/><line x1="144" y1="84" x2="144" y2="96"/><line x1="148" y1="84" x2="148" y2="96"/><line x1="152" y1="84" x2="152" y2="96"/><line x1="156" y1="84" x2="156" y2="96"/><line x1="160" y1="84" x2="160" y2="96"/><line x1="164" y1="84" x2="164" y2="96"/><line x1="168" y1="84" x2="168" y2="96"/><line x1="172" y1="84" x2="172" y2="96"/><line x1="176" y1="84" x2="176" y2="96"/><line x1="180" y1="84" x2="180" y2="96"/><line x1="184" y1="84" x2="184" y2="96"/><line x1="188" y1="84" x2="188" y2="96"/><line x1="192" y1="84" x2="192" y2="96"/><line x1="196" y1="84" x2="196" y2="96"/><line x1="200" y1="84" x2="200" y2="96"/><line x1="204" y1="84" x2="204" y2="96"/><line x1="208" y1="84" x2="208" y2="96"/><line x1="212" y1="84" x2="212" y2="96"/><line x1="216" y1="84" x2="216" y2="96"/><line x1="220" y1="84" x2="220" y2="96"/><line x1="224" y1="84" x2="224" y2="96"/><line x1="228" y1="84" x2="228" y2="96"/><line x1="232" y1="84" x2="232" y2="96"/><line x1="236" y1="84" x2="236" y2="96"/><line x1="240" y1="84" x2="240" y2="96"/><line x1="244" y1="84" x2="244" y2="96"/><line x1="248" y1="84" x2="248" y2="96"/><line x1="252" y1="84" x2="252" y2="96"/><line x1="256" y1="84" x2="256" y2="96"/><line x1="260" y1="84" x2="260" y2="96"/><line x1="264" y1="84" x2="264" y2="96"/><line x1="268" y1="84" x2="268" y2="96"/><line x1="272" y1="84" x2="272" y2="96"/><line x1="276" y1="84" x2="276" y2="96"/><line x1="280" y1="84" x2="280" y2="96"/><line x1="284" y1="84" x2="284" y2="96"/><line x1="288" y1="84" x2="288" y2="96"/><line x1="292" y1="84" x2="292" y2="96"/><line x1="296" y1="84" x2="296" y2="96"/><line x1="300" y1="84" x2="300" y2="96"/><line x1="304" y1="84" x2="304" y2="96"/><line x1="308" y1="84" x2="308" y2="96"/><line x1="312" y1="84" x2="312" y2="96"/><line x1="316" y1="84" x2="316" y2="96"/><line x1="320" y1="84" x2="320" y2="96"/><line x1="324" y1="84" x2="324" y2="96"/><line x1="328" y1="84" x2="328" y2="96"/><line x1="332" y1="84" x2="332" y2="96"/><line x1="336" y1="84" x2="336" y2="96"/><line x1="340" y1="84" x2="340" y2="96"/><line x1="344" y1="84" x2="344" y2="96"/><line x1="348" y1="84" x2="348" y2="96"/><line x1="352" y1="84" x2="352" y2="96"/><line x1="356" y1="84" x2="356" y2="96"/><line x1="360" y1="84" x2="360" y2="96"/><line x1="364" y1="84" x2="364" y2="96"/><line x1="368" y1="84" x2="368" y2="96"/><line x1="372" y1="84" x2="372" y2="96"/><line x1="376" y1="84" x2="376" y2="96"/><line x1="380" y1="84" x2="380" y2="96"/><line x1="384" y1="84" x2="384" y2="96"/><line x1="388" y1="84" x2="388" y2="96"/><line x1="392" y1="84" x2="392" y2="96"/><line x1="396" y1="84" x2="396" y2="96"/><line x1="400" y1="84" x2="400" y2="96"/><line x1="404" y1="84" x2="404" y2="96"/><line x1="408" y1="84" x2="408" y2="96"/><line x1="412" y1="84" x2="412" y2="96"/><line x1="416" y1="84" x2="416" y2="96"/><line x1="420" y1="84" x2="420" y2="96"/><line x1="424" y1="84" x2="424" y2="96"/><line x1="428" y1="84" x2="428" y2="96"/><line x1="432" y1="84" x2="432" y2="96"/><line x1="436" y1="84" x2="436" y2="96"/><line x1="440" y1="84" x2="440" y2="96"/><line x1="444" y1="84" x2="444" y2="96"/><line x1="448" y1="84" x2="448" y2="96"/><line x1="452" y1="84" x2="452" y2="96"/><line x1="456" y1="84" x2="456" y2="96"/><line x1="460" y1="84" x2="460" y2="96"/><line x1="464" y1="84" x2="464" y2="96"/><line x1="468" y1="84" x2="468" y2="96"/><line x1="472" y1="84" x2="472" y2="96"/><line x1="476" y1="84" x2="476" y2="96"/><line x1="480" y1="84" x2="480" y2="96"/><line x1="484" y1="84" x2="484" y2="96"/><line x1="488" y1="84" x2="488" y2="96"/><line x1="492" y1="84" x2="492" y2="96"/><line x1="496" y1="84" x2="496" y2="96"/><line x1="500" y1="84" x2="500" y2="96"/><line x1="504" y1="84" x2="504" y2="96"/><line x1="508" y1="84" x2="508" y2="96"/><line x1="512" y1="84" x2="512" y2="96"/><line x1="516" y1="84" x2="516" y2="96"/><line x1="520" y1="84" x2="520" y2="96"/><line x1="524" y1="84" x2="524" y2="96"/><line x1="528" y1="84" x2="528" y2="96"/><line x1="532" y1="84" x2="532" y2="96"/><line x1="536" y1="84" x2="536" y2="96"/><line x1="540" y1="84" x2="540" y2="96"/><line x1="544" y1="84" x2="544" y2="96"/><line x1="548" y1="84" x2="548" y2="96"/><line x1="552" y1="84" x2="552" y2="96"/><line x1="556" y1="84" x2="556" y2="96"/><line x1="560" y1="84" x2="560" y2="96"/><line x1="564" y1="84" x2="564" y2="96"/><line x1="568" y1="84" x2="568" y2="96"/><line x1="572" y1="84" x2="572" y2="96"/><line x1="576" y1="84" x2="576" y2="96"/><line x1="580" y1="84" x2="580" y2="96"/>
+        </g>
+        <circle cx="344.3" cy="90" r="8" fill="#2563eb"/>
+        <text x="60" y="120" font-size="17" fill="#64748b">fp16: thousands of notches, error ≈ 0</text>
+      </g>
+      <!-- int8 line -->
+      <g id="n-int8" class="sp-hide">
+        <line x1="60" y1="180" x2="580" y2="180" stroke="#94a3b8" stroke-width="2"/>
+        <g stroke="#94a3b8" stroke-width="2">
+          <line x1="60.0" y1="172" x2="60.0" y2="188"/><line x1="68.2" y1="172" x2="68.2" y2="188"/><line x1="76.4" y1="172" x2="76.4" y2="188"/><line x1="84.6" y1="172" x2="84.6" y2="188"/><line x1="92.8" y1="172" x2="92.8" y2="188"/><line x1="100.9" y1="172" x2="100.9" y2="188"/><line x1="109.1" y1="172" x2="109.1" y2="188"/><line x1="117.3" y1="172" x2="117.3" y2="188"/><line x1="125.5" y1="172" x2="125.5" y2="188"/><line x1="133.7" y1="172" x2="133.7" y2="188"/><line x1="141.9" y1="172" x2="141.9" y2="188"/><line x1="150.1" y1="172" x2="150.1" y2="188"/><line x1="158.3" y1="172" x2="158.3" y2="188"/><line x1="166.5" y1="172" x2="166.5" y2="188"/><line x1="174.6" y1="172" x2="174.6" y2="188"/><line x1="182.8" y1="172" x2="182.8" y2="188"/><line x1="191.0" y1="172" x2="191.0" y2="188"/><line x1="199.2" y1="172" x2="199.2" y2="188"/><line x1="207.4" y1="172" x2="207.4" y2="188"/><line x1="215.6" y1="172" x2="215.6" y2="188"/><line x1="223.8" y1="172" x2="223.8" y2="188"/><line x1="232.0" y1="172" x2="232.0" y2="188"/><line x1="240.2" y1="172" x2="240.2" y2="188"/><line x1="248.3" y1="172" x2="248.3" y2="188"/><line x1="256.5" y1="172" x2="256.5" y2="188"/><line x1="264.7" y1="172" x2="264.7" y2="188"/><line x1="272.9" y1="172" x2="272.9" y2="188"/><line x1="281.1" y1="172" x2="281.1" y2="188"/><line x1="289.3" y1="172" x2="289.3" y2="188"/><line x1="297.5" y1="172" x2="297.5" y2="188"/><line x1="305.7" y1="172" x2="305.7" y2="188"/><line x1="313.9" y1="172" x2="313.9" y2="188"/><line x1="322.0" y1="172" x2="322.0" y2="188"/><line x1="330.2" y1="172" x2="330.2" y2="188"/><line x1="338.4" y1="172" x2="338.4" y2="188"/><line x1="346.6" y1="172" x2="346.6" y2="188"/><line x1="354.8" y1="172" x2="354.8" y2="188"/><line x1="363.0" y1="172" x2="363.0" y2="188"/><line x1="371.2" y1="172" x2="371.2" y2="188"/><line x1="379.4" y1="172" x2="379.4" y2="188"/><line x1="387.6" y1="172" x2="387.6" y2="188"/><line x1="395.7" y1="172" x2="395.7" y2="188"/><line x1="403.9" y1="172" x2="403.9" y2="188"/><line x1="412.1" y1="172" x2="412.1" y2="188"/><line x1="420.3" y1="172" x2="420.3" y2="188"/><line x1="428.5" y1="172" x2="428.5" y2="188"/><line x1="436.7" y1="172" x2="436.7" y2="188"/><line x1="444.9" y1="172" x2="444.9" y2="188"/><line x1="453.1" y1="172" x2="453.1" y2="188"/><line x1="461.3" y1="172" x2="461.3" y2="188"/><line x1="469.4" y1="172" x2="469.4" y2="188"/><line x1="477.6" y1="172" x2="477.6" y2="188"/><line x1="485.8" y1="172" x2="485.8" y2="188"/><line x1="494.0" y1="172" x2="494.0" y2="188"/><line x1="502.2" y1="172" x2="502.2" y2="188"/><line x1="510.4" y1="172" x2="510.4" y2="188"/><line x1="518.6" y1="172" x2="518.6" y2="188"/><line x1="526.8" y1="172" x2="526.8" y2="188"/><line x1="535.0" y1="172" x2="535.0" y2="188"/><line x1="543.1" y1="172" x2="543.1" y2="188"/><line x1="551.3" y1="172" x2="551.3" y2="188"/><line x1="559.5" y1="172" x2="559.5" y2="188"/><line x1="567.7" y1="172" x2="567.7" y2="188"/><line x1="575.9" y1="172" x2="575.9" y2="188"/>
+        </g>
+        <circle cx="344.3" cy="180" r="8" fill="#60a5fa" opacity="0.5"/>
+        <circle cx="346.6" cy="180" r="8" fill="#2563eb"/>
+        <text x="60" y="212" font-size="17" fill="#64748b">int8: 256 notches, a tiny error</text>
+      </g>
+      <!-- int4 line -->
+      <g id="n-int4" class="sp-hide">
+        <line x1="60" y1="268" x2="580" y2="268" stroke="#94a3b8" stroke-width="2"/>
+        <g stroke="#94a3b8" stroke-width="2.5">
+          <line x1="60.0" y1="256" x2="60.0" y2="280"/><line x1="208.6" y1="256" x2="208.6" y2="280"/><line x1="357.1" y1="256" x2="357.1" y2="280"/><line x1="505.7" y1="256" x2="505.7" y2="280"/>
+        </g>
+        <circle cx="344.3" cy="268" r="8" fill="#60a5fa" opacity="0.6"/>
+        <circle cx="357.1" cy="268" r="8" fill="#d97706"/>
+        <text x="60" y="300" font-size="17" fill="#64748b">int4: 16 notches, a visible move, a real error</text>
+      </g>
+      <g id="n-outlier" class="sp-hide">
+        <rect x="40" y="318" width="560" height="72" rx="12" fill="#fee2e2" stroke="#fca5a5"/>
+        <text x="320" y="344" text-anchor="middle" font-size="17" fill="#b91c1c" font-weight="700">the catch: a few OUTLIER weights are huge. One giant value</text>
+        <text x="320" y="366" text-anchor="middle" font-size="17" fill="#b91c1c">stretches the line and wastes notches. So formats use</text>
+        <text x="320" y="386" text-anchor="middle" font-size="17" fill="#b91c1c">small blocks, each with its own scale (about 0.5 extra bit)</text>
+      </g>
+    </svg>
+    <p class="sp-caption" id="fig-notch-cap"></p>
+  </figure>
+
+  <script>
+    window.addEventListener("DOMContentLoaded", function () {
+      new StepPlayer({
+        svg: "#fig-notch svg",
+        caption: "#fig-notch-cap",
+        steps: [
+          { caption: "fp16: the number line has thousands of notches between -1 and 1. The drawing shows the part from 0 to 0.5. The notches are so close together that the weight 0.2734 hardly moves." },
+          { caption: "int8: 256 notches for the whole range. The weight moves to the nearest one, 0.2756, so the error is about 0.002. Memory is 2× smaller than fp16.", show: ["#n-int8"], holdMs: 5400 },
+          { caption: "int4: SIXTEEN notches. Between 0 and 0.5 there are only four. Now you can see the move: 0.2734 goes to the closest notch, 0.286. The error of each weight is no longer tiny. Memory is 4× smaller than fp16.", show: ["#n-int4"], holdMs: 5600 },
+          { caption: "Why it still works: the network multiplies thousands of weights with its inputs and adds up the results. Some weights are rounded up, others down. In the sum, much of the error cancels out.", holdMs: 5800 },
+          { caption: "The main problem is outliers, a few weights that are much larger than the rest. The notches must reach the huge weight, so they lie far apart. All normal weights then fall on one or two of them. Fix: divide the weights into blocks of ~32–64, and give each block its own scale.", show: ["#n-outlier"], holdMs: 6200 }
+        ]
+      });
+    });
+  </script>
+
+  <h2>Weights are easy to quantize, activations are hard</h2>
+
+  <p>
+    <strong>Weights quantize well.</strong>
+    They are fixed and known in advance, so you can take time to find good scales before the model runs.
+  </p>
+  <p>
+    <strong>Activations are harder.</strong>
+    Activations are the values the model computes while it runs, so they are different for every input.
+    In transformers, a few positions in these vectors always hold values many times larger than the rest (outlier channels).
+    The model depends strongly on them.
+    If you round activations to 4 bits without special care, quality drops sharply.
+  </p>
+  <p>
+    So the standard method is to quantize only the weights:
+  </p>
+  <ul>
+    <li>store weights in 4 bits;</li>
+    <li>keep activations in 16 bits, and also the Key-Value (KV) cache, the model's memory of the text so far (<a href="context-windows-and-kv-cache.html">the KV cache (M11.2)</a>);</li>
+    <li>when a weight is needed, convert it back to 16 bits, and compute in 16 bits.</li>
+  </ul>
+  <p>
+    Weights are the largest memory cost, so this saves most of the memory.
+    The calculations stay precise.
+    QLoRA, a memory-saving way to fine-tune a model, uses the same idea (<a href="../m08-fine-tuning/lora-and-peft.html">LoRA and QLoRA (M8.5)</a>).
+    It keeps the original model in 4 bits and does not change it. It trains a small set of extra 16-bit weights (adapters).
+    The unchanged part can be coarse. The part that learns needs precision, because each training step changes it by a tiny amount.
+  </p>
+
+  <h2>How formats choose the scale: per tensor, per channel, and NF4</h2>
+
+  <p>
+    The formats differ in <em>where</em> they place the notches.
+    A small integer such as 5 means nothing alone. You also need a <strong>scale</strong> that says how far apart the notches are.
+    With a scale of 0.05, the integer 5 means 5 × 0.05 = 0.25.
+    Think of the scale as a ruler. The question is how many weights share one ruler.
+  </p>
+  <ul>
+    <li>
+      <strong>Per-tensor</strong>: one ruler for a whole matrix of weights.
+      It is the cheapest option, but outliers do the most damage here. The ruler must reach the largest value, so its notches lie far apart for all weights.
+    </li>
+    <li>
+      <strong>Per-channel or per-block</strong>: every row, or every block of 32–64 weights, gets its own ruler.
+      An outlier then harms only its own small block.
+      This is the usual choice today. The extra rulers must be stored too, so formats like Q4_K need about half a bit extra per weight.
+    </li>
+    <li>
+      <strong>NF4 (NormalFloat 4-bit)</strong>, QLoRA's format, changes the spacing instead.
+      Most trained weights are close to zero, and few are large. A chart of them looks like a bell. Evenly spaced notches are wasted on the large values that hardly occur.
+      NF4 places its 16 notches close together near zero and further apart for large values. (Exactly: at the quantiles of a normal distribution, so each notch gets about the same number of weights.)
+      You get the size of int4 with less rounding error.
+    </li>
+  </ul>
+  <p>
+    This code shows how much one outlier harms a shared ruler. It takes 4,096 typical weights and one outlier that is 50 times larger.
+    With one 4-bit ruler for all of them, every normal weight is rounded to zero, so the error is as large as the weights themselves.
+    With one ruler per 32 weights, the error falls to about 12% of a typical weight:
+  </p>
+
+<pre data-run><code>rng = np.random.default_rng(0)
+w = rng.normal(0, 0.05, 4096)                # typical weights, near zero
+w[100] = 2.5                                 # one outlier
+
+def error(back):                             # average error, compared with a typical weight
+    diff = np.delete(back - w, 100)          # leave out the outlier itself
+    return round(np.sqrt(np.mean(diff ** 2)) / 0.05, 2)
+
+one_ruler = quantize(w, 4)[1]
+per_block = np.concatenate([quantize(b, 4)[1] for b in w.reshape(-1, 32)])
+print("one ruler :", error(one_ruler))
+print("32 weights:", error(per_block))
+#&gt; one ruler : 1.0
+#&gt; 32 weights: 0.12
+</code></pre>
+  <p>
+    So every format answers two questions.
+    How many weights share one ruler (scale)?
+    How are the notches on it spaced?
+  </p>
+
+  <figure class="anim" id="fig-quantgrid">
+    <div class="fig-title">Animation · One outlier harms a shared scale, separate scales fix it</div>
+    <svg viewBox="0 0 640 400" aria-labelledby="fig-qg-t">
+      <title id="fig-qg-t">A weight histogram under shared and per-channel scales, then NF4's non-uniform bins</title>
+      <g id="qg-bell">
+        <text x="30" y="36" font-size="17" class="sv-ink" font-weight="700">a layer's weights: bell-shaped, dense near zero</text>
+        <path d="M 60 150 C 160 150, 200 60, 260 60 C 320 60, 360 150, 460 150" fill="#dbeafe" stroke="#93c5fd" stroke-width="2"/>
+        <g stroke="#94a3b8" stroke-width="1.5">
+          <line x1="60" y1="158" x2="60" y2="170"/><line x1="110" y1="158" x2="110" y2="170"/><line x1="160" y1="158" x2="160" y2="170"/><line x1="210" y1="158" x2="210" y2="170"/><line x1="260" y1="158" x2="260" y2="170"/><line x1="310" y1="158" x2="310" y2="170"/><line x1="360" y1="158" x2="360" y2="170"/><line x1="410" y1="158" x2="410" y2="170"/><line x1="460" y1="158" x2="460" y2="170"/>
+        </g>
+        <text x="260" y="192" text-anchor="middle" font-size="17" fill="#64748b">even notches work well…</text>
+      </g>
+      <g id="qg-outlier" class="sp-hide">
+        <rect x="560" y="60" width="14" height="90" rx="4" fill="#dc2626"/>
+        <text x="567" y="48" text-anchor="middle" font-size="17" fill="#b91c1c" font-weight="700">outlier</text>
+        <text x="320" y="222" text-anchor="middle" font-size="17" fill="#b91c1c">…until ONE outlier stretches the shared ruler to reach it.</text>
+        <text x="320" y="244" text-anchor="middle" font-size="17" fill="#b91c1c">All normal weights now share a few notches.</text>
+      </g>
+      <g id="qg-channel" class="sp-hide">
+        <rect x="30" y="262" width="290" height="60" rx="12" fill="#d1fae5" stroke="#6ee7b7" stroke-width="2"/>
+        <text x="175" y="288" text-anchor="middle" font-size="17" fill="#047857" font-weight="700">per-channel/block rulers:</text>
+        <text x="175" y="310" text-anchor="middle" font-size="17" fill="#047857">the outlier harms only its own row</text>
+      </g>
+      <g id="qg-nf4" class="sp-hide">
+        <rect x="340" y="262" width="270" height="60" rx="12" fill="#fef3c7" stroke="#fcd34d" stroke-width="2"/>
+        <text x="475" y="288" text-anchor="middle" font-size="17" fill="#b45309" font-weight="700">NF4: 16 uneven notches</text>
+        <text x="475" y="310" text-anchor="middle" font-size="17" fill="#b45309">close together near zero</text>
+      </g>
+      <g id="qg-punch" class="sp-hide">
+        <rect x="30" y="340" width="580" height="42" rx="10" fill="#dbeafe" stroke="#93c5fd"/>
+        <text x="320" y="360" text-anchor="middle" font-size="17" fill="#1d4ed8" font-weight="700">to compare formats, ask:</text>
+        <text x="320" y="378" text-anchor="middle" font-size="17" fill="#1d4ed8">how many weights share one ruler?</text>
+      </g>
+    </svg>
+    <p class="sp-caption" id="fig-qg-cap"></p>
+  </figure>
+
+  <script>
+    window.addEventListener("DOMContentLoaded", function () {
+      new StepPlayer({
+        svg: "#fig-quantgrid svg",
+        caption: "#fig-qg-cap",
+        steps: [
+          { caption: "A chart of a layer's weights looks like a bell: most values are near zero. One 8-bit ruler with even notches works here. There are plenty of notches where most weights are." },
+          { caption: "Add one outlier, 50× the typical value (illustrative). The SHARED ruler must now reach it, so its notches lie far apart. All other weights fall on a few notches. One value has made a million others imprecise.", show: ["#qg-outlier"], holdMs: 6000 },
+          { caption: "The per-channel fix: give each row, or each 32-weight block, its own ruler. Only the outlier's row becomes imprecise. Every other row keeps its fine notches.", show: ["#qg-channel"] },
+          { caption: "NF4 changes the spacing. Most weights are near zero, so it puts many of its 16 notches there and few at the large values. (The positions are quantiles of a NORMAL distribution, the bell curve.) Same 4 bits, less error.", show: ["#qg-nf4"], holdMs: 5800 },
+          { caption: "To compare formats, ask two things: how many weights share one ruler, and where are its notches? GGUF files, GPTQ, AWQ and NF4 (next section) are different answers.", show: ["#qg-punch"], holdMs: 6000 }
+        ]
+      });
+    });
+  </script>
+
+  <h2>Which format to use: GGUF, GPTQ, AWQ, FP8, bitsandbytes</h2>
+
+  <ul>
+    <li>
+      <strong>GGUF</strong> is the file format of llama.cpp, a program that runs models on ordinary computers. Ollama and LM Studio use it too.
+      One file holds everything: the weights, the tokenizer (which splits text into tokens) and the settings.
+      It can run on the CPU alone, or move some or all layers to a GPU.
+      Quantization levels have names like <code>Q4_K_M</code> (about 4.8 bits per weight on average, the common default) and <code>Q8_0</code> (close to lossless).
+    </li>
+    <li>
+      <strong>GPTQ</strong> and <strong>AWQ</strong> are 4-bit formats built for GPUs.
+      Both first run sample texts through the model (calibration) to see which rounding does the least harm.
+      GPTQ rounds so that the output of each layer changes as little as possible.
+      AWQ (Activation-aware Weight Quantization) finds the weights that matter most for the activations and protects them.
+      You typically run them with vLLM, a server program for language models on GPUs.
+    </li>
+    <li>
+      <strong>FP8</strong> (8-bit floating point) is a common choice on NVIDIA H100 and similar data-center GPUs, which support it in hardware.
+      Quality is close to fp16.
+      Newer GPUs (NVIDIA Blackwell) add hardware 4-bit floating-point formats such as MXFP4 and NVFP4.
+      OpenAI's downloadable gpt-oss models store most of their weights (the "experts", see <a href="mixture-of-experts.html">mixture of experts (M11.7)</a>) in MXFP4.
+    </li>
+    <li>
+      <strong>bitsandbytes</strong> is a Python library that quantizes a model while it loads. You turn it on with <code>BitsAndBytesConfig(load_in_4bit=True)</code>.
+      QLoRA uses it.
+      It suits experiments and fine-tuning more than fast serving.
+    </li>
+  </ul>
+  <p>
+    Rule of thumb: laptop or local use → GGUF.
+    GPU serving → AWQ, GPTQ or FP8.
+    Training → bitsandbytes.
+  </p>
+  <p>
+    Three more rules help you choose the number of bits:
+  </p>
+  <ul>
+    <li>8 bits cost almost no quality, so they are usually worth it for serving. Use 4 bits when memory or cost is tight, and test the quality on your own task first.</li>
+    <li>Small models lose more than large ones. A model with 1 billion parameters has less spare precision than one with 70 billion.</li>
+    <li>Some servers can also store the KV cache with 8 bits per number. The cache then takes half the memory, so longer texts or more users fit.
+      vLLM has the option <code>--kv-cache-dtype fp8</code> for this.</li>
+  </ul>
+
+  <h2>Two ways to run models faster: FlashAttention and speculative decoding</h2>
+
+  <p>
+    <strong>FlashAttention</strong> makes attention faster. In attention, each of the n tokens in a text is compared with every other one, which gives n×n scores.
+    Writing this big table to the GPU's main memory and reading it back takes more time than the math itself.
+    FlashAttention splits the work into small tiles that fit in the fast memory on the GPU chip (SRAM). It never stores the full table.
+    The result is exact, not an approximation.
+  </p>
+  <p>
+    <strong>Speculative decoding</strong> uses two models. A small, fast "draft" model guesses the next few tokens.
+    The big model then checks all of these guesses in one pass.
+    Normally it needs one pass per token. So if four guesses are right, one pass of the big model gives five tokens (the four guesses plus its own next one) instead of one.
+    Wrong guesses are thrown away and replaced.
+    Checking four tokens takes about as long as writing one, because the big model's weights are read from memory once.
+    Say the big model accepts each guess with a probability of 70%. Checking stops at the first wrong guess, so four guesses give
+    1 + 0.7 + 0.7² + 0.7³ + 0.7⁴ ≈ 2.8 tokens per pass on average.
+    Typical speedups are 2–3×.
+    The quality does not change: the text is drawn with exactly the same probabilities as from the big model alone.
+  </p>
+  <p>
+    There are two catches. The draft model also takes time, so a draft that is often wrong makes generation slower.
+    And the gain is largest for a single user. A server that already runs large batches has little idle compute left for the checks
+    (<a href="../m07-compute-and-scale/inference-economics.html">continuous batching, M7.5</a>).
+  </p>
+
+  <div class="realnum callout">
+    <div class="co-head">Real numbers</div>
+    <p>
+      Actual Llama-3-8B download sizes:
+    </p>
+    <ul>
+      <li>fp16: <strong>16.1 GB</strong>;</li>
+      <li>Q8_0 GGUF: <strong>8.5 GB</strong>;</li>
+      <li>Q4_K_M GGUF: <strong>4.9 GB</strong>. A 4-bit file like this is why <code>ollama run llama3</code> works on an 8 GB laptop (that tag pulls a 4.7 GB Q4_0 build).</li>
+    </ul>
+    <p>
+      Good 4-bit quantization typically costs <strong>1–3%</strong> on benchmarks. Perplexity, a measure of how badly the model predicts text, rises by a few hundredths.
+      In return you get 3.3× less memory.
+      Writing text also gets faster by roughly the same factor. For each new token, the computer must read all the weights from memory, and that is the slowest part (M11.2).
+      Fewer bytes to read means more tokens per second.
+      You can estimate the limit with one division. A consumer RTX 4090 GPU reads about 1,000 GB per second from its memory.
+      With the 16.1 GB file that allows at most 1,000 ÷ 16.1 ≈ 62 tokens per second for one user. With the 4.9 GB file it allows about 200
+      (<a href="../m07-compute-and-scale/inference-economics.html">inference costs, M7.5</a>).
+      Below ~3 bits per weight, quality drops steeply.
+      That is why 4-bit is the most common choice.
+    </p>
+  </div>
+
+  <div class="connect callout">
+    <div class="co-head">Connect the dots</div>
+    <p>
+      You can estimate a 4-bit file size yourself. 4 bits are 0.5 bytes, so 8 billion parameters × 0.5 bytes ≈ 4 GB.
+      The scales of the blocks add a little more.
+    </p>
+    <p>
+      A model on your own computer may seem slightly weaker than the same model behind an API.
+      Often you are comparing 4-bit weights with 16-bit ones.
+      The settings for picking the next word may differ too (<a href="sampling-temperature-top-p.html">temperature and top-p (M11.1)</a>).
+    </p>
+  </div>
+
+  <div class="build callout">
+    <div class="co-head">Build: run the same model at different precisions and compare</div>
+<pre data-lang="bash"><code># with Ollama installed (ollama.com): --verbose prints the speed ("eval rate") after the answer
+ollama run llama3.1:8b-instruct-q4_K_M --verbose "Explain what a KV cache is in 3 sentences."
+ollama run llama3.1:8b-instruct-q8_0   --verbose "Explain what a KV cache is in 3 sentences."
+</code></pre>
+    <p>
+      Compare the tokens per second. Then compare the answers on 5 prompts of your own, for example two factual, two about code and one with several reasoning steps.
+      With an NVIDIA GPU you can also load a model in 4 bits from Python:
+    </p>
+<pre><code># 4-bit loading in transformers, with bitsandbytes
+import torch
+from transformers import AutoModelForCausalLM, BitsAndBytesConfig
+
+bnb = BitsAndBytesConfig(
+    load_in_4bit=True,
+    bnb_4bit_quant_type="nf4",                # the NF4 notches from above
+    bnb_4bit_compute_dtype=torch.bfloat16,    # convert weights back to 16 bits for the math
+    bnb_4bit_use_double_quant=True,           # also quantize the scales, which saves a little more
+)
+model = AutoModelForCausalLM.from_pretrained(
+    "meta-llama/Llama-3.1-8B-Instruct",
+    quantization_config=bnb,
+    device_map="auto",                        # put the layers on the available GPU
+)
+print(model.get_memory_footprint() / 1e9, "GB")   # ~5.7 vs ~16 in fp16
+</code></pre>
+    <p>
+      The test that matters: on your 5 prompts, can you reliably tell Q4 from Q8?
+      Most people cannot, except on tasks with many reasoning steps.
+      This is what a 1–3% gap on benchmarks looks like in practice.
+      Note where Q4 does fail, usually on arithmetic with several steps and on rare facts.
+    </p>
+  </div>
+
+  <h2>If you remember one thing</h2>
+  <p>
+    Quantization rounds each weight to one of a few possible values.
+    <strong>int4 allows 16 values, with a separate scale for each small block of weights.
+    The model gets 3–4× smaller than fp16 and writes text faster, at a 1–3% quality cost.</strong>
+    It works because the rounding errors of many weights mostly cancel out.
+    Weights tolerate this well. Activations do not, because they contain a few very large values.
+    Choose the format by where you run the model: GGUF for local use, GPTQ, AWQ or FP8 for GPU serving, bitsandbytes for training.
+  </p>
+
+  <div class="interview">
+    <h2>Interview questions</h2>
+    <details>
+      <summary>Why does 4-bit quantization barely hurt quality when it deletes 75% of the information?</summary>
+      <div><p>Three reasons:</p><ol><li>Models have more precision than they need. Training finds only approximate values, so the last digits of a weight carry little information.</li><li>Errors cancel out. Every output is a sum over thousands of weight × activation products. Some errors are positive and some negative. So the relative error of the sum is much smaller than that of a single weight.</li><li>Each small block has its own scale. A block of 32–64 weights uses its 16 possible values only for its own range, so no weight lands far from its true value.</li></ol><p>The limit: below ~3 bits, the errors get too large to cancel out, and quality drops steeply.</p></div>
+    </details>
+    <details>
+      <summary>Why are activations harder to quantize than weights?</summary>
+      <div><p>Weights are fixed and known offline. You can choose good scales for each block and test them on sample texts, which is what GPTQ and AWQ do. Activations are the values computed while the model runs, so they change with every input. In transformers, a few positions in these vectors hold values far larger than the rest, and the model depends strongly on them. The LLM.int8() paper documented this. With only 16 possible values (4 bits), there are two bad options. You can cut off the large values, which destroys important information. Or you can choose a scale that reaches them, and then all other values fall on about two notches. So typical "4-bit models" quantize only the weights. Activations, the KV cache and the calculations stay in 16 bits. The weights need the most memory anyway, so this gives most of the saving. FP8 serving is the common exception: it quantizes weights and activations to 8 bits, with hardware support.</p></div>
+    </details>
+    <details>
+      <summary>Should you run a 4-bit (Q4) or 8-bit (Q8) model locally, or pay for an API? How do you decide?</summary>
+      <div><p>Go through these questions:</p><ol><li>How much GPU memory or RAM do you have? For an 8B model, Q4 ≈ 5 GB, Q8 ≈ 8.5 GB and fp16 ≈ 16 GB. Pick the largest that fits, and leave room for the KV cache (M11.2).</li><li>What is the task? For chat, summaries and answers from given documents, people can hardly tell Q4_K_M from the original in blind tests. So take the faster Q4. For math, code or reasoning in many steps, small errors add up from step to step, so prefer Q8 or fp16.</li><li>What matters most? If it is privacy or cost per token, run locally. If you need the best quality or have no suitable hardware, use an API. Providers typically run 16-bit or FP8 on data-center GPUs.</li></ol><p>Always test with about 20 of YOUR own prompts for which you know good answers (<a href="llm-benchmarks-and-evaluation.html">LLM evaluation (M11.4)</a>). Do not rely on benchmark differences, because the effect of quantization differs by model and by task.</p></div>
+    </details>
+    <details>
+      <summary>What is speculative decoding, and why does it not change the quality of the output?</summary>
+      <div><p>A small draft model generates k candidate tokens one at a time, which is cheap. The large model then checks all k tokens in ONE parallel pass, in the same way it reads a prompt (M11.2). Each draft token is accepted with probability min(1, p_large/p_draft). So if the large model finds a token at least as likely as the draft model did, the token is always accepted. If not, it is sometimes rejected. At the first rejection, a token is drawn from a corrected version of the large model's probabilities, and drafting starts again. It can be proven that the final text then has exactly the same probabilities as text from the large model alone. This method is called rejection sampling. So the speedup costs no quality. It is typically 2–3× when the two models often agree. They agree on easy tokens, such as "the", brackets or the end of a common phrase, and much of any text is easy.</p></div>
+    </details>
+    <details>
+      <summary>What problem does FlashAttention solve if it computes exactly the same attention?</summary>
+      <div><p>It reduces the data that is moved, not the math. Simple attention writes the full n×n score matrix to the GPU's main memory (HBM, High Bandwidth Memory). It then reads and writes that matrix several times: for the scores, the softmax and the weighted sum. For long texts, these transfers take most of the time, not the calculations. FlashAttention splits the inputs (Q, K and V) into blocks that fit in the small memory on the chip (SRAM), which has roughly 10× the bandwidth of HBM. It computes the softmax step by step, block by block, and keeps only a running maximum and a running sum. So it never writes the full matrix. The output is the same, attention runs several times faster, and memory use is O(n) instead of O(n²). The lower memory use also made it affordable to train on longer texts. <a href="../m07-compute-and-scale/tensors-gpus-and-batching.html">GPUs and batching (M7.1)</a> explains the different kinds of GPU memory.</p></div>
+    </details>
+    <details>
+      <summary>When is quantization worth it for serving, and what is the risk?</summary>
+      <div><p>It is usually worth it. 8-bit weights halve the memory of a 16-bit model with almost no quality loss. Writing text is limited by how fast the weights can be read from memory, so fewer bytes per weight also mean more tokens per second. 4-bit weights save more, about 3.3× against fp16, but lose 1–3% on benchmarks, and small models lose more than large ones. The risk is a quality loss that nobody notices. It shows up on rare inputs, on arithmetic with several steps and on rare facts, not in a quick chat. "It still sounds fine" is not a test. So run the same evaluation set before and after quantizing, and compare the scores per task type (<a href="llm-benchmarks-and-evaluation.html">LLM evaluation (M11.4)</a>).</p></div>
+    </details>
+  </div>
+
+</main>
+<script src="../assets/js/manifest.js"></script>
+<script src="../assets/js/site.js"></script>
+<script src="../assets/js/stepplayer.js"></script>
+</body>
+</html>
