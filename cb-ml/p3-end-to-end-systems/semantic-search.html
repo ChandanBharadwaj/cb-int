@@ -492,6 +492,14 @@ def understand(q: str) -&gt; ParsedQuery:
     directions of two vectors and ignores their lengths:
   </p>
 
+  <p>
+    Build it in two steps. The simplest closeness score is the dot product: multiply position by position and add. It is large
+    when both vectors have large numbers in the same positions. But it also grows when one vector is longer. Take
+    a = (0.6, 0.8), b = (0.8, 0.6) and c = (3, 0). The dot product of a and b is 0.96, and of a and c it is 1.8. So c wins,
+    although b points almost the same way as a and c does not. Dividing by both lengths removes that advantage: c has length 3,
+    so its score drops to 1.8 / 3 = 0.6.
+  </p>
+
   <div class="formula">
     <div class="math">cos(a, b) = (a · b) / (‖a‖ × ‖b‖)</div>
     <ul class="where">
@@ -505,7 +513,25 @@ def understand(q: str) -&gt; ParsedQuery:
       In the SQL below, <code>&lt;=&gt;</code> returns the cosine distance, which is 1 minus this value. Ordering by it puts
       the closest rows first.
     </div>
+    <div class="knobs">
+      <b>Turn the knobs:</b>
+      <ul>
+        <li><b>Double a.</b> Nothing changes. a = (1.2, 1.6) gives a dot product of 1.92 and a length of 2, and 1.92 / (2 × 1) = 0.96
+        again. The factor 2 appears on top and bottom and cancels. Only the direction matters.</li>
+        <li><b>Make both lengths 1.</b> The bottom is 1 × 1, so the cosine is the dot product alone. The code on this page asks
+        for normalized embeddings, so every vector already has length 1.</li>
+        <li><b>Rotate b.</b> b = a gives 1, the highest value possible. b = (0.8, −0.6) stands at a right angle to a and gives
+        0.48 − 0.48 = 0. b = (−0.6, −0.8) points the opposite way and gives −1, the lowest value possible.</li>
+      </ul>
+    </div>
   </div>
+
+  <p>
+    The picture: draw both vectors as arrows from the same point. The formula returns the cosine of the angle between them. The
+    scale is not even. A value of 0.96 sounds like "almost identical", but it is an angle of about 16 degrees. A value of 0.5 is
+    an angle of 60 degrees. So small differences near 1 are real differences in direction, and the order of the results is more
+    useful than the raw value.
+  </p>
 
   <p>
     Now you have two lists with scores that cannot be compared. A keyword score has no fixed upper limit and depends on the words in the query. A vector score is a cosine similarity, which stays between −1 and 1. Adding the two would let the keyword score decide almost alone. Reciprocal rank fusion (RRF) merges them by position only. A document at rank r gets <code class="fx">1 / (60 + r)</code> points from each list, and the points are added.
@@ -526,7 +552,26 @@ def understand(q: str) -&gt; ParsedQuery:
       The constant k decides how much the very top counts. With k = 60, rank 1 gives 1/61 and rank 2 gives 1/62, which is almost the
       same. So one first place in a single list is worth less than two good places in both lists.
     </div>
+    <div class="knobs">
+      <b>Turn the knobs:</b>
+      <ul>
+        <li><b>Multiply every keyword score by 1,000.</b> Nothing changes. The formula never reads a score, only a position. That
+        is what makes two lists with different scales comparable.</li>
+        <li><b>Set k to 0.</b> Rank 1 gives 1 point and rank 3 gives 1/3. A document that is third in both lists gets 2/3 and loses
+        to a document that is first in one list and missing from the other. One list can now overrule the other.</li>
+        <li><b>Keep k at 60.</b> A single first place gives 1/61 ≈ 0.0164. A document at rank 61 in both lists gets 2/121 ≈ 0.0165
+        and still wins. Agreement between the lists counts more than a top place in one.</li>
+        <li><b>Make k very large.</b> Every rank gives almost the same points. The formula then only counts how many lists contain the document.</li>
+      </ul>
+    </div>
   </div>
+
+  <p>
+    Why 1 / rank and not a straight scale, such as 100 points for rank 1 down to 1 point for rank 100? On a straight scale, the
+    step from rank 1 to rank 2 costs as much as the step from rank 50 to rank 51. A reciprocal makes the early steps bigger. That
+    fits search: a method's first few results are usually its best guesses, and the order far down the list means little. The constant k softens that. With k = 60, rank 1
+    is worth about 2.6 times rank 100. With k = 0 it would be 100 times.
+  </p>
 
   <p>
     The first catch: in Postgres, <code>websearch_to_tsquery</code> finds only rows that contain <em>every</em> word of the query. A long question often finds nothing, and then only the
@@ -743,6 +788,17 @@ print(evaluator(model))      # compare judged-500_cosine_ndcg@10 with the old mo
       <b>In plain words:</b> the share of the good documents that the search found at all. Illustrative example: a query has 10
       relevant documents and 8 of them are among the first 100 results, so recall@100 is 8 / 10 = 0.8.
     </div>
+    <div class="knobs">
+      <b>Turn the knobs:</b>
+      <ul>
+        <li><b>Shuffle the first 100 results.</b> Recall@100 stays the same. A relevant document counts equally at position 1 and
+        at position 100. Recall says nothing about the order, which is why the ranking step needs its own metric.</li>
+        <li><b>Raise the cutoff until it covers every document.</b> Recall reaches 1 for every query, and tells you nothing. Recall
+        only has meaning together with its cutoff, so always write "recall@100" and not "recall".</li>
+        <li><b>Give a query 150 relevant documents.</b> At most 100 fit in the list, so recall@100 cannot pass 100 / 150 ≈ 0.67.
+        A low value on a broad query is not always a fault of the search.</li>
+      </ul>
+    </div>
   </div>
 
   <p>
@@ -762,7 +818,27 @@ print(evaluator(model))      # compare judged-500_cosine_ndcg@10 with the old mo
       score any order could reach, so the result lies between 0 and 1. Example with three results graded 3, 0, 2:
       DCG = 3/1 + 0/1.58 + 2/2 = 4.0. The ideal order 3, 2, 0 gives 3/1 + 2/1.58 + 0 = 4.26. So nDCG@3 = 4.0 / 4.26 ≈ 0.94.
     </div>
+    <div class="knobs">
+      <b>Turn the knobs:</b>
+      <ul>
+        <li><b>Put the results in the worst order,</b> 0, 2, 3. DCG = 0 + 2/1.58 + 3/2 = 2.76, so nDCG@3 = 2.76 / 4.26 ≈ 0.65.
+        The worst order does not give 0. nDCG is 0 only when every shown result has grade 0.</li>
+        <li><b>Double every grade.</b> nDCG stays 0.94. Top and bottom both double, and the factor cancels. That is the reason
+        for the division: DCG alone depends on the grading scale and on how many good documents a query has.</li>
+        <li><b>Move the best result down one place.</b> From position 1 to 2, a grade of 3 loses 3 − 3/1.58 ≈ 1.11 points of DCG. From
+        position 9 to 10 it loses about 0.04. The discount curve is steep at the top and almost flat further down.</li>
+        <li><b>Leave the best document out of the list.</b> With the ideal order defined as above, the same results sorted, nDCG
+        does not notice. It can still be 1. Missing documents are the job of recall@100.</li>
+      </ul>
+    </div>
   </div>
+
+  <p>
+    Why a logarithm as the discount, and not the position itself? Dividing by the position would make position 10 count only
+    one tenth of position 1. The logarithm is the usual convention because it falls more slowly. With
+    <code class="fx">log<sub>2</sub>(i + 1)</code>, position 10 still counts 1 / 3.46 ≈ 0.29. The "+ 1" is there because
+    <code class="fx">log<sub>2</sub>(1) = 0</code>, and position 1 must divide by 1, not by 0.
+  </p>
 
   <ul>
     <li><strong>Judged set.</strong> 500 queries sampled from logs: some frequent, some less common and some rare. For each query, collect the top 20 results from every version of the system. People grade them 0 to 3 with written guidelines (<a href="../n07-evaluation/eval-design-and-gold-sets.html">Designing an Evaluation &amp; Gold Sets, N7.1</a>).</li>

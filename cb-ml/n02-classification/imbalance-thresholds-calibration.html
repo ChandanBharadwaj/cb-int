@@ -333,6 +333,21 @@ synthetic = dedup_against(generate_minority("double_charge", "charged more than 
       <b>In plain words:</b> take out the class share the model learned and put in the real one.
       A class that was 9% in training and is 2% in reality has its probability multiplied by <code class="fx">0.02 / 0.09 ≈ 0.22</code>.
     </div>
+    <div class="knobs">
+      <b>Turn the knobs:</b>
+      <ul>
+        <li><b>Make the training shares equal to the real ones.</b> Every factor is 1 and nothing changes. The correction only acts
+        where you changed the shares.</li>
+        <li><b>Multiply every factor by the same number.</b> Nothing changes, because the division by the sum removes it. Only the ratios
+        between the factors matter. After balanced training, every training share is 1 / 11, so you can multiply by the real shares alone.</li>
+        <li><b>Give the text a strong opinion.</b> Say the model gives 0.9 to <code>double_charge</code> and 0.1 to <code>refund_request</code>.
+        The products are <code class="fx">0.9 × 0.02 / 0.09 = 0.20</code> and <code class="fx">0.1 × 0.16 / 0.09 ≈ 0.18</code>, and
+        <code>double_charge</code> keeps <code class="fx">0.20 / 0.38 ≈ 0.53</code>. The prior is 8 to 1 against it, and the text was
+        9 to 1 for it, which leaves 9 to 8. A rare class can still win, but it needs strong evidence.</li>
+        <li><b>Set a real share to 0.</b> The class can never be predicted, whatever the text says. Keep a small share for
+        a class you still want to catch.</li>
+      </ul>
+    </div>
   </div>
 
   <p>
@@ -341,6 +356,25 @@ synthetic = dedup_against(generate_minority("double_charge", "charged more than 
     They already sum to 1.
     The text alone could not decide between the two intents, so the more common one now wins.
   </p>
+
+  <details class="optional">
+    <summary>Optional: where the correction comes from</summary>
+    <p>
+      Bayes' rule says that the probability of a class, given the text, is proportional to two things multiplied:
+      how common the class is, and how typical this text is for the class.
+      In symbols: <code class="fx">p(c) ∝ π(c) × fit(c)</code>, where ∝ means "equal up to a factor shared by all classes".
+    </p>
+    <p>
+      The model learned its probabilities from the training data, so its output contains the training share:
+      <code class="fx">p(c) ∝ π<sub>train</sub>(c) × fit(c)</code>. What you want is the same thing with the real share:
+      <code class="fx">p′(c) ∝ π<sub>true</sub>(c) × fit(c)</code>. Divide the first by the training share to get the fit alone,
+      then multiply by the real share. That is the formula. The shared factor is unknown, so the last step divides by the sum.
+    </p>
+    <p>
+      One condition hides in this: the fit must be the same in training and in production. Resampling meets it, because it changes
+      how many tickets of a class you keep and not what they say. If the wording of a class has changed too, this correction does not repair that.
+    </p>
+  </details>
 
 <pre><code>def correct_priors(p: np.ndarray, train_prior: np.ndarray, true_prior: np.ndarray) -&gt; np.ndarray:
     adj = p * (true_prior / train_prior)              # one factor per class
@@ -387,10 +421,29 @@ p_fixed = correct_priors(p_val, train_prior, true_prior)</code></pre>
       Example with two bins (illustrative): 800 predictions with confidence 0.95 and accuracy 0.90, and 200 with confidence 0.60 and accuracy 0.60.
       <code class="fx">ECE = 0.8 × 0.05 + 0.2 × 0 = 0.04</code>.
     </div>
+    <div class="knobs">
+      <b>Turn the knobs:</b>
+      <ul>
+        <li><b>Drop the absolute value.</b> Take two equally large bins, one with accuracy 0.05 below its confidence and one with accuracy 0.05 above.
+        The ECE is <code class="fx">0.5 × 0.05 + 0.5 × 0.05 = 0.05</code>. Without the absolute value the two gaps would cancel to 0,
+        and a model that is wrong in both directions would look perfect.</li>
+        <li><b>Merge those two bins into one.</b> The same cancelling now happens inside the bin, and the ECE drops to 0.
+        Merging bins can lower the ECE but never raise it. So always compare two models with the same number of bins.</li>
+        <li><b>Shrink a bin.</b> A bin with 10 of 1,000 predictions and a gap of 0.5 adds only <code class="fx">0.01 × 0.5 = 0.005</code>.
+        The ECE mostly reports on the bins where the predictions are, which for a confident model are the top ones.</li>
+        <li><b>Give every ticket the same confidence.</b> A model that is right 85% of the time and always says 0.85 has an ECE of 0.
+        It is calibrated and useless for routing, because its score never separates one ticket from another. A low ECE is necessary, not sufficient.</li>
+      </ul>
+    </div>
   </div>
 
   <p>The code computes the ECE with 15 bins and draws the diagram.
     In the diagram, look at which side of the dashed diagonal the points fall. Points below it mean the model is overconfident: its accuracy is lower than its confidence.</p>
+
+  <p>
+    The formula and the diagram show the same thing. The gap of a bin is the vertical distance between its point and the diagonal.
+    The ECE is the average of those distances, where each point counts by the number of predictions in its bin.
+  </p>
 
 <pre><code>import matplotlib.pyplot as plt
 
@@ -441,6 +494,20 @@ plt.savefig("reliability.png", dpi=120)</code></pre>
       <b>In plain words:</b> an ordinary softmax, with every logit divided by T first.
       Example with two classes and logits 3 and 0: at T = 1 the top probability is <code class="fx">e<sup>3</sup> / (e<sup>3</sup> + 1) ≈ 0.95</code>.
       At T = 1.7 the logits become 1.76 and 0, and the top probability is about 0.85.
+    </div>
+    <div class="knobs">
+      <b>Turn the knobs:</b>
+      <ul>
+        <li><b>Read T as a root.</b> A softmax turns a logit gap into "how many times more likely". The gap of 3 means
+        <code class="fx">e<sup>3</sup> ≈ 20</code> times. At T = 1.7 the gap is 1.76, which means <code class="fx">e<sup>1.76</sup> ≈ 5.8</code> times.
+        Dividing a gap by T takes the T-th root of that factor, for every pair of classes at once.</li>
+        <li><b>Make T very large.</b> All gaps shrink towards 0 and every class approaches 1 / K. With logits 3 and 0 at T = 100,
+        the top probability is 0.51.</li>
+        <li><b>Set T below 1.</b> The gaps grow. At T = 0.5 the logits become 6 and 0 and the top probability is 0.998.
+        This is the right direction for an underconfident model.</li>
+        <li><b>Add the same number to all logits.</b> Nothing changes, with or without T. A softmax ignores a shift and reacts to a scale.
+        Temperature is that scale.</li>
+      </ul>
     </div>
   </div>
 
@@ -550,6 +617,12 @@ plt.savefig("reliability_double_charge.png", dpi=120)</code></pre>
     So acting is cheaper when p is above <code class="fx">4 / (4 + 1) = 0.8</code>.
   </p>
 
+  <p>
+    Picture the two costs as two straight lines over p, from 0 to 1. The cost of acting, <code class="fx">4 &times; (1 &minus; p)</code>,
+    falls from 4 to 0. The cost of not acting, <code class="fx">p</code>, rises from 0 to 1. They cross at p = 0.8, where both are 0.8.
+    Left of the crossing, not acting is the lower line. Right of it, acting is. The threshold is the crossing point.
+  </p>
+
   <div class="formula">
     <div class="math">t* = C<sub>FP</sub> / (C<sub>FP</sub> + C<sub>FN</sub>)</div>
     <ul class="where">
@@ -561,7 +634,26 @@ plt.savefig("reliability_double_charge.png", dpi=120)</code></pre>
       <b>In plain words:</b> the threshold is the false-alarm cost as a share of both costs together.
       Equal costs give 0.5. If a false alarm costs 4 times as much as a miss, the threshold is 0.8. If a miss costs 4 times as much, it is <code class="fx">1 / (1 + 4) = 0.2</code>.
     </div>
+    <div class="knobs">
+      <b>Turn the knobs:</b>
+      <ul>
+        <li><b>Multiply both costs by 10.</b> The threshold does not move: <code class="fx">40 / (40 + 10) = 0.8</code>.
+        Only the ratio of the costs matters, so "a false alarm is 4 times as bad as a miss" is all you need to know.</li>
+        <li><b>Read it as odds.</b> Act when the odds <code class="fx">p / (1 − p)</code> are above
+        <code class="fx">C<sub>FP</sub> / C<sub>FN</sub></code>. A cost ratio of 4 asks for odds of 4 to 1, and
+        <code class="fx">0.8 / 0.2 = 4</code>.</li>
+        <li><b>Make one mistake free.</b> With a free false alarm the threshold is 0: always act. With a free miss it is 1: never act.
+        Every real case lies between these two.</li>
+        <li><b>Make the ratio extreme.</b> A false alarm that is 99 times as bad gives 0.99. The decision then depends on whether
+        the model can tell 0.99 from 0.98, which asks a lot of the calibration at the top of the scale.</li>
+      </ul>
+    </div>
   </div>
+
+  <p>
+    Notice what is missing from the formula: how rare the class is. A rare class does not need its own correction here,
+    because a calibrated p already includes it. This is the reason the section started with "with calibrated scores".
+  </p>
 
   <p>
     If the search on validation data gives a very different number, check the calibration or collect more examples of the class.
@@ -611,6 +703,20 @@ print(f"cost-optimal t={best_t:.2f}, precision&gt;=0.95 t={t_p95:.2f}, recall th
     <div class="plain">
       <b>In plain words:</b> for one candidate answer, go through every class the ticket might really be. Multiply how likely that is by what the mistake would cost, and add up.
       Do this for each candidate and pick the cheapest. The next paragraph works one example.
+    </div>
+    <div class="knobs">
+      <b>Turn the knobs:</b>
+      <ul>
+        <li><b>Make every error cost 1.</b> The sum is then the probability of all classes other than k, so
+        <code class="fx">cost(k) = 1 − p(k)</code>. The lowest cost is the highest probability: the rule turns into argmax.</li>
+        <li><b>Multiply the whole table by a constant.</b> Every expected cost is multiplied by it, and the cheapest candidate stays the cheapest.
+        As with the threshold, only the ratios between costs matter.</li>
+        <li><b>Reduce it to two classes.</b> In the example below only two classes are in play. <code>cancel_order</code> with probability p costs
+        <code class="fx">3 × (1 − p)</code> and <code>change_address</code> costs <code class="fx">p</code>. They are equal at
+        <code class="fx">p = 3 / (3 + 1) = 0.75</code>. This is the threshold formula above: t* is the two-class case of this table.</li>
+        <li><b>Raise the probability in the example to 0.8.</b> The two costs become <code class="fx">0.2 × 3 = 0.6</code> and
+        <code class="fx">0.8 × 1 = 0.8</code>. Now <code>cancel_order</code> is the cheaper answer, because 0.8 is above 0.75.</li>
+      </ul>
     </div>
   </div>
 
@@ -760,6 +866,20 @@ def route(probs_row: np.ndarray, oos_score: float) -&gt; tuple[str, str]:
       <b>In plain words:</b> at T = 1 the energy is close to minus the largest logit, because the largest term dominates the sum.
       For the logits (8, 1, 0): <code class="fx">e<sup>8</sup> + e<sup>1</sup> + e<sup>0</sup> ≈ 2985</code>, its logarithm is about 8.0, so the energy is about −8.
       For (2, −5, −6) the sum is about 7.4, its logarithm is about 2.0, and the energy is about −2.
+    </div>
+    <div class="knobs">
+      <b>Turn the knobs:</b>
+      <ul>
+        <li><b>Add 5 to every logit.</b> The softmax output does not change at all. The energy drops by exactly 5:
+        (13, 6, 5) gives about −13. The energy keeps the one thing the softmax removes, the overall level of the logits.</li>
+        <li><b>Check the limits (T = 1).</b> The energy is never above minus the largest logit, and never below that value minus log K.
+        With 11 classes, <code class="fx">log 11 ≈ 2.4</code>, so the energy sits in a band of width 2.4 under minus the largest logit.</li>
+        <li><b>Make all logits equal.</b> Three logits of 8 give <code class="fx">−8 − log 3 ≈ −9.1</code>, lower than the −8 of (8, 1, 0).
+        Several strong classes count as more familiar, not less. Being torn between two known intents does not raise the energy.</li>
+        <li><b>Split it in two (T = 1).</b> The energy equals minus the largest logit plus the logarithm of the top probability.
+        For (8, 1, 0) that is <code class="fx">−8 + log 0.999 ≈ −8.001</code>. Max-softmax uses only the second part.
+        The energy adds the first part, and that is where (8, 1, 0) and (2, −5, −6) differ.</li>
+      </ul>
     </div>
   </div>
 

@@ -332,6 +332,15 @@ def fast_path(norm: dict) -&gt; dict:
     squeezes each one into the range 0 to 1, without looking at the other seven:
   </p>
 
+  <p>
+    Why this shape? The simplest attempt is to cut off everything below 0 and above 1. That fails: logits of 3 and 30 both become 1,
+    and the model can no longer say which case it is surer about. The sigmoid keeps the order. Read it in two steps. First,
+    <code class="fx">e<sup>z</sup></code> turns the logit into odds, a positive number that says "this many to 1 for a violation".
+    A logit of 3 gives odds of about 20 to 1. Second, odds become a share of the whole: <code class="fx">20.1 / (20.1 + 1) ≈ 0.95</code>.
+    Divide the top and bottom of <code class="fx">e<sup>z</sup> / (e<sup>z</sup> + 1)</code> by <code class="fx">e<sup>z</sup></code>
+    and you get the usual form below.
+  </p>
+
   <div class="formula">
     <div class="math">score = 1 / (1 + e<sup>−z</sup>)</div>
     <ul class="where">
@@ -344,7 +353,27 @@ def fast_path(norm: dict) -&gt; dict:
       gives 0.5. Example: z = 3 gives 1 / (1 + 0.05) ≈ 0.95. z = −2 gives 1 / (1 + 7.39) ≈ 0.12. Each policy is computed alone,
       so two policies can both score 0.95 for the same comment.
     </div>
+    <div class="knobs">
+      <b>Turn the knobs:</b>
+      <ul>
+        <li><b>Set z to 0.</b> The odds are 1 to 1, so the score is exactly 0.5. A logit of 0 is the model saying "could be either".</li>
+        <li><b>Flip the sign of z.</b> The score becomes 1 minus the old score. z = 3 gives 0.953 and z = −3 gives 0.047, and the
+        two add up to 1. The curve is symmetric around the point (0, 0.5).</li>
+        <li><b>Add 1 to z.</b> The odds are multiplied by e ≈ 2.72, wherever you start. The score moves much less evenly: from
+        z = −0.5 to z = 0.5 it rises by 0.24, but from z = 3 to z = 4 it rises by only 0.03. The curve is steepest in the middle.</li>
+        <li><b>Make z very large.</b> The score approaches 1 but never reaches it. z = 10 gives 0.99995. The same holds near 0
+        for very negative logits.</li>
+      </ul>
+    </div>
   </div>
+
+  <p>
+    The sigmoid is a special case of the softmax function from
+    <a href="../m03-neural-nets/softmax-and-cross-entropy.html">Softmax &amp; Cross-Entropy (M3.2)</a>. Softmax shares a total of 1
+    among several options. Give it two options, "violation" with score z and "no violation" with a fixed score of 0, and the
+    share of the first is <code class="fx">e<sup>z</sup> / (e<sup>z</sup> + e<sup>0</sup>)</code>, the sigmoid again. So each
+    policy runs its own two-way contest. The eight contests do not share one total, which is why the eight scores need not add up to 1.
+  </p>
 
   <p>
     A score alone decides nothing. Somebody must choose the score at which the system acts. With one threshold, every item is
@@ -509,7 +538,28 @@ def adjudicate(item: str, context: str, policies: list[str]) -&gt; dict:
       Example: a possible threat (severity 8) with 50,000 expected views and no LLM verdict.
       log<sub>10</sub>(50,001) ≈ 4.70, so the priority is 8 × 5.70 × 1.5 ≈ 68.4. The code below prints the same number.
     </div>
+    <div class="knobs">
+      <b>Turn the knobs:</b>
+      <ul>
+        <li><b>Set views to 0.</b> log<sub>10</sub>(1) = 0, so the reach factor is 1 and the priority is the severity times the
+        doubt and appeal factors. The threat above would score 8 × 1 × 1.5 = 12. An unseen item keeps a place in the queue.</li>
+        <li><b>Multiply views by 10.</b> The reach factor grows by about 1, so the priority grows by about one more
+        "severity × disagreement × appeal". From 50,000 to 500,000 views the threat goes from 68.4 to 80.4, a step of 8 × 1.5 = 12.</li>
+        <li><b>Double the severity.</b> The priority doubles. Severity spans 2 to 10, a factor of 5, and enters directly. Reach enters through the logarithm, so it rarely outweighs severity.
+        A severity-10 item with 100 views scores 30.0. Spam (severity 2) with one million views scores 14.0, when the LLM agrees and
+        there is no appeal. Spam would need about 10<sup>14</sup> views to match.</li>
+        <li><b>Switch on both flags.</b> Doubt and appeal together multiply by 1.5 × 1.2 = 1.8 at most. They reorder items of
+        similar severity. They cannot lift spam above a threat with the same reach.</li>
+      </ul>
+    </div>
   </div>
+
+  <p>
+    Two details of the form answer questions you might ask. Why <code class="fx">1 + views</code> inside the logarithm? The logarithm of 0
+    does not exist, and an item may have no expected views. Adding 1 makes that case give 0. Why
+    <code class="fx">1 + log<sub>10</sub>(…)</code> and not the logarithm alone? Because the parts are multiplied. A reach factor
+    of 0 would wipe out the severity, and a severe item that nobody has seen yet would drop to the bottom of the queue.
+  </p>
 
 <pre data-run><code>import numpy as np
 
@@ -569,7 +619,27 @@ REVOKE UPDATE, DELETE ON moderation_decisions FROM moderation_app;</code></pre>
       Illustrative example: the system removes 200 items and 198 broke the rule, so precision is 198 / 200 = 99%. The test set
       holds 500 violations and the system found 475, so recall is 475 / 500 = 95%. A higher threshold raises precision and lowers recall.
     </div>
+    <div class="knobs">
+      <b>Turn the knobs:</b>
+      <ul>
+        <li><b>Act on every item.</b> Recall is 100%, because nothing is missed. Precision falls to the share of violations in
+        the data. If 0.5% of items break the rule, precision is 0.5%. Recall alone is easy to max out, so recall alone says little.</li>
+        <li><b>Act on one item only, the one with the highest score.</b> If it is a violation, precision is 100%. Recall is
+        1 / 500 = 0.2% in the example. Precision alone is also easy to max out.</li>
+        <li><b>Make violations ten times rarer, same model.</b> Recall stays, precision drops. Illustrative: the model catches 95% of
+        violations and wrongly acts on 1% of fine items. Among 10,000 items with 100 violations it makes 95 correct and 99 wrong
+        removals: precision 95 / 194 ≈ 49%. With 10 violations it makes 9.5 correct and 99.9 wrong ones on average: precision ≈ 8.7%.</li>
+      </ul>
+    </div>
   </div>
+
+  <p>
+    Both fractions count real violations on top, but they divide by different totals. Precision divides
+    by what the system did. Recall divides by what was there to find. The third knob shows why that matters here. The wrong
+    removals come from the fine items, and fine items are almost all of the traffic. So on a rare policy a small error rate on
+    fine items is enough to outnumber the correct removals. That is why <code>high</code> is chosen by measuring precision on
+    labeled data with the real mix of fine and violating items.
+  </p>
 
   <p>
     Two results of the offline work matter most. The first is an <strong>adversarial set</strong>. It holds test
@@ -590,6 +660,17 @@ REVOKE UPDATE, DELETE ON moderation_decisions FROM moderation_app;</code></pre>
     <div class="plain">
       <b>In plain words:</b> the gap is the recall you lose to disguises. Illustrative example: recall is 0.93 on clean text and
       0.81 on the disguised copies, so the gap is 0.93 − 0.81 = 0.12. A gap of 0 means disguises do not help the writer at all.
+    </div>
+    <div class="knobs">
+      <b>Turn the knobs:</b>
+      <ul>
+        <li><b>Let the model miss every disguised item.</b> Recall on disguised text is 0, so the gap equals the clean recall, 0.93
+        in the example. That is the largest gap this model can have.</li>
+        <li><b>Read the gap as a share.</b> 0.12 / 0.93 ≈ 13%. Of the violations the model finds in clean text, about one in eight
+        gets through once it is disguised.</li>
+        <li><b>Use different items for the two measurements.</b> The subtraction stops meaning anything. One set may hold easier
+        violations than the other. With the same items in both, the disguise is the only thing that changed.</li>
+      </ul>
     </div>
   </div>
 

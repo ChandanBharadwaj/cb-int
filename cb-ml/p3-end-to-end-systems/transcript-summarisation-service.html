@@ -229,7 +229,24 @@
       be the same, so the job is not run again. Example: call 881 with transcript version 1 gives one key. The corrected
       transcript, version 2, gives a different key and so a new job.
     </div>
+    <div class="knobs">
+      <b>Turn the knobs:</b>
+      <ul>
+        <li><b>Leave out the pipeline version.</b> A new prompt gives the same key as the old one. The insert finds the old row and
+        does nothing, so no call is ever summarized again with the better prompt.</li>
+        <li><b>Add something that changes every time,</b> such as the arrival time of the event. Now a duplicate event gives a
+        different key, and the call is summarized twice. The key must hold everything that decides the output, and nothing else.</li>
+        <li><b>Remove the <code>|</code> separators.</b> Call 88 with transcript version 11 and call 881 with version 1 would both
+        start with the text "8811". Two different jobs would get the same key. The separator keeps the parts apart.</li>
+      </ul>
+    </div>
   </div>
+
+  <p>
+    Why hash the three parts and not store them as they are? The joined text would work as a key too. The hash gives every key the
+    same length, 64 characters, however long the call id or the version name is. A change of one character in any part gives
+    a completely different key, and two different inputs getting the same key is so unlikely that systems treat it as impossible.
+  </p>
 
   <p>
     The queue is a Postgres table. Several workers take jobs from it with <code>FOR UPDATE SKIP LOCKED</code>: each worker locks one row and skips rows that others have locked. So no two workers take the same job. You also get priorities, and you can inspect the queue with SQL. At larger scale, the same pattern moves to a dedicated queue
@@ -257,7 +274,24 @@
       LLM call has its own shorter retries, from 2 seconds up to 60, with a random extra delay (jitter). The random part stops many workers
       from retrying at the same moment.
     </div>
+    <div class="knobs">
+      <b>Turn the knobs:</b>
+      <ul>
+        <li><b>Add up the waits.</b> 2 + 4 + 8 + 16 = 30 minutes. A job survives a gateway outage of up to about half an hour
+        before its five attempts are used up.</li>
+        <li><b>Use a fixed wait of 2 minutes.</b> The four waits add up to 8 minutes. A job that first fails at the start of a 10-minute outage would then be
+        dead before the gateway recovers. Doubling covers almost four times as long with the same five attempts.</li>
+        <li><b>Compare each wait with the ones before it.</b> 16 is more than 2 + 4 + 8 = 14. Each wait is longer than all earlier
+        waits together. So the longer the trouble has lasted, the less often the job asks again.</li>
+      </ul>
+    </div>
   </div>
+
+  <p>
+    Why double, and not add a fixed amount each time? Nobody knows how long the gateway will be busy: it may be two seconds or
+    an hour. Doubling tries early, in case the trouble is short, and then backs off fast, in case it is long. The number of
+    attempts grows only with the logarithm of the outage length. An outage that is twice as long costs about one more attempt, not twice as many.
+  </p>
 
   <p>
     The SQL below creates the queue table and shows the query a worker uses to take a job. The Python block after it builds the
@@ -553,7 +587,27 @@ async def summarise(chunks: list[list[dict]]) -&gt; CallSummary:
       e<sup>−2</sup> ≈ 0.14, e<sup>3</sup> ≈ 20.09 and e<sup>0</sup> = 1. So P(entailment) = 20.09 / 21.22 ≈ 0.95, and the claim counts as supported.
       A lower threshold lets more wrong claims pass. A higher one puts warnings on claims that are fine.
     </div>
+    <div class="knobs">
+      <b>Turn the knobs:</b>
+      <ul>
+        <li><b>Add the same number to all three scores.</b> Nothing changes. Scores 8, 13 and 10 give 0.95 again, because the extra
+        factor e<sup>10</sup> appears on top and bottom and cancels. Only the gaps between the scores matter.</li>
+        <li><b>Make all three scores equal.</b> Each answer gets 1/3 ≈ 0.33. That is below 0.6, so a model with no opinion does
+        not pass a claim.</li>
+        <li><b>Raise the neutral score from 0 to 3,</b> level with entailment. P(entailment) drops to 20.09 / 40.31 ≈ 0.50 and the
+        claim gets a warning. One strong rival is enough to stop a claim.</li>
+        <li><b>Lower the entailment score.</b> With the other two at −2 and 0, a score of 0.6 gives 0.62 and passes. A score of 0.5
+        gives 0.59 and fails. To pass, entailment must hold at least 1.5 times the weight of the other two answers together, because 0.6 / 0.4 = 1.5.</li>
+      </ul>
+    </div>
   </div>
+
+  <p>
+    This is the softmax function from <a href="../m03-neural-nets/softmax-and-cross-entropy.html">Softmax &amp; Cross-Entropy (M3.2)</a>,
+    with three options. Why set a threshold on the probability, and not accept whenever entailment has the highest score? With three
+    options, the highest one can hold little more than a third of the total, for example 34%. A claim would pass although the model gives 66% to
+    "contradiction or neutral". A threshold above 0.5 demands that entailment beats both other answers combined.
+  </p>
 
   <p>
     In the code, the first text given to the model (the premise) is the cited turns, joined together. The second is the claim,
@@ -671,7 +725,25 @@ def submit_backfill(requests: list[dict], path: str = "backfill.jsonl") -&gt; st
       example: the summary lists 4 action items and 3 match the marked ones. The call had 5 real items. Precision is 3 / 4 = 0.75
       and recall is 3 / 5 = 0.6.
     </div>
+    <div class="knobs">
+      <b>Turn the knobs:</b>
+      <ul>
+        <li><b>Add one invented item to the summary.</b> Precision falls to 3 / 5 = 0.6. Recall stays 0.6, because the summary
+        still holds 3 of the 5 real items. Recall cannot see invented items.</li>
+        <li><b>Delete the one wrong item.</b> Precision rises to 3 / 3 = 1. Recall stays 0.6. Precision cannot see what is missing.</li>
+        <li><b>Add one real item that was missing.</b> Both rise: precision to 4 / 5 = 0.8 and recall to 4 / 5 = 0.8. Only a correct
+        addition helps both numbers.</li>
+        <li><b>List a single, safe item.</b> Precision is 1 / 1 = 1 and recall is 1 / 5 = 0.2. A summary can buy precision by
+        saying little, so the two numbers are always read together.</li>
+      </ul>
+    </div>
   </div>
+
+  <p>
+    The picture is two overlapping circles: the items the summary lists and the items the senior agent marked. The overlap is
+    the top of both fractions. Precision divides it by the summary's circle. Recall divides it by the agent's circle. The
+    faithfulness check above works on the summary's circle only, which is why it cannot measure recall.
+  </p>
 
   <ul>
     <li><strong>Regression set.</strong> 200 transcripts that cover every call type, length and language. A senior agent writes a model summary for each and marks the action items and compliance flags (<a href="../n07-evaluation/eval-design-and-gold-sets.html">Designing an Evaluation &amp; Gold Sets, N7.1</a>).</li>

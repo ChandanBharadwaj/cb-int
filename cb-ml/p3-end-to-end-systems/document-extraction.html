@@ -74,6 +74,14 @@
     invoice in four holds a wrong value, and you would have to check all of them to find it.
   </p>
   <p>
+    Why multiply? "The invoice is right" means field 1 is right <em>and</em> field 2 is right <em>and</em> so on. For independent events,
+    "and" multiplies the probabilities. Every extra field multiplies by 0.97 once more, so the share of clean invoices can only
+    shrink: with 22 fields it is <code class="fx">0.97<sup>22</sup> ≈ 0.51</code>. Turn the question around and the target gets
+    strict. For 95% clean invoices with 11 fields, each field must be right about 99.5% of the time, because
+    <code class="fx">0.9953<sup>11</sup> ≈ 0.95</code>. A quick estimate in your head: add the error rates. 11 × 3% = 33% is close to the true
+    28% of invoices with an error, and the sum is never too low.
+  </p>
+  <p>
     So the real task is not "produce values". It is "produce values, and know which ones to trust". The pipeline does that in three layers:
   </p>
   <ol>
@@ -460,7 +468,26 @@ def extract_llm(text: str) -&gt; tuple[InvoiceLLM, list[str]]:
       two cents. Example: net 1,070.00 and tax 214.00 give 1,284.00. If the gross total was read as 1,248.00, the difference is
       36.00, the rule fails, and all three totals go to review. The rule cannot say which of the three is wrong.
     </div>
+    <div class="knobs">
+      <b>Turn the knobs:</b>
+      <ul>
+        <li><b>Set the tolerance to 0.</b> Correct invoices start to fail. Three lines of 33.33 sum to 99.99, while the supplier
+        printed a net total of 100.00. The difference of 0.01 comes from rounding, not from a misread value.</li>
+        <li><b>Add more lines.</b> If each line amount is rounded to the cent, each can be off by up to 0.005. In the worst case
+        five lines are off by 0.025 together, more than the tolerance. Long invoices may need a tolerance that grows with the number of lines.</li>
+        <li><b>Make the tolerance large, such as 50.</b> The misread gross total above passes, because 36.00 is below 50. A wide
+        tolerance turns the rule off for small invoices.</li>
+        <li><b>Swap net and tax.</b> Read the net total as 214.00 and the tax as 1,070.00. The sum is still 1,284.00 and the second rule
+        passes. A sum does not care about the order of its parts. The first rule catches this swap, if the invoice has line items.</li>
+      </ul>
+    </div>
   </div>
+
+  <p>
+    Picture each rule as a balance: line items on one side, net total on the other. One misread value tips it. The rule is strong
+    because a random misread almost never lands within two cents of the right sum. It is blind in one case: two errors that
+    cancel, as in the last knob. That is why the rules are not the only check.
+  </p>
 
 <pre><code>import dateparser
 from price_parser import Price
@@ -518,6 +545,19 @@ def cross_field_checks(inv: dict) -&gt; list[str]:
       14,000 pass with all fields auto-accepted, so the STP rate is 14,000 / 20,000 = 70%. This is why each field needs a high
       auto-accept rate: the document passes only if all of them pass.
     </div>
+    <div class="knobs">
+      <b>Turn the knobs:</b>
+      <ul>
+        <li><b>Look at the weakest field.</b> The STP rate can never be higher than the auto-accept rate of any single required
+        field. If the due date is auto-accepted on 80% of documents, at most 80% of documents pass, however good the other fields are.</li>
+        <li><b>Make the doubts independent.</b> Then the rates multiply, as in the first section. Eleven required fields at 97%
+        each give 0.97<sup>11</sup> ≈ 72%. To reach 90% they need about 99% each, because 0.99<sup>11</sup> ≈ 0.895.</li>
+        <li><b>Put all the doubts in the same documents.</b> Say bad scans cause every doubtful field. Then the same 3% of documents
+        fail on all eleven fields and the STP rate is 97%. When doubts tend to come together, the rate lies between 72% and 97%.</li>
+        <li><b>Mark one field as not required.</b> It no longer counts, so the STP rate can only rise or stay. Each field you require
+        can only send more documents to review, so require only what the downstream system needs.</li>
+      </ul>
+    </div>
   </div>
 
   <p>
@@ -542,6 +582,17 @@ def cross_field_checks(inv: dict) -&gt; list[str]:
       <b>In plain words:</b> replace the score the model claims with the success rate it really had. Example from the code below:
       400 due dates had a raw score of 0.90, and reviewers agreed with 300. The calibrated confidence is 300 / 400 = 0.75.
     </div>
+    <div class="knobs">
+      <b>Turn the knobs:</b>
+      <ul>
+        <li><b>Use a well-behaved extractor.</b> If fields with a raw score of 0.90 are right 90% of the time, the formula returns
+        0.90 and changes nothing. Calibration only moves scores that were wrong about themselves.</li>
+        <li><b>Shrink the group.</b> With 4 reviewed fields and 3 correct, the result is also 0.75. One more wrong field makes it
+        3 / 5 = 0.60. With 400 fields, one more wrong field makes it 300 / 401 ≈ 0.748. Small groups give numbers you cannot trust.</li>
+        <li><b>Rescale the raw scores.</b> Say the extractor reports 9 where it used to report 0.90. The group holds the same
+        fields, so its calibrated confidence is still 0.75. The raw score only decides which fields are grouped together. Its size carries no meaning.</li>
+      </ul>
+    </div>
   </div>
 
   <p>
@@ -560,6 +611,13 @@ correct = np.concatenate([np.arange(200) &lt; 80, np.arange(200) &lt; 110,      
 calibrate = IsotonicRegression(out_of_bounds="clip").fit(raw, correct)
 print(calibrate.predict([0.50, 0.70, 0.90, 0.97]).round(2))
 #&gt; [0.4  0.55 0.75 0.96]</code></pre>
+
+  <p>
+    Picture these four results as points on a chart, with the raw score on the horizontal axis and the share of correct fields on the
+    vertical axis. A perfect extractor lies on the diagonal, where claimed and real success are equal. This extractor lies below the
+    diagonal at all four scores: 0.50 becomes 0.40, 0.70 becomes 0.55, 0.90 becomes 0.75 and 0.97 becomes 0.96. It is overconfident
+    everywhere, and least so at the top score.
+  </p>
 
   <p>
     A raw score of 0.90 is right only 75% of the time here. Without calibration, a threshold of 0.85 would accept those values, and one in four would be wrong.

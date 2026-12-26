@@ -382,7 +382,26 @@ def detect_language(text: str, account_locale: str) -&gt; tuple[str, float]:
       Example: errors of 0.4, 0.9 and 0.6 give 0.4 + 1.8 + 0.3 = 2.5. Urgency supplies most of that, so training works hardest
       on urgency. That matches the business: a missed P1 costs the most.
     </div>
+    <div class="knobs">
+      <b>Turn the knobs:</b>
+      <ul>
+        <li><b>Set all weights to 1.</b> The same errors give 0.4 + 0.9 + 0.6 = 1.9, and urgency supplies 47% of it. With the weights above it supplies 1.8 of 2.5, so 72%.
+        A weight changes a task’s share of the total, and the share is what steers the shared encoder.</li>
+        <li><b>Multiply all three weights by 10.</b> The loss is 25, and the shares are the same 16%, 72% and 12%. Only the ratios between the weights set the priority.</li>
+        <li><b>Start from an untrained model.</b> A head that guesses blindly among n labels has an error of ln n. That is 3.40 for 30 intents, 1.39 for 4 urgency levels and 1.10 for 3 sentiments.
+        The weighted sum is 3.40 + 2.77 + 0.55 = 6.72, and intent supplies half of it, although urgency has twice the weight.
+        A task with many labels starts with a larger error, so compare the weighted terms, not the weights.</li>
+        <li><b>Set one weight to 0.</b> That head gets no training signal at all, and the encoder stops caring about its task.</li>
+      </ul>
+    </div>
   </div>
+
+  <p>
+    The value ln n comes from cross-entropy, the error behind each of the three terms. With one correct label it is −ln of the probability the head gave to that label,
+    and a blind guess gives every label 1 / n. <a href="../m03-neural-nets/softmax-and-cross-entropy.html">Softmax &amp; Cross-Entropy</a> builds this up.
+    One detail of the code below matters for rare labels. Each term is an average over the tickets in the batch that have a label for that task.
+    In a batch of 32 tickets with 2 urgency labels, each of those 2 tickets carries half of the urgency term. Each intent label carries one 32nd of the intent term.
+  </p>
 
 <pre><code>import torch
 from torch import nn
@@ -444,7 +463,23 @@ def multitask_loss(logits, labels, weights=(1.0, 2.0, 0.5)):
       scaling, the top label gets 0.94. With T = 1.42, the scores become 2.82, 0.70 and 0, and the top label gets 0.85. The label
       is the same, but it no longer passes a threshold of 0.90.
     </div>
+    <div class="knobs">
+      <b>Turn the knobs:</b>
+      <ul>
+        <li><b>Set T to 1.</b> Nothing changes, because dividing by 1 leaves the scores as they are. A fitted T of 1 means the model was already calibrated.</li>
+        <li><b>Make T very large.</b> All scores shrink toward 0, the gaps vanish, and every label approaches 1 / n. With T = 100, the three labels get 0.34, 0.33 and 0.33.</li>
+        <li><b>Make T small.</b> T = 0.5 doubles the scores to 8, 2 and 0, and the top label gets 0.997. As T goes toward 0, the top label goes toward 1.</li>
+        <li><b>Look at the ratio of two labels.</b> The top label leads the second by 3 points, so it is e<sup>3</sup> ≈ 20 times as likely. After dividing by 1.42 the lead is 2.11 points,
+        and the ratio is e<sup>2.11</sup> ≈ 8.3. That is the 1.42nd root of 20. Dividing the scores by T takes the T-th root of every ratio between two probabilities.</li>
+      </ul>
+    </div>
   </div>
+
+  <p>
+    The last knob shows what one number can and cannot fix. T pulls all ratios toward 1 by the same rule, for every ticket and every label. No ratio crosses 1, so the order of the labels,
+    and with it the accuracy, stays the same. But a head that is too sure about one intent and not sure enough about another needs two different corrections, and one T cannot give both.
+    This is one more reason for a separate threshold per intent.
+  </p>
 
 <pre><code>import numpy as np
 import onnxruntime as ort
@@ -575,12 +610,37 @@ def retrieve_similar(text: str, lang: str, conn: psycopg.Connection, k: int = 5)
       Illustrative example with 100 tickets: at a threshold of 0.85 the system routes 80 alone, and 78 of them are correct. Precision is
       78 / 80 = 97.5% and coverage is 80 / 100 = 80%. A lower threshold raises coverage and lets in more mistakes.
     </div>
+    <div class="knobs">
+      <b>Turn the knobs:</b>
+      <ul>
+        <li><b>Set the threshold to 0.</b> Every ticket is routed alone. Coverage is 100%, and precision is the plain accuracy of the model.</li>
+        <li><b>Set the threshold above every probability.</b> Nothing is routed alone. Coverage is 0, and precision is 0 / 0, which has no value. A report that shows precision without coverage hides this case.</li>
+        <li><b>Lower the threshold a little.</b> Say 10 more tickets pass and 7 of them are correct (illustrative). Coverage rises to 90%. Precision is now 85 / 90 = 94.4%, below the target of 95%.
+        The new tickets are only 70% correct, because they are the ones the model was least sure about. The overall number hides how weak the newest slice is.</li>
+        <li><b>Multiply the two.</b> <code class="fx">coverage × (1 − precision)</code> is the share of all tickets that land in a wrong queue with nobody checking: 0.80 × 0.025 = 2%.
+        At 40,000 tickets a day that is 800 tickets. This is the number the support teams feel.</li>
+      </ul>
+    </div>
   </div>
+
+  <p>
+    Calibration explains why a threshold of 0.85 can give a precision of 97.5%. With calibrated probabilities, tickets scored near 0.85 are right about 85% of the time.
+    Those are only the weakest tickets that pass. The others have higher probabilities, up to nearly 1, and precision is the average over all of them. So precision sits above the threshold,
+    and the tickets right at the threshold are the first to check when it falls.
+  </p>
 
   <p>
     The P1 rule looks odd at first, because it ignores the most likely level. The reasoning is about cost. Suppose a missed outage
     costs twenty times as much as a false alarm (illustrative). Then even a ticket with a one in four chance of being an outage is worth
     treating as one: the expected cost of ignoring it is far higher than the cost of one false alarm. So the P1 limit sits far below 0.5, and the system accepts extra false alarms as the price.
+  </p>
+
+  <p>
+    The numbers: count one false alarm as 1 unit and one missed outage as 20. For a ticket with a P1 probability of 0.25, ignoring it costs 0.25 × 20 = 5 units on average.
+    Treating it as P1 costs 0.75 × 1 = 0.75 units, because three times in four the alarm is false. The two costs are equal where
+    <code class="fx">p × miss cost = (1 − p) × alarm cost</code>, which gives <code class="fx">p = alarm cost / (alarm cost + miss cost)</code>.
+    With 1 and 20 that is 1 / 21 ≈ 0.05. So with these costs even a limit of 0.25 is cautious about false alarms. A limit of exactly 0.25 is the break-even when a miss costs
+    3 times as much as a false alarm, because 1 / (1 + 3) = 0.25. All of this assumes that the probability is calibrated.
   </p>
 
 <pre><code>import yaml

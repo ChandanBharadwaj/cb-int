@@ -52,6 +52,28 @@ Never start a section with a formula, a code block, a table or a figure.
 - A formula inside a sentence is `<code class="fx">loss = −log P</code>`. Do not put `fx` on code identifiers, file names or commands.
 - Write formulas with real characters (× − √ Σ ≈ ≤) and `<sup>`/`<sub>`. No LaTeX, no images.
 
+## Mathematical intuition
+A formula box says what the formula is. The reader also needs to feel why it has that shape and how it behaves.
+Reference page: `cb-ml/m03-neural-nets/softmax-and-cross-entropy.html`.
+
+For every formula that carries a page (not for plain bookkeeping such as `cost = calls × price`):
+1. **Build it up.** Before the box, arrive at the formula from the simplest attempt that fails. Say what each part was added to fix.
+   ("Divide each score by the total" fails on negative scores, so make them positive first: that is the `e`.)
+2. **Give a picture** where one exists: a length, an angle, an area, a slope, a share of a whole, a balance point. Tie it to a chart on the page if there is one.
+3. **Turn the knobs.** Inside the box, after `.plain`, add
+
+       <div class="knobs"><b>Turn the knobs:</b><ul>
+         <li><b>Double x.</b> The result ... because ...</li>
+       </ul></div>
+
+   Two to four knobs. Each one changes a single input (to 0, to 1, doubled, very large, all equal, sign flipped) and says what the result does
+   and why, with a number. Choose knobs that reveal something: what cancels, what the result is bounded by, what a baseline value is, which term dominates.
+4. **Say why this form and not the obvious alternative** (why square and not absolute value, why a log, why divide by n − 1), when the reader would ask.
+5. **Derivations** of more than two steps go in `<details class="optional"><summary>Optional: where ... comes from</summary>...</details>`.
+   Use the smallest case (two options, two points, one weight) and words between the steps.
+
+Every number must be computed, not estimated. Do not add intuition that is only true in a special case without naming the case.
+
 ## Write
 - One idea per sentence, about 20 words at most. Active voice. Plain words first, then the term in brackets. US spelling.
 - No em dashes in new text. Avoid: just, simply, obviously, clearly, magic, idioms and drama ("silent killer", "the secret").
