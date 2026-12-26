@@ -1,8 +1,8 @@
 /* ============================================================
    page.js: small helpers for lesson pages written with styles.css
    (Foundations, Classical ML, LLMs in Use, Production, Beyond Text):
-   copy buttons on code blocks, highlighting the current entry of
-   an in-page contents box, and syntax highlighting.
+   copy buttons on code blocks and highlighting the current entry of
+   an in-page contents box. Code and formula colors come from highlight.js.
    Navigation is built by site.js from manifest.js.
    ============================================================ */
 (function () {
@@ -45,18 +45,9 @@
     Object.keys(map).forEach(function (id) { obs.observe(doc.getElementById(id)); });
   }
 
-  /* ---- Syntax highlighting (if highlight.js loaded from CDN) -------------- */
-  function highlight() {
-    if (window.hljs && typeof window.hljs.highlightAll === "function") {
-      try { window.hljs.highlightAll(); } catch (e) {}
-    }
-  }
-
-
   function init() {
     setupCopy();
     setupScrollSpy();
-    highlight();
   }
   if (doc.readyState === "loading") doc.addEventListener("DOMContentLoaded", init);
   else init();

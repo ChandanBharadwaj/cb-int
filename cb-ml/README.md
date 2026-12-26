@@ -60,8 +60,9 @@ Its rules are in `AUTHORING.md`. `python3 tools/ml/check_connect.py` checks the 
 | `assets/js/manifest.js` | The structure: parts, modules (code, folder, title, description) and pages. The single source of truth. |
 | `assets/js/site.js` | Builds the contents drawer, breadcrumb, previous/next links, reading progress and the outline on `index.html` from the manifest. |
 | `assets/css/chrome.css` | Styles for what `site.js` builds, shared by every page. |
+| `assets/js/highlight.js` | Colors formulas and code blocks on every page. No library. |
 | `assets/css/site.css` + `assets/js/stepplayer.js` | Lesson stylesheet and animation player of Parts 3, 4, most of 6 and 8. |
-| `assets/styles.css` + `assets/js/page.js` | Lesson stylesheet and helpers (copy buttons, syntax highlighting) of Parts 1, 2, 5, 7, most of P1 and the recap pages. |
+| `assets/styles.css` + `assets/js/page.js` | Lesson stylesheet and helpers (copy buttons) of Parts 1, 2, 5, 7, most of P1 and the recap pages. |
 | `assets/viz/` | Infographics and interactive charts, see `../tools/ml/VISUALS.md`. |
 | `glossary.html` | One glossary for the whole course. Edit it by hand; keep the `id` of every `<dt>`, lessons link to them. |
 | `interview-index.html` | Generated. Every interview question, in reading order. |

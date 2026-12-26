@@ -18,6 +18,40 @@ They have not read the other pages and have not used the tools mentioned.
 7. "Read first" links sit after the introduction when a page needs earlier lessons.
 8. A "Key terms on this page" box lists the 5 to 10 terms that carry the page.
 
+## Concept before formula, example and chart
+A reader must understand the idea before they meet its formula, code, diagram, animation or chart.
+Reference page: `cb-ml/m03-neural-nets/softmax-and-cross-entropy.html`.
+
+For every section that introduces a concept, in this order:
+1. **The problem.** What situation makes this idea necessary? What goes wrong without it? Two to four sentences, no symbols.
+2. **The idea in plain words.** The mental picture, with one everyday or developer comparison if it helps (rule 4 above still holds).
+   Say what goes in, what comes out, and what the idea is not (the usual wrong first guess).
+3. **The definition**, then the formula in a formula box (below).
+4. **A worked example** with numbers the reader can check by hand.
+5. **The chart or animation.** One paragraph before it says what it shows and what to watch for.
+   One or two sentences after it say what the reader should have seen.
+6. **The catch**, and a sentence that leads into the next section.
+
+A page with several concepts opens with a short section that says how they fit together before the first one is explained.
+A task page (Parts 4 and 6) explains the task and the idea behind the approach before "Pipeline at a glance".
+Never start a section with a formula, a code block, a table or a figure.
+
+## Formulas
+`cb-ml/assets/js/highlight.js` colors formulas and code on every page. Names, numbers, functions, operators and big symbols get their own color.
+
+    <div class="formula">
+      <div class="math">P(i) = e<sup>zᵢ</sup> / Σⱼ e<sup>zⱼ</sup></div>
+      <ul class="where">
+        <li><code class="fx">P(i)</code> the probability of option i</li>
+        <li><code class="fx">zᵢ</code> the raw score of option i</li>
+      </ul>
+      <div class="plain"><b>In plain words:</b> raise e to each score, then divide each result by the total. Example: ...</div>
+    </div>
+
+- Every formula that stands on its own line goes in a `.formula` box: `.math` (the formula), `.where` (one line per symbol), `.plain` (in words, with a small example).
+- A formula inside a sentence is `<code class="fx">loss = −log P</code>`. Do not put `fx` on code identifiers, file names or commands.
+- Write formulas with real characters (× − √ Σ ≈ ≤) and `<sup>`/`<sub>`. No LaTeX, no images.
+
 ## Write
 - One idea per sentence, about 20 words at most. Active voice. Plain words first, then the term in brackets. US spelling.
 - No em dashes in new text. Avoid: just, simply, obviously, clearly, magic, idioms and drama ("silent killer", "the secret").
