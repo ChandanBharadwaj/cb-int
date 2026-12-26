@@ -56,7 +56,33 @@
     </dl>
   </div>
 
+  <h2>The task, and how the five questions fit together</h2>
+
+  <p>
+    A trained classifier gives every ticket 11 numbers. The default way to use them is argmax: take the class with the highest number and act on it.
+    That default hides three assumptions, and each one is often false:
+  </p>
+  <ul>
+    <li><strong>All classes are equally common.</strong> They are not. A rare class seldom has the highest score, even on its own tickets, so argmax rarely picks it.</li>
+    <li><strong>All mistakes cost the same.</strong> They do not. A wrong automatic refund reply costs more than a ticket that waits a little longer.</li>
+    <li><strong>The model always knows the answer.</strong> It does not. Argmax answers with the same certainty for a clear ticket, an unclear one and one in a language it never saw.</li>
+  </ul>
+  <p>
+    The idea of this page is to separate two jobs. The model's job is to rank and to estimate: how likely is each class for this ticket?
+    Your job is to decide what to do with that estimate, given costs and the option to ask someone else.
+    The usual wrong first guess is to fix every problem by retraining the model. Most of the fixes below leave the model untouched and change only what happens to its scores.
+  </p>
+  <p>
+    The steps depend on each other in a fixed order. You cannot choose a cost-based threshold before the scores are real probabilities, so calibration comes first.
+    You cannot calibrate sensibly before you settle the training, because reweighting changes the scores. And routing uses the thresholds.
+    That order is the pipeline below.
+  </p>
+
   <h2>Pipeline at a glance</h2>
+
+  <p>
+    The diagram reads from left to right, from raw scores to decisions. Each box is one section of this page.
+  </p>
 
   <div class="flow" role="list" aria-label="From raw scores to production decisions">
     <div class="stage in" role="listitem">
@@ -117,6 +143,13 @@
   <h2>Measure imbalance</h2>
 
   <p>
+    Before you fix anything, find out which of two problems you have. Either the model cannot tell the rare class from the others, or it can, and the decision rule throws that knowledge away.
+    The fixes differ: the first needs better data or training, the second only a different cut-off.
+    Accuracy cannot tell them apart. A model that never predicts a 2% class still gets 98% of those decisions right.
+    You need a measure of ranking that does not depend on any cut-off.
+  </p>
+
+  <p>
     Class imbalance means some classes are much rarer than others. Here <code>double_charge</code> is only 2% of tickets.
     The code prints each class's share and its PR-AUC. To score one class, it treats the task as a yes/no question: this class or any other (one-vs-rest).
   </p>
@@ -157,6 +190,12 @@ for j, name in enumerate(LABELS):
   <h2>Rebalance training</h2>
 
   <p>
+    Why does a model neglect a rare class in the first place? Training lowers the average error over all tickets.
+    A class with 2% of the tickets adds about 2% of that average, so getting it wrong costs the model very little.
+    Every tactic in the table changes this balance in one of three places: in the loss (weights, focal loss), in the data (over- and undersampling, generated examples), or after training (threshold moving).
+  </p>
+
+  <p>
     You can also change the training so that rare classes count more.
     In the table, a minority class is a rare one and a majority class is a common one.
     The loss is the error score that training tries to lower.
@@ -178,6 +217,12 @@ for j, name in enumerate(LABELS):
     Use a metric that matches the decision, such as rare-class recall at a fixed precision, or macro-F1, the average over classes of a score that combines precision and recall.
     The comparison below uses the TF-IDF pipeline from <a href="tfidf-linear-baseline.html">N2.2</a>, because it retrains in seconds.
     The last part shows threshold moving: it multiplies the <code>double_charge</code> probability by 3 before argmax, so this class wins more often.
+  </p>
+
+  <p>
+    Why does multiplying a probability count as moving a threshold? Without a boost, <code>double_charge</code> wins only when its probability is the highest.
+    With a boost of 3, it wins as soon as its probability is more than a third of the best other one. The bar for this class is lower, and the model is unchanged.
+    In the output, compare the recall of <code>double_charge</code> across the three trained models, and then the macro-F1 of the moved threshold.
   </p>
 
 <pre><code>from imblearn.pipeline import Pipeline as ImbPipeline
@@ -213,6 +258,12 @@ print("threshold-moved macro-F1:", round(f1_score(val_df["intent"], pred_tm, ave
 # plain 0.826 / 0.62, class_weight 0.835 / 0.81, oversample 0.833 / 0.79, moved 0.836   (illustrative)</code></pre>
 
   <h3>LLM-generated examples for rare classes</h3>
+
+  <p>
+    Weights and oversampling reuse the examples you have. If a rare class has 150 tickets that all say "charged twice", repeating them teaches the model nothing new.
+    The model then misses "two identical debits on my statement". What is missing is variety, and an LLM can write varied wordings of the same intent.
+    The risk is that it writes near-copies or unrealistic text, so the output needs a filter and a review.
+  </p>
 
   <p>
     The code below asks an LLM for new examples of a rare class.
@@ -253,6 +304,12 @@ synthetic = dedup_against(generate_minority("double_charge", "charged more than 
   <h3>Undersampling and prior correction</h3>
 
   <p>
+    A model learns two things from its training data: what each class looks like, and how common each class is.
+    Resampling changes the second on purpose. The model then carries a wrong belief about how common the classes are into production.
+    You can remove that belief afterwards with one multiplication, because you know both the shares you trained on and the real ones.
+  </p>
+
+  <p>
     A prior is how common a class is before you look at the text.
     Suppose you drop common tickets until all 11 classes are equally large.
     The model then learns that <code>double_charge</code> is about 9% of tickets, although it is 2% in production. It will predict that class too often.
@@ -264,9 +321,23 @@ synthetic = dedup_against(generate_minority("double_charge", "charged more than 
     Then rescale so the probabilities sum to 1 again (renormalize).
   </p>
 
+  <div class="formula">
+    <div class="math">p′(c) = p(c) × π<sub>true</sub>(c) / π<sub>train</sub>(c), then divide by Σⱼ p′(j)</div>
+    <ul class="where">
+      <li><code class="fx">p(c)</code> the probability the model gives class c</li>
+      <li><code class="fx">π<sub>train</sub>(c)</code> the share of class c in the training data (its training prior)</li>
+      <li><code class="fx">π<sub>true</sub>(c)</code> the share of class c in real traffic (its true prior)</li>
+      <li><code class="fx">p′(c)</code> the corrected probability; <code class="fx">Σⱼ p′(j)</code> is the sum over all classes, which makes the result sum to 1</li>
+    </ul>
+    <div class="plain">
+      <b>In plain words:</b> take out the class share the model learned and put in the real one.
+      A class that was 9% in training and is 2% in reality has its probability multiplied by <code class="fx">0.02 / 0.09 ≈ 0.22</code>.
+    </div>
+  </div>
+
   <p>
     Suppose the model gives 0.5 to <code>double_charge</code> and 0.5 to <code>refund_request</code>, which is 16% of real traffic.
-    The first becomes 0.5 &times; 0.02 / 0.09 = 0.11, and the second becomes 0.5 &times; 0.16 / 0.09 = 0.89.
+    The first becomes <code class="fx">0.5 &times; 0.02 / 0.09 = 0.11</code>, and the second becomes <code class="fx">0.5 &times; 0.16 / 0.09 = 0.89</code>.
     They already sum to 1.
     The text alone could not decide between the two intents, so the more common one now wins.
   </p>
@@ -280,6 +351,12 @@ true_prior = np.bincount(y_val, minlength=11) / len(y_val)
 p_fixed = correct_priors(p_val, train_prior, true_prior)</code></pre>
 
   <h2>Calibrate</h2>
+
+  <p>
+    A model can rank tickets perfectly and still report misleading numbers. Ranking only needs the right order. A decision needs the right size.
+    "Act when the chance of being wrong is under 5%" works only if 0.95 really means 95%.
+    Training does not guarantee this. A neural network keeps lowering its loss by pushing its scores towards 0 and 1, long after its accuracy has stopped improving.
+  </p>
 
   <p>
     A classifier is <strong>calibrated</strong> if its confidence matches its accuracy.
@@ -296,7 +373,24 @@ p_fixed = correct_priors(p_val, train_prior, true_prior)</code></pre>
     <li><strong>Expected calibration error</strong> (ECE) summarizes the diagram in one number. It is the average gap between confidence and accuracy across bins, where bigger bins count more. Take a bin of 100 tickets with an average confidence of 0.92, of which 84 were right. Its gap is 0.08. An ECE of 0.05 means the confidence is off by about 5 points on average.</li>
   </ul>
 
-  <p>The code computes the ECE with 15 bins and draws the diagram.</p>
+  <div class="formula">
+    <div class="math">ECE = Σ<sub>b</sub> (n<sub>b</sub> / N) × | acc<sub>b</sub> − conf<sub>b</sub> |</div>
+    <ul class="where">
+      <li><code class="fx">b</code> one bin, a group of predictions with similar confidence; <code class="fx">Σ<sub>b</sub></code> adds up over all bins</li>
+      <li><code class="fx">n<sub>b</sub> / N</code> the share of all predictions that fall in bin b, so bigger bins count more</li>
+      <li><code class="fx">acc<sub>b</sub></code> the share of predictions in the bin that were right</li>
+      <li><code class="fx">conf<sub>b</sub></code> the average confidence in the bin</li>
+      <li><code class="fx">| … |</code> the absolute value: the size of the gap, whatever its direction</li>
+    </ul>
+    <div class="plain">
+      <b>In plain words:</b> per bin, measure how far confidence is from accuracy, then average the gaps, weighted by bin size.
+      Example with two bins (illustrative): 800 predictions with confidence 0.95 and accuracy 0.90, and 200 with confidence 0.60 and accuracy 0.60.
+      <code class="fx">ECE = 0.8 × 0.05 + 0.2 × 0 = 0.04</code>.
+    </div>
+  </div>
+
+  <p>The code computes the ECE with 15 bins and draws the diagram.
+    In the diagram, look at which side of the dashed diagonal the points fall. Points below it mean the model is overconfident: its accuracy is lower than its confidence.</p>
 
 <pre><code>import matplotlib.pyplot as plt
 
@@ -326,8 +420,31 @@ plt.savefig("reliability.png", dpi=120)</code></pre>
   <h3>Temperature scaling</h3>
 
   <p>
+    An overconfident network usually errs in one consistent direction: its logits are too far apart. The order of the classes is fine, only the gaps are too large.
+    A fault that simple needs a fix that simple: shrink all gaps by the same factor.
+  </p>
+
+  <p>
     <strong>Temperature scaling</strong> divides all logits by one number, T, before the softmax.
     With T &gt; 1 the logits move closer together, so the top probability drops: 0.95 may become 0.85. This softens overconfident outputs.
+    With T = 1 nothing changes, and with T &lt; 1 the model becomes more confident.
+  </p>
+
+  <div class="formula">
+    <div class="math">p(i) = e<sup>zᵢ / T</sup> / Σⱼ e<sup>zⱼ / T</sup></div>
+    <ul class="where">
+      <li><code class="fx">zᵢ</code> the logit (raw score) of class i</li>
+      <li><code class="fx">T</code> the temperature, one positive number shared by all classes and all tickets</li>
+      <li><code class="fx">Σⱼ</code> "add up over all classes j"</li>
+    </ul>
+    <div class="plain">
+      <b>In plain words:</b> an ordinary softmax, with every logit divided by T first.
+      Example with two classes and logits 3 and 0: at T = 1 the top probability is <code class="fx">e<sup>3</sup> / (e<sup>3</sup> + 1) ≈ 0.95</code>.
+      At T = 1.7 the logits become 1.76 and 0, and the top probability is about 0.85.
+    </div>
+  </div>
+
+  <p>
     You find the best T on the validation set. "Best" means the lowest log loss, a score that punishes confident wrong answers heavily.
     It is the standard fix for neural classifiers, for three reasons:
   </p>
@@ -367,6 +484,12 @@ print(f"T = {T:.2f}, ECE after = {reliability(p_val_cal, y_val)[0]:.3f}")
   <h3>Platt and isotonic calibration for scikit-learn models</h3>
 
   <p>
+    Temperature scaling needs logits and assumes one stretch factor fixes everything. Classical models do not always fit that.
+    A support vector machine outputs distances, not logits, and class weights bend the scores in ways one factor cannot undo.
+    The general approach is to learn a small function from held-out data that maps each raw score to the share of correct answers seen at that score.
+  </p>
+
+  <p>
     For scikit-learn classifiers, <code>CalibratedClassifierCV</code> learns how to turn a raw score into a probability.
     You can choose between two kinds of mapping:
   </p>
@@ -400,6 +523,12 @@ plt.savefig("reliability_double_charge.png", dpi=120)</code></pre>
   <h2>Choose thresholds</h2>
 
   <p>
+    With calibrated scores, the question "where do I put the cut-off?" stops being a matter of taste.
+    A threshold of 0.5 is right only when a false alarm and a miss cost the same. When they do not, the cut-off should move towards the cheaper mistake:
+    if a false alarm is expensive, demand more certainty before acting.
+  </p>
+
+  <p>
     Where to put the threshold depends on what each mistake costs the business.
     Take one concrete action.
     When the model says <code>double_charge</code>, the system opens a refund investigation and sends a holding reply.
@@ -415,9 +544,26 @@ plt.savefig("reliability_double_charge.png", dpi=120)</code></pre>
   <p>
     If the scores are well calibrated, you can also calculate the threshold.
     Say a ticket is a double charge with probability p.
-    Acting costs 4 when it is not one, so on average 4 &times; (1 &minus; p).
-    Not acting costs 1 when it is one, so on average 1 &times; p.
-    Acting is cheaper when p is above 4 / (4 + 1) = 0.8.
+    Acting costs 4 when it is not one, so on average <code class="fx">4 &times; (1 &minus; p)</code>.
+    Not acting costs 1 when it is one, so on average <code class="fx">1 &times; p</code>.
+    Acting is cheaper when <code class="fx">4 &times; (1 &minus; p) &lt; p</code>. Add 4p to both sides to get <code class="fx">4 &lt; 5p</code>.
+    So acting is cheaper when p is above <code class="fx">4 / (4 + 1) = 0.8</code>.
+  </p>
+
+  <div class="formula">
+    <div class="math">t* = C<sub>FP</sub> / (C<sub>FP</sub> + C<sub>FN</sub>)</div>
+    <ul class="where">
+      <li><code class="fx">t*</code> the threshold with the lowest expected cost: act when the probability is above it</li>
+      <li><code class="fx">C<sub>FP</sub></code> the cost of a false positive (acting when you should not have)</li>
+      <li><code class="fx">C<sub>FN</sub></code> the cost of a false negative (not acting when you should have)</li>
+    </ul>
+    <div class="plain">
+      <b>In plain words:</b> the threshold is the false-alarm cost as a share of both costs together.
+      Equal costs give 0.5. If a false alarm costs 4 times as much as a miss, the threshold is 0.8. If a miss costs 4 times as much, it is <code class="fx">1 / (1 + 4) = 0.2</code>.
+    </div>
+  </div>
+
+  <p>
     If the search on validation data gives a very different number, check the calibration or collect more examples of the class.
   </p>
 
@@ -454,11 +600,25 @@ print(f"cost-optimal t={best_t:.2f}, precision&gt;=0.95 t={t_p95:.2f}, recall th
     It gives the same answer as argmax only when all errors cost the same.
   </p>
 
+  <div class="formula">
+    <div class="math">cost(k) = Σⱼ p(j) × C[j, k]</div>
+    <ul class="where">
+      <li><code class="fx">cost(k)</code> the expected cost of predicting class k for this ticket</li>
+      <li><code class="fx">p(j)</code> the calibrated probability that the true class is j</li>
+      <li><code class="fx">C[j, k]</code> the cost of predicting k when the truth is j; 0 when j = k</li>
+      <li><code class="fx">Σⱼ</code> "add up over all possible true classes j"</li>
+    </ul>
+    <div class="plain">
+      <b>In plain words:</b> for one candidate answer, go through every class the ticket might really be. Multiply how likely that is by what the mistake would cost, and add up.
+      Do this for each candidate and pick the cheapest. The next paragraph works one example.
+    </div>
+  </div>
+
   <p>
     Here, wrongly starting the cancellation flow costs 3, and every other error costs 1.
     The model now needs to be more certain before it predicts <code>cancel_order</code>.
     Suppose it gives 0.6 to <code>cancel_order</code> and 0.4 to <code>change_address</code>.
-    Predicting the cancellation costs 0.4 &times; 3 = 1.2 on average. Predicting the address change costs 0.6 &times; 1 = 0.6.
+    Predicting the cancellation costs <code class="fx">0.4 &times; 3 = 1.2</code> on average. Predicting the address change costs <code class="fx">0.6 &times; 1 = 0.6</code>.
     So the system chooses <code>change_address</code>, although its probability is lower.
   </p>
 
@@ -480,6 +640,12 @@ pred_cost_aware = min_expected_cost(p_val_cal)</code></pre>
   </p>
 
   <h2>Route</h2>
+
+  <p>
+    So far the system had to answer every ticket. That forces a guess on the hardest ones, and those guesses cause most of the errors.
+    A model that may say "I do not know" can be far more accurate on the tickets it does answer.
+    The cost is that someone else must handle the rest.
+  </p>
 
   <p>
     <strong>Selective prediction</strong> lets the model abstain, meaning it gives no answer when it is unsure.
@@ -521,7 +687,13 @@ pred_cost_aware = min_expected_cost(p_val_cal)</code></pre>
   </div>
 
   <p>
+    The diagram above shows the three lanes. One calibrated score enters on the left, and the score decides which lane the ticket takes.
+    The LLM lane exists because a second opinion costs less than a person and more than the encoder, so it pays off only on the uncertain middle part.
+  </p>
+
+  <p>
     The code computes coverage and accuracy for every possible threshold and prints three of them.
+    In the output, read each line as an offer: the more accuracy you ask for, the smaller the share the model handles alone.
     <code>route()</code> then applies the rules above to one ticket.
   </p>
 
@@ -556,6 +728,13 @@ def route(probs_row: np.ndarray, oos_score: float) -&gt; tuple[str, str]:
   <h2>Detect out-of-scope</h2>
 
   <p>
+    Low confidence and unfamiliar input are different things. A ticket between two known intents gets two medium probabilities, and the routing above catches it.
+    A ticket about something the model has never seen can still get 0.99 for one class.
+    The reason is the softmax: it must hand out 100% among the known classes, and it has no way to say "none of these".
+    So you need a separate signal that asks "does this input look like my training data at all?".
+  </p>
+
+  <p>
     A normal classifier always picks one of its known classes.
     Some inputs belong to none of them.
     Examples are new product lines, other companies' customers, spam and a different language.
@@ -568,6 +747,21 @@ def route(probs_row: np.ndarray, oos_score: float) -&gt; tuple[str, str]:
     <li><strong>Energy score.</strong> A familiar ticket usually gives at least one class a large logit. The softmax hides this size, because it only keeps the differences between logits. The energy score keeps it. The formula is −T · logsumexp(logits / T): take e to the power of each logit (divided by the temperature T), add them up, take the logarithm, multiply by T and flip the sign. High energy means all logits are small, so the input is probably unfamiliar. For example, the logits (8, 1, 0) and (2, &minus;5, &minus;6) give the same top probability, 0.999. Their energies are &minus;8 and &minus;2, so only the energy shows that the second input is less familiar. It usually works better than max-softmax, at no extra cost.</li>
     <li><strong>Embedding distance.</strong> It measures how far the input's embedding is from the training data. An embedding is a vector that captures the meaning of a text. You can use the cosine distance to the most similar training ticket. Or use the <strong>Mahalanobis distance</strong> to the nearest class average. This distance takes the spread of the data into account: a step counts as small in a direction where training tickets vary a lot, and as large where they hardly vary. It catches inputs unlike anything in training.</li>
   </ul>
+
+  <div class="formula">
+    <div class="math">E = −T × log Σⱼ e<sup>zⱼ / T</sup></div>
+    <ul class="where">
+      <li><code class="fx">E</code> the energy score of one ticket; higher means less familiar</li>
+      <li><code class="fx">zⱼ</code> the logit of class j; <code class="fx">Σⱼ</code> adds up over all classes</li>
+      <li><code class="fx">T</code> a temperature, 1 by default</li>
+      <li><code class="fx">log</code> the natural logarithm; "logsumexp" is the name of <code class="fx">log Σ e<sup>…</sup></code></li>
+    </ul>
+    <div class="plain">
+      <b>In plain words:</b> at T = 1 the energy is close to minus the largest logit, because the largest term dominates the sum.
+      For the logits (8, 1, 0): <code class="fx">e<sup>8</sup> + e<sup>1</sup> + e<sup>0</sup> ≈ 2985</code>, its logarithm is about 8.0, so the energy is about −8.
+      For (2, −5, −6) the sum is about 7.4, its logarithm is about 2.0, and the energy is about −2.
+    </div>
+  </div>
 
   <p>
     Evaluate detectors on a validation set that contains real out-of-scope tickets.

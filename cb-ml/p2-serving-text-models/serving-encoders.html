@@ -69,7 +69,46 @@
     </ul>
   </aside>
 
+  <h2>The task, and the idea behind the approach</h2>
+
+  <p>
+    Training ends with a file of weights and a notebook that can call the model. Serving means something else. Other programs send
+    texts over HTTP, many at the same moment, and each expects an answer within a few tens of milliseconds. The service must also
+    cost a known amount per request and stay up when traffic doubles.
+  </p>
+
+  <p>
+    The usual first attempt is to wrap the training code in a web endpoint: load PyTorch, call the model once per request. It
+    works on a laptop and fails under load for three reasons. The training framework carries features that inference never uses,
+    so the image is large and each call is slower than it has to be. One request at a time wastes hardware that is built to do
+    many multiplications in parallel. And the work per request is not constant. It grows with the length of the text, so a few
+    long inputs slow down everyone.
+  </p>
+
+  <p>
+    The approach on this page answers each reason with one idea:
+  </p>
+
+  <ul>
+    <li><strong>Do less work per call.</strong> Convert the model once, at build time, into a compact form that only does inference
+      (export, optimize, quantize). Then prove that the answers did not get worse (validate).</li>
+    <li><strong>Share each model run.</strong> Collect requests that arrive within a few milliseconds and run them as one batch.</li>
+    <li><strong>Bound the work.</strong> Limit the input length, the batch size and the queue, so the worst case is known.</li>
+    <li><strong>Add capacity on a signal that predicts waiting.</strong> Count the requests in the queue, and add servers when it grows.</li>
+  </ul>
+
+  <p>
+    So the work splits into two phases. Build time runs once per model version and produces a file plus a container image. Request
+    time runs for every call. Most of this page follows the build phase first and then the request phase.
+  </p>
+
   <h2>Pipeline at a glance</h2>
+
+  <p>
+    The two diagrams below are the map of this page. Read each from left to right. The first shows the build phase: six steps that
+    turn a checkpoint into an image you can deploy. The second shows what happens to one request inside the running service. Each
+    box names the step, the library that does it, and what goes in or comes out.
+  </p>
 
   <div class="flow-title">Build time: checkpoint to deployable artifact</div>
   <div class="flow" role="list" aria-label="Encoder build pipeline">
@@ -153,6 +192,12 @@
   <h2>Export: save the model as an ONNX file</h2>
 
   <p>
+    A PyTorch model is a Python program. To run it, you need Python, PyTorch and the model's class definition. That is right for
+    training, where you change the code every day. For serving, the computation is fixed: the same operations run in the same
+    order for every input. So you can record that fixed computation once and hand it to a smaller, faster engine.
+  </p>
+
+  <p>
     Exporting saves the PyTorch model as a graph: the list of math operations and how they connect.
     Open Neural Network Exchange (ONNX) is a portable file format for such graphs. ONNX Runtime (ORT)
     is the engine that runs the file on CPU or GPU.
@@ -199,6 +244,12 @@ tokenizer.save_pretrained(out)          # ships tokenizer.json next to model.onn
   <h2>Optimize: do the same math in fewer steps</h2>
 
   <p>
+    The exported graph mirrors the Python code step by step. A single attention layer becomes dozens of tiny operations, and each
+    one reads its input from memory and writes its output back. Much of the run time goes into that bookkeeping, not into the
+    math. A compiler does the same clean-up for ordinary code, and for the same reason: the author wrote for clarity, not speed.
+  </p>
+
+  <p>
     Graph optimization rewrites the ONNX graph so it computes the same result with less work. It does three things:
   </p>
 
@@ -232,6 +283,13 @@ optimizer.optimize(save_dir="./onnx/ticket-intent-o2", optimization_config=confi
   <h2>Quantize: store the numbers in 8 bits</h2>
 
   <p>
+    After optimization the graph does no needless steps, but every step still works on 32-bit floats. A CPU instruction that works on a block of numbers fits
+    four times as many 8-bit integers as 32-bit floats, and it reads a quarter of the memory. The model does not need
+    the full precision either. A prediction depends on which score is largest, and small rounding errors rarely change that.
+    Quantization uses this slack. Think of it as rounding every number to the nearest mark on a ruler with 256 marks.
+  </p>
+
+  <p>
     A model's weights are the numbers it learned in training. Quantization stores them as 8-bit integers (int8) instead of
     32-bit floats (fp32). A 110M-parameter model shrinks from about 440 MB to about 110 MB, so 4× smaller. It also runs faster on CPUs with special instructions for 8-bit math, such as
     x86 chips with Vector Neural Network Instructions (VNNI). The catch: 8 bits hold less detail, so some answers can change.
@@ -240,9 +298,28 @@ optimizer.optimize(save_dir="./onnx/ticket-intent-o2", optimization_config=confi
   <p>
     Weights are fixed, so you can convert them ahead of time. Activations, the values the model computes for each input,
     are not. Converting them needs a scale: the factor that maps their real range
-    onto the 8-bit range. Example: if the values run from -6.35 to 6.35, the scale is 6.35 / 127 = 0.05. The value 1.23 is then
-    stored as 25, because 1.23 / 0.05 = 24.6 is rounded to 25. Read back, it is 1.25, so a small error remains. The two int8 modes below differ in when that scale is computed. The theory is in
+    onto the 8-bit range. Example: if the values run from -6.35 to 6.35, the scale is <code class="fx">6.35 / 127 = 0.05</code>. The value 1.23 is then
+    stored as 25, because <code class="fx">1.23 / 0.05 = 24.6</code> is rounded to 25. Read back, it is 1.25, so a small error remains. The two int8 modes below differ in when that scale is computed. The theory is in
     <a href="../m11-llm-era/quantization-and-inference-stack.html">Quantization &amp; the Inference Stack</a>.
+  </p>
+
+  <div class="formula">
+    <div class="math">scale = largest absolute value / 127 &nbsp;&nbsp;·&nbsp;&nbsp; stored = round(value / scale) &nbsp;&nbsp;·&nbsp;&nbsp; read back = stored × scale</div>
+    <ul class="where">
+      <li><code class="fx">scale</code> the size of one step on the 8-bit ruler</li>
+      <li><code class="fx">127</code> the largest number a signed 8-bit integer can hold</li>
+      <li><code class="fx">stored</code> the integer from −127 to 127 that is kept in place of the float</li>
+    </ul>
+    <div class="plain">
+      <b>In plain words:</b> divide the range into 127 equal steps on each side of zero, and keep only the step number.
+      Example: range ±6.35 gives a scale of 0.05. The value 1.23 becomes step 25 and reads back as 25 × 0.05 = 1.25. The error is 0.02,
+      and it can never be larger than half a step.
+    </div>
+  </div>
+
+  <p>
+    This shows why the range matters. A wider range means bigger steps and so bigger rounding errors for every value. One rare
+    very large activation can stretch the range and make all the ordinary values coarser. The table compares the ways to choose it.
   </p>
 
   <table class="libs">
@@ -285,6 +362,12 @@ sq.quantize(save_dir="./onnx/ticket-intent-int8-static",
             quantization_config=st_cfg, calibration_tensors_range=ranges)</code></pre>
 
   <h2>Validate: check that the answers are still good</h2>
+
+  <p>
+    Export and level-2 optimization keep the outputs the same, apart from tiny floating-point differences. Quantization does not. It is the one build step that trades
+    quality for speed, and how much it costs depends on your model and your data. An average can also hide the damage. If a
+    class makes up 3% of the test set and loses ten points, the overall score moves by 0.3 points.
+  </p>
 
   <p>
     Do not rely on "int8 usually loses under 1 point". Your model may lose more, so measure it on
@@ -339,6 +422,12 @@ print("per-class F1 delta:", np.round(f1_score(gold, p8, average=None) - f1_scor
   <h2>ONNX Runtime sessions and threads</h2>
 
   <p>
+    A web developer's habit is to add worker processes and threads until the machine is busy. For a model that habit backfires.
+    One model run already uses several cores at once, because the matrix math inside it is split across threads. So two layers
+    want the same cores: the web server and the math library. This section sets them up so they do not compete.
+  </p>
+
+  <p>
     The model file is ready. The next sections build the service that runs it. An <code>InferenceSession</code> is the ORT object that holds a loaded model. Creating it is slow. Calling <code>run()</code> on it from many threads is safe. So create one session per process
     at startup and share it.
   </p>
@@ -390,6 +479,31 @@ def run_batch(input_ids: np.ndarray, attention_mask: np.ndarray) -&gt; np.ndarra
   <h2>CPU or GPU: compare the cost</h2>
 
   <p>
+    A GPU does the same math much faster than a CPU, and it costs more per hour. Which one is cheaper depends on a number that
+    the price list does not show: how much of the machine's capacity your traffic uses. You pay for every hour, busy or
+    idle. So the question has two parts. How much work is one request? And how many requests per hour will really arrive?
+  </p>
+
+  <p>
+    Start with the work. Each token passes through every weight matrix of the model, and each weight takes part in one multiplication and one addition.
+    That is where the factor 2 comes from.
+  </p>
+
+  <div class="formula">
+    <div class="math">FLOPs per forward pass ≈ 2 × parameters × tokens</div>
+    <ul class="where">
+      <li><code class="fx">FLOPs</code> floating-point operations: single multiplications or additions</li>
+      <li><code class="fx">parameters</code> the number of weights in the model</li>
+      <li><code class="fx">tokens</code> the length of the input after tokenizing, padding included</li>
+    </ul>
+    <div class="plain">
+      <b>In plain words:</b> every token uses every weight once, at two operations each. Example: 110 million parameters and
+      128 tokens give 2 × 110,000,000 × 128 ≈ 28 billion operations. It is a rough estimate. It leaves out the part of attention
+      that grows with the square of the length.
+    </div>
+  </div>
+
+  <p>
     An encoder forward pass costs roughly <strong>2 × parameters × tokens</strong> floating-point
     operations (FLOPs). Example: a 110M-parameter base model on a 128-token input needs about
     2 × 1.1×10⁸ × 128 ≈ 28 GFLOPs (billion FLOPs). To choose hardware, you also need the measured throughput: how many requests per second (rps) one machine can handle.
@@ -398,6 +512,21 @@ def run_batch(input_ids: np.ndarray, attention_mask: np.ndarray) -&gt; np.ndarra
     the capacity you use. You pay for the unused share too. The prices and throughputs are illustrative. Measure your own with the
     load test at the end of this page.
   </p>
+
+  <div class="formula">
+    <div class="math">cost per million requests = price per hour × 1,000,000 / (rps × utilization × 3,600)</div>
+    <ul class="where">
+      <li><code class="fx">price per hour</code> what one machine costs, busy or idle</li>
+      <li><code class="fx">rps</code> requests per second the machine can sustain at full load</li>
+      <li><code class="fx">utilization</code> average traffic divided by that capacity, between 0 and 1</li>
+      <li><code class="fx">3,600</code> seconds in an hour</li>
+    </ul>
+    <div class="plain">
+      <b>In plain words:</b> work out how many hours the machine needs for a million requests at your real traffic, then multiply
+      by the hourly price. Example (illustrative): a $0.40 pod that can do 150 rps runs at 30%, so it serves 45 rps. A million
+      requests take 1,000,000 / 45 ≈ 22,200 seconds, or 6.17 hours. 6.17 × $0.40 ≈ $2.47.
+    </div>
+  </div>
 
 <pre data-run><code># Cost per million requests: CPU pod vs GPU node (all inputs illustrative, measure your own)
 def cost_per_million(price_per_hour, sustained_rps, utilisation):
@@ -434,6 +563,13 @@ for util in (0.05, 0.3, 0.8):
   <h2>Micro-batch: run several requests together</h2>
 
   <p>
+    A model run on 32 texts takes far less than 32 times as long as a run on one text. The hardware multiplies whole matrices at once, and a
+    bigger matrix fills cores or a GPU that would otherwise wait. A city bus works on the same trade: it waits a moment at the
+    stop so that one trip carries many people. Each passenger loses a little time, and the cost per passenger falls. The
+    question is how long the bus may wait.
+  </p>
+
+  <p>
     A single input leaves most of a GPU idle. Each call also has a
     fixed cost, such as Python code and memory copies. But requests arrive one at a time. <strong>Dynamic batching</strong> holds them for a few
     milliseconds and runs them as one batch, which shares that cost. Two settings control it:
@@ -458,6 +594,19 @@ for util in (0.05, 0.3, 0.8):
     <li><strong>Truncation limits.</strong> In attention, every token looks at every other token, so that part of the cost grows with the square of the input length. For short texts the rest of the model dominates and the cost grows evenly with length. For long texts the square takes over. Pick <code>max_length</code>, where texts are cut off, from the lengths of your real inputs. Often 99% of tickets fit in 256 tokens. Reject longer texts in the API, or split them into chunks.</li>
     <li><strong>Tokenizing takes time too.</strong> It runs on every request. Use the fast tokenizer written in Rust: <code>tokenizers</code>, or <code>AutoTokenizer</code>, which loads it by default. Tokenize the whole batch in one call. The Rust code then uses several cores at once. Python's Global Interpreter Lock (GIL) does not hold it back.</li>
   </ul>
+
+  <div class="formula">
+    <div class="math">p99 latency ≈ max_wait_ms + run time of a full batch + time in the queue</div>
+    <ul class="where">
+      <li><code class="fx">max_wait_ms</code> the longest time the batcher holds a request to let others join</li>
+      <li><code class="fx">run time of a full batch</code> measured for <code>max_batch</code> texts of your longest allowed length</li>
+      <li><code class="fx">time in the queue</code> waiting behind batches that started earlier</li>
+    </ul>
+    <div class="plain">
+      <b>In plain words:</b> a slow request waits for the batch to fill, waits for earlier batches, and then runs with the
+      slowest possible batch. Example: 5 ms wait + 20 ms batch = 25 ms. With a 50 ms target, 25 ms remain for queueing.
+    </div>
+  </div>
 
   <p>
     In the service below, each HTTP request puts its text on a queue and waits. One background task takes up
@@ -548,6 +697,11 @@ async def readyz():                                             # warmed up, and
   </p>
 
   <h2>Text Embeddings Inference (TEI)</h2>
+
+  <p>
+    The service above is about 70 lines, and it is the easy part. A production server also needs metrics, limits per client and
+    careful memory handling. For the most common encoder tasks, someone has already written and tuned all of that.
+  </p>
 
   <p>
     Hugging Face <strong>Text Embeddings Inference</strong> (TEI) is a ready-made server for encoder models, written in Rust.
@@ -646,6 +800,12 @@ instance_group [ { kind: KIND_GPU, count: 2 } ]</code></pre>
   <h2>Warm-up, health and readiness</h2>
 
   <p>
+    A model server is not usable the moment its process starts. It must load hundreds of megabytes of weights, and its first
+    calls are slow. Kubernetes cannot know this by itself. If it sends traffic too early, the first users get timeouts. If it
+    mistakes a busy pod for a dead one, it restarts a healthy server. Probes are how the pod tells Kubernetes its real state.
+  </p>
+
+  <p>
     The first <code>run()</code> on a new session is slow, because it allocates its working memory. On GPU,
     the first batch of each new shape (batch size and text length) can take seconds. So run one dummy batch of the maximum size at startup (a warm-up), and only then report ready. In the FastAPI service above, the
     <code>lifespan</code> function does it.
@@ -686,6 +846,11 @@ containers:
   <h2>Autoscaling on Kubernetes</h2>
 
   <p>
+    One pod has a fixed capacity, and traffic changes during the day. An autoscaler adds pods when load rises and removes them
+    when it falls. It needs a number to watch, and the choice of that number decides whether it reacts in time.
+  </p>
+
+  <p>
     The Horizontal Pod Autoscaler (HPA) is the part of Kubernetes that adds and removes pods. It usually looks at CPU use.
     That works well enough for encoders that run on CPU. It fails on GPU pods, because the CPU stays quiet while the GPU
     is full. It also reacts late when requests queue, because waiting requests use no CPU. So scale on a signal that
@@ -722,6 +887,11 @@ spec:
   </p>
 
   <h2>Smaller models and caching</h2>
+
+  <p>
+    Every step so far makes the same model run cheaper. Two options remain that change the amount of work itself: run a model
+    with fewer weights, or skip the run when you already know the answer.
+  </p>
 
   <p>
     A smaller model usually saves more than any other step on this page. One option is distillation: train a small
@@ -766,6 +936,12 @@ async def classify_cached(text: str):
   <h2>Load testing and reading percentiles</h2>
 
   <p>
+    The cost formula and the batching budget both need one measured number: how many requests per second one pod can sustain
+    within the latency target. You cannot calculate it. It depends on your model, your hardware and the lengths of your texts.
+    A load test finds it by sending traffic at a rising rate until the latency breaks.
+  </p>
+
+  <p>
     Load-test with a sample of real inputs, long and short, not one short sentence repeated. A test with 20-token
     inputs says nothing about how the service handles the 400-token ones. Report three percentiles at increasing request rates:
   </p>
@@ -778,7 +954,9 @@ async def classify_cached(text: str):
 
   <p>
     As you raise the rate, p99 stays flat for a while and then climbs sharply. The rate where it starts to climb is the
-    capacity of one pod. The first script below uses Locust, a load-testing tool in Python.
+    capacity of one pod. The sharp climb has a simple cause. Below capacity, each batch finishes before the next one is full, so nothing waits.
+    Above capacity, requests arrive faster than they leave, and the queue grows for as long as the load lasts.
+    The first script below uses Locust, a load-testing tool in Python.
   </p>
 
 <pre><code># locustfile.py: realistic inputs sampled from production-like texts

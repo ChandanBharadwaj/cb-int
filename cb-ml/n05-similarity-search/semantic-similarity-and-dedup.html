@@ -65,6 +65,29 @@
     </ul>
   </aside>
 
+  <h2>The idea: turn meaning into distance</h2>
+
+  <p>
+    Comparing texts by their words fails in both directions. "Charged twice" and "billed two times" share no word and mean the same.
+    "Cancel my order" and "cancel my subscription" share two of three words and need different handling. Word overlap measures spelling, and
+    the task is about meaning.
+  </p>
+  <p>
+    An embedding model replaces the comparison of words with a comparison of positions. It places every text as a point in a space with
+    hundreds of axes. Training moves texts that people treat as equivalent close together and pushes unrelated texts apart. The question
+    "do these two texts mean the same?" becomes "how close are these two points?". That is arithmetic. It is fast, and a database can index it.
+  </p>
+  <p>
+    Two things do not come with the model, and most of this page is about them. First, a similarity score is not a probability. A score of
+    0.8 does not mean "80% sure". It is a position on a scale that differs from model to model. Only labeled pairs tell you which score means
+    "same" for your data. Second, a collection of n texts has about n²/2 pairs. No system can score them all, so a cheap step must first
+    propose the pairs worth scoring.
+  </p>
+  <p>
+    The pipeline below follows from these points. Encode, compress and store produce the points. Candidate pairs and score do the
+    comparison at scale. The threshold turns a score into a decision.
+  </p>
+
   <h2>Pipeline at a glance</h2>
 
   <p>Every similarity feature on this page uses this flow. Duplicate tickets, near-duplicate documents and a semantic cache (reusing a stored answer for a similar question) differ only in the action at the end.</p>
@@ -122,6 +145,10 @@
 
   <h2>Encode</h2>
 
+  <p>
+    Encoding looks like one function call, and it almost never fails loudly. The model accepts any text and always returns a vector.
+    A wrong setting therefore produces no error. It produces slightly worse vectors, and you notice weeks later as worse matches.
+  </p>
   <p>
     An embedding model turns a text into a fixed-length list of numbers (a vector).
     <code>sentence-transformers</code> is the standard Python library for running one. Four settings
@@ -223,13 +250,24 @@ model.max_seq_length = 256   # shorter cap = faster (attention cost grows with l
   <h2>Compress</h2>
 
   <p>
-    A vector with 768 dimensions (768 numbers) takes 3 KB. At millions of rows, that fills memory and
+    A vector with 768 dimensions (768 numbers) takes 3 KB, because each number is a 4-byte float:
+    <code class="fx">768 × 4 bytes = 3,072 bytes</code>. At millions of rows, that fills memory and
     slows search. Two techniques shrink vectors without changing the model.
   </p>
   <ul>
     <li><strong>Matryoshka</strong> models are trained so the first dimensions carry most of the meaning (Matryoshka Representation Learning, MRL). You can keep the first 256 of 768 dimensions.</li>
     <li><strong>Quantization</strong> stores each dimension in fewer bits. A normal float uses 32 bits. An 8-bit integer (int8) is 4x smaller. One bit, which keeps only plus or minus, is 32x smaller.</li>
   </ul>
+  <p>
+    Why can you cut a vector at all? In an ordinary model you cannot. Its meaning is spread over all dimensions, so dropping the last 512
+    loses an unpredictable part. A Matryoshka model is trained with the loss applied to the short prefixes as well as to the full vector.
+    That forces the first dimensions to work alone.
+  </p>
+  <p>
+    One bit per dimension works for a different reason. The sign of each number says on which side of that axis the text lies. Two similar
+    texts lie on the same side of most axes, so most of their bits agree. Counting the bits that differ (the Hamming distance) is a rough
+    but very fast stand-in for the angle between the vectors.
+  </p>
   <p>
     Binary vectors lose some recall: the search misses some of the true nearest neighbors, because one
     bit per dimension is a rough copy. To win it back, search with the bits first, then rescore the top
@@ -273,6 +311,11 @@ fast = mrl.encode(["search_query: refund"], precision="ubinary")</code></pre>
   <h2>Cosine, dot product or Euclidean</h2>
 
   <p>
+    "Close" needs a definition before a database can sort by it. Picture each vector as an arrow from the origin. The arrow has a
+    direction and a length. For a sentence embedding, the direction carries what the text is about. The length is mostly a by-product of the
+    model and the text. The three measures differ in how much they let the length count.
+  </p>
+  <p>
     There are three common ways to compare two vectors a and b. Cosine looks at the angle between
     them. The dot product (a·b) multiplies matching numbers and adds them up. Euclidean distance
     ‖a − b‖ is the straight-line distance between them. ‖a‖ means the length (norm) of a.
@@ -280,9 +323,20 @@ fast = mrl.encode(["search_query: refund"], precision="ubinary")</code></pre>
 
   <div class="formula">
     <div class="math">cos(a, b) = a·b / (‖a‖ ‖b‖) &nbsp;&nbsp;&nbsp; ‖a − b‖² = 2 − 2·cos(a, b) &nbsp;(when ‖a‖ = ‖b‖ = 1)</div>
+    <ul class="where">
+      <li><code class="fx">a·b</code> the dot product: multiply matching numbers of a and b, then add the results</li>
+      <li><code class="fx">‖a‖</code> the length of a: the square root of a·a</li>
+      <li><code class="fx">cos(a, b)</code> the cosine of the angle between the arrows, from −1 (opposite) to 1 (same direction)</li>
+      <li><code class="fx">‖a − b‖</code> the Euclidean distance: the straight line between the two arrow tips</li>
+    </ul>
     <div class="plain"><b>In plain words:</b> cosine is the dot product divided by both lengths. When both lengths are 1, all three give the same ranking. For example, cosine 0.8 means dot product 0.8 and squared distance 2 − 1.6 = 0.4. Normalize once when you write the vector, then query with the cheapest operator (dot product).</div>
   </div>
 
+  <p>
+    The second formula is a short piece of algebra. Expanding the square gives <code class="fx">‖a − b‖² = ‖a‖² + ‖b‖² − 2·a·b</code>.
+    With both lengths equal to 1, the first two terms add up to 2 and a·b is the cosine. So a larger cosine always means a smaller distance, and the order of
+    the results cannot differ.
+  </p>
   <p>
     Here is the arithmetic on three tiny vectors. Vector b points the same way as a, but it is twice
     as long. Vector c points in a slightly different direction and is much longer.
@@ -338,6 +392,10 @@ print("euclidean", round(np.linalg.norm(ua - ub), 2), round(np.linalg.norm(ua - 
     the same way people do?". It does not ask whether the number itself is right.
   </p>
   <p>
+    A rank measure fits because of how the score is used. You sort candidates by it and cut at a threshold. Both steps depend only on the
+    order of the pairs. A model whose scores all sit between 0.7 and 0.9 can still order pairs perfectly.
+  </p>
+  <p>
     Run the same check on a few hundred of your own labeled pairs before you trust a model on your
     domain.
   </p>
@@ -371,6 +429,18 @@ print(f"Spearman = {rho:.3f}")
     <li>Auto-merging customer records needs very high precision, because a wrong merge corrupts data.</li>
     <li>Suggesting "possibly related tickets" to an agent can accept lower precision to gain recall.</li>
   </ul>
+  <p>
+    Both numbers come from three counts on the labeled pairs.
+  </p>
+  <div class="formula">
+    <div class="math">precision = TP / (TP + FP) &nbsp;&nbsp;&nbsp; recall = TP / (TP + FN)</div>
+    <ul class="where">
+      <li><code class="fx">TP</code> true positives: flagged pairs that really are duplicates</li>
+      <li><code class="fx">FP</code> false positives: flagged pairs that are not duplicates</li>
+      <li><code class="fx">FN</code> false negatives: real duplicates that were not flagged</li>
+    </ul>
+    <div class="plain"><b>In plain words:</b> precision looks at what you flagged, recall looks at what you should have flagged. Suppose a threshold flags 100 pairs and 90 of them are real duplicates. The labeled set holds 120 real duplicates. Precision is 90 / 100 = 0.90 and recall is 90 / 120 = 0.75 (illustrative).</div>
+  </div>
   <p>
     Label 300 to 1,000 pairs drawn from the candidate generator you will run in production. Do not
     label random pairs: almost all of them are easy non-duplicates, so they tell you nothing about the
@@ -461,7 +531,8 @@ def is_duplicate(cos: float, pair: tuple[str, str], lo: float = 0.80, hi: float 
   <h2>Candidate pairs at scale</h2>
 
   <p>
-    Comparing all pairs of n texts takes about n²/2 comparisons. For 316k documents that is 50 billion.
+    Comparing all pairs of n texts takes about n²/2 comparisons. The exact count is <code class="fx">n × (n − 1) / 2</code>,
+    because each text meets every other text once. For 316k documents that is 50 billion.
     Dedup at scale uses <strong>blocking</strong>: a cheap step proposes pairs that are likely to
     match, and only those pairs get an exact score. Two blocking families cover most needs:
   </p>
@@ -472,6 +543,11 @@ def is_duplicate(cos: float, pair: tuple[str, str], lo: float = 0.80, hi: float 
   <p>
     Run the cheap lexical stage first. It removes most exact and near-exact copies before you pay to
     compute embeddings.
+  </p>
+
+  <p>
+    The diagram orders the stages by cost per text, cheapest first. Each stage removes or groups what it can, so the next and more
+    expensive stage sees less. Notice that the cross-encoder, the most expensive model, only sees the pairs that the cheaper scores could not decide.
   </p>
 
   <div class="flow-title">Near-duplicate detection at scale</div>
@@ -520,12 +596,45 @@ def is_duplicate(cos: float, pair: tuple[str, str], lo: float = 0.80, hi: float 
     <li>Avoid storing the full sets. <strong>MinHash</strong> shrinks each set to a short signature (128 numbers here). The share of equal numbers in two signatures estimates their Jaccard similarity.</li>
     <li>Avoid comparing every signature with every other. <strong>LSH</strong> puts similar signatures into the same bucket, and only texts that share a bucket get compared.</li>
   </ul>
+  <div class="formula">
+    <div class="math">J(A, B) = |A ∩ B| / |A ∪ B|</div>
+    <ul class="where">
+      <li><code class="fx">A, B</code> the two sets of shingles, one per text</li>
+      <li><code class="fx">|A ∩ B|</code> the number of shingles that appear in both sets</li>
+      <li><code class="fx">|A ∪ B|</code> the number of different shingles in the two sets together</li>
+    </ul>
+    <div class="plain"><b>In plain words:</b> shared shingles divided by all shingles. Two texts with 8 shared shingles and 10 different shingles in total have J = 0.8. Identical texts have 1, and texts with no shared word sequence have 0.</div>
+  </div>
+  <p>
+    Why does a signature estimate this number? Take one hash function, hash every shingle of a text and keep only the smallest value.
+    Now compare two texts. The smallest value over both sets belongs to one shingle, and every shingle is equally likely to be that one.
+    The two texts report the same minimum exactly when that shingle is in both sets. The chance of that is shared ÷ total, which is the Jaccard
+    similarity. One hash function gives one yes-or-no trial. With 128 hash functions you get 128 trials, and the share of "yes" is the estimate.
+  </p>
+  <p>
+    Buckets need a rule for "similar signatures". Requiring all 128 numbers to be equal would find only identical texts. Accepting a
+    single equal number would propose almost every pair. Bands sit between these two extremes.
+  </p>
   <p>
     How does LSH choose the bucket? It cuts each signature into bands. Two texts become a candidate
     pair when at least one whole band is equal. For a threshold of 0.8 and 128 numbers, the
     <code>datasketch</code> library uses 9 bands of 13 numbers. One number matches with probability s,
     the Jaccard similarity. A whole band matches with probability s¹³. The chance that at least one of
     the 9 bands matches is 1 − (1 − s¹³)⁹.
+  </p>
+
+  <div class="formula">
+    <div class="math">P(candidate) = 1 − (1 − s<sup>r</sup>)<sup>b</sup></div>
+    <ul class="where">
+      <li><code class="fx">s</code> the Jaccard similarity of the two texts</li>
+      <li><code class="fx">r</code> the numbers per band, 13 here</li>
+      <li><code class="fx">b</code> the number of bands, 9 here</li>
+      <li><code class="fx">P(candidate)</code> the probability that LSH proposes the pair</li>
+    </ul>
+    <div class="plain"><b>In plain words:</b> all r numbers must agree inside a band, and one agreeing band out of b is enough. For s = 0.8: 0.8<sup>13</sup> = 0.055, so one band matches 5.5% of the time. No band matches with probability 0.945<sup>9</sup> = 0.60. The pair is proposed with probability 1 − 0.60 = 0.40.</div>
+  </div>
+  <p>
+    The code prints this probability for five similarities. Watch how fast it rises between 0.7 and 0.9.
   </p>
 
 <pre data-run><code>for s in (0.5, 0.7, 0.8, 0.9, 0.95):
@@ -675,6 +784,12 @@ dupe_groups = [c for c in clusters.values() if len(c) &gt; 1]</code></pre>
     <code>WHERE</code> clause may then remove most of them. Below is a production schema for duplicate tickets.
     It uses an HNSW index (Hierarchical Navigable Small World, a graph-based ANN index). Every row
     stores the model version.
+  </p>
+  <p>
+    Without an index, a nearest-neighbor query compares the new vector with every row. HNSW avoids that with a graph. Every vector is
+    linked to some of its near neighbors, and a few sparse upper layers hold long-range links. A search starts at the top, moves to whichever
+    linked vector is closer to the query, and repeats on the denser layers below. It visits a small part of the table. The price is that it can
+    miss a true neighbor, which is why the result is called approximate.
   </p>
   <p>
     Three settings control the index. <code>m</code> is the number of links per vector.

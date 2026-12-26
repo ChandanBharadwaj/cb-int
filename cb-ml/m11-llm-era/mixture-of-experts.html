@@ -39,8 +39,37 @@
     </dl>
   </div>
 
+  <h2>The problem: quality and cost grow together</h2>
+
+  <p>
+    In a normal (dense) model, every token passes through every parameter. That ties two things together. More parameters give
+    the model more room to store patterns and facts, so quality rises. But every extra parameter is also one more multiplication
+    for every token, so cost and latency rise with it. A model twice as large is roughly twice as slow and twice as expensive per token.
+  </p>
+  <p>
+    MoE cuts this tie. The idea: keep many parameters in the model, but let each token use only the part that fits it.
+    Think of a large reference library. It holds far more books than any one question needs. A reader takes two books from the
+    shelf, not all of them. The library's knowledge depends on how many books it holds. The time per question depends on how
+    many books the reader opens.
+  </p>
+  <p>
+    That picture already contains the three questions this page answers:
+  </p>
+  <ol>
+    <li><strong>Who picks the books?</strong> A small learned layer, the router, picks the experts for each token.</li>
+    <li><strong>What keeps all shelves in use?</strong> Without a correction, the router ends up using a few experts only. Training needs a balancing rule.</li>
+    <li><strong>What does it cost?</strong> You still need the whole library building. Memory follows the total parameters, and compute follows the active ones.</li>
+  </ol>
+  <p>
+    One correction to the picture before you rely on it: the experts are not sorted by subject, as a later section shows.
+    And the choice is made again for every token in every MoE layer, not once per question.
+  </p>
+
   <h2>Several experts per layer, and each token uses only a few</h2>
 
+  <p>
+    First, where in the model can you save work at all? The answer depends on what the two parts of a block do.
+  </p>
   <p>
     A transformer is a stack of blocks. Each block has two parts.
     Attention moves information between the tokens of a text. The feed-forward network (FFN) then processes each token on its own.
@@ -59,10 +88,28 @@
     Weights that every token uses are called dense.
     Only the FFN part of the block is split into experts.
   </p>
+  <p>
+    How does the router choose? It does not know any rules about tokens. It is one matrix. It multiplies the token's vector by that
+    matrix and gets one number per expert. A high number means "this expert was useful for vectors like this one during training".
+    Softmax turns the numbers into shares that add up to 1 (<a href="../m03-neural-nets/softmax-and-cross-entropy.html">Softmax &amp; Cross-Entropy, M3.2</a>).
+    The router keeps the k largest shares and drops the rest.
+  </p>
+  <p>
+    The kept shares are also used as weights. The expert with the larger share contributes more to the result.
+    So the layer's output is a weighted average of the outputs of the chosen experts. In symbols, for k = 2:
+  </p>
 
   <div class="formula">
     <div class="math">y &nbsp;=&nbsp; Σ<sub>i ∈ top-2</sub> g<sub>i</sub> · E<sub>i</sub>(x),
       &nbsp;&nbsp; g = softmax(W<sub>router</sub> · x)</div>
+    <ul class="where">
+      <li><code class="fx">x</code> the vector of the current token, the input of the layer</li>
+      <li><code class="fx">W<sub>router</sub></code> the router's matrix, with one row of weights per expert</li>
+      <li><code class="fx">g<sub>i</sub></code> the share of expert i after softmax, rescaled so that the kept shares add up to 1</li>
+      <li><code class="fx">E<sub>i</sub>(x)</code> the output of expert i for this token: a complete FFN applied to x</li>
+      <li><code class="fx">Σ<sub>i ∈ top-2</sub></code> add up over the two experts with the highest shares only</li>
+      <li><code class="fx">y</code> the output of the layer, a vector of the same size as x</li>
+    </ul>
     <div class="plain">
       <b>In plain words:</b> x is the vector of the token. The router multiplies it by a matrix W<sub>router</sub>,
       and softmax turns the results into one score g<sub>i</sub> per expert.
@@ -71,6 +118,15 @@
       Each output is multiplied by its score, and the two are added (Σ means "sum"). That is the output y.
     </div>
   </div>
+
+  <p>
+    The saving comes from the experts that do not run. The router itself is cheap: one small matrix against eight full FFNs.
+    Skipping six of eight experts removes three quarters of the FFN work for this token.
+  </p>
+  <p>
+    The animation follows one token through an MoE layer with eight experts. Watch the order of events: the router scores all
+    eight, two win, only those two compute, and their outputs are blended. Then watch what changes for the next token.
+  </p>
 
   <figure class="anim" id="fig-moeroute">
     <div class="fig-title">Animation · One token, eight experts, two of them run</div>
@@ -164,8 +220,18 @@
   });
   </script>
 
+  <p>
+    Two points to take from it. All eight experts stay in memory, but only two worked. And the second token chose a different
+    pair, so over a whole text every expert gets used. That even use is not guaranteed, as the next section shows.
+  </p>
+
   <h2>The router can overuse a few experts, and how training prevents it</h2>
 
+  <p>
+    Nobody assigns tokens to experts. At the start of training, all experts are random and the router's choices mean nothing.
+    The router and the experts have to find a useful division of work on their own, while both are still changing.
+    That setup is unstable.
+  </p>
   <p>
     The router is trained together with the rest of the model (<a href="../m03-neural-nets/backprop-intuition.html">backpropagation (M3.4)</a>).
     But an expert only learns from the tokens it receives.
@@ -188,6 +254,15 @@
     GPUs work best on tables of fixed size, and with a limit every expert gets a table of the same size.
     If too many tokens choose the same expert, the extra ones are <strong>dropped</strong>. They are not lost: they skip this layer and continue unchanged through the residual connection, a path around the layer (M5.5).
     Newer "dropless" implementations do not need to drop tokens.
+  </p>
+  <p>
+    The balancing rule does not ask for a random spread. It only limits how uneven the totals may be over a batch.
+    The router is still free to send numbers to one expert and punctuation to another, as long as each expert gets a fair
+    share of the work overall.
+  </p>
+  <p>
+    The animation shows the token counts of the eight experts as bars during training. Watch how a small early lead of
+    one expert grows by itself, what the bars look like after the collapse, and what the penalty does to them.
   </p>
 
   <figure class="anim" id="fig-moebalance">
@@ -282,8 +357,17 @@
   });
   </script>
 
+  <p>
+    The bars started almost even and ended with two tall ones. Nothing was broken in the training code. The feedback loop alone
+    caused it. With the penalty the bars stay close to even, and all eight experts keep learning.
+  </p>
+
   <h2>Memory depends on all parameters, speed on the active ones</h2>
 
+  <p>
+    Now the cost side. Two different resources limit a model in production. Memory decides whether the model fits on the
+    hardware at all. Compute per token decides how fast it answers and what each answer costs.
+  </p>
   <p>
     For a normal model, one number tells you both how much memory it needs <em>and</em> how much computing it does: the parameter count.
     For MoE you need two numbers.
@@ -308,7 +392,8 @@
     <li>
       <strong>With many users at the same time (large batches), it does well.</strong>
       Together their tokens use all experts, so all the parameters in memory do useful work.
-      If each token picks 2 of 8 experts evenly, a batch of 8 tokens already uses about 90% of the experts in each layer (1 − 0.75⁸ ≈ 0.90).
+      If each token picks 2 of 8 experts evenly, a batch of 8 tokens already uses about 90% of the experts in each layer (<code class="fx">1 − 0.75⁸ ≈ 0.90</code>).
+      The reasoning: one token leaves a given expert unused with probability 6/8 = 0.75. All 8 tokens leave it unused with probability 0.75⁸ ≈ 0.10. So the expert is used in the other 90% of cases.
     </li>
     <li>
       <strong>With one user (batch size 1), it is fast but uses memory badly.</strong>
@@ -324,12 +409,26 @@
     </li>
   </ul>
 
+  <p>
+    The active count is easy to work out once you sort the parameters into two groups: those that every token uses, and
+    those inside experts. Every token uses all of the first group and k experts' worth of the second:
+  </p>
+
   <div class="formula">
     <div class="math">active ≈ attention + shared &nbsp;+&nbsp; k · params<sub>expert</sub>
       &nbsp;&nbsp;(Mixtral: ≈ 12.9B of 46.7B with k = 2 of 8)</div>
+    <ul class="where">
+      <li><code class="fx">active</code> the parameters that one token passes through</li>
+      <li><code class="fx">attention</code> the attention weights of all blocks, used by every token</li>
+      <li><code class="fx">shared</code> the other parameters every token uses: the routers and the input and output embeddings</li>
+      <li><code class="fx">k</code> the number of experts a token uses per layer (2 for Mixtral)</li>
+      <li><code class="fx">params<sub>expert</sub></code> the parameters of one expert, summed over all layers</li>
+    </ul>
     <div class="plain">
       <b>In plain words:</b> each token uses the attention weights, the other shared layers, and the parameters of k experts.
       The other N−k experts take memory but no computing time.
+      Example for Mixtral: attention and shared parts together hold 1.6B. One expert holds 176M per layer, or 32 × 176M ≈ 5.6B over 32 layers.
+      Active: 1.6B + 2 × 5.6B ≈ 12.9B. Total: 1.6B + 8 × 5.6B ≈ 46.7B.
     </div>
   </div>
 
@@ -368,6 +467,11 @@ print(f"active: {(shared + layers * 2 * expert) / 1e9:.1f}B")
   <h2>What the experts learn: mostly kinds of tokens, not topics</h2>
 
   <p>
+    The word "expert" suggests a team of specialists: one for medicine, one for law, one for code. Many diagrams draw it
+    that way. It is the usual wrong first guess about MoE, and it leads to wrong expectations. You cannot, for example, remove the
+    "law expert" to get a smaller model for other topics.
+  </p>
+  <p>
     The name "expert" is misleading.
     Studies of trained MoE models mostly do <em>not</em> find a "biology expert" or a "law expert".
     Instead, the choice of expert depends mostly on <strong>what kind of token it is</strong>:
@@ -385,9 +489,19 @@ print(f"active: {(shared + layers * 2 * expert) / 1e9:.1f}B")
     So the experts do specialize, and you can measure it. But they rarely match the neat labels in diagrams.
     The benefit does not depend on that: you get more quality for the same amount of computing.
   </p>
+  <p>
+    Why does the benefit not need neat specialties? Each expert only has to be good on the tokens it receives. A set of
+    parameters that handles one kind of input can fit it better than parameters that must handle every kind. Whether that kind
+    has a name people would recognize does not matter to the training loss.
+  </p>
 
   <h2>Reading the config file of a modern model, line by line</h2>
 
+  <p>
+    MoE is one of several changes that separate a current model from the original transformer. A config file is a good place to see
+    all of them at once, because every architecture choice appears there as one setting. Two lines below are the MoE settings
+    from this page. The others come from earlier lessons.
+  </p>
   <p>
     Every model on Hugging Face has a file named <code>config.json</code> that describes its architecture. Here are the main lines for Mixtral.
     The numbers in brackets are the lessons that explain each line, for example 5.5 for the residual stream.

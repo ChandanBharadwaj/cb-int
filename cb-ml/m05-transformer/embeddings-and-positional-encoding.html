@@ -52,12 +52,41 @@
     </ul>
   </aside>
 
+  <h2>Two questions the input layer must answer</h2>
+
+  <p>
+    Before the first attention layer runs, the model must know two things about every token: <em>what</em> it is and <em>where</em> it stands.
+    The tokenizer delivers neither in a usable form.
+    It delivers a list of ID numbers, and the order of that list is lost as soon as attention treats the tokens as a set.
+  </p>
+  <p>
+    The page handles the two questions one after the other.
+    The embedding table answers "what": it replaces each ID with a vector that training can shape.
+    Positional encoding answers "where", and there are three designs for it.
+    They appear in historical order, and each one fixes a limit of the one before:
+    fixed waves, then a learned table with a hard length limit, then rotations that encode distance directly.
+  </p>
+
   <h2>The embedding table: one learned vector per token</h2>
 
   <p>
+    Why not feed the ID number straight into the network?
+    Because the size of an ID means nothing.
+    Token 4937 is not "more" than token 12, and tokens 4937 and 4938 are not similar.
+    The IDs are line numbers in the tokenizer's list.
+    A network multiplies and adds its inputs, so it would treat these arbitrary numbers as quantities.
+  </p>
+  <p>
+    A vector solves this.
+    With 384 numbers per token, the model has 384 separate dials to describe a token.
+    Tokens that behave alike can get similar vectors, whatever their IDs are.
+    The table starts with random numbers.
+    Training then adjusts every row, in the same way as it adjusts all other weights.
+  </p>
+  <p>
     Step one is a lookup in a matrix with one row per token in the vocabulary and d columns.
     Here d is the length of each vector (the model dimension). For MiniLM, a small model that turns
-    sentences into vectors, that is 30,522 × 384. Row <em>i</em> holds token
+    sentences into vectors, that is <code class="fx">30,522 × 384</code>. Row <em>i</em> holds token
     <em>i</em>'s starting vector. An older method, word2vec (<a href="../m02-embeddings/word2vec-skip-gram.html">word2vec, M2.2</a>), produces the same kind of table.
     The transformer's version differs in two ways:
   </p>
@@ -69,6 +98,12 @@
       The attention layers that come next change each vector based on the words around it.
     </li>
   </ul>
+  <p>
+    The lookup itself involves no arithmetic.
+    For the IDs [101, 4937, 102], the model copies rows 101, 4937 and 102 out of the table.
+    A sentence of n tokens becomes n vectors of length d.
+    Nothing in those vectors says which token came first.
+  </p>
 
   <h2>The problem: attention ignores word order</h2>
 
@@ -78,6 +113,15 @@
     knows <em>where</em> a vector was in the sentence. If you shuffle the inputs, you get the same
     scores and the same mixes, only in shuffled order. Without extra information, a transformer sees
     the words as an unordered set, often called a bag of words:
+  </p>
+  <p>
+    Compare this with a Recurrent Neural Network (RNN), which reads one token after another.
+    There, order is part of the computation: the third token is the one processed third.
+    Attention gave that up to process all tokens at once, so order has to come back in another way.
+  </p>
+  <p>
+    The animation below uses two sentences made of the same three words.
+    Watch what remains of the difference between them once the words are turned into a set of vectors.
   </p>
 
   <figure class="anim" id="fig-bag">
@@ -120,8 +164,27 @@
     });
   </script>
 
+  <p>
+    Both sentences ended up as the same set.
+    The fix shown in the last step is the plan for the rest of the page: change each vector according to its position, so that the data itself carries the order.
+  </p>
+
   <h2>Method 1: sine and cosine waves (the 2017 original)</h2>
 
+  <p>
+    The task is to build one vector per position that can be added to the token's vector.
+    The first idea is to use the position number itself: 1, 2, 3 and so on.
+    That fails for two reasons.
+    The numbers grow without limit, so at position 5,000 the position would drown out the meaning.
+    And one number gives the network a single quantity to read, with no easy way to tell "next to" from "far away".
+  </p>
+  <p>
+    A good position vector needs three properties.
+    Its values must stay in a small range.
+    Each position must get a different vector.
+    And nearby positions should get similar vectors, so that the model can sense distance.
+    Waves meet all three: a sine never leaves the range −1 to 1, and it changes smoothly.
+  </p>
   <p>
     The original 2017 transformer added a <strong>position vector</strong> to each token
     embedding. The vector for position p is filled with sine and cosine values of p. Each pair of
@@ -146,8 +209,21 @@
     quality still drops on texts much longer than those seen in training.)
   </p>
 
+  <p>
+    Each wave speed is used twice, once as a sine and once as a cosine.
+    The reason is that a sine alone is ambiguous: it has the same value on the way up and on the way down.
+    The sine and the cosine together pin down the angle exactly, like the two coordinates of the tip of a clock hand.
+  </p>
+
   <div class="formula">
     <div class="math">PE(p, 2i) = sin(p / 10000^(2i/d)) &nbsp;·&nbsp; PE(p, 2i+1) = cos(p / 10000^(2i/d))</div>
+    <ul class="where">
+      <li><code class="fx">PE(p, j)</code> entry number j of the position vector for position p</li>
+      <li><code class="fx">p</code> the position of the token in the text: 0, 1, 2, …</li>
+      <li><code class="fx">i</code> the number of the pair; entries <code class="fx">2i</code> and <code class="fx">2i+1</code> form pair i</li>
+      <li><code class="fx">d</code> the length of the vector (the model dimension)</li>
+      <li><code class="fx">10000^(2i/d)</code> the divisor that slows the wave: 1 for the first pair, close to 10,000 for the last</li>
+    </ul>
     <div class="plain">
       <b>In plain words:</b> p is the position in the text, and i counts the pairs of numbers in the vector.
       Pair i gets one sine and one cosine of the same angle. The angle is p divided by a number that grows from
@@ -156,6 +232,12 @@
       exactly 0 and 1.
     </div>
   </div>
+
+  <p>
+    The animation below draws three of these waves along the positions of a text, from fast to slow.
+    Each wave supplies one number of the position vector.
+    Watch how the fast wave separates neighbors, how the slow one separates the start of the text from the end, and what you get when you read all waves at one position.
+  </p>
 
   <figure class="anim" id="fig-waves">
     <div class="fig-title">Animation · Each position gets its values from several waves</div>
@@ -203,8 +285,18 @@
     });
   </script>
 
+  <p>
+    No single wave identifies a position, because every wave repeats.
+    The combination does: two positions that agree on the fast wave differ on a slower one.
+  </p>
+
   <h2>Method 2: learned positions (and the 512-token limit)</h2>
 
+  <p>
+    The sine waves are a hand-made design.
+    A network can also learn its own position vectors, in the same way as it learns token vectors.
+    Position p is then an ID like any other, and it gets a row in a table.
+  </p>
   <p>
     <strong>Learned positions</strong> are used by BERT, MiniLM, and GPT-2. They use no sines
     or cosines. The model gets a second embedding table with one trainable row per
@@ -217,6 +309,18 @@
 
   <h2>Method 3: RoPE, position as a rotation</h2>
 
+  <p>
+    Methods 1 and 2 tell each token <em>where it stands</em>: "I am token 37".
+    Language mostly cares about something else: <em>how far apart</em> two tokens are.
+    An adjective belongs to the noun right after it, whether the pair sits at the start of a document or on page 40.
+    With absolute positions, the model has to work out the distance from two separate stamps.
+    It also has no stamp at all for positions beyond the ones it was trained on.
+  </p>
+  <p>
+    RoPE puts the distance where it is used.
+    Attention decides how much one token looks at another by comparing two vectors.
+    If that comparison itself depends on the distance between the two tokens, no stamp on the embedding is needed.
+  </p>
   <p>
     <strong>RoPE (Rotary Position Embedding)</strong> is used by Llama, Qwen, and most
     modern Large Language Models (LLMs). It adds nothing to the embedding. Instead, it changes the
@@ -263,15 +367,38 @@ for m, n in [(0, 0), (5, 5), (5, 8), (100, 103)]:       # position of q, positio
 #&gt; q at 100, k at 103: score 0.44
 </code></pre>
 
+  <p>
+    The first two lines print the same score, because both vectors were turned by the same amount.
+    The last two lines also match: a gap of 3 gives 0.44 at positions 5 and 8 and at positions 100 and 103.
+    The formula below states the same result for any positions.
+  </p>
+
   <div class="formula">
     <div class="math">q̃ₘ = R(mθ)·qₘ , &nbsp; k̃ₙ = R(nθ)·kₙ &nbsp;⇒&nbsp; q̃ₘ·k̃ₙ depends only on (m−n)</div>
+    <ul class="where">
+      <li><code class="fx">qₘ</code> the query vector of the token at position m, before rotation</li>
+      <li><code class="fx">kₙ</code> the key vector of the token at position n, before rotation</li>
+      <li><code class="fx">θ</code> the angle of turn per position (each pair of numbers has its own θ)</li>
+      <li><code class="fx">R(mθ)</code> "rotate by the angle m × θ"</li>
+      <li><code class="fx">q̃ₘ</code>, <code class="fx">k̃ₙ</code> the rotated query and key, which attention compares</li>
+      <li><code class="fx">m−n</code> the distance between the two tokens</li>
+    </ul>
     <div class="plain">
       <b>In plain words:</b> qₘ is the query of the token at position m, and kₙ is the key of the token at
       position n. R(mθ) means "rotate by the angle m times θ", where θ is the turn per position. After both
       rotations, the only position information left in the dot product is m−n, the distance between the two
       tokens. This follows from the math of rotation, so the model does not have to learn it.
+      Example with θ = 8 degrees: positions 5 and 8 turn the vectors by 40 and 64 degrees, and positions 100 and 103 by 800 and 824 degrees.
+      The difference is 24 degrees both times, so the score is the same.
     </div>
   </div>
+
+  <p>
+    The animation below shows one pair of numbers as arrows on a plane: a blue query and an amber key.
+    Watch the angle between the two arrows.
+    It stays fixed when both tokens move together, and it changes when the gap between them changes.
+    The last two steps show what goes wrong on inputs longer than the training length.
+  </p>
 
   <figure class="anim" id="fig-rope">
     <div class="fig-title">Animation · RoPE in two dimensions</div>
@@ -338,6 +465,11 @@ for m, n in [(0, 0), (5, 5), (5, 8), (100, 103)]:       # position of q, positio
     });
   </script>
 
+  <p>
+    Position moved the arrows, but only the gap between the two tokens changed the score.
+    The length limit is softer than with a learned table: nothing is missing, but the angles become unfamiliar to the model.
+  </p>
+
   <h2>Why add the position vector instead of giving it separate slots?</h2>
 
   <p>
@@ -371,7 +503,7 @@ for m, n in [(0, 0), (5, 5), (5, 8), (100, 103)]:       # position of q, positio
     <div class="co-head">Real numbers</div>
     <p>
       MiniLM's config says <code>"max_position_embeddings": 512</code>. That is a learned
-      512 × 384 table with 196,608 parameters. Document search systems (Retrieval-Augmented
+      <code class="fx">512 × 384</code> table with 196,608 parameters. Document search systems (Retrieval-Augmented
       Generation, RAG) that use MiniLM therefore cannot use chunks over 512 tokens: row 513 was never created.
       In practice the limit is lower. The all-MiniLM-L6-v2 model comes with a default of 256 tokens. GPT-2 has
       1,024 learned positions. Llama-3 uses RoPE and has <strong>zero position
@@ -474,7 +606,7 @@ print(model[0].auto_model.config.max_position_embeddings) # 512: rows in the pos
     </details>
     <details>
       <summary>Why does RoPE make attention depend on relative rather than absolute position?</summary>
-      <div><p>Rotate two vectors by angles θ_m and θ_n. Rotation does not change their lengths, so the only thing that can change in the dot product is the angle between them. That angle changes by the difference θ_m − θ_n. RoPE sets each token's rotation proportional to its index. So q·k becomes a function of (m − n), the token gap, not of m and n separately. That matches how language works. "An adjective two tokens before its noun" should mean the same at position 5 or 5,000.</p></div>
+      <div><p>Rotate two vectors by angles θ_m and θ_n. Rotation does not change their lengths, so the only thing that can change in the dot product is the angle between them. That angle changes by the difference <code class="fx">θ_m − θ_n</code>. RoPE sets each token's rotation proportional to its index. So q·k becomes a function of (m − n), the token gap, not of m and n separately. That matches how language works. "An adjective two tokens before its noun" should mean the same at position 5 or 5,000.</p></div>
     </details>
     <details>
       <summary>Why are positions added to embeddings rather than concatenated as extra dimensions?</summary>
@@ -486,7 +618,7 @@ print(model[0].auto_model.config.max_position_embeddings) # 512: rows in the pos
     </details>
     <details>
       <summary>The embedding table is over half of MiniLM's parameters. Is that typical? What changes at LLM scale?</summary>
-      <div><p>It is typical for small models. The table size, vocab × d (30k × 384), is set mostly by the vocabulary, while the layers are small because d is small. In an LLM it is the other way around. Llama-3-8B's input table is 128k × 4,096 ≈ 0.5B parameters, about 6.5% of 8B. Layer parameters grow with d² and with depth, while the table grows only with d. Two consequences follow. In small models, much of the size is the token table. So shrinking such a model by distillation (training a small model to copy a large one, <a href="../m09-sentence-embeddings/distillation-the-minilm-part.html">Distillation, M9.4</a>) mainly removes layers. And the choice of vocabulary changes the size of a small model a lot. Many models also share one matrix for input and output embeddings (weight tying) to avoid storing it twice.</p></div>
+      <div><p>It is typical for small models. The table size, vocab × d (30k × 384), is set mostly by the vocabulary, while the layers are small because d is small. In an LLM it is the other way around. Llama-3-8B's input table is <code class="fx">128k × 4,096 ≈ 0.5B</code> parameters, about 6.5% of 8B. Layer parameters grow with d² and with depth, while the table grows only with d. Two consequences follow. In small models, much of the size is the token table. So shrinking such a model by distillation (training a small model to copy a large one, <a href="../m09-sentence-embeddings/distillation-the-minilm-part.html">Distillation, M9.4</a>) mainly removes layers. And the choice of vocabulary changes the size of a small model a lot. Many models also share one matrix for input and output embeddings (weight tying) to avoid storing it twice.</p></div>
     </details>
     <details>
       <summary>Can you run a 512-position model on a 2,000-token document? What actually happens?</summary>

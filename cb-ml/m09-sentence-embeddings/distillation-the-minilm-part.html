@@ -40,8 +40,40 @@
     </dl>
   </div>
 
+  <h2>The problem distillation solves, and the two ideas on this page</h2>
+
+  <p>
+    Big models are accurate and expensive. Every text you embed runs through every layer, so a model with twice the
+    layers costs about twice the time. For search over millions of documents, or for a service that must answer on a
+    CPU, that cost decides whether the system can be built at all. You want a small model with the quality of a big one.
+  </p>
+  <p>
+    The obvious plan is to train a small model from scratch on the same data. That works, but the result is usually
+    weaker than it needs to be. The small model has enough capacity to hold a good solution. It has trouble
+    <em>finding</em> that solution from raw labels alone, because each label tells it very little.
+  </p>
+  <p>
+    Distillation changes what the small model learns from. A large model that is already trained acts as the teacher.
+    The small model, the student, is trained to behave like the teacher, not to solve the original task alone. It is
+    like learning from a worked solution, where the reasoning is visible, and not only from the final answer key.
+  </p>
+  <p>
+    That leaves one design question: <em>which</em> behavior of the teacher should the student copy? The page gives
+    two answers, in order:
+  </p>
+  <ol>
+    <li><strong>Copy the outputs.</strong> The classic method: match the teacher's probabilities for every answer.</li>
+    <li><strong>Copy the attention.</strong> MiniLM's method: match how the teacher relates the words of a text to each
+      other. This works even when student and teacher have different sizes.</li>
+  </ol>
+
   <h2>Distillation: learn from the teacher's full answer, not only the correct label</h2>
 
+  <p>
+    Start with what a normal training example contains. It holds an input and one correct answer. Everything else the
+    model must work out alone: which wrong answers are nearly right, and which are absurd. A trained teacher already
+    knows this, and its output shows it.
+  </p>
   <p>
     The core idea comes from Hinton et al. (2015). Suppose the task is to fill in a hidden word:
     "The doctor ___ the patient". Normal training gives the model only the correct word,
@@ -62,7 +94,12 @@
   <p>
     A small example shows the difference. Two students both give "examined" a probability of .41. Student
     A also likes "treated", as the teacher does. Student B prefers "banana". The hard label only looks at
-    "examined", so both students get the same error. The soft targets show that A is much better:
+    "examined", so both students get the same error. The soft targets show that A is much better.
+  </p>
+  <p>
+    The code computes both errors. The hard error is the negative log of the probability the student gave to the
+    correct word. The soft error is cross-entropy against the teacher: weight the negative log of each student
+    probability by the teacher's probability for that word, then add up. A lower number is better in both cases.
   </p>
 
 <pre data-run><code>import numpy as np
@@ -80,8 +117,24 @@ for name, s in [("A", student_a), ("B", student_b)]:
 #&gt; B hard: 0.89  soft: 1.83
 </code></pre>
 
+  <p>
+    Both students get the hard error 0.89, because <code class="fx">−log 0.41 ≈ 0.89</code>. The soft error separates
+    them: 1.09 for A and 1.83 for B. Student B is punished for the 0.50 it put on "banana", a word the teacher almost
+    rules out. The hard label could not see that mistake.
+  </p>
+
   <h2>What MiniLM copies: the teacher's attention, not its answers</h2>
 
+  <p>
+    Soft targets have a limit. They describe only the teacher's final output for one task, here filling in a hidden
+    word. Most of what the teacher learned sits inside the network, in how it processes a sentence. A student that
+    copies only the output must rediscover that processing on its own.
+  </p>
+  <p>
+    So the next idea is to copy something from inside the teacher. The first guess is to copy its internal vectors.
+    That runs into a shape problem: a teacher vector has 768 numbers and a student vector has 384. You cannot ask two
+    lists of different length to be equal. MiniLM picks an internal signal that has the same shape in both models.
+  </p>
   <p>
     Microsoft's MiniLM paper asked which part of a transformer is most worth copying. Its answer:
     the <strong>self-attention of the last layer</strong>. In self-attention, every word looks at
@@ -104,6 +157,16 @@ for name, s in [("A", student_a), ("B", student_b)]:
     parallel (the attention heads), and each head has its own grid. So in the first MiniLM paper, the
     student needed as many heads as the teacher. MiniLMv2 removed this limit. This let a student with 6 layers and
     384-number vectors learn from a teacher with 12 layers and 768-number vectors.
+  </p>
+
+  <p>
+    Why are the grids the same size? A grid has one row and one column per token of the input text. Its size depends on
+    the text, not on the model. A 5-token sentence gives a 5×5 grid in a small model and in a big one. Each cell holds a
+    single number, however long the vectors were that produced it.
+  </p>
+  <p>
+    The animation below shows a teacher and a student that read the same sentence. Each has a small grid of colored
+    cells: its attention pattern. Watch the student's grid change until its dark and light cells match the teacher's.
   </p>
 
   <figure class="anim" id="fig-distill">
@@ -173,8 +236,27 @@ for name, s in [("A", student_a), ("B", student_b)]:
     });
   </script>
 
+  <p>
+    You should have seen that the student never receives a correct word. Its only goal is to make two grids look like
+    the teacher's grids.
+  </p>
+  <p>
+    The training error puts a number on "look like". Each row of a grid is a set of probabilities that sums to 1: how
+    one token spreads its attention over all tokens. So the question becomes how far one set of probabilities is from
+    another. KL divergence measures that. The error is the KL divergence for the attention grids plus the KL
+    divergence for the value-relation grids:
+  </p>
+
   <div class="formula">
     <div class="math">L = KL( A_T ‖ A_S ) + KL( R_T ‖ R_S ), &nbsp; R = softmax( V·Vᵀ / √d )</div>
+    <ul class="where">
+      <li><code class="fx">L</code> the training error of the student; lower is better</li>
+      <li><code class="fx">A_T</code>, <code class="fx">A_S</code> the attention patterns of the teacher (T) and the student (S), each an n×n grid</li>
+      <li><code class="fx">R_T</code>, <code class="fx">R_S</code> the value relations of the teacher and the student, also n×n</li>
+      <li><code class="fx">KL( P ‖ Q )</code> the Kullback-Leibler divergence: how far the probabilities Q are from P; 0 when they are equal</li>
+      <li><code class="fx">V</code> the value vectors, one row per token; <code class="fx">V·Vᵀ</code> is the dot product of every value vector with every other</li>
+      <li><code class="fx">d</code> the size of a value vector; <code class="fx">√d</code> is its square root</li>
+    </ul>
     <div class="plain">
       <b>In plain words:</b> the training error L is a sum of two differences. T stands for
       teacher and S for student. KL is the Kullback-Leibler divergence. It measures how far one set of
@@ -184,6 +266,9 @@ for name, s in [("A", student_a), ("B", student_b)]:
       the vector size, keeps the numbers in a good range for softmax. No correct labels appear.
       The student learns how the teacher connects the words of a text, not the answer to one task.
       That is why the result works for many tasks.
+      A small example for one row of a grid (illustrative): the teacher's attention is [0.7, 0.2, 0.1]. A student row of
+      [0.7, 0.2, 0.1] gives KL = 0. A student row of [0.4, 0.3, 0.3] gives KL ≈ 0.20, so training changes the
+      student's weights to shrink it.
     </div>
   </div>
 
@@ -196,6 +281,11 @@ for name, s in [("A", student_a), ("B", student_b)]:
   </p>
 
   <h2>What each part of the name all-MiniLM-L6-v2 means</h2>
+
+  <p>
+    Distillation is one step of several in the making of this model. The model's name records the steps. The table
+    below splits the name into its parts and points to the course page that explains each one.
+  </p>
 
   <table>
     <tr><th>Fragment</th><th>Meaning</th><th>Course page</th></tr>

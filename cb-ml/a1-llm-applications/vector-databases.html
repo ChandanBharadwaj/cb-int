@@ -60,6 +60,7 @@
     <nav class="toc" aria-label="On this page">
       <div class="toc__title">On this page</div>
       <ol>
+        <li><a href="#fit">The problem, and how the parts fit together</a></li>
         <li><a href="#embeddings">Embeddings: similar meanings sit close together</a></li>
         <li><a href="#similarity">Similarity metrics</a></li>
         <li><a href="#ann">Why ANN, not brute force</a></li>
@@ -83,6 +84,30 @@
       </ul>
     </aside>
 
+    <h2 id="fit">The problem, and how the parts fit together</h2>
+    <p>
+      A normal database answers “find equal” and “find in a range” quickly. An index on <code>email</code> finds one row among millions, because the values can be sorted.
+      Search by meaning asks a different question: “which stored texts say something like this one?”
+      There is no column to sort by. Two texts with the same meaning may share no word at all.
+    </p>
+    <p>
+      The solution has two halves. A model turns each text into a list of numbers, so that similar meanings get similar numbers. That half is the embedding.
+      A database then finds the stored lists that are closest to the list of the query. That half is the vector database.
+      The database does not understand any text. It only compares numbers, and all of the understanding sits in the model that made them.
+    </p>
+    <p>
+      Each section of this page answers the question that the section before it raises:
+    </p>
+    <ol>
+      <li><strong>Embeddings</strong>: how does a text become a point? (A recap.)</li>
+      <li><strong>Similarity metrics</strong>: what does “close” mean for two points?</li>
+      <li><strong>ANN</strong>: comparing the query with every point is too slow for millions of points. What do you give up to be fast?</li>
+      <li><strong>HNSW and IVF</strong>: two ways to decide which few points are worth comparing.</li>
+      <li><strong>pgvector</strong>: the same search inside the Postgres you already run.</li>
+      <li><strong>Quantization</strong>: the vectors must fit in memory. How do you make them smaller?</li>
+      <li><strong>Metadata filters</strong>: “closest” is rarely the whole query. What happens when you add a <code>WHERE</code>?</li>
+    </ol>
+
     <h2 id="embeddings">Embeddings: similar meanings sit close together</h2>
     <p>
       A short recap of Module M9. An <strong>embedding</strong> is a fixed-length list of numbers (a vector), typically 384–1536 long.
@@ -98,6 +123,15 @@
       <a href="../m09-sentence-embeddings/contrastive-training-mnr.html">Contrastive Training &amp; MNR Loss (M9.3)</a>.
     </p>
 
+    <p>
+      A map is a good first picture. On a map, two numbers describe a place, and towns that are near each other have similar numbers.
+      An embedding does the same for meaning, with hundreds of numbers instead of two. The picture has one limit: on a map you know what each number means (north, east).
+      In an embedding you do not.
+    </p>
+    <p>
+      Search then needs no new idea. You embed every document once and store the points. For a query, you embed the question with the same model and ask which stored points are closest.
+      The figure draws such a space flat, with two numbers per point. Find the gold ring, which is the query, and see which colored group its two lines lead to.
+    </p>
     <div class="figure">
       <svg viewBox="0 0 400 220" role="img" aria-label="Embedding space: related concepts cluster together; a query finds its nearest neighbors">
         <rect x="10" y="10" width="380" height="200" rx="10" fill="none" stroke="var(--border,#2a3140)"/>
@@ -153,6 +187,31 @@
       <a href="../m01-math/dot-product-similarity.html">Dot Product: Measuring Similarity (M1.2)</a> worked through both by hand.
       Here the question is which metric to set in the database.
     </p>
+    <p>
+      Why is there more than one metric? Picture each vector as an arrow from the origin. Two arrows can differ in two ways: they point in different directions, or they have different lengths.
+      The metrics differ in how they treat length. Cosine similarity looks at the direction only. The dot product and the Euclidean distance also react to length.
+    </p>
+    <p>
+      For most text embedding models, the direction carries the meaning. Such a model is trained with a loss that compares directions, so nothing in training gives the length a meaning.
+      The usual wrong first choice is the straight-line distance, because it matches the picture of points on a map.
+      It is only safe when all vectors have the same length. Cosine similarity is the safe default:
+    </p>
+    <div class="formula">
+      <div class="math">cosine(a, b) = (a · b) / (|a| × |b|)</div>
+      <ul class="where">
+        <li><code class="fx">a</code>, <code class="fx">b</code> the two vectors to compare</li>
+        <li><code class="fx">a · b</code> the dot product: multiply position by position, then add</li>
+        <li><code class="fx">|a|</code> the magnitude (length) of a: the square root of the sum of its squared numbers</li>
+      </ul>
+      <div class="plain">
+        <b>In plain words:</b> take the dot product, then divide by both lengths. The division removes the effect of length, so only the angle is left.
+        The result is 1 for the same direction, 0 for a right angle, and −1 for opposite directions.
+        Example with a = (3, 4) and b = (4, 3): the dot product is 3 × 4 + 4 × 3 = 24. Both lengths are √(9 + 16) = 5. So the cosine is 24 / (5 × 5) = 0.96.
+      </div>
+    </div>
+    <p>
+      The table puts the three metrics side by side. The last column is the one to use when you configure an index:
+    </p>
     <div class="tablewrap">
       <table>
         <thead><tr><th>Metric</th><th>Measures</th><th>Use when</th></tr></thead>
@@ -163,7 +222,9 @@
         </tbody>
       </table>
     </div>
-    <p>The example uses made-up vectors with three numbers, so you can check the sums by hand:</p>
+    <p>The example uses made-up vectors with three numbers, so you can check the sums by hand.
+      Two of the three sentences mean almost the same, but the vector of one of them is nearly twice as long. Watch whether the length changes the cosine.
+      The second half scales the vectors to length 1 and compares all three metrics:</p>
     <div class="codewrap">
       <div class="codewrap__bar"><span class="codewrap__lang">python</span><span>three similarity metrics on three small vectors</span><button class="copybtn" type="button">Copy</button></div>
 <pre data-run><code class="language-python">import numpy as np
@@ -188,6 +249,26 @@ print("squared L2     :", round(((a - b) ** 2).sum(), 3), "=", round(2 - 2 * (a 
 #&gt; squared L2     : 0.027 = 0.027
 </code></pre>
     </div>
+    <p>
+      The cosine of “reset” and “login” is 0.99, although the second vector is much longer. The direction is almost the same, and that is all cosine measures.
+      Without scaling, the dot product would mislead here. For “reset” with “login” it is <code class="fx">0.9 × 1.6 + 0.1 × 0.4 + 0.2 × 0.2 = 1.52</code>.
+      For “reset” with itself it is only <code class="fx">0.81 + 0.01 + 0.04 = 0.86</code>. A longer vector would beat an identical one.
+    </p>
+    <p>
+      After scaling to length 1, the three metrics agree. The last output line shows why Euclidean distance joins them:
+    </p>
+    <div class="formula">
+      <div class="math">|a − b|² = 2 − 2 × (a · b)</div>
+      <ul class="where">
+        <li><code class="fx">|a − b|²</code> the squared Euclidean (L2) distance between a and b</li>
+        <li><code class="fx">a · b</code> the dot product, which equals the cosine when both lengths are 1</li>
+      </ul>
+      <div class="plain">
+        <b>In plain words:</b> for vectors of length 1, a larger dot product always means a smaller distance, so both sort the results in the same order.
+        The rule comes from writing the square out: |a − b|² = |a|² + |b|² − 2 × (a · b), and both squared lengths are 1.
+        Example from the code: a · b = 0.987 (shown rounded as 0.99), so the squared distance is 2 − 2 × 0.987 ≈ 0.027.
+      </div>
+    </div>
     <div class="callout warn">
       <div class="callout__title">The normalization shortcut</div>
       If you scale every vector to length 1 (<strong>L2-normalize</strong>), cosine similarity and dot product give the same ranking.
@@ -200,19 +281,44 @@ print("squared L2     :", round(((a - b) ** 2).sum(), 3), "=", round(2 - 2 * (a 
     <!-- ===== ANN ===== -->
     <h2 id="ann">Why ANN, not brute force</h2>
     <p>
+      An ordinary index is fast because it can skip. A B-tree on a number column knows that everything to the left of a value is smaller, so one comparison rules out half of the rows.
+      Vectors offer no such order. A vector with 768 numbers can be close to the query in 700 of them and far away in the rest.
+      No single sorted list tells you which rows to skip. So the honest method is to compare the query with every stored vector.
+    </p>
+    <p>
       Comparing a query against every vector is called <strong>exact</strong> or flat search. It costs
-      <code>O(n·d)</code> per query: the number of vectors n times the numbers per vector d.
-      For 1 million vectors of 768 numbers, that is 768 million multiplications and 3 GB of memory to read, for one question.
+      <code class="fx">O(n·d)</code> per query: the number of vectors n times the numbers per vector d.
+      For 1 million vectors of 768 numbers, that is 768 million multiplications (<code class="fx">1,000,000 × 768</code>) and 3 GB of memory to read, for one question.
       On a few CPU cores this takes about 50–100 ms. Up to about 100,000 vectors it takes a few milliseconds, and you need no index.
+    </p>
+    <p>
+      The way out is to stop asking for a guarantee. Exact search promises the true nearest vectors. An approximate search promises only that it will find most of them.
+      That weaker promise is enough for search by meaning. The embedding is already an estimate of meaning, and the difference between result 10 and result 11 is rarely important.
+      In exchange, the index may skip almost all of the data.
     </p>
     <p>
       <strong>Approximate Nearest Neighbor (<a href="../glossary.html#ann">ANN</a>)</strong> indexes compare the query with a small part of the vectors, often 1% or less.
       In exchange, they give up a little recall. With common settings they find ~95–99% of the true neighbors, in around a millisecond when the index is in memory.
     </p>
     <p>
-      Recall is easy to measure. Run 200 real queries twice: once exact, once with the index.
+      How much did the index miss? The number for this is recall. It is easy to measure. Run 200 real queries twice: once exact, once with the index.
       If the exact top 10 and the index top 10 share 9 results, recall for that query is 0.9. Average over all queries.
       This tradeoff between recall and speed is the main setting of every vector database.
+    </p>
+    <div class="formula">
+      <div class="math">recall@k = found / k</div>
+      <ul class="where">
+        <li><code class="fx">k</code> the number of results you ask for, for example 10</li>
+        <li><code class="fx">found</code> how many of the true k nearest vectors (from exact search) the index also returned</li>
+      </ul>
+      <div class="plain">
+        <b>In plain words:</b> the share of the right answers that the fast search did not lose. Example: the index returns 9 of the true top 10, so recall@10 = 9 / 10 = 0.9.
+        Recall says nothing about whether the true neighbors are good answers to the question. That depends on the embedding model, not on the index.
+      </div>
+    </div>
+    <p>
+      Keep these two kinds of error apart when search results are bad. If exact search also returns poor results, the model or the chunks are the problem, and no index setting will help.
+      If exact search is good and the index is worse, raise the recall.
     </p>
 
     <!-- ===== Indexes ===== -->
@@ -221,10 +327,23 @@ print("squared L2     :", round(((a - b) ** 2).sum(), 3), "=", round(2 - 2 * (a 
       M12.1 introduced HNSW as the graph behind fast vector search. This section puts it next to the second common index type and names the settings that you tune.
     </p>
     <p>
+      Both index types answer the same question: which small part of the vectors is worth comparing with the query? They prepare for it in different ways when the index is built.
+      HNSW connects each vector to its neighbors and later follows these connections toward the query. IVF sorts the vectors into groups and later opens only the nearest groups.
+      Each has one setting that says how much extra work a query may do, and that setting moves recall and speed in opposite directions.
+    </p>
+    <p>
+      Start with HNSW. The idea is the one you use to find a house in a city you do not know. You do not check every house.
+      You ask someone, they point you to a place that is closer, and you ask again there. This works if every place knows a few nearby places.
+    </p>
+    <p>
       <strong>HNSW is a graph.</strong> Each vector is a node, linked to a few of its nearest neighbors (<code>M</code> links, often 16).
       A search starts at one node. It moves to whichever linked neighbor is closest to the query, and repeats until no neighbor is closer.
       Starting far away would take many small steps. So a few nodes also appear in upper layers, where links are long.
       The search starts at the top and goes down one layer each time it cannot get closer.
+    </p>
+    <p>
+      The figure shows three layers of one graph. Layer 0 at the bottom holds every vector. Each layer above holds fewer of them, with longer links.
+      Follow the gold arrows: the search drops from the top layer to the middle one, moves sideways there, and ends in the bottom layer.
     </p>
     <div class="figure">
       <svg viewBox="0 0 420 180" role="img" aria-label="HNSW: a layered navigable small-world graph traversed from a coarse top layer down to the base">
@@ -259,6 +378,11 @@ print("squared L2     :", round(((a - b) ** 2).sum(), 3), "=", round(2 - 2 * (a 
       With 40 candidates it can miss a neighbor that it finds with 200, but it does more comparisons.
     </p>
     <p>
+      Why keep candidates at all? A walk that always moves to the closest neighbor can stop too early.
+      It reaches a node whose direct neighbors are all farther from the query, while a closer vector exists a few links away.
+      With a list of candidates, the search also continues from the second-best and third-best nodes, so it can get around such a dead end.
+    </p>
+    <p>
       <strong>IVF is a set of groups.</strong> Inverted File (<a href="../glossary.html#ivf">IVF</a>) first runs k-means, a method that finds groups of nearby points
       (see <a href="../s1-foundations/classical-ml.html">Classical Machine Learning</a>).
       Each group has a center and a list of its vectors. A query is compared with all centers first, then only with the vectors in the closest groups.
@@ -266,12 +390,21 @@ print("squared L2     :", round(((a - b) ** 2).sum(), 3), "=", round(2 - 2 * (a 
     </p>
     <p>
       The weak point is the border between two groups. A true neighbor may sit in the group next door, which the search did not open.
-      The chart shows this on simulated points with two numbers each:
+      The chart shows this on simulated points with two numbers each.
+      The upper plot is the map: the thin lines are the borders of the groups, the shaded areas are the groups that the search opened, and the square is the query.
+      A ring marks a true neighbor that was found, a cross one that was missed. The lower plot shows average recall against the number of comparisons.
+      Start with one opened group, click near a border, and then raise <code>nprobe</code> step by step:
     </p>
     <div class="viz" id="ivf" data-viz="ivf"></div>
     <p>
+      You should have seen two things. A query in the middle of a group finds all ten neighbors with one probe, and a query near a border loses some to the group next door.
+      And the curve in the lower plot flattens: the first extra groups add a lot of recall, later ones add comparisons and little else.
+    </p>
+    <p>
       Real vectors have hundreds of numbers, so a query lies near many borders at once and needs more probes.
-      Here is the same index in 32 dimensions, in about 25 lines:
+      Here is the same index in 32 dimensions, in about 25 lines.
+      The code stores 20,000 vectors in 100 groups. It first computes the true 10 nearest vectors for 200 queries with exact search.
+      Then it searches with four values of <code>nprobe</code> and prints the recall and the number of vectors compared:
     </p>
     <div class="codewrap">
       <div class="codewrap__bar"><span class="codewrap__lang">python</span><span>an IVF index from scratch: recall for four nprobe values</span><button class="copybtn" type="button">Copy</button></div>
@@ -308,6 +441,14 @@ for nprobe in (1, 5, 20, 100):
 </code></pre>
     </div>
 
+    <p>
+      Read the output as a price list. One probe compares 208 of 20,000 vectors, about 1%, and finds 79% of the true neighbors.
+      Twenty probes compare about 21% of the vectors and find 99%. With all 100 groups open, the result is exact and the index saves nothing.
+      The right setting is the smallest <code>nprobe</code> that reaches your recall target.
+    </p>
+    <p>
+      The cards compare the two index types with flat search, which is the baseline without any index:
+    </p>
     <div class="ig" role="group" aria-label="Flat search, HNSW and IVF compared">
       <p class="ig-title">Three ways to search the same vectors</p>
       <div class="ig-cards">
@@ -327,8 +468,18 @@ for nprobe in (1, 5, 20, 100):
     <!-- ===== pgvector ===== -->
     <h2 id="pgvector">Vector search in Postgres (pgvector)</h2>
     <p>
+      An index needs a home. A separate vector database is one more system to run, and it creates a second copy of your data.
+      Each chunk then lives in two places that must stay in step: the text and its owner in your main database, the vector in the other system.
+      A row deleted in one place must disappear from the other, and a permission rule must hold in both.
+      If the vectors can live in the main database, these problems do not arise.
+    </p>
+    <p>
       <strong>pgvector</strong> is an open-source Postgres extension. It adds a <code>vector</code> column type, distance operators and both index types.
       Your vectors then live next to your other columns. Transactions, joins, backups and permissions work as before.
+    </p>
+    <p>
+      The first block sets this up in three steps: a table with one <code>vector</code> column, an insert, and an HNSW index on that column.
+      Note the number in <code>vector(384)</code>. It must equal the length of the vectors that your embedding model returns, and the index is built for one metric.
     </p>
     <div class="codewrap">
       <div class="codewrap__bar"><span class="codewrap__lang">sql</span><span>table, insert and index</span><button class="copybtn" type="button">Copy</button></div>
@@ -357,7 +508,8 @@ CREATE INDEX chunk_tenant ON chunk (tenant_id);
     </div>
     <p>
       The search is an ordinary query. <code>&lt;=&gt;</code> is the cosine <em>distance</em> operator: 0 means the same direction, so smaller is better.
-      Similarity is 1 minus the distance.
+      Similarity is 1 minus the distance (<code class="fx">similarity = 1 − distance</code>).
+      In the query below, the <code>WHERE</code> clause is plain SQL on other columns, and the <code>ORDER BY</code> with <code>LIMIT</code> is the vector search.
     </p>
     <div class="codewrap">
       <div class="codewrap__bar"><span class="codewrap__lang">sql</span><span>the five closest chunks of one customer</span><button class="copybtn" type="button">Copy</button></div>
@@ -383,9 +535,12 @@ COMMIT;
       <li><strong>Index limits.</strong> A <code>vector</code> column can have at most 2,000 dimensions in an HNSW or IVF index.
         For a 3,072-dimension model, use <code>halfvec</code> (16-bit numbers, up to 4,000 dimensions).</li>
       <li><strong>IVF works too:</strong> <code>USING ivfflat (embedding vector_cosine_ops) WITH (lists = 1000)</code>.
-        The pgvector advice is rows / 1000 lists up to 1 million rows, and <code>SET ivfflat.probes</code> to about √lists.
+        The pgvector advice is <code class="fx">rows / 1000</code> lists up to 1 million rows, and <code>SET ivfflat.probes</code> to about <code class="fx">√lists</code>.
         The default is 1 probe. Build it after loading, because the groups come from the rows that exist at that moment.</li>
     </ul>
+    <p>
+Postgres is not always the right home. The list below goes through four common situations:
+    </p>
     <div class="ig" role="group" aria-label="Where to store vectors: Postgres or a separate system">
       <p class="ig-title">Where should the vectors live?</p>
       <ul class="ig-decide">
@@ -404,8 +559,26 @@ COMMIT;
     <!-- ===== Quantization ===== -->
     <h2 id="quant">Quantization &amp; dimensionality</h2>
     <p>
-      An index is fast only while it fits in memory. Millions of float32 vectors (4 bytes per number) use a lot of it: 1M × 768 dims × 4 bytes ≈ 3 GB.
-      Ten million chunks need 30 GB before the graph is added. There are two ways to shrink this:
+      An index is fast only while it fits in memory. Millions of float32 vectors (4 bytes per number) use a lot of it: <code class="fx">1M × 768 dims × 4 bytes ≈ 3 GB</code>.
+      Ten million chunks need 30 GB before the graph is added.
+    </p>
+    <div class="formula">
+      <div class="math">memory = n × d × bytes per number</div>
+      <ul class="where">
+        <li><code class="fx">n</code> the number of stored vectors</li>
+        <li><code class="fx">d</code> the dimensions: how many numbers each vector has</li>
+        <li><code class="fx">bytes per number</code> 4 for float32, 2 for float16, 1 for int8, 1/8 for one bit</li>
+      </ul>
+      <div class="plain">
+        <b>In plain words:</b> count all stored numbers, then multiply by the size of one number.
+        Example: 1,000,000 × 768 × 4 bytes = 3,072,000,000 bytes ≈ 3.07 GB. With 1 byte per number, the same vectors need 0.77 GB.
+      </div>
+    </div>
+    <p>
+      The formula has three factors, and you can rarely lower n, because that is your data. So the two levers are the last factor and the middle one.
+      Lowering either works for the same reason. Search needs to know which vector is <em>closer</em>, not the exact distance.
+      A small rounding error in each number changes the distances a little, and it changes the order only between vectors that were almost equally close.
+      There are two ways to shrink the memory:
     </p>
     <ul>
       <li><strong><a href="../glossary.html#quantization">Quantization</a></strong>: store vectors in lower precision.
@@ -416,6 +589,9 @@ COMMIT;
       <li><strong>Dimensionality</strong>: fewer dimensions mean less storage and faster search.
         Some models (Matryoshka embeddings) let you <em>cut off</em> trailing dimensions while losing quality gradually.</li>
     </ul>
+    <p>
+      The bars apply the formula to one million vectors with 768 numbers, in four number formats. Each step down halves the memory or more:
+    </p>
     <div class="ig" role="group" aria-label="Memory for one million vectors in four number formats">
       <p class="ig-title">One million vectors with 768 numbers each</p>
       <div class="ig-bars">
@@ -427,6 +603,7 @@ COMMIT;
       <p class="ig-note">Vectors only. The links of an HNSW graph add roughly 0.15 GB per million vectors with M = 16.</p>
     </div>
     <p>
+      The saving is real, and so is the cost: the coarser the numbers, the more often two close vectors swap places. Binary vectors are 32 times smaller than float32 and lose the most.
       Precision that is lost can often be recovered with <strong>rescoring</strong>. Search the small vectors for the best 200 candidates.
       Then sort those 200 again with their full float32 vectors. The slow, exact comparison runs 200 times instead of a million times.
       In Postgres, start with <code>halfvec</code>. It halves the size, and the recall loss is usually too small to measure.
@@ -451,10 +628,16 @@ COMMIT;
       The <a href="#metadata-numbers">example below</a> shows this in numbers.
       Test recall <em>with</em> your filters applied, not only without them.
     </div>
+    <p>
+      The reason is that two indexes cannot easily work together here. The vector index was built over all rows and knows nothing about the filter.
+      It can only answer “which rows are closest overall?”. An ordinary index on <code>tenant_id</code> knows the filter and nothing about closeness.
+      In SQL you expect the database to combine conditions for you without a change in the result. With an approximate index, the order of the two steps changes the result.
+    </p>
     <h3 id="metadata-numbers">What a filter does to the results</h3>
     <p>
       In pgvector the filter runs <em>after</em> the index scan. The index returns 40 candidates (the default <code>ef_search</code>), and then <code>WHERE</code> removes the wrong ones.
-      Suppose a customer owns 1% of the rows. Of 40 candidates, about 0.4 belong to this customer.
+      Suppose a customer owns 1% of the rows. Of 40 candidates, about 0.4 belong to this customer (<code class="fx">40 × 0.01 = 0.4</code>).
+      So most queries of this customer get no row or one row, although the customer has plenty of matching rows in the table.
       A test with 20,000 simulated vectors asked for the 10 nearest rows of a customer with 1% of the data:
     </p>
     <div class="tablewrap">
@@ -466,6 +649,10 @@ COMMIT;
         </tbody>
       </table>
     </div>
+    <p>
+      With the default setting, the query returns about one row instead of ten, and it reports no error. The application sees a short result and cannot tell why.
+      With an iterative scan, the index keeps handing over more candidates until ten rows pass the filter.
+    </p>
     <p>There are three ways to handle a filter. Which one fits depends on how many rows pass it:</p>
     <ul>
       <li><strong>Few rows pass</strong> (a small customer, some thousand rows): filter first with a normal index on <code>tenant_id</code>, then compare with every remaining row. The result is exact.
@@ -557,6 +744,10 @@ COMMIT;
       This is the engine behind the retrieve step of the RAG pipeline you built in M12.1.
     </p>
 
+    <p>
+      Match the code to the sections above. The <code>32</code> in the constructor is <code>M</code>, the links per vector. <code>efSearch</code> is the candidate list of a query.
+      The query is embedded with the same model as the documents.
+    </p>
     <div class="codewrap">
       <div class="codewrap__bar"><span class="codewrap__lang">python</span><span>build an HNSW index and query it (FAISS)</span><button class="copybtn" type="button">Copy</button></div>
 <pre><code class="language-python"># A vector index in memory with FAISS.

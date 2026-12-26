@@ -54,8 +54,31 @@
     </ul>
   </div>
 
+  <h2>How the four ideas on this page fit together</h2>
+
+  <p>
+    Start with a puzzle. The same model on the same sentences can finish 90 sentences per second or 2,600, on the same chip.
+    Nothing about the model changed. Only the way the work was handed to the hardware changed. This page explains where
+    that factor comes from, in four steps that build on each other:
+  </p>
+  <ol>
+    <li><strong>Tensors</strong> describe the work. Their shape tells you how many numbers the model must produce at each step.</li>
+    <li><strong>The GPU</strong> is the worker. It is built for one kind of job: the same small calculation, repeated on a great many numbers at once.</li>
+    <li><strong>Batching</strong> is how you hand over the work. It makes the job big enough to keep the whole chip busy.</li>
+    <li><strong>Arithmetic intensity</strong> is one ratio that explains the other three. It says when the cores are the limit and when memory is.</li>
+  </ol>
+  <p>
+    The common thread is waste. A GPU is fast only on paper until every core has something to do and memory delivers numbers fast enough.
+    Each section removes one reason for a core to sit idle.
+  </p>
+
   <h2>Tensors: the shape of the data inside a transformer</h2>
 
+  <p>
+    A model never sees words. It sees numbers, and a lot of them: several texts, many tokens per text, hundreds of numbers per token.
+    Loose lists of numbers would be slow to process and easy to mix up. So all of them go into one block with a fixed layout, and
+    every operation in the model is defined on such blocks. If you know the layout, you know how much work and how much memory a step needs.
+  </p>
   <p>
     A <strong>tensor</strong> is an n-dimensional array: a vector is 1-D, a matrix is
     2-D, and so on. A transformer takes a tensor of numbers and passes it through many matrix multiplications
@@ -66,11 +89,16 @@
     are the model's description of that token.
   </p>
   <p>
+    Picture a stack of spreadsheets. Each sheet is one text. Each row of a sheet is one token. Each column is one of the d numbers.
+    The shape lists the three sizes in that order, and the count of numbers is their product. A wrong first guess is that the batch
+    is a loop over texts. It is not: the batch is one more axis of the same block, and one operation handles all texts together.
+  </p>
+  <p>
     Follow the shape through MiniLM, a small model that turns a sentence into a list of 384
     numbers (an embedding). The batch has 32 texts of 128 tokens each:
   </p>
   <ul>
-    <li>The embedding layer produces (32, 128, 384).</li>
+    <li>The embedding layer produces (32, 128, 384). That is <code class="fx">32 × 128 × 384 ≈ 1.57M</code> numbers.</li>
     <li>A transformer is a stack of identical layers called blocks. Every block maps
       (32, 128, 384) → (32, 128, 384). Input and output shapes match, so blocks can be stacked.</li>
     <li>Inside a block, attention compares every token with every other token. It briefly
@@ -107,8 +135,39 @@ print("scores:        ", scores.shape)
 #> scores:         (32, 12, 128, 128)
 </code></pre>
 
+  <p>
+    Two things to take from the output. The hidden size did not disappear in the second line: <code class="fx">12 × 32 = 384</code>, so the
+    12 heads share the 384 numbers of each token. And the score tensor is the largest of the three. It holds
+    <code class="fx">32 × 12 × 128 × 128 ≈ 6.3M</code> numbers, four times the input, and it has no hidden axis at all. Its size depends on the text length twice.
+    Double the length, and it grows four times.
+  </p>
+
   <h2>Why GPUs: thousands of simple cores working at once</h2>
 
+  <p>
+    Now look at what the model does with these tensors. Almost every step is a matrix multiplication. It is worth seeing how much
+    arithmetic one of them holds, because that amount is the whole reason for the hardware.
+  </p>
+
+  <div class="formula">
+    <div class="math">C[i][j] = Σₖ A[i][k] × B[k][j]</div>
+    <ul class="where">
+      <li><code class="fx">A</code>, <code class="fx">B</code> the two input matrices</li>
+      <li><code class="fx">C[i][j]</code> the output cell in row i and column j</li>
+      <li><code class="fx">Σₖ</code> "add up over all k": walk along row i of A and down column j of B at the same pace</li>
+    </ul>
+    <div class="plain">
+      <b>In plain words:</b> each output cell is one row times one column, pair by pair, then summed. Example: the row (1, 2) times
+      the column (3, 4) is 1 × 3 + 2 × 4 = 11. That is two multiply-adds for one cell.
+    </div>
+  </div>
+
+  <p>
+    Scale that up. In the attention sketch above, <code>x @ W_q</code> multiplies 128 token rows by a 384 × 384 matrix for each text.
+    That is <code class="fx">128 × 384 × 384 ≈ 18.9M</code> multiply-adds for one text, in one of many matmuls of one layer.
+    The calculation in each cell is tiny. The problem is only how many cells there are. A chip that does them one after another is busy for a
+    long time. A chip that does many at once is not, and nothing stops it: the formula for one cell never mentions another cell of C.
+  </p>
   <p>
     A Central Processing Unit (CPU) has ~8–64 complex cores. They are fast at branching
     logic (if/else decisions), but repetitive arithmetic does not use that ability. A GPU has <strong>thousands of
@@ -124,6 +183,11 @@ print("scores:        ", scores.shape)
     PyTorch, the Python library most models are written in, <code>.to("cuda")</code> means "copy these
     tensors to GPU memory and run the computation there". CUDA is NVIDIA's programming
     platform for its GPUs.
+  </p>
+
+  <p>
+    The animation below puts the two chip designs side by side on the same matmul. Watch what each side does with the output cells:
+    on the left they wait in a queue, on the right each gets its own core. The last step shows what that means in sentences per second.
   </p>
 
   <figure class="anim" id="fig-race7">
@@ -179,8 +243,18 @@ print("scores:        ", scores.shape)
     });
   </script>
 
+  <p>
+    The point to keep: the GPU did not win because its cores are quick. It won because it had thousands of them and a job that could
+    be cut into thousands of equal pieces. Note also that the GPU in the last step got batches of 256. The next section shows why that detail matters.
+  </p>
+
   <h2>Batching: give the GPU many inputs at once</h2>
 
+  <p>
+    Thousands of cores help only if there are thousands of things to do. One short sentence is a small job: about 20 tokens of
+    384 numbers. The GPU finishes the arithmetic almost at once, and most of the pass is fixed cost. The program has to start each
+    GPU operation and read the weights from memory, no matter how little data comes through. You pay that fixed cost per pass, not per sentence.
+  </p>
   <p>
     A GPU processing ONE short sentence uses a small fraction of its cores. The rest sit idle.
     Batching means stacking many inputs and processing them together. Stack 64 sentences
@@ -189,6 +263,23 @@ print("scores:        ", scores.shape)
     saturates (all its capacity is in use). So throughput, the inputs finished per second,
     grows almost in line with batch size.</strong>
   </p>
+  <p>
+    The measure that shows this is throughput:
+  </p>
+
+  <div class="formula">
+    <div class="math">throughput = batch size / time per pass</div>
+    <ul class="where">
+      <li><code class="fx">throughput</code> the inputs finished per second</li>
+      <li><code class="fx">batch size</code> the number of inputs in one pass</li>
+      <li><code class="fx">time per pass</code> the seconds one pass takes; this is also the latency of every input in it</li>
+    </ul>
+    <div class="plain">
+      <b>In plain words:</b> if the top grows faster than the bottom, you finish more per second. Example: 32 sentences in
+      0.018 seconds is 32 / 0.018 ≈ 1,800 per second. One sentence in 0.011 seconds is about 90 per second.
+    </div>
+  </div>
+
   <p>
     Here is an example with illustrative numbers for MiniLM on a T4, a small data-center GPU.
     The sentences are short, about 20 tokens each:
@@ -199,6 +290,12 @@ print("scores:        ", scores.shape)
     <li><strong>Batch 256:</strong> one pass takes 98 ms, so 2,600 per second. The GPU is now saturated. A
       larger batch adds only waiting time.</li>
   </ul>
+  <p>
+    Read the three lines as two phases. From batch 1 to 32, the time per pass barely moves, because the extra sentences use cores that were idle.
+    From 32 to 256, the batch grows 8 times and the time grows 5.4 times: most cores are busy now, so more work means more time.
+    There is also a price. Every sentence in a batch of 256 waits the full 98 ms for its result. Batching trades latency for throughput.
+    That is a good trade for an overnight embedding job and a poor one for a user who waits for one answer.
+  </p>
   <p>
     A CPU gains less from batching, because one sentence already keeps its few cores busy. With the same sentences, a
     2-core CPU embeds about 80 per second one at a time. An 8-core CPU with batches of 32 reaches about 750
@@ -222,6 +319,8 @@ print("scores:        ", scores.shape)
     sentences per second too.
   </p>
   <p>
+    If bigger batches are better, why not put everything into one batch? Because the whole batch, and every tensor the model builds from it,
+    must sit in the GPU's own memory at the same time.
     Memory sets the limit on batch size. There are three levels, from fastest to slowest:
   </p>
   <ul>
@@ -242,6 +341,11 @@ print("scores:        ", scores.shape)
   <h2>Arithmetic intensity: the ratio that predicts speed</h2>
 
   <p>
+    So far the rule was "keep the cores busy". That rule has a gap. Some workloads leave the cores idle even when the GPU is full of work,
+    and a faster chip does not help them. The reason is that a core cannot compute on a number it does not have yet.
+    Every number must first travel from memory to the cores, and that road has its own speed limit.
+  </p>
+  <p>
     You can predict which part of the GPU will limit a workload before you run it. A GPU
     has two speeds that matter:
   </p>
@@ -256,7 +360,24 @@ print("scores:        ", scores.shape)
     per byte it fetches.
   </p>
   <p>
-    Big matmuls have high intensity. Multiplying two n×n matrices does about n³ operations on about n² numbers.
+    The "~300" is a property of the chip, and you can compute it from two numbers on its data sheet:
+  </p>
+
+  <div class="formula">
+    <div class="math">balance point = FLOPs per second / bytes per second</div>
+    <ul class="where">
+      <li><code class="fx">FLOPs per second</code> the peak compute speed, ~989 × 10¹² for an H100 in bf16</li>
+      <li><code class="fx">bytes per second</code> the memory bandwidth, 3.35 × 10¹² for an H100</li>
+      <li><code class="fx">balance point</code> the operations per byte at which cores and memory are both fully used</li>
+    </ul>
+    <div class="plain">
+      <b>In plain words:</b> how many operations the cores can do in the time memory delivers one byte.
+      Example: 989 / 3.35 ≈ 295 FLOPs per byte. A workload above that value keeps the cores busy. A workload below it keeps them waiting.
+    </div>
+  </div>
+  <p>
+    Big matmuls have high intensity. Multiplying two n×n matrices does about n³ operations on about n² numbers,
+    so the ratio is about <code class="fx">n³ / n² = n</code>.
     With n = 4,096 that is about 4,000 operations per number read. Each fetched number gets reused n times, so the cores stay busy. Such a workload is
     <strong>compute-bound</strong>: the speed of the cores is the limit. Thin operations, such as a matrix times one vector or
     an element-wise add, use each fetched byte once. The cores wait while the memory bus (the link between memory and cores)
@@ -273,10 +394,19 @@ print("scores:        ", scores.shape)
     pass. This phase is called <em>prefill</em>. It is a big matmul, so it is fast. The LLM then writes the
     answer one token at a time. This phase is called <em>decode</em>. Each new token
     multiplies the weight matrices by one vector, which is the thin case. So decode is slow.
+    The count is short. Each weight takes part in one multiplication and one addition, so 2 FLOPs. In a 16-bit format a weight is 2 bytes.
+    That gives <code class="fx">2 FLOPs / 2 bytes = 1 FLOP per byte</code>, about 300 times below the balance point of an H100.
+  </p>
+  <p>
+    The definition, in one line:
   </p>
 
   <div class="formula">
     <div class="math">arithmetic intensity = FLOPs performed / bytes moved</div>
+    <ul class="where">
+      <li><code class="fx">FLOPs performed</code> the additions and multiplications the workload does</li>
+      <li><code class="fx">bytes moved</code> the bytes it must fetch from memory to do them</li>
+    </ul>
     <div class="plain">
       <b>In plain words:</b> the work done per byte fetched from memory. When it is high
       (big matmuls: n³ work on n² data), the compute units are the bottleneck. When it is
@@ -285,6 +415,12 @@ print("scores:        ", scores.shape)
       "compute-bound or bandwidth-bound?"
     </div>
   </div>
+
+  <p>
+    The animation below turns this into a picture: a kitchen with a huge team of cooks and one pantry door. The cooks are the cores
+    and the door is the memory link. It then sends two workloads through the kitchen. Watch who waits in each case, the cooks or the door.
+    The last two steps put numbers on the balance point and on decode.
+  </p>
 
   <figure class="anim" id="fig-roofline">
     <div class="fig-title">Animation · Can memory keep up with the cores?</div>
@@ -341,6 +477,12 @@ print("scores:        ", scores.shape)
       });
     });
   </script>
+
+  <p>
+    You should now be able to sort a workload before you run it. Ask how often it reuses each number it fetches. Many times, as in a big matmul
+    or a large batch: the cores are the limit, and a chip with more FLOPs helps. Once, as in decode for one user: memory is the limit,
+    and only fewer bytes or more bandwidth help.
+  </p>
 
   <div class="realnum callout">
     <div class="co-head">Real numbers</div>
@@ -431,7 +573,7 @@ for bs in [1, 8, 32, 128, 512]:
     </details>
     <details>
       <summary>Define arithmetic intensity and use it to explain why LLM decoding is memory-bound.</summary>
-      <div><p>Arithmetic intensity = FLOPs performed per byte moved from memory. Each chip has a fixed balance ratio. For an H100 it is ~989 TFLOPs ÷ 3.35 TB/s ≈ 295 FLOPs per byte. Below it a workload is bandwidth-bound: the memory bus is saturated and compute is idle. Above it a workload is compute-bound.</p>
+      <div><p>Arithmetic intensity = FLOPs performed per byte moved from memory. Each chip has a fixed balance ratio. For an H100 it is <code class="fx">~989 TFLOPs ÷ 3.35 TB/s ≈ 295 FLOPs per byte</code>. Below it a workload is bandwidth-bound: the memory bus is saturated and compute is idle. Above it a workload is compute-bound.</p>
       <p>Decoding generates one token at a time. Each step multiplies all the weights by roughly one vector. Each weight takes part in one multiplication and one addition, so 2 FLOPs per weight. In fp16 a weight is 2 bytes, which gives ~1 FLOP per byte, about 300× below the balance point. With 8-bit weights it is ~2 FLOPs per byte, about 150× below. So memory bandwidth sets decode speed (weight bytes ÷ TB/s), not FLOPs. Three follow-ups are worth stating:</p>
       <ul>
         <li>Batching raises intensity by reusing fetched weights across requests.</li>

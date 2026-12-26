@@ -70,7 +70,34 @@
     </dl>
   </div>
 
+  <h2>The task, and the idea behind the loop</h2>
+
+  <p>
+    The task is to move 17.3M random numbers to values that encode English. No single step can do that. Each step looks at one batch,
+    measures how wrong the guesses were and corrects every weight by a tiny amount. Knowledge builds up only because the loop repeats
+    this 40,000 times.
+  </p>
+  <p>
+    That number is the reason for everything else on this page. A step that is 2% too slow costs little once and a lot
+    40,000 times. A step that is too large is harmless on most batches, but one bad batch out of thousands can destroy the weights.
+    And a run of hours will be interrupted at some point. So the extra parts fall into three groups:
+  </p>
+  <ul>
+    <li><strong>Stable:</strong> warmup, learning-rate decay, gradient clipping and weight decay control how far each step may move the weights.</li>
+    <li><strong>Fast:</strong> mixed precision, <code>torch.compile</code> and accumulation get more tokens per second out of the same GPU memory.</li>
+    <li><strong>Restartable and observable:</strong> checkpoints, logging and a fixed evaluation tell you where the run stands and let you continue it.</li>
+  </ul>
+  <p>
+    The four basic actions stay the same throughout. If a part confuses you, ask which of the four actions it changes.
+  </p>
+
   <h2>Pipeline at a glance</h2>
+
+  <p>
+    The first diagram shows the whole run from left to right. Three of its boxes repeat: "Train step" at every step, "Evaluate" every 1,000 steps
+    and "Checkpoint &amp; log" every 2,000 steps. The second diagram opens the "Train step" box. Note that one optimizer step contains two forward and
+    backward passes, and only one weight update.
+  </p>
 
   <div class="flow" role="list" aria-label="MLM pretraining run">
     <div class="stage in" role="listitem">
@@ -149,9 +176,10 @@
   <h2>Setup</h2>
 
   <p>
-    One dataclass holds all run settings, and every checkpoint saves a copy of it. So you can trace
+    A training result is only useful if you can say which settings produced it. Settings spread over the script as loose numbers get
+    lost. One dataclass holds all run settings, and every checkpoint saves a copy of it. So you can trace
     any result back to its exact configuration. The plan is 40,000 optimizer steps. Each step sees 256
-    sequences × 128 tokens, which is 32,768 tokens. 40,000 × 32,768 is about 1.3B tokens. The packed corpus has about 130M tokens, so
+    sequences × 128 tokens, which is 32,768 tokens. <code class="fx">40,000 × 32,768 ≈ 1.3B</code> tokens. The packed corpus has about 130M tokens, so
     this is roughly ten passes over WikiText-103.
     Setup also allows TF32 (TensorFloat-32). This is a slightly less precise but faster way to multiply
     32-bit matrices on NVIDIA GPUs from the Ampere generation (2020) or newer.
@@ -218,6 +246,25 @@ def setup(tc: TrainConfig) -&gt; str:
   <p>
     Decay should shrink the big weight matrices only. It should not touch biases, or the scale values in LayerNorm.
     LayerNorm brings each vector to a normal size, and decay would push its scale toward zero and work against that.
+    In PyTorch's AdamW, decay is one multiplication per step, separate from the gradient:
+  </p>
+
+  <div class="formula">
+    <div class="math">w ← w × (1 − lr × λ)</div>
+    <ul class="where">
+      <li><code class="fx">w</code> one weight</li>
+      <li><code class="fx">lr</code> the learning rate at this step</li>
+      <li><code class="fx">λ</code> the weight decay setting, here 0.01</li>
+      <li><code class="fx">←</code> "replace the left side by the right side"</li>
+    </ul>
+    <div class="plain">
+      <b>In plain words:</b> before the normal update, shrink every decayed weight by a tiny fixed share. Example at the peak:
+      1 − 0.0005 × 0.01 = 0.999995. One step changes almost nothing. Over thousands of steps, a weight that the gradient does not
+      keep pushing up drifts toward zero.
+    </div>
+  </div>
+
+  <p>
     So the code makes two groups, one with decay and one without. The rule is short: "decay only
     tensors with two or more dimensions". The tied embedding is a 2-D matrix, so it is decayed, as in BERT.
   </p>
@@ -250,6 +297,24 @@ def build_optimizer(model: torch.nn.Module, tc: TrainConfig) -&gt; torch.optim.A
     ModernBERT and several recent encoders use warmup-stable-decay (WSD), also called trapezoidal.
     WSD holds the peak for most of training, then decays quickly at the end. The advantage: you do not
     have to fix the total length before you start. You can train longer, or start a decay from any saved checkpoint.
+    The linear schedule is two straight lines. During warmup the multiplier is <code class="fx">(step + 1) / warmup</code>. After warmup it is:
+  </p>
+
+  <div class="formula">
+    <div class="math">lr = peak × (1 − (step − warmup) / (total − warmup))</div>
+    <ul class="where">
+      <li><code class="fx">peak</code> the highest learning rate, here 0.0005</li>
+      <li><code class="fx">step</code> the number of optimizer steps done so far</li>
+      <li><code class="fx">warmup</code> the number of warmup steps, here 2,000</li>
+      <li><code class="fx">total</code> the planned number of steps, here 40,000</li>
+    </ul>
+    <div class="plain">
+      <b>In plain words:</b> measure how much of the time after warmup is used up, and take that share away from the peak.
+      Example at step 21,000: (21,000 − 2,000) / (40,000 − 2,000) = 0.5, so the rate is half the peak, 0.00025.
+    </div>
+  </div>
+
+  <p>
     The code below has both versions. The table shows the learning rate at a few steps of our run, as a share of the peak:
   </p>
 
@@ -262,6 +327,12 @@ def build_optimizer(model: torch.nn.Module, tc: TrainConfig) -&gt; torch.optim.A
     <tr><td>37,000</td><td>0.08</td><td>0.50</td></tr>
     <tr><td>40,000</td><td>0.00</td><td>0.00</td></tr>
   </table>
+
+  <p>
+    Compare the two columns at step 36,000. Linear decay is already down to 0.11, while WSD still runs at the full rate
+    and only then starts to fall. Both functions return a multiplier between 0 and 1. <code>LambdaLR</code> multiplies the
+    peak learning rate by it at every step.
+  </p>
 
 <pre><code># train_mlm.py: Learning-rate schedules (multipliers on peak_lr)
 def lr_linear(step: int, tc: TrainConfig) -&gt; float:
@@ -287,6 +358,12 @@ def lr_wsd(step: int, tc: TrainConfig, decay_frac: float = 0.1) -&gt; float:
 
   <h3>Mixed precision</h3>
 
+  <p>
+    A number in the model is stored in a fixed count of bits. More bits mean more digits, and also more memory to move and more
+    work per multiplication. Most of the math in a forward pass does not need 32 bits: a result that is off in the fourth digit
+    changes the guess very little. A few places do need them. The idea of mixed precision is to use the cheap format where rounding is
+    harmless and the exact format where it is not.
+  </p>
   <p>
     Mixed precision runs most of the math in 16-bit numbers instead of 32-bit ones. On modern GPUs this
     roughly doubles the speed of matrix multiplies (matmuls). It also halves the memory for
@@ -329,10 +406,17 @@ def amp_tools(tc: TrainConfig, device: str):
   <h3>The loop: accumulation, clipping, compile</h3>
 
   <p>
+    A gradient from few examples is noisy: it reflects those examples more than the language. A larger batch averages over more
+    text and gives a steadier direction. But GPU memory limits the batch, because the intermediate results of every sequence must stay in memory until the
+    backward pass. Accumulation removes that limit by paying with time instead of memory.
+  </p>
+  <p>
     <em>Gradient accumulation</em> splits a big batch into small parts (micro-batches). It runs them one after
     another, sums their gradients and only then takes one optimizer step. A batch of 256 then fits in
     the memory needed for 128. Divide each micro-batch loss by the number of micro-batches. The summed
-    gradient then equals the average, as it would for one big batch. A tiny linear model shows it:
+    gradient then equals the average, as it would for one big batch. With two micro-batches and gradients g₁ and g₂, the result is
+    <code class="fx">g₁/2 + g₂/2 = (g₁ + g₂) / 2</code>. A tiny linear model shows it. The function below computes the same gradient twice, once from
+    one batch of four examples and once from two micro-batches of two. Watch the last line:
   </p>
 
 <pre data-run><code>import torch.nn.functional as F
@@ -353,12 +437,31 @@ accumulated = gradient([[0, 1], [2, 3]])                 # two micro-batches of 
 print(torch.allclose(full, accumulated))
 #> True</code></pre>
   <p>
+    Both ways give the same gradient, so the optimizer cannot tell them apart.
+  </p>
+  <p>
+    The next safety measure handles rare bad batches. Now and then a batch produces a gradient many times larger than usual, for
+    example from unusual text. A step that size can undo hours of training.
     <em>Gradient clipping</em> limits the size of one step. The norm is one number for the size of the
     whole gradient. If it exceeds 1.0, the code shrinks the gradient to 1.0. One strange batch then
     cannot ruin the weights. Log the norm before clipping. If it keeps rising, training is about to
     become unstable, and you see it here first. With fp16, unscale the gradients before clipping, so the threshold applies
     to real gradient values.
   </p>
+
+  <div class="formula">
+    <div class="math">g ← g × min(1, c / ‖g‖)</div>
+    <ul class="where">
+      <li><code class="fx">g</code> the whole gradient: one value per weight, 17.3M values here</li>
+      <li><code class="fx">‖g‖</code> its norm: square all values, add them up, take the square root</li>
+      <li><code class="fx">c</code> the limit, here 1.0 (<code>grad_clip</code>)</li>
+    </ul>
+    <div class="plain">
+      <b>In plain words:</b> if the gradient is longer than the limit, scale every value by the same factor so that its length equals the limit.
+      Example: a norm of 4.0 with a limit of 1.0 gives the factor 0.25. Every value shrinks to a quarter, so the direction of the step stays the same.
+      A norm of 0.5 gives the factor 1, and nothing changes.
+    </div>
+  </div>
   <p>
     <code>torch.compile</code> analyzes the model once and merges many small GPU operations into fewer,
     larger ones. The first step then takes tens of seconds longer. In return, small models get
@@ -434,6 +537,11 @@ def train(tc: TrainConfig) -&gt; None:
   <h2>Evaluate</h2>
 
   <p>
+    The training loss answers the wrong question. It is measured on text the model is being trained on, with masks that change at every batch.
+    You want to know how well the model guesses on text it has never seen, and whether that got better since the last check.
+    Both need a measurement that stays the same from one check to the next.
+  </p>
+  <p>
     Evaluate on text that was not used for training (held-out), and hide the <em>same</em> tokens every time.
     Some tokens are easier to guess than others. With new random masks, the score would change even if
     the model did not, and you could not compare step 10,000 with step 20,000. Report three numbers:
@@ -443,7 +551,8 @@ def train(tc: TrainConfig) -&gt; None:
     <li><strong>Masked-token accuracy</strong>: how often the top prediction is the original token.</li>
     <li><strong>Perplexity</strong>: the exponential of the loss. A loss of 3.0 gives a perplexity of about 20.
       The model is then as unsure as if it had to pick between 20 equally likely tokens.
-      People often report <code>exp(MLM loss)</code>. Do not compare it with the perplexity of a
+      The exponential undoes the logarithm in the loss: <code class="fx">e<sup>3.0</sup> ≈ 20.1</code>, and a model that gives 20 tokens a probability of 1/20 each has the loss <code class="fx">−log(1/20) ≈ 3.0</code>.
+      People often report <code class="fx">exp(MLM loss)</code>. Do not compare it with the perplexity of a
       text generator (decoder), which only sees the words before the hidden one.</li>
   </ul>
   <p>
@@ -451,6 +560,25 @@ def train(tc: TrainConfig) -&gt; None:
     2020). It does not depend on a mask rate. Hide one token, ask for its probability given all the
     others, and repeat for every token. Average the negative logs of these probabilities and take the
     exponential. This runs the model once per token, so use a small sample.
+  </p>
+
+  <div class="formula">
+    <div class="math">PPPL = exp( −(1/N) × Σᵢ log P(tᵢ | all other tokens) )</div>
+    <ul class="where">
+      <li><code class="fx">PPPL</code> pseudo-perplexity; lower is better</li>
+      <li><code class="fx">N</code> the number of tokens that were scored</li>
+      <li><code class="fx">tᵢ</code> the real token at position i</li>
+      <li><code class="fx">P(tᵢ | all other tokens)</code> the probability the model gives to that token when only position i is hidden</li>
+      <li><code class="fx">Σᵢ</code> "add up over all positions i"</li>
+    </ul>
+    <div class="plain">
+      <b>In plain words:</b> hide each token in turn, note the log of the probability of the right answer, average, flip the sign, exponentiate.
+      Example with two tokens that get the probabilities 0.5 and 0.125: the logs are −0.69 and −2.08, their average is −1.39,
+      and e<sup>1.39</sup> = 4. The model is as unsure as with 4 equally likely tokens.
+    </div>
+  </div>
+
+  <p>
     The first block below computes the three numbers. The second computes pseudo-perplexity.
   </p>
 
@@ -502,6 +630,11 @@ def pseudo_perplexity(model, tokenizer, texts: list[str], device: str, chunk: in
 
   <h3>Checkpointing and resume</h3>
 
+  <p>
+    A run of hours will stop at some point: the cloud takes the machine back, the job hits a time limit, or the program crashes. Without a saved
+    state, all steps so far are lost. The usual first guess is to save the weights. That is not enough to continue as if nothing had happened.
+    Adam would start again with empty running averages, and the schedule would start again at warmup. The loss can then jump up after a resume.
+  </p>
   <p>A resumable checkpoint holds more than the weights:</p>
   <ul>
     <li>the optimizer's running averages (moments);</li>
@@ -554,6 +687,10 @@ def maybe_resume(path, raw_model, opt, sched, scaler) -&gt; int:
 
   <h3>Logging</h3>
 
+  <p>
+    A training run gives no error message when it goes wrong. A learning rate that is too high, a slow data loader or a broken mask all
+    show up only as numbers that look different from a healthy run. So the loop must write those numbers down while it runs.
+  </p>
   <p>Log at least these values:</p>
   <ul>
     <li>training loss;</li>
@@ -609,7 +746,11 @@ if __name__ == "__main__":
   <h2>What a healthy loss curve looks like</h2>
 
   <p>
-    MLM loss starts at about <code>ln(16,384) ≈ 9.7</code>. That is the loss of a model that gives all
+    You can only spot a broken run if you know what a working one looks like. The curve of a healthy MLM run has three phases, and
+    each has a reason. The table after them lists the shapes that point to a bug.
+  </p>
+  <p>
+    MLM loss starts at about <code class="fx">ln(16,384) ≈ 9.7</code>. That is the loss of a model that gives all
     16,384 tokens the same probability. In the first few hundred steps it falls fast, because the model
     learns which tokens are frequent. It now guesses "the", "," or "." everywhere and ignores the
     context. A model that knows only word frequencies is called a <em>unigram</em> model. Small models
@@ -686,8 +827,10 @@ for s in ["the capital of france is [MASK] .",
   <h2>Budget: compute, time and cost</h2>
 
   <p>
+    A run that turns out to need two weeks is a bad surprise on the second day. The cost of training is predictable, because the work
+    is almost all matrix multiplication, and its amount follows from two numbers: the size of the model and the amount of text.
     You can estimate time and cost before you start. Training a transformer needs about
-    <code>6 × N × D</code> floating-point operations (FLOPs), which are single additions or
+    <code class="fx">6 × N × D</code> floating-point operations (FLOPs), which are single additions or
     multiplications. N is the number of parameters that take part in matrix multiplies. D is the number of
     training tokens. Why 6? In the forward pass, each parameter does one multiplication and one addition per token,
     so 2. The backward pass costs about twice as much, so 4. For us, N
@@ -700,6 +843,26 @@ for s in ["the capital of france is [MASK] .",
     Small models rarely reach a high MFU, so the real run usually takes longer than the estimate.
     <a href="../m07-compute-and-scale/scaling-laws-and-chinchilla.html">Scaling Laws: Model Size vs Training Data (M7.4)</a>,
     in the next module, explains where the formula comes from.
+  </p>
+
+  <div class="formula">
+    <div class="math">hours = 6 × N × D / (peak × MFU) / 3600</div>
+    <ul class="where">
+      <li><code class="fx">N</code> the parameters that take part in matrix multiplies, here 17.1M</li>
+      <li><code class="fx">D</code> the number of training tokens, here 1.31 billion</li>
+      <li><code class="fx">peak</code> the FLOPs per second from the data sheet of the GPU</li>
+      <li><code class="fx">MFU</code> the share of the peak that the program reaches, between 0 and 1</li>
+      <li><code class="fx">3600</code> the seconds in one hour</li>
+    </ul>
+    <div class="plain">
+      <b>In plain words:</b> total work divided by real speed gives seconds. Example: 6 × 17.1M × 1.31B ≈ 1.34 × 10¹⁷ FLOPs.
+      A peak of 312 × 10¹² FLOPs per second at an MFU of 0.30 gives 9.4 × 10¹³ per second. The division gives about 1,440 seconds, which is 0.4 hours.
+      The MFU values are illustrative.
+    </div>
+  </div>
+
+  <p>
+    The code below is this formula as a function. It runs it twice, with an optimistic and a pessimistic MFU, to show how wide the range is.
   </p>
 
 <pre data-run><code># budget.py: rough estimate of compute, time and cost (illustrative inputs)
@@ -730,6 +893,11 @@ print(budget(17.1e6, tokens, peak_flops=312e12, mfu=0.10, usd_per_hour=2.0))   #
   <h2>Scaling to multiple GPUs with accelerate</h2>
 
   <p>
+    One GPU processes a fixed number of tokens per second. When a run takes too long on one, the next step is to use several.
+    The simplest way to share the work is to share the batch: the sequences of a batch do not depend on each other, so
+    different GPUs can process them at the same time.
+  </p>
+  <p>
     With data parallelism, each GPU holds a full copy of the model and processes its own part of
     the batch. Before every step, the GPUs exchange their gradients and average them, so all copies
     stay the same. This exchange is called all-reduce.
@@ -744,7 +912,8 @@ print(budget(17.1e6, tokens, peak_flops=312e12, mfu=0.10, usd_per_hour=2.0))   #
     <li>during accumulation, it exchanges gradients only once, after the last micro-batch.</li>
   </ul>
   <p>
-    Keep the global batch at 256 when you add GPUs: 4 GPUs × 64 sequences × 1 accumulation step.
+    Keep the global batch at 256 when you add GPUs: <code class="fx">4 GPUs × 64 sequences × 1 accumulation step = 256</code>.
+    The learning rate and the schedule were chosen for that batch size, so the run then behaves like the single-GPU run, only faster.
   </p>
 
 <pre><code># train_mlm_accel.py: the same run on N GPUs
@@ -803,6 +972,10 @@ accelerate launch --multi_gpu --num_processes 4 --mixed_precision bf16 train_mlm
 
   <h2>The same run with Trainer and BertConfig</h2>
 
+  <p>
+    A hand-written loop teaches you every part, but it can hide a mistake of your own. A second, independent implementation of the same run is the
+    best check. If both reach a similar loss on the same data, your loop is very likely correct.
+  </p>
   <p>
     <code>transformers</code> can do all of the above in about 30 lines, with
     <code>BertForMaskedLM</code> as the model. Its architecture is post-norm BERT with segment
@@ -866,7 +1039,7 @@ trainer.train()                           # resume later: trainer.train(resume_f
     The line before <code>trainer.train()</code> matters. In transformers 5.27, Trainer assumes that most models divide
     the loss themselves during gradient accumulation. <code>BertForMaskedLM</code> does not. It returns a plain average per micro-batch.
     Without this line, the gradients come out twice as large, and the logged training loss starts near 19.6 instead of 9.8.
-    A quick test for your own model: the first logged training loss should be close to <code>ln(V)</code>.
+    A quick test for your own model: the first logged training loss should be close to <code class="fx">ln(V)</code>.
   </p>
 
   <table class="libs">
@@ -936,7 +1109,7 @@ trainer.train()                           # resume later: trainer.train(resume_f
     A pretraining loop is the ordinary training loop plus safety measures for a long run. Use warmup, decay and bf16.
     Divide the loss correctly when you accumulate. Clip gradients and log the norm. Evaluate with
     fixed masks. Write each checkpoint to a temporary file first, and test that you can resume. Budget the run with
-    <code>6 × N × D</code> before you start. Read the fill-mask output, not only the loss.
+    <code class="fx">6 × N × D</code> before you start. Read the fill-mask output, not only the loss.
   </p>
 
   <div class="interview">
@@ -966,7 +1139,7 @@ trainer.train()                           # resume later: trainer.train(resume_f
     <details>
       <summary>What metrics would you track during MLM pretraining, and what is pseudo-perplexity?</summary>
       <div>
-        <p>Every few dozen steps, track training loss, learning rate, gradient norm and throughput. On a held-out set with fixed masks, track MLM loss and masked-token accuracy. Qualitative fill-mask examples catch problems the numbers hide. Decoder-style perplexity does not apply, because MLM does not define a left-to-right probability of the sequence. People often report <code>exp(MLM loss)</code>, but it depends on the mask rate. Pseudo-perplexity masks each token in turn and scores it given all the others. It then exponentiates the average negative log-likelihood. It is comparable across masked models but costs one forward pass per token. In the end, what counts is how well the model does after fine-tuning on the real task.</p>
+        <p>Every few dozen steps, track training loss, learning rate, gradient norm and throughput. On a held-out set with fixed masks, track MLM loss and masked-token accuracy. Qualitative fill-mask examples catch problems the numbers hide. Decoder-style perplexity does not apply, because MLM does not define a left-to-right probability of the sequence. People often report <code class="fx">exp(MLM loss)</code>, but it depends on the mask rate. Pseudo-perplexity masks each token in turn and scores it given all the others. It then exponentiates the average negative log-likelihood. It is comparable across masked models but costs one forward pass per token. In the end, what counts is how well the model does after fine-tuning on the real task.</p>
       </div>
     </details>
 
@@ -980,7 +1153,7 @@ trainer.train()                           # resume later: trainer.train(resume_f
     <details>
       <summary>Estimate how long it takes to pretrain a 17M-parameter encoder on 1.3B tokens.</summary>
       <div>
-        <p>Use the 6 × N × D rule: 6 × 17M × 1.3B ≈ 1.3 × 10¹⁷ FLOPs. An A100 has about 312 TFLOP/s (trillion FLOPs per second) of dense bf16 peak. At 30% utilization that is about 94 TFLOP/s, which gives roughly 1,400 seconds, under half an hour. Small models usually reach lower utilization, because their matmuls are small and overheads dominate. You also spend time on evaluation and data loading. So plan for one to a few GPU hours. Then check the logged tokens per second after the first few hundred steps, and recompute.</p>
+        <p>Use the <code class="fx">6 × N × D</code> rule: <code class="fx">6 × 17M × 1.3B ≈ 1.3 × 10¹⁷</code> FLOPs. An A100 has about 312 TFLOP/s (trillion FLOPs per second) of dense bf16 peak. At 30% utilization that is about 94 TFLOP/s, which gives roughly 1,400 seconds, under half an hour. Small models usually reach lower utilization, because their matmuls are small and overheads dominate. You also spend time on evaluation and data loading. So plan for one to a few GPU hours. Then check the logged tokens per second after the first few hundred steps, and recompute.</p>
       </div>
     </details>
   </div>

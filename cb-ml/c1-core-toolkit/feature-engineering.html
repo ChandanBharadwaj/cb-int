@@ -67,10 +67,24 @@
 
     <h2 id="table">From raw rows to a feature table</h2>
     <p>
+      A model reads a table of numbers and nothing else. It cannot open your database, it does not know that a row is an order, and it cannot ask
+      what a customer did last month. Whatever it should take into account must already be a column in its input row. The model finds how columns
+      relate to the answer. It does not invent columns. So the quality of the columns sets an upper limit for every model you train on them.
+    </p>
+    <p>
+      The work has two parts, and the page follows them. The first is to build the table: decide what one row means and compute columns from raw
+      events, without using anything from the future. The second is to put each column into a form the model can use: numbers on a sensible scale,
+      gaps filled, categories and dates turned into numbers. Leakage can enter in both parts, which is why it comes up again and again.
+    </p>
+    <p>
       Say you run a shop and ask: “Will this customer order again in the next 30 days?” The database holds one row per order. The model needs one row per
       <em>prediction</em>. A prediction has two parts: a customer, and the moment when you ask. That moment is the <strong>as-of time</strong>.
     </p>
-    <p>Here are the orders of two customers (invented):</p>
+    <p>
+      The as-of time splits each customer's history in two. Everything before it is the past, and features may use it. Everything after it is the
+      future. The label comes from there, and features must not touch it. This is the same situation as in production, where the future has not happened yet.
+    </p>
+    <p>Here are the orders of two customers (invented). The bold orders lie after March 1:</p>
     <div class="tablewrap">
       <table>
         <thead><tr><th>Customer</th><th>Orders</th></tr></thead>
@@ -95,7 +109,13 @@
       Customer 7 then gets 4 orders instead of 3, and the extra one <em>is</em> the answer. This is <strong>data leakage</strong>.
     </p>
     <p>
-      The chart shows five of 600 simulated customers. The table was exported on day 150. Compare the two ways of counting, then move the as-of day.
+      The mistake is easy to make, because the table you train on was exported later than the as-of time. It contains orders that, on March 1, nobody
+      could know. Nothing in the data warns you. The only protection is a date filter in every feature.
+    </p>
+    <p>
+      The chart shows five of 600 simulated customers. The table was exported on day 150. Each line is one customer and each point is one order.
+      The dashed vertical line is the as-of day, with the feature window to its left and the 30-day label window to its right. Under the chart you
+      see the AUC of the feature “number of orders”, measured on all 600 customers. Compare the two ways of counting, then move the as-of day.
     </p>
     <div class="viz" id="asof" data-viz="asof"></div>
     <p>
@@ -104,8 +124,17 @@
 
     <h2 id="sql">Totals per customer in Postgres, without future rows</h2>
     <p>
+      The small table above was made by hand for one date. A real feature table needs the same logic for every customer and for many dates, written once
+      in SQL. The difficulty is that each row has its own cutoff. A plain <code>GROUP BY customer_id</code> cannot do that: it would count all orders of a customer,
+      which is the leak from the last section. The totals must be computed per row, relative to that row's as-of date.
+    </p>
+    <p>
       You can create several rows per customer, one for each month. That gives more training rows and shows the model different seasons. The query below makes one row per customer and month.
       <code>LATERAL</code> lets the inner query use columns of the outer row, here <code>as_of</code>.
+    </p>
+    <p>
+      Read the query in three parts. <code>cutoffs</code> lists the questions: one row per customer and month. The first <code>LATERAL</code> block computes
+      the totals for the 90 days before that row's date. The <code>EXISTS</code> block computes the label from the 30 days after it.
     </p>
     <div class="codewrap">
       <div class="codewrap__bar"><span class="codewrap__lang">sql</span><span>a feature table with an as-of join (Postgres)</span><button class="copybtn" type="button">Copy</button></div>
@@ -157,10 +186,32 @@ ORDER  BY k.customer_id, k.as_of;</code></pre>
 
     <h2 id="numbers">Numbers: scaling, logarithms, clipping and bins</h2>
     <p>
+      A number column is already a number, so it seems ready. Often it is not, for two reasons. Columns have different units, and some models
+      treat a larger number as more important. And many real columns are lopsided: most values are small and a few are huge, so the few
+      decide what the model learns. The four tools in this section change how a column is spread out. They do not change the order of its values.
+    </p>
+    <p>
       <strong>Scaling.</strong> Some models compare columns by the size of their numbers. Take three people: A is 25 with an income of 40,000, B is 65 with 40,100, and C is 26 with 41,000.
-      The distance between A and B is √(40² + 100²) = 108. Between A and C it is about 1,000. So B looks “closer” to A, although B is 40 years older. The cause is the unit, not the people.
+      The distance between A and B is <code class="fx">√(40² + 100²) = 108</code>. Between A and C it is about 1,000. So B looks “closer” to A, although B is 40 years older. The cause is the unit, not the people.
       <strong>Standardizing</strong> fixes it: subtract the average, then divide by the standard deviation (the typical distance from the average).
       With a standard deviation of 12 years and 15,000 in income, A–B becomes 3.3 and A–C becomes 0.1.
+    </p>
+    <div class="formula">
+      <div class="math">z = (x − mean) / standard deviation</div>
+      <ul class="where">
+        <li><code class="fx">x</code> the raw value, such as an age of 65</li>
+        <li><code class="fx">mean</code> the average of the column, computed on the training rows</li>
+        <li><code class="fx">standard deviation</code> the typical distance of a value from the mean, also from the training rows</li>
+        <li><code class="fx">z</code> the scaled value: how many typical distances the value lies above or below the average</li>
+      </ul>
+      <div class="plain">
+        <b>In plain words:</b> replace “65 years” by “about two typical steps above the average age”. Example with a mean of 40 and a standard
+        deviation of 12: <code class="fx">(65 − 40) / 12 ≈ 2.1</code>. After this, every column is counted in the same unit. For A and B the age gap of
+        40 years becomes <code class="fx">40 / 12 ≈ 3.3</code>, and the income gap of 100 becomes <code class="fx">100 / 15,000 ≈ 0.01</code>.
+      </div>
+    </div>
+    <p>
+      Not every model needs this. It depends on whether the model compares values across columns:
     </p>
     <div class="tablewrap">
       <table>
@@ -173,14 +224,23 @@ ORDER  BY k.customer_id, k.as_of;</code></pre>
         </tbody>
       </table>
     </div>
+    <p>
+      The other three tools deal with lopsided columns. Scaling alone does not help there: after scaling, a huge customer is still 50 typical
+      steps away from everyone else.
+    </p>
     <ul>
       <li><strong>Logarithm.</strong> For spend values of 10, 100, 1,000 and 10,000, one huge customer stretches the scale. The base-10 logarithm turns them into 1, 2, 3 and 4. Use <code>log1p(x)</code>, which is
-        log(1 + x), so that 0 stays 0. The catch: values must not be below 0.</li>
+        <code class="fx">log(1 + x)</code>, so that 0 stays 0. The catch: values must not be below 0.</li>
       <li><strong>Clipping.</strong> Set everything above a limit, such as the 99th percentile, to that limit. It protects linear models from extreme values. The catch: real large customers become equal, so check first whether they are errors.</li>
       <li><strong>Bins.</strong> Cut age into groups such as 18–25 and 26–35. This lets a linear model learn a curve. The catch: 25 and 26 become different, while 26 and 35 become equal. For trees, bins only remove information.</li>
     </ul>
 
     <h2 id="missing">Missing values can be a clue</h2>
+    <p>
+      Real tables have empty cells, and most models cannot compute with an empty cell. The first idea is to delete the rows with gaps.
+      That loses data, and production will send rows with gaps too, where deleting is not an option. The second idea is to write some number into the gap.
+      That works, but which number you write decides what the model believes about these rows.
+    </p>
     <p>
       First ask <em>why</em> a value is missing. A lost sensor reading may be random. But a customer who skips the age field may care less about your shop. And “days since last order” is empty because there was no order at all.
       In the last two cases the gap itself says something about the label.
@@ -190,9 +250,21 @@ ORDER  BY k.customer_id, k.as_of;</code></pre>
       <li><strong>Models that accept gaps.</strong> XGBoost, LightGBM, CatBoost and scikit-learn’s <code>HistGradientBoosting</code> models take missing values as they are. In XGBoost and LightGBM, each split learns which side the empty rows should go to.</li>
       <li><strong>The catch.</strong> The reason for the gap can change. If next month’s form makes age mandatory, the clue disappears. Monitor the share of missing values per column.</li>
     </ul>
+    <p>
+      An example of the first option. The median age is 40, and a customer left the field empty. The row gets age 40 and a 1 in the new column
+      “age was missing”. The model can then learn one effect for age and a separate effect for “did not say”.
+    </p>
     <p>Never fill with a value that looks real, such as 0 for age. A linear model would read it as a very young customer.</p>
 
     <h2 id="categories">Categories: from one-hot to target encoding</h2>
+    <p>
+      A category column holds names: a plan, a town, a product. A model computes with numbers, so every name must become one or more numbers.
+      The danger is that the numbers say more than the names did. Any number has a size and an order, and the model will use both.
+      So the question for each column is which statement about its values is true, and which encoding states exactly that and no more.
+    </p>
+    <p>
+      The right choice depends mostly on how many different values the column has:
+    </p>
     <div class="ig" role="group" aria-label="Which encoding for which category column">
       <p class="ig-title">Which encoding for which column?</p>
       <ul class="ig-decide">
@@ -206,17 +278,56 @@ ORDER  BY k.customer_id, k.as_of;</code></pre>
       Why not number the plans 1, 2, 3? A linear model would then read premium as three times free. Trees suffer less from this, because they can split the range several times.
     </p>
     <p>
+      One-hot encoding avoids the false order. The plan becomes three columns: “is free”, “is basic”, “is premium”. A premium customer is the row (0, 0, 1).
+      Each plan gets its own coefficient, and no plan is “more” than another. This breaks down with many values. A column with 300 postcodes
+      turns into 300 columns, most of them 0 in nearly every row, and each coefficient is learned from only a few customers.
+    </p>
+    <p>
+      For such columns, ask what the model wants to know about a postcode. It does not need the name. It needs to know whether customers from there tend
+      to order again. That can be said in one number.
+    </p>
+    <p>
       <strong>Target encoding</strong> replaces the category with the average label of its rows. If 120 of 400 customers in Zurich ordered again, Zurich becomes 0.30. One column replaces hundreds.
       But a small town with 2 customers who both ordered becomes 1.00, and that is luck. <strong>Smoothing</strong> pulls small groups toward the overall average, as if each group had <em>m</em> extra rows with the average value:
     </p>
-    <p><code>encoded = (rows × group average + m × overall average) / (rows + m)</code></p>
+    <div class="formula">
+      <div class="math">encoded = (rows × group average + m × overall average) / (rows + m)</div>
+      <ul class="where">
+        <li><code class="fx">rows</code> the number of training rows in the category, such as 400 for Zurich</li>
+        <li><code class="fx">group average</code> the average label in the category, such as 0.30</li>
+        <li><code class="fx">overall average</code> the average label over all training rows</li>
+        <li><code class="fx">m</code> the smoothing strength: how many made-up average rows are added to every group</li>
+      </ul>
+      <div class="plain">
+        <b>In plain words:</b> a weighted average of what the group says and what everyone says. A group with many rows outweighs the m extra rows
+        and keeps its own value. A group with few rows is outweighed and lands near the overall average. <code class="fx">rows × group average</code> is the
+        number of “yes” rows in the group, which is 2 for the small town and 120 for Zurich.
+      </div>
+    </div>
     <p>
-      With m = 10 and an overall average of 0.20, the small town gets (2 + 2) / 12 = 0.33. Zurich gets (120 + 2) / 410 = 0.298, so it barely moves. Find a good m:
+      With <code class="fx">m = 10</code> and an overall average of 0.20, the small town gets <code class="fx">(2 + 2) / 12 = 0.33</code>. Zurich gets <code class="fx">(120 + 2) / 410 = 0.298</code>, so it barely moves.
+    </p>
+    <p>
+      How large should m be? The chart shows ten simulated towns, ordered from 1 customer to 300. A square is the encoded value and a ring is the
+      town's true share, which the simulation knows. Start at <code class="fx">m = 0</code> and look at the small towns on the left. Then raise m and watch the average error
+      under the chart. Find a good m:
     </p>
     <div class="viz" id="smooth" data-viz="smooth"></div>
     <p>
+      You should have seen that the error first falls and then rises again. Too little smoothing trusts two customers as much as three hundred.
+      Too much erases the real differences between large towns. In practice, m is a setting to tune, or the library estimates it for you.
+    </p>
+    <p>
       <strong>The leak in the simple version.</strong> Think of a category with one row. Its average label <em>is</em> the label of that row. The model learns “trust this column”, and on new rows the column is noise.
       Smoothing makes the problem smaller but does not remove it. <strong>Cross-fitting</strong> does: split the training rows into five parts, and encode each part with averages from the other four. The next example uses a coupon id that is pure noise.
+    </p>
+    <p>
+      Why does cross-fitting work? The encoded value of a row is now computed without that row's own label. So the column can only carry what other
+      customers with the same category did. That is all the column will carry for a new customer in production. Training and production see the same kind of value.
+    </p>
+    <p>
+      The code trains the same model three times and prints the AUC on training rows and on new customers. First without the coupon, then with the
+      coupon encoded the simple way, then cross-fitted. A useless column should change nothing, so compare each line with the first.
     </p>
     <div class="codewrap">
       <div class="codewrap__bar"><span class="codewrap__lang">python</span><span>the same useless column, encoded wrongly and correctly</span><button class="copybtn" type="button">Copy</button></div>
@@ -269,12 +380,19 @@ report("cross-fitted encoding", safe, encoder.transform(new[["coupon"]]))
 
     <h2 id="dates">Dates, text and combined columns</h2>
     <p>
+      Some columns hold a lot of information in a form no model can use directly. A timestamp contains the hour, the weekday and the season, packed into
+      one large number. A text contains a topic and a tone. Two columns may matter only in relation to each other. Here the work is to unpack:
+      turn the raw value into the few plain columns that carry the clue.
+    </p>
+    <p>
       <strong>Dates.</strong> A raw timestamp such as 1772323200 only grows, so new rows always lie outside the training range. Split it into useful parts: hour, weekday, holiday yes/no, days since the last event. Compute them in the user’s time zone, because 23:00 in UTC can be
       the next morning for the customer.
     </p>
     <p>
       Hours and weekdays go around in a circle. As numbers, 23:00 and 0:00 are 23 apart, although one hour lies between them. Place the hour on a clock face with two columns:
-      <code>sin(2π × hour / 24)</code> and <code>cos(2π × hour / 24)</code>. Hour 23 becomes (−0.26, 0.97) and hour 0 becomes (0, 1). Now they are 0.26 apart, and noon and midnight are 2 apart, the largest distance.
+      <code class="fx">sin(2π × hour / 24)</code> and <code class="fx">cos(2π × hour / 24)</code>. The term <code class="fx">2π × hour / 24</code> is the angle of the hour hand
+      on a 24-hour dial, and sine and cosine are the two coordinates of the tip of that hand. Two hours that are close on the dial get close coordinates,
+      also across midnight. Hour 23 becomes (−0.26, 0.97) and hour 0 becomes (0, 1). Now they are 0.26 apart, and noon and midnight are 2 apart, the largest distance.
       This helps linear models, k-NN and neural networks. Trees need it less, because they can cut out “after 21 or before 5” with a few splits.
     </p>
     <p>
@@ -288,8 +406,19 @@ report("cross-fitted encoding", safe, encoder.transform(new[["coupon"]]))
 
     <h2 id="code">Put it in one pipeline</h2>
     <p>
+      Every step so far learned something from data: a mean and a standard deviation, a median, a list of categories, an average per postcode.
+      Two things can go wrong with these learned values. They can be computed from all rows, so that the test rows have influenced them.
+      And production can apply them differently, for example with a median that was recomputed on other data. Both problems disappear
+      when the preparation steps and the model are one object that is fitted once.
+    </p>
+    <p>
       Medians, averages and category lists are learned from data. So they belong to the model, and may be learned only from training rows. A scikit-learn <code>ColumnTransformer</code> sends each column to its own steps, and a <code>Pipeline</code>
       joins the steps and the model into one object. You fit it once, save it once, and production runs exactly the same steps.
+    </p>
+    <p>
+      The code compares two ways of preparing the same six columns. <code>basic()</code> does the minimum: fill gaps, scale, and number the categories.
+      <code>engineered()</code> applies the steps from this page, one named entry per column group. Each version is then used with two models.
+      In the output, look at which model gains more from the engineered features.
     </p>
     <div class="codewrap">
       <div class="codewrap__bar"><span class="codewrap__lang">python</span><span>basic and engineered features for two models</span><button class="copybtn" type="button">Copy</button></div>
@@ -379,6 +508,10 @@ for name, prepare in [("basic", basic), ("engineered", engineered)]:
     </p>
 
     <h2 id="selection">Feature selection: fewer columns</h2>
+    <p>
+      After a while a feature table has hundreds of columns, because adding one is easy and nobody removes any. More columns do not mean a better model.
+      The goal of selection is the smallest set of columns that keeps the score.
+    </p>
     <p>Each extra column costs work: it must be computed, monitored and explained. Useless columns also give the model more noise to fit. Go from cheap to expensive:</p>
     <ol>
       <li>Drop constant columns, copies, and columns that production cannot deliver.</li>
@@ -391,6 +524,10 @@ for name, prepare in [("basic", basic), ("engineered", engineered)]:
     </p>
 
     <h2 id="mistakes">Common mistakes</h2>
+    <p>
+      The four mistakes below have the same root. A feature gets a value in training that production cannot reproduce, either because the value
+      came from the future or because the two sides compute it differently.
+    </p>
     <div class="ig" role="group" aria-label="Common feature engineering mistakes and what to do instead">
       <div class="ig-cards">
         <div class="ig-card t-bad"><div class="ig-h"><i class="ig-i i-x" aria-hidden="true"></i>Joining today’s values</div><div class="ig-d">The customer table holds the current plan and status. Use the history as of the cutoff.</div></div>
@@ -401,6 +538,9 @@ for name, prepare in [("basic", basic), ("engineered", engineered)]:
     </div>
 
     <h2 id="when">When it pays off, and when not</h2>
+    <p>
+      Feature engineering supplies knowledge that the model cannot get from its input by itself. How much that helps depends on the data and on the model:
+    </p>
     <ul>
       <li><strong>Worth the time:</strong> data in rows and columns, especially with history per customer, device or account.</li>
       <li><strong>Less useful:</strong> images, audio and long text. Deep learning models learn their own features from the raw input.</li>

@@ -69,6 +69,32 @@
     </ul>
   </aside>
 
+  <h2>The task, and the idea behind the recipe</h2>
+
+  <p>
+    The task: you have texts with one label each, such as support tickets marked "billing" or "refund". You want a
+    model that labels new tickets without help. Training such a model from nothing does not work with a few thousand
+    tickets. That is far too little text to learn what words mean.
+  </p>
+  <p>
+    A pretrained encoder has already learned that from a very large amount of text. It turns each input into vectors
+    that carry its meaning. What it lacks is your labels. So you put a small new layer on top (the head) and train
+    both parts on your examples. The head learns to map the vectors to your labels. The encoder's weights shift a
+    little, so that its vectors separate your classes better.
+  </p>
+  <p>
+    A common first guess is to leave the encoder unchanged and train only the head. That is cheaper, but usually less
+    accurate. The encoder's vectors describe general language. They were not built to tell "refund" from "billing".
+    The opposite mistake is to change the encoder too fast. Large training steps overwrite what it learned before.
+    This is why the recipe uses a small learning rate, a warmup and only a few epochs.
+  </p>
+  <p>
+    The second half of the idea is honest measurement. A model with 150&nbsp;M weights can memorize a few thousand
+    examples. Its score on the training data therefore tells you little. You need examples the model never trained
+    on, in two separate parts. One part guides your choices during training. The other gives the final number. The
+    pipeline below follows this idea stage by stage.
+  </p>
+
   <h2>Pipeline at a glance</h2>
 
   <div class="flow" role="list" aria-label="Full fine-tune pipeline with Trainer">
@@ -136,11 +162,22 @@
   <h2>Load and Split</h2>
 
   <p>
+    The split comes first, because every later number depends on it. The training part fits the weights. The
+    validation part guides your choices, such as which epoch to keep. Each choice fits the validation part a little,
+    so its score ends up slightly too high. The test part is used once, at the end, so its score stays honest.
+  </p>
+
+  <p>
     Load your data into a <code>datasets.Dataset</code>. It reads data from disk as needed
     instead of loading it all into RAM, and it caches results. Convert string labels to a <code>ClassLabel</code>, which stores
     each label as a number together with its name. Stratified splitting needs it. Stratified means every split keeps
     the same share of each class: if 5% of tickets are "fraud", each split has about 5%. Split <em>before</em> you look at
     anything, so nothing you learn from the test part can influence your choices. An 80/10/10 stratified split is the default. If the data has dates, split by time instead, because in production the model always predicts on data newer than its training data.
+  </p>
+
+  <p>
+    The code also removes duplicates before it splits. If the same text lands in both training and test, the model
+    is tested on a question it has already seen together with its answer. The test score then looks better than the model is.
   </p>
 
 <pre><code># Stage: Load  →  Stage: Split
@@ -181,10 +218,23 @@ print(ds["train"].to_pandas()["label"].value_counts(normalize=True).round(3).hea
   <h2>Tokenize and Collate</h2>
 
   <p>
+    A model computes on numbers, and a GPU processes a batch as one table of numbers. Every row of that table must
+    have the same length. Texts do not: one ticket has 12 tokens, the next has 300. <strong>Padding</strong> fills
+    the short rows with an empty token. The model still computes on these empty tokens, so each one costs time. The
+    goal of this stage is to pad as little as possible.
+  </p>
+
+  <p>
     The tokenizer cuts text into tokens (words or word pieces) and replaces each with a number. Tokenize once with <code>map(batched=True)</code>. It uses the fast Rust tokenizer and caches the result to
     disk. <strong>Do not pad here.</strong> A data collator is the function that builds a batch from single examples. <code>DataCollatorWithPadding</code> pads each batch to its own longest
     sequence (dynamic padding). A batch whose longest text has 60 tokens is padded to 60, not to 256. Choose <code>max_length</code> from your data, not from the model's limit. The code prints the token
     lengths that 50%, 95% and 99% of texts stay under.
+  </p>
+
+  <p>
+    <code>max_length</code> is a trade-off. Longer texts are cut at that length (truncation), and the model never
+    sees the rest. A higher limit loses less text, but it costs more time and memory per batch. A good choice keeps
+    95% to 99% of the texts whole.
   </p>
 
 <pre><code># Stage: Tokenize  →  Stage: Collate
@@ -242,6 +292,13 @@ for max_length in (256, 512):
   <h2>Model</h2>
 
   <p>
+    The pretrained files contain the encoder only. It ends in vectors, not in labels. The head is the missing last
+    step: one small layer that takes the encoder's vector for the whole text and outputs one score per label. The
+    highest score is the prediction. Inside the model, labels are numbers such as 0 to 5. The two mappings below
+    translate between these numbers and names such as "refund".
+  </p>
+
+  <p>
     <code>AutoModelForSequenceClassification</code> loads the pretrained encoder. It adds a
     head with one output per label (<code>num_labels</code>). The head starts with random weights, because it has not learned your labels yet. Pass <code>id2label</code> and <code>label2id</code>.
     The saved <code>config.json</code> then carries the label names. Everything that uses the model later reads them from there:
@@ -267,10 +324,30 @@ print(f"{n_params/1e6:.0f}M params")      # ModernBERT-base ≈ 150M, DeBERTa-v3
   <h2>Configure</h2>
 
   <p>
+    Training repeats one step many times. The model predicts a batch, and the loss measures how wrong it was. For
+    every weight, the gradient then says which direction lowers the loss. The optimizer moves each weight a small
+    amount in that direction. The <strong>learning rate</strong> is the size of that move, so it decides how fast
+    the model changes.
+  </p>
+  <p>
+    Both extremes fail. With a rate that is too high, the steps overshoot. The loss jumps around, and the encoder
+    loses what it learned in pretraining. With a rate that is too low, the model barely changes in the few epochs
+    you give it. Fine-tuning works with small rates such as 3e-5, which is 0.00003. The pretrained weights are
+    already close to a good solution, so small corrections are enough.
+  </p>
+
+  <p>
     <code>TrainingArguments</code> holds every setting. The table gives the defaults to start from. Change one
     thing at a time, and only when the validation scores show a problem. The optimizer, the algorithm that updates the weights, is AdamW. The learning rate
     (LR) warms up, then falls in a straight line toward zero. <a href="../m03-neural-nets/optimizers-and-regularization.html">Optimizers &amp; Regularization</a>
     has a recap.
+  </p>
+
+  <p>
+    Here is the schedule with numbers. This page trains on 16,000 texts in batches of 32, so one epoch has
+    <code class="fx">16,000 / 32 = 500</code> steps and five epochs have 2,500. A warmup ratio of 0.06 gives
+    <code class="fx">0.06 × 2,500 = 150</code> warmup steps. The rate climbs from 0 to 3e-5 over those 150 steps.
+    Then it falls evenly and reaches 0 at step 2,500. Halfway down, at step 1,325, it is 1.5e-5.
   </p>
 
   <table class="libs">
@@ -322,6 +399,13 @@ args = TrainingArguments(
   <h2>Train</h2>
 
   <p>
+    Training has no natural end. The training loss keeps falling with every epoch, because the model memorizes more
+    of the training texts. That does not mean it gets better on new texts. The validation score shows the turning
+    point: it rises for a few epochs, then stops or falls. So the recipe scores the model after every epoch, saves
+    a checkpoint each time, and keeps the one with the best validation score.
+  </p>
+
+  <p>
     <code>compute_metrics</code> is a function you write. Trainer calls it after each epoch with the logits (raw scores, one per class) and the true labels for the whole validation set.
     The code picks the class with the highest score (argmax). Report macro-F1
     (F1 averaged over classes, each class weighted equally) as well as accuracy. Accuracy can look high while the
@@ -365,7 +449,7 @@ print(trainer.state.best_metric, trainer.state.best_model_checkpoint)
     <strong>Check during training:</strong>
   </p>
   <ul>
-    <li>The first logged loss (the error the model tries to reduce) is close to ln(number of classes). A random head gives all classes about equal probability. With 4 classes, that is a loss of ln(4) ≈ 1.39.</li>
+    <li>The first logged loss (the error the model tries to reduce) is close to ln(number of classes). A random head gives all classes about equal probability. With 4 classes, that is a loss of <code class="fx">ln(4) ≈ 1.39</code>. The reason: the loss is minus the logarithm of the probability that the model gave the correct class. With four equal probabilities of 0.25, that is <code class="fx">−ln(0.25) = ln(4)</code>. A first loss far above this value points to a bug.</li>
     <li>Training loss falls within the first few hundred steps.</li>
     <li>Validation loss falls to a low point and then rises, and the best epoch is not the last one you allowed. If it is the last, the model was still improving, so allow more epochs.</li>
   </ul>
@@ -374,6 +458,12 @@ print(trainer.state.best_metric, trainer.state.best_model_checkpoint)
   </p>
 
   <h2>Test &amp; ship</h2>
+
+  <p>
+    The validation score is no longer neutral. You used it to pick the epoch and the settings, so it is a little
+    too high. The test split has influenced nothing so far. Its score is your best estimate of how the model does on
+    new texts. It stays that way only if you look once and do not go back to tune.
+  </p>
 
   <p>
     Evaluate on the untouched test split once, after every decision is made. Then save the weights,
@@ -416,14 +506,30 @@ print(clf(["I was charged twice for the same order"], truncation=True, max_lengt
   <h2>Budget: hardware, time, cost</h2>
 
   <p>
+    Before you rent a GPU, you need to know whether the model fits into its memory. Training needs much more memory
+    than the size of the model file suggests. The file stores one number per weight. Training keeps several numbers
+    per weight, and also the intermediate results of every batch.
+  </p>
+
+  <p>
     Full fine-tuning with AdamW needs about 16 bytes per parameter. Four values are kept for each parameter, at 4 bytes each:
     the weight, its gradient (the direction to change it), and two running averages that AdamW uses (moments). The
     activations, the intermediate results for each batch, come on top. See
     <a href="../m07-compute-and-scale/model-memory-math.html">Model Memory Math</a>. So a
-    150&nbsp;M encoder needs 150&nbsp;M × 16 bytes ≈ ~2.4&nbsp;GB plus activations, and fits on any 16&nbsp;GB GPU. The figures below are
+    150&nbsp;M encoder needs <code class="fx">150&nbsp;M × 16 bytes ≈ ~2.4&nbsp;GB</code> plus activations, and fits on any 16&nbsp;GB GPU. The figures below are
     rough planning ranges for 20k examples at max_length 256 and 4 epochs. Measure your own throughput on a
     200-step run.
   </p>
+
+  <div class="formula">
+    <div class="math">training memory ≈ parameters × 16 bytes + activations</div>
+    <ul class="where">
+      <li><code class="fx">parameters</code> the number of weights in the model</li>
+      <li><code class="fx">16 bytes</code> four values of 4 bytes per weight: the weight, its gradient and AdamW's two running averages</li>
+      <li><code class="fx">activations</code> the intermediate results of one batch; they grow with batch size and text length</li>
+    </ul>
+    <div class="plain"><b>In plain words:</b> the model fixes the first part, and your batch fixes the second. Example: 150&nbsp;M parameters × 16 bytes = 2.4&nbsp;GB before any text is processed. A model with 400&nbsp;M parameters needs 6.4&nbsp;GB for the same part.</div>
+  </div>
 
   <table class="libs">
     <tr><th>Model</th><th>GPU</th><th>Rough wall time</th><th>Rough cost</th></tr>
@@ -445,6 +551,11 @@ print(clf(["I was charged twice for the same order"], truncation=True, max_lengt
   <h2>Variations: token classification and seq2seq</h2>
 
   <p>
+    So far the model gives one label to a whole text. Some tasks need a different output shape. The training loop
+    stays the same. What changes is how labels are attached to tokens, and which tokens count for the loss.
+  </p>
+
+  <p>
     Two other tasks use the same script. Token classification gives a label to every token, for example to find names
     in a text. Seq2seq reads one text and writes another. Seven pieces can change, as the table shows.
     The label -100 is a convention: the loss skips every token that has it. The small example below shows it.
@@ -459,6 +570,13 @@ print(round(F.cross_entropy(logits, torch.tensor([0, 1, 1])).item(), 2))       #
 print(round(F.cross_entropy(logits, torch.tensor([0, 1, -100])).item(), 2))    # the third is skipped
 #> 1.73
 #> 0.09</code></pre>
+
+  <p>
+    The loss is an average over the tokens that count. With all three tokens it is 1.73, and almost all of it comes
+    from the third token. Without that token it is 0.09. Both tasks rely on this. In token classification, special
+    tokens and the later pieces of a word have no label of their own. In seq2seq, padding is not part of the answer.
+    The label -100 keeps the model from learning anything from these positions.
+  </p>
 
   <table class="libs">
     <tr><th>Piece</th><th>Sequence classification</th><th>Token classification (Named Entity Recognition, NER)</th><th>Seq2seq (summarize, rewrite)</th></tr>
@@ -500,6 +618,13 @@ s2s_args = Seq2SeqTrainingArguments(
   <h2>Hyperparameter search with Optuna</h2>
 
   <p>
+    The defaults above are a starting point. The best learning rate still depends on your data and your model, and
+    you cannot compute it in advance. The only way to find it is to train several times and compare validation
+    scores. Each attempt (trial) is a full training run, so the cost is the number of trials times one run. The rules
+    below keep that cost down and keep the result honest.
+  </p>
+
+  <p>
     Hyperparameters are the settings you choose before training, such as the learning rate. Optuna is a library
     that tries combinations and uses earlier results to pick the next one. <code>trainer.hyperparameter_search</code> runs these repeated trainings. Each trial gets a fresh model from
     <code>model_init</code>. So you cannot pass both <code>model=</code> and <code>model_init=</code>. Follow
@@ -538,6 +663,12 @@ print(best.hyperparameters, round(best.objective, 3))</code></pre>
   <h2>Multi-seed runs and reporting variance</h2>
 
   <p>
+    Two runs with identical settings do not give identical models. Random numbers set the starting weights of the
+    head and the order of the training texts. A different start leads to a slightly different model and score. Before
+    you trust a difference between two configurations, you need to know how large this random spread is.
+  </p>
+
+  <p>
     On small data, fine-tunes move by 1 to 2 F1 points from the random seed alone. The seed is the starting number for all random choices. It controls head
     initialization and data order. Any "improvement" smaller than the difference between seeds is noise. Compare
     configurations on the mean validation score over 3 to 5 seeds. Then report the chosen config's test score as
@@ -570,9 +701,18 @@ print(f"test {statistics.mean(test):.3f} ± {statistics.stdev(test):.3f}  (n=5 s
   <h2>Small GPUs: accumulation, checkpointing and other memory savers</h2>
 
   <p>
+    GPU memory holds three things during training: the weights, the optimizer's values for each weight, and the
+    activations of the current batch. The model fixes the first two. The activations grow with batch size times text
+    length, so they are the part you can shrink. A smaller batch solves the memory problem. It also makes each update
+    noisier, because the update averages over fewer texts. Gradient accumulation removes that drawback.
+  </p>
+
+  <p>
     When training runs out of GPU memory, these settings help, in this order. Gradient accumulation is the main one. It
     processes 4 batches of 8 texts, adds up their gradients, and updates the weights once. The result is about
-    the same as one batch of 32 (the effective batch), with the memory of a batch of 8. The code checks this on a tiny model:
+    the same as one batch of 32 (the effective batch), with the memory of a batch of 8. This works because the gradient of a
+    batch is the average of the gradients of its texts. The average over 32 texts equals the average of four averages
+    over 8 texts each. The code checks this on a tiny model:
   </p>
 
 <pre data-run><code>import torch
@@ -590,6 +730,21 @@ for i in range(0, 32, 8):                                  # 4 batches of 8, no 
     (loss_fn(tiny(x[i:i + 8]), y[i:i + 8]) / 4).backward() # divide by 4: the average of 4 averages
 print(torch.allclose(big_batch_grad, tiny.weight.grad, atol=1e-6))
 #> True</code></pre>
+
+  <p>
+    The code prints <code>True</code>: both ways give the same gradient. The formula below counts how many texts stand
+    behind one weight update.
+  </p>
+
+  <div class="formula">
+    <div class="math">effective batch = per-device batch × accumulation steps × GPUs</div>
+    <ul class="where">
+      <li><code class="fx">per-device batch</code> the texts one GPU processes in one step (<code>per_device_train_batch_size</code>)</li>
+      <li><code class="fx">accumulation steps</code> how many steps add up their gradients before one update (<code>gradient_accumulation_steps</code>)</li>
+      <li><code class="fx">GPUs</code> the number of GPUs that train together</li>
+    </ul>
+    <div class="plain"><b>In plain words:</b> multiply the three numbers to get the texts behind one update. Example: 8 × 4 × 1 = 32, the same as 32 × 1 × 1. Four GPUs with a batch of 8 each and no accumulation also give 8 × 1 × 4 = 32.</div>
+  </div>
 
   <table class="libs">
     <tr><th>Setting</th><th>Saves</th><th>Costs</th></tr>
@@ -626,12 +781,29 @@ print(torch.allclose(big_batch_grad, tiny.weight.grad, atol=1e-6))
   <h2>Layer-wise learning-rate decay</h2>
 
   <p>
+    One learning rate for the whole model is a compromise. The head starts from random weights and has everything to
+    learn. The lowest layers hold general knowledge of the language. That knowledge took a lot of text to learn, and
+    large steps damage it. A rate that suits the head is larger than the lower layers need. The method below gives
+    each layer its own rate.
+  </p>
+
+  <p>
     <strong>Layer-wise LR decay</strong> (LLRD) gives the top layers and the head the full learning rate. Each
     layer further down gets the rate multiplied by a factor, typically 0.8 to 0.95. With a factor of 0.85, the layer five steps below the head trains at about 44% of the full rate. The reason: lower layers hold general
     knowledge of the language, which you want to keep. Upper layers must adapt to your task. LLRD often adds a fraction of an F1 point and makes runs on small datasets more
     stable, especially with large models. Trainer has no flag for it. Instead, sort the weights into groups by layer, give each group its own rate, and pass your
     own optimizer. Trainer still builds the LR scheduler from <code>args</code>.
   </p>
+
+  <div class="formula">
+    <div class="math">LR(layer) = base LR × decay<sup>k</sup></div>
+    <ul class="where">
+      <li><code class="fx">base LR</code> the full learning rate, used for the head</li>
+      <li><code class="fx">decay</code> the factor per layer, typically 0.8 to 0.95</li>
+      <li><code class="fx">k</code> how many layers the layer lies below the head; the head has k = 0</li>
+    </ul>
+    <div class="plain"><b>In plain words:</b> every step down from the head multiplies the rate by the same factor. Example with a base LR of 5e-5 and a decay of 0.85: the top encoder layer (k = 1) trains at 4.25e-5. The layer with k = 5 trains at 5e-5 × 0.85⁵ ≈ 5e-5 × 0.44 = 2.2e-5.</div>
+  </div>
 
 <pre><code>import re
 from torch.optim import AdamW
@@ -662,9 +834,15 @@ trainer = Trainer(model=model, args=args, optimizers=(optimizer, None),   # None
     The same script runs on several GPUs with no code changes. <code>accelerate</code> is the Hugging Face tool that starts one
     process per GPU. Each GPU holds a copy of the model and works on different examples (data parallel). Trainer detects this
     launch and gives each GPU its share of the data. Only the main process logs and saves. The effective batch becomes
-    <code>per_device × GPUs × accumulation</code>. Keep it equal to your single-GPU run, or re-tune the LR. For
+    <code class="fx">per_device × GPUs × accumulation</code>. Keep it equal to your single-GPU run, or re-tune the LR. For
     encoders, one GPU is usually enough. Multi-GPU pays off for large models, long inputs or sweeps. For sweeps,
     run one trial per GPU. It is easier and more efficient than splitting each trial over all GPUs (Distributed Data Parallel, DDP).
+  </p>
+
+  <p>
+    Why keep the effective batch equal? You tuned the learning rate for updates that average over 32 texts. Four GPUs
+    with a per-device batch of 32 average over 128 texts, and each epoch then has a quarter of the updates. The
+    old learning rate may no longer fit. Either set the per-device batch to 8, or search the learning rate again.
   </p>
 
 <pre data-lang="bash"><code># one-time interactive setup (multi-GPU, bf16); writes ~/.cache/huggingface/accelerate/default_config.yaml
@@ -680,6 +858,12 @@ CUDA_VISIBLE_DEVICES=0 python train.py --lr 2e-5 &amp;
 CUDA_VISIBLE_DEVICES=1 python train.py --lr 3e-5 &amp;</code></pre>
 
   <h2>Reproducibility and experiment tracking</h2>
+
+  <p>
+    Months later, someone will ask why the new model is worse than the old one. You can answer only if you can
+    rebuild the old one. A fine-tuned model is the result of code, data, settings and random numbers. If one of
+    them is unknown, nobody can reproduce the model.
+  </p>
 
   <p>
     Record enough to rebuild the model months later:

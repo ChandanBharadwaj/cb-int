@@ -55,8 +55,36 @@
     </ul>
   </aside>
 
+  <h2>The idea behind contrastive training</h2>
+
+  <p>
+    Most training you have met so far teaches a model to output a target: a label, or the next word. A sentence vector
+    has no target. Nobody can say that the correct vector for "reset my password" is one particular list of 384 numbers.
+    Any vector would do, as long as it sits near the vectors of texts with the same meaning and away from the others.
+  </p>
+  <p>
+    So the training cannot say "output this". It can only say "be nearer to this text than to those texts". That is a
+    statement about relative position, and it is what <strong>contrastive</strong> means: learning by contrast between
+    a match and non-matches. Think of arranging books on a shelf with no fixed catalog. No book has a correct absolute
+    spot. The arrangement is good when related books stand next to each other.
+  </p>
+  <p>
+    Such training needs three ingredients, and the page covers them in this order:
+  </p>
+  <ol>
+    <li><strong>Matches.</strong> Pairs of texts that belong together, in very large numbers.</li>
+    <li><strong>Non-matches and a score.</strong> Texts that do not belong together, and a loss that rewards ranking the
+      match above them. This is the MNR loss.</li>
+    <li><strong>Conditions.</strong> What the loss needs to keep teaching: large batches, hard negatives, and no hidden
+      duplicates.</li>
+  </ol>
+
   <h2>The data: a billion text pairs that nobody labeled by hand</h2>
 
+  <p>
+    Start with the matches. A model learns only the kinds of closeness that its examples show. To become
+    general-purpose it needs a huge number of examples of many kinds, far more than people could label by hand.
+  </p>
   <p>
     Contrastive training teaches a model by comparing examples: these two belong together, those
     two do not. It needs (anchor, positive) pairs. The anchor is any text, such as a question.
@@ -83,6 +111,11 @@
   <h2>MNR loss: use the rest of the batch as wrong answers</h2>
 
   <p>
+    Pairs alone are not enough. Suppose the only rule were "move the two texts of a pair closer". The cheapest way to
+    obey it is to give every text the same vector. Every pair is then as close as possible, and the vectors say
+    nothing. This failure is called collapse. Something must push texts apart as well.
+  </p>
+  <p>
     The model also needs <em>negatives</em>: texts that do not belong to the anchor. Without them it
     could give every text the same vector and still match every pair. word2vec picks random fake
     pairs for this (M2.3). Multiple Negatives Ranking (MNR) loss,
@@ -100,6 +133,17 @@
       the correct choice gets a high probability (<a href="../m03-neural-nets/softmax-and-cross-entropy.html">softmax and cross-entropy (M3.2)</a>). Training
       raises the diagonal cell and lowers the rest of the row.</li>
   </ol>
+
+  <p>
+    Why phrase it as multiple choice, and not score each pair as "match" or "no match"? A search engine does not need
+    absolute scores. It needs the right text to rank <em>above</em> the wrong ones. A multiple-choice question trains
+    exactly that ordering. It also reuses a tool you already know: softmax followed by cross-entropy, the same loss that
+    trains a classifier. Here the "classes" are the answers in the batch.
+  </p>
+  <p>
+    The animation below shows the grid for a batch of four. Rows are questions, columns are answers. Watch the diagonal
+    cells rise and the other cells in the first row fall. Those two movements are the pull and the push.
+  </p>
 
   <figure class="anim" id="fig-mnr">
     <div class="fig-title">Animation · MNR on a batch of four</div>
@@ -172,8 +216,27 @@
     });
   </script>
 
+  <p>
+    You should have seen that one batch produces many training signals at once. Every row is its own multiple-choice
+    question, and the wrong choices came from the other rows at no extra cost.
+  </p>
+  <p>
+    Now the loss for one row as a formula. It is softmax over the row, then the negative log of the probability of the
+    correct cell. One new piece appears: the temperature. Cosine scores lie between −1 and 1, which is a narrow range.
+    Softmax of such close numbers gives almost equal probabilities, so even a good row would look undecided. Dividing
+    the scores by a small number stretches them apart first.
+  </p>
+
   <div class="formula">
     <div class="math">L = −log [ e^(sim(qᵢ,aᵢ)/τ) / Σⱼ e^(sim(qᵢ,aⱼ)/τ) ]</div>
+    <ul class="where">
+      <li><code class="fx">L</code> the loss for row i (one question); the batch loss is the average over all rows</li>
+      <li><code class="fx">sim(qᵢ, aᵢ)</code> the similarity (cosine) of question i and its own answer: the diagonal cell</li>
+      <li><code class="fx">sim(qᵢ, aⱼ)</code> the similarity of question i and answer j, for every answer in the batch</li>
+      <li><code class="fx">τ</code> the temperature, a small positive number such as 0.05</li>
+      <li><code class="fx">Σⱼ</code> "add up over all answers j in the batch"</li>
+      <li><code class="fx">−log</code> turns a probability near 1 into a loss near 0, and a small probability into a large loss</li>
+    </ul>
     <div class="plain">
       <b>In plain words:</b> sim(qᵢ, aᵢ) is the similarity of question i and its own answer.
       Σⱼ adds up the same term for all answers in the batch. So the fraction is the probability that
@@ -182,6 +245,9 @@
       differences between them count more. Look at what this trains: <b>a small version of
       search</b>, "find the right answer among wrong ones". That is why these embeddings work
       well for real search.
+      Example with two answers and τ = 0.05: the scores are 0.8 for the right answer and 0.6 for the wrong one. Divided by τ
+      they become 16 and 12. The right answer gets <code class="fx">e¹⁶ / (e¹⁶ + e¹²) ≈ 0.98</code>, so the loss is
+      <code class="fx">−log 0.98 ≈ 0.02</code>. Without the division, the probability would be only about 0.55.
     </div>
   </div>
 
@@ -214,6 +280,11 @@ for name, row in [("before", [.41, .28, .19, .33]),
   <h2>What this loss needs: large batches, hard negatives, no duplicates</h2>
 
   <p>
+    The worked row above ended with a loss of 0. A loss of 0 gives no correction, so the model stops learning from that
+    row. This is the weak point of the method: it teaches only while the multiple-choice question is still hard. The
+    three points below are all about keeping the question hard, without making it wrong.
+  </p>
+  <p>
     <strong>1. Bigger batches make the task harder, and the model learns more.</strong> With a batch
     of 32, the right answer must beat 31 wrong ones. CLIP, a model that matches images with
     captions, used a batch of 32,768. There the right caption must beat 32,767 others. The more
@@ -231,7 +302,7 @@ for name, row in [("before", [.41, .28, .19, .33]),
     about password length rules. One way to find them is a keyword search (BM25 is the standard
     formula). Take top results that are not the answer, and add them to the
     batches. word2vec showed the same thing: the quality of the negatives decides
-    the quality of the vectors (M2.3, where words were sampled by frequency^0.75). You will apply
+    the quality of the vectors (M2.3, where words were sampled by <code class="fx">frequency^0.75</code>). You will apply
     this to your own documents in <a href="evaluating-and-tuning-embeddings.html">evaluating and tuning embeddings (M9.5)</a>.
   </p>
   <p>
@@ -262,7 +333,7 @@ for name, row in [("before", [.41, .28, .19, .33]),
       <li><strong>1.17B pairs</strong> across 32 datasets: Reddit 727M, S2ORC citations (scientific papers)
         116M, WikiAnswers 77M, Stack Exchange ~68M, and more;</li>
       <li>MNR loss with batch size <strong>1024</strong>, so 1023 negatives per anchor;</li>
-      <li>100k steps, sequence length 128 tokens. That is 100,000 × 1024 ≈ 102M pairs, so training saw
+      <li>100k steps, sequence length 128 tokens. That is <code class="fx">100,000 × 1024 ≈ 102M</code> pairs, so training saw
         less than a tenth of the collected pairs (sampled with a weight per dataset);</li>
       <li>trained on a TPU v3-8 (a Google chip system for training) during a 2021 community event of
         Hugging Face, the company that hosts these models.</li>

@@ -63,14 +63,48 @@
     </ul>
   </aside>
 
+  <h2>How the ideas on this page fit together</h2>
+
+  <p>
+    A vector search system has three resources to spend: memory, time per query, and the quality of the results.
+    Every setting on this page moves one of them at the expense of another. Nothing here is free, and nothing fails
+    loudly. A wrong setting gives slightly worse results, and no error tells you so.
+  </p>
+  <p>
+    The sections follow the life of a vector:
+  </p>
+  <ol>
+    <li><strong>Storing it.</strong> How many bytes one vector takes, and two ways to shrink it.</li>
+    <li><strong>Finding it.</strong> How an index avoids comparing the query with every vector, and what that costs in recall.</li>
+    <li><strong>Replacing it.</strong> What must happen when the model that made the vectors changes.</li>
+    <li><strong>Keeping it current.</strong> How to notice that quality falls over time.</li>
+    <li><strong>Paying for it.</strong> A worked cost estimate that uses all of the above.</li>
+  </ol>
+  <p>
+    One habit runs through all of them: measure against exact search. Exact search compares the query with every stored
+    vector, so it is slow but always correct. It is the reference that tells you what a cheaper setting lost.
+  </p>
+
   <h2>Storage cost: precision and dimensions</h2>
 
+  <p>
+    Vector search is fast when the vectors sit in RAM, and RAM is the main running cost of a vector database. So the
+    first production question is how many bytes one vector takes. A vector is a plain array of numbers with no
+    structure to compress. Its size is the count of numbers times the size of each number. That leaves two things to
+    reduce: the size of each number (precision) and the count of numbers (dimensions).
+  </p>
   <p>
     The memory a vector database needs is one multiplication: n vectors × d dimensions (numbers per
     vector) × bytes per number. The first way to reduce it is lower precision.
     <strong>Quantization</strong> means storing each number in fewer bits
     (<a href="../m11-llm-era/quantization-and-inference-stack.html">quantization (M11.3)</a> does the same to model weights). The options below use a
-    vector from MiniLM, a small embedding model with 384 dimensions:
+    vector from MiniLM, a small embedding model with 384 dimensions.
+  </p>
+  <p>
+    Why can precision be lowered at all? A search only needs to know which vectors are nearer to the query than
+    others. A 32-bit float holds about 7 significant decimal digits. The scores of two neighboring results rarely differ
+    only in the last digits. So rounding each number a little changes few rankings. The coarser the rounding, the more
+    rankings change. A 384-dimension vector takes <code class="fx">384 × 4 bytes = 1,536 bytes</code> in fp32. The options:
   </p>
   <ul>
     <li><strong>fp32</strong> (32-bit float, the default): 1.536 KB per MiniLM vector.</li>
@@ -83,6 +117,12 @@
       dimensions. The exact order of the results changes much more, as the test below shows.</li>
   </ul>
   <p>
+    Binary quantization sounds too crude to work. It keeps the sign and throws away the size of every number. It still
+    works because a vector has hundreds of dimensions. Two vectors that point in a similar direction agree on the sign in
+    most dimensions. Two unrelated vectors agree in about half. So the count of differing signs is a rough measure of
+    the angle between two vectors.
+  </p>
+  <p>
     A second step, called rescoring, recovers much of the loss from binary vectors. First, do a rough
     search with the binary vectors. It counts how many bits differ (the Hamming distance). CPUs
     have built-in instructions for this, so it is very fast. Then take the top few hundred
@@ -91,6 +131,13 @@
     pattern appears in <a href="../m12-your-stack/reranking-and-retrieval-quality.html">reranking (M12.2)</a>.
   </p>
   <p>
+    Rescoring works because the two stages need different things. The rough search only has to keep the right vectors
+    somewhere among its candidates. The exact step then puts them in the right order. The full vectors are read for a
+    few hundred candidates only, so they can stay on disk.
+  </p>
+  <p>
+    The code below tries three settings: int8, binary, and binary with rescoring. It prints the recall of each one, where
+    recall is the share of the exact top 10 that the setting also returns.
     This test measures recall against exact search on artificial vectors. Your own vectors will give other
     numbers, but the pattern is the same:
   </p>
@@ -131,16 +178,35 @@ print("binary + rescore", round(recall(exact), 2))
     of the order.
   </p>
   <p>
-    The second way is to use fewer dimensions. You cannot cut numbers off a normal embedding without
+    The second way is to use fewer dimensions. A normal embedding model spreads its information over all dimensions.
+    No dimension is more important than another, so dropping the last third removes a third of the information. You cannot cut numbers off a normal embedding without
     losing a lot of quality. <strong>Matryoshka embeddings</strong> come from models trained to
     put the most important information into the first dimensions. (The name comes from the Russian
     dolls that fit inside each other.) With such a model you can keep only the first 256 of 768
     numbers and still get most of the search quality. So you can choose the vector size
     yourself, instead of taking the size that the model gives you.
+    After cutting, scale the shorter vector to length 1 again, because a part of a unit-length vector is shorter than 1.
+  </p>
+  <p>
+    How does training put the important information first? The training loss is computed several times: once on the
+    full vector, and once on each shorter prefix, such as the first 256 and the first 64 numbers. The model is rewarded
+    only if every prefix works as an embedding on its own. So it learns to place the coarse meaning in the first
+    numbers and finer detail in the later ones.
+  </p>
+  <p>
+    The vectors are not the only thing in memory. The search index (next section) stores links between vectors, and
+    those take space too. The formula below adds both parts:
   </p>
 
   <div class="formula">
     <div class="math">index bytes ≈ n · d · bytes-per-dim &nbsp;+ n · ~10 · M bytes for the graph</div>
+    <ul class="where">
+      <li><code class="fx">n</code> the number of stored vectors</li>
+      <li><code class="fx">d</code> the dimensions: how many numbers one vector has</li>
+      <li><code class="fx">bytes-per-dim</code> the size of one number: 4 for fp32, 2 for fp16, 1 for int8, 1/8 for binary</li>
+      <li><code class="fx">M</code> the number of graph links per vector in an HNSW index (next section)</li>
+      <li><code class="fx">~10</code> the rough cost in bytes of one link</li>
+    </ul>
     <div class="plain">
       <b>In plain words:</b> number of vectors (n) × dimensions (d) × bytes per number. Then
       add the index, which stores links between neighboring vectors. M is the number of links per vector
@@ -148,8 +214,15 @@ print("binary + rescore", round(recall(exact), 2))
       vector: 10% extra for a 1,536-byte fp32 vector, but 40% for int8, and three times the size of a
       48-byte binary vector. In practice, expect 10% to 50% extra for fp32. To save memory, reduce one of these
       parts: fewer bytes (quantize), fewer dimensions (truncate), or fewer links.
+      Example for 1M MiniLM vectors in fp32 with M = 16: the vectors take 1,000,000 × 384 × 4 ≈ 1.5 GB. The graph
+      takes about 1,000,000 × 10 × 16 = 160 MB. Together that is about 1.7 GB.
     </div>
   </div>
+
+  <p>
+    The animation below draws the vector part of this formula as bars, for one million MiniLM vectors. Each step shrinks
+    the bar. Watch the two numbers next to each bar: the size, and the share of search quality that is kept.
+  </p>
 
   <figure class="anim" id="fig-vecbudget">
     <div class="fig-title">Animation · One million vectors on a budget</div>
@@ -207,8 +280,24 @@ print("binary + rescore", round(recall(exact), 2))
     });
   </script>
 
+  <p>
+    You should have seen that the first two steps are almost free: fp16 and int8 save 50% and 75% for about 1% of
+    quality. Binary saves far more but needs rescoring to be usable.
+  </p>
+
   <h2>HNSW, the most common search index, and its settings</h2>
 
+  <p>
+    Storage is solved. The next cost is time. The honest way to find the nearest vectors is to compute the score of the
+    query against every stored vector and sort. The work grows in step with the collection: ten times more vectors,
+    ten times more time per query. An index avoids this by looking at only a small part of the vectors.
+  </p>
+  <p>
+    The idea behind the most common index is navigation by neighbors. Think of finding a house in an unknown city
+    without a map. You ask someone, who points you to a person nearer to the address, and that person does the same.
+    After a few hops you arrive. You never looked at most of the city. The risk is the same too: you may be sent into a
+    street that ends near the house but not at it.
+  </p>
   <p>
     Comparing a query with every stored vector (brute force) is exact but slow for millions of
     vectors. Hierarchical Navigable Small World (HNSW) avoids this. It is a graph: each vector is
@@ -230,6 +319,12 @@ print("binary + rescore", round(recall(exact), 2))
     recall 0.82 at 0.4 ms, and ef=200 recall 0.99 at 2.8 ms. Two practical facts follow.
   </p>
   <p>
+    Why does keeping more candidates help? With one candidate, the search follows a single path and stops as soon as
+    no neighbor is closer. That stop can be a dead end: a node that is close to the query but not the closest. With
+    more candidates, the search also remembers the second-best and third-best paths and continues along them. One of
+    them may lead past the dead end.
+  </p>
+  <p>
     First, <strong>the default setting of a vector DB may favor speed over recall</strong>.
     Before you trust it, compare its results with brute-force search on
     <em>your</em> data. The build at the end of this page does this in a few lines.
@@ -240,6 +335,11 @@ print("binary + rescore", round(recall(exact), 2))
     called a <em>tombstone</em>. The node still uses RAM and is still visited by searches. Some databases clean
     up such nodes in the background, others do it only when you run a cleanup or rebuild the index. Check what
     yours does if your documents change often. Otherwise memory grows and search becomes slower.
+  </p>
+
+  <p>
+    The animation below shows a query walking through a small graph twice. The true nearest vector is circled in green.
+    Watch where the red path (few candidates) stops, and which extra links the green path (many candidates) explores.
   </p>
 
   <figure class="anim" id="fig-efsearch">
@@ -298,8 +398,24 @@ print("binary + rescore", round(recall(exact), 2))
     });
   </script>
 
+  <p>
+    You should have seen that the narrow search returned a result without any sign that it was not the best one. That is
+    why recall must be measured against exact search. The index itself cannot report what it missed.
+  </p>
+
   <h2>One index, one model: how to upgrade the embedding model</h2>
 
+  <p>
+    Sooner or later you will want a better embedding model: a fine-tuned one, or a newer release. The tempting plan is
+    to start using the new model for new documents and queries, and leave the old vectors in place. That plan breaks
+    search, and this section explains why.
+  </p>
+  <p>
+    A vector has meaning only relative to the model that made it. The numbers are coordinates, and each model has its
+    own coordinate system. Two maps of the same city with different grids are a fair comparison: square C4 on one map
+    says nothing about square C4 on the other. Both vectors are valid, and the arithmetic between them still runs. The
+    result is a number that looks like a score and means nothing.
+  </p>
   <p>
     <strong>You can only compare vectors that were made by the same model.</strong> Each model places
     meanings in its own way. So "password reset" from model v1 and "password reset" from model
@@ -321,6 +437,11 @@ print("binary + rescore", round(recall(exact), 2))
     Store the model version with every row. Then you can <em>detect</em> an index that contains
     vectors from two models. Without this, search gets worse after an upgrade, no error
     appears, and nobody knows why.
+  </p>
+
+  <p>
+    The animation below shows the four steps on a timeline. Watch that the old index keeps serving all traffic until
+    the moment of the switch, and that the two indexes are never merged.
   </p>
 
   <figure class="anim" id="fig-reindex">
@@ -372,8 +493,18 @@ print("binary + rescore", round(recall(exact), 2))
     });
   </script>
 
+  <p>
+    You should have seen that the system is never in a half-migrated state. At every moment, each query is compared only
+    with vectors from the same model.
+  </p>
+
   <h2>New documents, changing topics, and regular checks</h2>
 
+  <p>
+    A model upgrade is a change you make on purpose. Quality can also change when you change nothing. An embedding
+    model is frozen at the time of its training, and your content is not. A check that passed at launch says little
+    about the same system a year later.
+  </p>
   <p>
     <strong>You can add and update documents at any time.</strong> New
     documents embedded with the <em>same</em> model version fit into the graph normally.
@@ -398,14 +529,20 @@ print("binary + rescore", round(recall(exact), 2))
   <h2>The cost of 10 million chunks, step by step</h2>
 
   <p>
+    The pieces of this page add up to a cost estimate you can do on paper. The costs fall into three kinds that behave
+    differently. Embedding is paid once per document. Memory is paid for as long as the index runs. Query time is paid per
+    search. Knowing which kind dominates tells you where to save.
+  </p>
+  <p>
     Here is a rough estimate. Take ten
     million chunks (short pieces of documents), with one 384-dimension vector each:
   </p>
   <ul>
     <li><strong>Embedding time:</strong> at ~2,000 sentences/sec, batched on one modest
-      GPU (M7.1), this takes ≈ 1.4 GPU-hours. That costs a few dollars, so
+      GPU (M7.1), this takes ≈ 1.4 GPU-hours
+      (<code class="fx">10,000,000 ÷ 2,000 = 5,000 s ≈ 1.4 h</code>). That costs a few dollars, so
       embedding everything again is cheaper than many teams expect.</li>
-    <li><strong>RAM:</strong> fp32 needs 15 GB of vectors plus HNSW overhead, up to
+    <li><strong>RAM:</strong> fp32 needs 15 GB of vectors (<code class="fx">10,000,000 × 384 × 4 bytes ≈ 15.4 GB</code>) plus HNSW overhead, up to
       ≈ 23 GB (a large server). int8 needs ~6 GB in total (a small server). Binary vectors need only 0.5 GB, plus 1.5 GB or more
       for the graph (a laptop). The float versions for rescoring stay on disk.</li>
     <li><strong>Queries:</strong> HNSW at this scale returns in single-digit

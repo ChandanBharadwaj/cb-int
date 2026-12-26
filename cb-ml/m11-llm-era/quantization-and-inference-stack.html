@@ -48,8 +48,49 @@
     </ul>
   </aside>
 
+  <h2>The problem: the weights do not fit, and reading them is slow</h2>
+
+  <p>
+    A model file is mostly one long list of numbers. Its size follows from two things only: how many numbers there are, and
+    how many bits each one takes.
+  </p>
+
+  <div class="formula">
+    <div class="math">memory in bytes ≈ parameters × bits per weight / 8</div>
+    <ul class="where">
+      <li><code class="fx">parameters</code> the number of weights in the model, for example 8 billion</li>
+      <li><code class="fx">bits per weight</code> 32 for fp32, 16 for fp16, 8 for int8, about 4 to 5 for 4-bit formats</li>
+      <li><code class="fx">/ 8</code> converts bits to bytes</li>
+    </ul>
+    <div class="plain">
+      <b>In plain words:</b> count the weights, multiply by the size of one weight. Example: 8 billion weights at 16 bits
+      take 8 billion × 2 bytes = 16 GB. At 4 bits they take 8 billion × 0.5 bytes = 4 GB.
+    </div>
+  </div>
+
+  <p>
+    You cannot lower the first factor without choosing a smaller model. So the only way to make <em>this</em> model fit is
+    the second factor: fewer bits per weight. Fewer bits mean fewer values that a weight can take, so some precision is lost.
+    The question of the whole page is how to lose precision where it does the least harm.
+  </p>
+  <p>
+    Size is also speed. To write one token, the computer must read every weight from memory once. A file that is four times
+    smaller is read about four times faster.
+  </p>
+  <p>
+    The page builds up in this order. First, what rounding does to one weight, and why a network tolerates it. Second, which
+    numbers may be rounded: the weights, but not the values computed at run time. Third, how formats place the allowed values
+    so that one large weight does not spoil the rest. Then the practical part: which file format to pick, and two speedups
+    that have nothing to do with rounding.
+  </p>
+
   <h2>What quantization does: round each weight to fewer possible values</h2>
 
+  <p>
+    Compare it with a price list. You can store prices to the cent, or round every price to the nearest 10 dollars. The
+    rounded list needs fewer digits per price. Each price is a little wrong, but the total of a long shopping list is still
+    close, because some prices were rounded up and others down.
+  </p>
   <p>
     A weight is a number, say 0.2734.
     Think of a number line with marks (notches) at every value that a format can store.
@@ -57,6 +98,8 @@
     That is far more precision than needed, because training finds only approximate values anyway (<a href="../m03-neural-nets/gradient-descent-training-loop.html">the training loop (M3.3)</a>).
     fp16 still has plenty of notches.
     8-bit integers (int8) have only 256 notches, and 4-bit integers (int4) have only <strong>16</strong>.
+    The count follows from the bits: b bits can form <code class="fx">2<sup>b</sup></code> different patterns, so
+    <code class="fx">2<sup>8</sup> = 256</code> and <code class="fx">2<sup>4</sup> = 16</code>.
   </p>
   <p>
     Quantization moves every weight to its nearest notch and stores only the number of that notch.
@@ -65,6 +108,28 @@
     Quality drops surprisingly little.
     Each output of the network is a sum over thousands of weights. Some are rounded up and some down, so the errors mostly cancel out.
   </p>
+  <p>
+    The stored integer alone is not the weight. To get a usable number back, the format also stores the distance between two
+    notches, called the <strong>scale</strong>. One scale serves a whole group of weights, so it costs almost no extra space.
+    Rounding and restoring are three small steps:
+  </p>
+
+  <div class="formula">
+    <div class="math">scale = max |w| / steps &nbsp;·&nbsp; q = round(w / scale) &nbsp;·&nbsp; w′ = q × scale</div>
+    <ul class="where">
+      <li><code class="fx">w</code> the original weight</li>
+      <li><code class="fx">max |w|</code> the largest absolute value in the group of weights that share the scale</li>
+      <li><code class="fx">steps</code> the notches on each side of zero: 127 for 8 bits, 7 for 4 bits</li>
+      <li><code class="fx">scale</code> the distance between two notches</li>
+      <li><code class="fx">q</code> the small integer that is stored: the number of the nearest notch</li>
+      <li><code class="fx">w′</code> the value the model computes with; <code class="fx">w′ − w</code> is the rounding error</li>
+    </ul>
+    <div class="plain">
+      <b>In plain words:</b> spread the notches evenly up to the largest weight, count how many notches fit into the weight,
+      and store that count. Example with 4 bits and a largest weight of 1.0: the scale is 1 / 7 ≈ 0.143. The weight 0.2734
+      is 0.2734 / 0.143 ≈ 1.9 notches, which rounds to 2. It comes back as 2 × 0.143 ≈ 0.286, an error of about 0.013.
+    </div>
+  </div>
   <p>
     The code below does this for four weights. The largest one, 1.0, sets the distance between the notches:
     1/127 for 8 bits and 1/7 for 4 bits. (It uses 7 steps on each side of zero.)
@@ -88,6 +153,12 @@ for bits in (8, 4, 2):
 #&gt; 4 bits: [ 2 -4  0  7] -&gt; [ 0.286 -0.571  0.     1.   ]
 #&gt; 2 bits: [ 0 -1  0  1] -&gt; [ 0. -1.  0.  1.]
 </code></pre>
+
+  <p>
+    The animation below shows the same weight, 0.2734, on three number lines with fewer and fewer notches. Watch the distance
+    between the pale dot (the true value) and the solid dot (the stored value). It is invisible at 16 bits and plain to see
+    at 4 bits. The last step shows what one very large weight does to the notches.
+  </p>
 
   <figure class="anim" id="fig-notch">
     <div class="fig-title">Animation · Rounding one weight to fewer and fewer possible values</div>
@@ -150,8 +221,18 @@ for bits in (8, 4, 2):
     });
   </script>
 
+  <p>
+    Two things decide the error: how many notches there are, and how far they must stretch. The number of bits sets the
+    first. The largest value in the group sets the second, and that is where outliers do their damage.
+  </p>
+
   <h2>Weights are easy to quantize, activations are hard</h2>
 
+  <p>
+    A running model holds two kinds of numbers. The weights sit in the file and are the same for every request. The
+    activations are the intermediate results: the vectors that flow from layer to layer while the model processes one
+    particular text. "Quantize the model" could mean either kind, and the two behave very differently.
+  </p>
   <p>
     <strong>Weights quantize well.</strong>
     They are fixed and known in advance, so you can take time to find good scales before the model runs.
@@ -162,6 +243,9 @@ for bits in (8, 4, 2):
     In transformers, a few positions in these vectors always hold values many times larger than the rest (outlier channels).
     The model depends strongly on them.
     If you round activations to 4 bits without special care, quality drops sharply.
+    The reason is the scale again. To reach the huge values, the 16 notches must lie far apart, and then all ordinary values
+    fall on the one or two notches next to zero. You also cannot tune the scale ahead of time, because the values are only
+    known once a request arrives.
   </p>
   <p>
     So the standard method is to quantize only the weights:
@@ -182,9 +266,13 @@ for bits in (8, 4, 2):
   <h2>How formats choose the scale: per tensor, per channel, and NF4</h2>
 
   <p>
+    With 16 notches, their placement decides the quality. The notches are useful only where weights actually are. A notch in
+    an empty part of the number line is a wasted one, and with 16 in total, every wasted notch hurts.
+  </p>
+  <p>
     The formats differ in <em>where</em> they place the notches.
     A small integer such as 5 means nothing alone. You also need a <strong>scale</strong> that says how far apart the notches are.
-    With a scale of 0.05, the integer 5 means 5 × 0.05 = 0.25.
+    With a scale of 0.05, the integer 5 means <code class="fx">5 × 0.05 = 0.25</code>.
     Think of the scale as a ruler. The question is how many weights share one ruler.
   </p>
   <ul>
@@ -229,6 +317,12 @@ print("32 weights:", error(per_block))
     So every format answers two questions.
     How many weights share one ruler (scale)?
     How are the notches on it spaced?
+  </p>
+
+  <p>
+    The animation below draws a layer's weights as a bell-shaped chart with the notches below it. Watch what happens to the
+    notches when one outlier appears on the far right. Then compare the two fixes: more rulers, or notches that are spaced
+    unevenly.
   </p>
 
   <figure class="anim" id="fig-quantgrid">
@@ -284,8 +378,19 @@ print("32 weights:", error(per_block))
     });
   </script>
 
+  <p>
+    Both fixes put the notches where the weights are. Separate rulers do it by shortening each ruler. NF4 does it by moving
+    the notches on the ruler toward zero.
+  </p>
+
   <h2>Which format to use: GGUF, GPTQ, AWQ, FP8, bitsandbytes</h2>
 
+  <p>
+    The ideas above are the same everywhere. The file formats differ because they were built for different machines and
+    different jobs. A laptop CPU, a data-center GPU and a training run each need other things: one file that runs anywhere,
+    the highest speed on one kind of hardware, or weights that load quickly for an experiment. So first ask where the model
+    will run, and the format follows.
+  </p>
   <ul>
     <li>
       <strong>GGUF</strong> is the file format of llama.cpp, a program that runs models on ordinary computers. Ollama and LM Studio use it too.
@@ -330,10 +435,22 @@ print("32 weights:", error(per_block))
   <h2>Two ways to run models faster: FlashAttention and speculative decoding</h2>
 
   <p>
+    Quantization speeds a model up by making it smaller, and it costs a little quality. The two techniques in this section
+    change nothing about the weights and cost no quality. They remove waste in <em>how</em> the same calculation is carried
+    out. Programs that serve models combine all three.
+  </p>
+  <p>
     <strong>FlashAttention</strong> makes attention faster. In attention, each of the n tokens in a text is compared with every other one, which gives n×n scores.
     Writing this big table to the GPU's main memory and reading it back takes more time than the math itself.
     FlashAttention splits the work into small tiles that fit in the fast memory on the GPU chip (SRAM). It never stores the full table.
     The result is exact, not an approximation.
+    The idea is the one behind processing a large file in chunks instead of loading it whole: same result, far less data
+    moved.
+  </p>
+  <p>
+    The second technique starts from an observation about text. Many tokens are easy to predict: the second half of a word,
+    a closing bracket, "of" after "a number". A small model gets those right. The big model is only needed for the hard
+    tokens, but it normally spends one full pass on every token, easy or hard.
   </p>
   <p>
     <strong>Speculative decoding</strong> uses two models. A small, fast "draft" model guesses the next few tokens.
@@ -342,7 +459,9 @@ print("32 weights:", error(per_block))
     Wrong guesses are thrown away and replaced.
     Checking four tokens takes about as long as writing one, because the big model's weights are read from memory once.
     Say the big model accepts each guess with a probability of 70%. Checking stops at the first wrong guess, so four guesses give
-    1 + 0.7 + 0.7² + 0.7³ + 0.7⁴ ≈ 2.8 tokens per pass on average.
+    <code class="fx">1 + 0.7 + 0.7² + 0.7³ + 0.7⁴ ≈ 2.8</code> tokens per pass on average.
+    Each term is the chance that the pass gets that far. The 1 is the token the big model always contributes. The first
+    guess survives with 0.7, the first two with 0.7 × 0.7, and so on.
     Typical speedups are 2–3×.
     The quality does not change: the text is drawn with exactly the same probabilities as from the big model alone.
   </p>
@@ -368,7 +487,7 @@ print("32 weights:", error(per_block))
       Writing text also gets faster by roughly the same factor. For each new token, the computer must read all the weights from memory, and that is the slowest part (M11.2).
       Fewer bytes to read means more tokens per second.
       You can estimate the limit with one division. A consumer RTX 4090 GPU reads about 1,000 GB per second from its memory.
-      With the 16.1 GB file that allows at most 1,000 ÷ 16.1 ≈ 62 tokens per second for one user. With the 4.9 GB file it allows about 200
+      With the 16.1 GB file that allows at most <code class="fx">1,000 ÷ 16.1 ≈ 62</code> tokens per second for one user. With the 4.9 GB file it allows about 200
       (<a href="../m07-compute-and-scale/inference-economics.html">inference costs, M7.5</a>).
       Below ~3 bits per weight, quality drops steeply.
       That is why 4-bit is the most common choice.
@@ -378,7 +497,7 @@ print("32 weights:", error(per_block))
   <div class="connect callout">
     <div class="co-head">Connect the dots</div>
     <p>
-      You can estimate a 4-bit file size yourself. 4 bits are 0.5 bytes, so 8 billion parameters × 0.5 bytes ≈ 4 GB.
+      You can estimate a 4-bit file size yourself. 4 bits are 0.5 bytes, so <code class="fx">8 billion parameters × 0.5 bytes ≈ 4 GB</code>.
       The scales of the blocks add a little more.
     </p>
     <p>

@@ -54,6 +54,30 @@
     </ul>
   </aside>
 
+  <h2>The idea: replace "is it the same text?" with a question a program can answer</h2>
+
+  <p>
+    For a classifier, scoring is a lookup: the predicted label equals the gold label or it does not. For generated text, the
+    same check is an exact string comparison, and it fails almost every time. Two good summaries rarely share their wording. So
+    every metric on this page swaps the exact comparison for a weaker question that a program can still answer. The families
+    differ in which question they ask:
+  </p>
+  <ul>
+    <li><strong>Does it use the same words?</strong> Overlap and edit metrics count shared words or characters, or the changes needed to get from one text to the other. They are fast and you can check them by hand. They do not see meaning.</li>
+    <li><strong>Does it mean the same?</strong> Embedding metrics compare vectors that stand for the meaning of each word in its context. A paraphrase gets credit.</li>
+    <li><strong>What would a human rater say?</strong> Learned metrics are models trained on human quality ratings. They predict the rating for a new output.</li>
+    <li><strong>Does it have the one property this task needs?</strong> Task checks test that property directly. Does the source support each sentence of the summary? Does the SQL query return the right rows?</li>
+    <li><strong>What does the text look like on its own?</strong> Intrinsic statistics need no reference: length, repetition, variety, reading level.</li>
+  </ul>
+  <p>
+    From top to bottom, the first four families move closer to meaning. They also become slower and harder to inspect. When a
+    word-overlap score is low, you can see which words are missing. When a neural metric says 0.71, you cannot see why.
+  </p>
+  <p>
+    None of these is quality itself. A metric earns trust in one way only: its scores go up and down together with human ratings
+    on outputs like yours. Apply that test to every metric below.
+  </p>
+
   <h2>Pipeline at a glance</h2>
 
   <div class="flow" role="list" aria-label="Generation evaluation pipeline">
@@ -148,8 +172,23 @@ json.dump({"config": GEN, "prompt": PROMPT_V, "outputs": outputs},
 
   <h3>BLEU</h3>
   <p><strong>Measures:</strong> how many of the output's n-grams (runs of n = 1 to 4 words) appear in the reference(s). BLEU (Bilingual Evaluation Understudy) computes one precision for each n and combines the four with a geometric mean: multiply them and take the fourth root. One low precision pulls the result down strongly. It then applies a penalty for outputs shorter than the reference. Papineni et al. (2002) designed it to score machine translation (MT) over a whole corpus (the full test set).</p>
+  <p>
+    Build BLEU from the simplest idea: the share of output words that also occur in the reference (unigram precision). Three
+    problems appear, and each part of the formula fixes one of them:
+  </p>
+  <ol>
+    <li><strong>Repeating a common word.</strong> The output "the the the the" has 100% unigram precision against any reference that contains "the". The fix is <em>clipping</em>: a word counts at most as often as it occurs in the reference.</li>
+    <li><strong>Wrong word order.</strong> "mat the on cat the" uses only words from "the cat is on the mat", in a useless order. Longer n-grams match only when the order matches. So BLEU also computes the precision of 2-, 3- and 4-grams.</li>
+    <li><strong>Saying too little.</strong> Precision never punishes what was left out. The output "the cat" is 100% precise. The fix is the <em>brevity penalty</em>, which lowers the score of outputs shorter than the reference.</li>
+  </ol>
   <div class="formula">
     <div class="math">BLEU = BP · exp( Σ<sub>n=1..4</sub> ¼ · log p<sub>n</sub> ),&nbsp;&nbsp; BP = 1 if c &gt; r, else e<sup>1 − r/c</sup></div>
+    <ul class="where">
+      <li><code class="fx">p<sub>n</sub></code> the clipped precision of n-grams of length n, a number between 0 and 1</li>
+      <li><code class="fx">Σ<sub>n=1..4</sub> ¼ · log p<sub>n</sub></code> the average of the four logarithms; exp turns it back into a precision. Together they form the geometric mean</li>
+      <li><code class="fx">BP</code> the brevity penalty: 1 for an output longer than the reference, below 1 for a shorter one</li>
+      <li><code class="fx">c, r</code> the length of the output (candidate) and of the reference, in tokens</li>
+    </ul>
     <div class="plain"><b>p<sub>n</sub></b>: modified n-gram precision. Each hypothesis n-gram counts at most as often as it appears in a reference. This is called clipping, and it stops a model from scoring well by repeating "the". <b>c</b>: hypothesis length; <b>r</b>: reference length, both summed over the corpus. BP is the brevity penalty. The exp and log together are the geometric mean.</div>
   </div>
   <p>
@@ -157,9 +196,9 @@ json.dump({"config": GEN, "prompt": PROMPT_V, "outputs": outputs},
     Unigrams: "the" appears 3 times but only 2 times in the reference, and "cat" twice but once. Clipped matches are 2 + 1 + 1 (on) + 1 (mat) = 5, so p<sub>1</sub> = 5/7.
     Bigrams "the cat" (clipped to 1), "on the" and "the mat" match, so p<sub>2</sub> = 3/6. Among trigrams only "on the mat" matches, so p<sub>3</sub> = 1/5.
     No 4-gram matches, so p<sub>4</sub> = 0/4. Since c = 7 &gt; r = 6, BP = 1. Unsmoothed BLEU is 0, because log 0 is −∞.
-    Smoothing replaces such a zero with a small number. The default <em>exp</em> smoothing in the sacreBLEU library uses 1/(2 × 4) = 0.125 here. That gives
-    exp(¼(log 0.714 + log 0.5 + log 0.2 + log 0.125)) = <strong>30.74</strong>.
-    Now an example of the brevity penalty: hypothesis "the cat" has p<sub>1</sub> = p<sub>2</sub> = 100%, but BP = e<sup>1 − 6/2</sup> = 0.135, so BLEU = 13.5.
+    Smoothing replaces such a zero with a small number. The default <em>exp</em> smoothing in the sacreBLEU library uses <code class="fx">1/(2 × 4) = 0.125</code> here. That gives
+    <code class="fx">exp(¼(log 0.714 + log 0.5 + log 0.2 + log 0.125))</code> = <strong>30.74</strong>.
+    Now an example of the brevity penalty: hypothesis "the cat" has p<sub>1</sub> = p<sub>2</sub> = 100%, but <code class="fx">BP = e<sup>1 − 6/2</sup> = 0.135</code>, so BLEU = 13.5.
     That output has no 3-grams at all, so this score uses only n = 1 and 2 (<em>effective order</em>). sacreBLEU does this in
     <code>sentence_bleu</code>. In <code>corpus_score</code> it is off by default, and a corpus with only this output scores 0. In a real test set, other segments supply
     the longer n-grams.
@@ -233,8 +272,20 @@ print(round(s.score, 2), s.precisions, round(s.bp, 3))    # 30.74 [71.4, 50.0, 2
 
   <h3>ROUGE-1, ROUGE-2, ROUGE-L, ROUGE-Lsum</h3>
   <p><strong>Measures:</strong> ROUGE (Recall-Oriented Understudy for Gisting Evaluation) measures how many words and word sequences a generated summary shares with reference summaries. ROUGE-1 counts single words, ROUGE-2 counts word pairs, and ROUGE-L looks for the longest shared sequence. Lin (2004) designed it around recall. Today people usually report its F-score (F-measure).</p>
+  <p>
+    ROUGE turns BLEU's question around. BLEU asks how much of the output is found in the reference (precision). That suits
+    translation, where extra words are errors. A summary is judged first by what it covers. So ROUGE asks how much of the
+    reference is found in the output (recall). ROUGE-L adds word order in a tolerant way. It looks for the longest list of words
+    that both texts contain in the same order, and other words may stand in between.
+  </p>
   <div class="formula">
     <div class="math">ROUGE-N recall = Σ matched n-grams / Σ reference n-grams;&nbsp; ROUGE-L: P = LCS/|hyp|, R = LCS/|ref|, F = 2PR/(P+R)</div>
+    <ul class="where">
+      <li><code class="fx">matched n-grams</code> n-grams of the reference that also occur in the output, each counted at most as often as the output has it</li>
+      <li><code class="fx">LCS</code> the length, in words, of the longest common subsequence</li>
+      <li><code class="fx">|hyp|, |ref|</code> the number of words in the output and in the reference</li>
+      <li><code class="fx">P, R, F</code> precision, recall and their harmonic mean</li>
+    </ul>
     <div class="plain"><b>LCS</b>: longest common subsequence, the longest list of words found in both texts in the same order, with gaps allowed. <b>ROUGE-Lsum</b> does this per reference sentence: it compares each one with every summary sentence and merges the matched words (a union LCS). It needs sentences separated by newlines. Plain ROUGE-L treats the summary as one sequence.</div>
   </div>
   <p>
@@ -275,15 +326,26 @@ print(rouge.compute(predictions=[lines(h) for h in hyps],
   <p><strong>Measures:</strong> METEOR (Metric for Evaluation of Translation with Explicit ORdering) matches unigrams between hypothesis and reference. It also accepts words with the same stem, and synonyms from WordNet (an English dictionary database). It combines precision and recall, weighting recall more, and applies a penalty when the matched words are scattered (fragmented word order).</p>
   <div class="formula">
     <div class="math">F<sub>mean</sub> = 10PR / (R + 9P),&nbsp; penalty = 0.5 · (chunks / matches)³,&nbsp; METEOR = F<sub>mean</sub> · (1 − penalty)</div>
+    <ul class="where">
+      <li><code class="fx">P, R</code> matched unigrams divided by the unigrams of the hypothesis, and by those of the reference</li>
+      <li><code class="fx">matches</code> the number of matched unigrams</li>
+      <li><code class="fx">chunks</code> the number of groups of adjacent matches; 1 if the matched words are in the same order in both texts</li>
+      <li><code class="fx">penalty</code> between 0 and 0.5; it is largest when no two matched words are adjacent</li>
+    </ul>
     <div class="plain"><b>In plain words:</b> F<sub>mean</sub> mixes precision and recall, with recall counting nine times as much. A <b>chunk</b> is a group of matched words that stand next to each other in both texts. Many small chunks mean a different word order, so the penalty grows.</div>
   </div>
-  <p><strong>By hand:</strong> use the same pair as for ROUGE. 5 unigrams match ("lay" and "sat" are not synonyms), so P = R = 5/6 and F<sub>mean</sub> = 0.833. The matches form 2 chunks ("the cat", "on the mat"), so penalty = 0.5 × (2/5)³ = 0.032. METEOR = 0.833 × 0.968 ≈ <strong>0.81</strong>.</p>
+  <p><strong>By hand:</strong> use the same pair as for ROUGE. 5 unigrams match ("lay" and "sat" are not synonyms), so P = R = 5/6 and F<sub>mean</sub> = 0.833. The matches form 2 chunks ("the cat", "on the mat"), so penalty = <code class="fx">0.5 × (2/5)³</code> = 0.032. METEOR = <code class="fx">0.833 × 0.968</code> ≈ <strong>0.81</strong>.</p>
   <p><strong>Misleads when:</strong> used outside English, because its synonym lists are mostly for English. It also misleads when you compare implementations that use different parameters.</p>
 
   <h3>chrF and chrF++</h3>
   <p><strong>Measures:</strong> chrF is an F-score over character n-grams (Popović, 2015), so it compares short runs of letters instead of words. It gives recall more weight (β = 2). chrF++ adds word unigrams and bigrams. Because it works on characters, it works well for languages with many word forms: "refund" and "refunded" still share most letters. It also does not depend on how the text is split into words.</p>
   <div class="formula">
     <div class="math">chrF<sub>β</sub> = (1 + β²) · chrP · chrR / (β² · chrP + chrR)</div>
+    <ul class="where">
+      <li><code class="fx">chrP</code> the share of the hypothesis's character n-grams that occur in the reference</li>
+      <li><code class="fx">chrR</code> the share of the reference's character n-grams that occur in the hypothesis</li>
+      <li><code class="fx">β</code> the weight of recall; with β = 2, recall counts twice as much as precision</li>
+    </ul>
     <div class="plain"><b>chrP, chrR</b>: character n-gram precision and recall, averaged over n = 1..6, with whitespace removed; β = 2.</div>
   </div>
   <p><strong>By hand</strong> (n up to 2, to keep it small): reference "sat", hypothesis "set". Character unigrams {s, e, t} vs {s, a, t} share 2, so P = R = 2/3. Bigrams {se, et} vs {sa, at} share 0. The averages are chrP = chrR = 1/3, so chrF = <strong>33.3</strong>. (sacreBLEU with <code>char_order=2</code> agrees.) On "the cat lay on the mat" vs "the cat sat on the mat", sacreBLEU gives chrF 61.09 and chrF++ 63.73.</p>
@@ -293,6 +355,11 @@ print(rouge.compute(predictions=[lines(h) for h in hyps],
   <p><strong>Measures:</strong> Translation Edit Rate (TER) is the minimum number of word edits that turn the hypothesis into the reference, divided by the reference length. Edits are insertions, deletions, substitutions and shifts (moving a group of words to another place). Lower is better. Teams often use it to estimate the work of a post-editor, a person who corrects machine translations.</p>
   <div class="formula">
     <div class="math">TER = (# edits incl. shifts) / (# reference words)</div>
+    <ul class="where">
+      <li><code class="fx"># edits</code> the smallest number of word insertions, deletions, substitutions and shifts; moving a whole phrase is one shift</li>
+      <li><code class="fx"># reference words</code> the length of the reference</li>
+    </ul>
+    <div class="plain"><b>In plain words:</b> count the fewest word changes that turn the output into the reference, and divide by the reference length. 0% means the texts are identical. An output with many extra words can score above 100%.</div>
   </div>
   <p><strong>By hand:</strong> reference "refund my order today", hypothesis "refund the order". Substitute "the" → "my" and insert "today": 2 edits / 4 words = <strong>50%</strong>. (sacreBLEU TER agrees.)</p>
   <p><strong>Misleads when:</strong> the target language allows free word order, because valid reorderings count as edits. It also has the single-reference problem: other correct wordings count as errors.</p>
@@ -318,8 +385,19 @@ print(meteor.compute(predictions=["the cat lay on the mat"],
 
   <h3>WER, CER and edit distance</h3>
   <p><strong>Measures:</strong> Word Error Rate (WER) and Character Error Rate (CER). Both use the Levenshtein edit distance: the smallest number of insertions, deletions and substitutions that turn one text into the other. They divide it by the reference length. They are standard for speech transcripts and optical character recognition (OCR) output. They also suit text normalization, transliteration (writing a word in another alphabet) and spelling correction, where there is one right answer.</p>
+  <p>
+    Edit distance measures the work of repair: how many single changes does it take to turn the output into the reference?
+    This fits tasks with exactly one right output, because every change is then a real error. WER differs from TER in one
+    point. It has no shifts, so a phrase in the wrong place costs deletions plus insertions.
+  </p>
   <div class="formula">
     <div class="math">WER = (S + D + I) / N</div>
+    <ul class="where">
+      <li><code class="fx">S</code> words that were replaced by another word</li>
+      <li><code class="fx">D</code> reference words that are missing from the output</li>
+      <li><code class="fx">I</code> output words that are not in the reference</li>
+      <li><code class="fx">N</code> the number of words in the reference</li>
+    </ul>
     <div class="plain"><b>S, D, I</b>: substitutions, deletions and insertions in the minimum alignment. <b>N</b>: the number of words in the reference. WER can exceed 1 when the output has many extra words. <b>CER</b> is the same over characters.</div>
   </div>
   <p><strong>By hand:</strong> "refund my order today" → "refund the order" has 1 substitution and 1 deletion, with N = 4, so WER = <strong>0.50</strong>. CER on "recieve" vs "receive" is 2 substitutions over 7 characters = 0.286.</p>
@@ -354,14 +432,25 @@ print(Levenshtein.distance("recieve", "receive"), Levenshtein.normalized_distanc
 
   <h3>BERTScore</h3>
   <p><strong>Measures:</strong> overlap in meaning (Zhang et al., 2020). A pretrained encoder, such as BERT, turns each token into a vector that depends on its context (an embedding). Each hypothesis token is matched to its most similar reference token, and the other way round. The cosine similarities of those matches are averaged. Cosine similarity is close to 1 when two vectors point in the same direction, which here means similar use.</p>
+  <p>
+    Overlap metrics make a hard decision: two words are the same or they are not. BERTScore makes the decision soft. Every pair
+    of words gets a similarity, and it is close to 1 for words that are used alike, such as "refund" and "reimbursement".
+    Precision and recall then work as before, with one change. They add up similarities where the overlap metrics count hits.
+  </p>
   <div class="formula">
     <div class="math">R = (1/|x|) Σ<sub>x<sub>i</sub>∈x</sub> max<sub>ŷ<sub>j</sub>∈ŷ</sub> x<sub>i</sub>ᵀŷ<sub>j</sub>,&nbsp; P = (1/|ŷ|) Σ<sub>ŷ<sub>j</sub></sub> max<sub>x<sub>i</sub></sub> x<sub>i</sub>ᵀŷ<sub>j</sub>,&nbsp; F = 2PR/(P + R)</div>
-    <div class="plain"><b>x</b>: reference token embeddings. <b>ŷ</b>: hypothesis token embeddings. Both have length 1, so the dot product x<sub>i</sub>ᵀŷ<sub>j</sub> equals the cosine. Recall takes the best match for each reference token and averages; precision does the same for each hypothesis token. Inverse document frequency (IDF) weighting, which gives rare words more weight, is optional. <b>Baseline rescaling</b>: raw scores cluster in a narrow band (often 0.8 to 0.95). Rescaling maps them to (s − b)/(1 − b), with b computed from random sentence pairs. That spreads the range without changing rankings.</div>
+    <ul class="where">
+      <li><code class="fx">x<sub>i</sub></code> the embedding of reference token i; <code class="fx">|x|</code> is the number of reference tokens</li>
+      <li><code class="fx">ŷ<sub>j</sub></code> the embedding of hypothesis token j; <code class="fx">|ŷ|</code> is the number of hypothesis tokens</li>
+      <li><code class="fx">x<sub>i</sub>ᵀŷ<sub>j</sub></code> the similarity of the two tokens (their dot product)</li>
+      <li><code class="fx">max</code> "take the most similar token on the other side"</li>
+    </ul>
+    <div class="plain"><b>x</b>: reference token embeddings. <b>ŷ</b>: hypothesis token embeddings. Both have length 1, so the dot product x<sub>i</sub>ᵀŷ<sub>j</sub> equals the cosine. Recall takes the best match for each reference token and averages; precision does the same for each hypothesis token. Inverse document frequency (IDF) weighting, which gives rare words more weight, is optional. <b>Baseline rescaling</b>: raw scores cluster in a narrow band (often 0.8 to 0.95). Rescaling maps them to <code class="fx">(s − b)/(1 − b)</code>, with b computed from random sentence pairs. That spreads the range without changing rankings.</div>
   </div>
   <p>
     <strong>By hand</strong> (toy similarities): reference "the cat sat", hypothesis "a cat sat". Suppose cos(the, a) = 0.80 and the
-    other tokens match themselves at 1.0. Recall = (0.80 + 1 + 1)/3 = 0.933. Precision is the same, so F = 0.933. With a
-    baseline b = 0.83, the rescaled F is (0.933 − 0.83)/0.17 ≈ 0.61. The paraphrase gets credit that BLEU would not give.
+    other tokens match themselves at 1.0. Recall = <code class="fx">(0.80 + 1 + 1)/3</code> = 0.933. Precision is the same, so F = 0.933. With a
+    baseline b = 0.83, the rescaled F is <code class="fx">(0.933 − 0.83)/0.17</code> ≈ 0.61. The paraphrase gets credit that BLEU would not give.
   </p>
   <p>
     <strong>Model choice</strong> changes the scores. The library's default English model is <code>roberta-large</code>. The authors of BERTScore
@@ -396,6 +485,12 @@ print(scorer.hash)   # e.g. microsoft/deberta-xlarge-mnli_L40_no-idf_version=...
     <strong>reference-free quality estimation (QE)</strong>. It scores source + hypothesis only, so it works on production traffic
     that has no references. <strong>XCOMET</strong> (<code>Unbabel/XCOMET-XL</code>, <code>-XXL</code>) also marks which words are wrong and
     how serious each error is. For some checkpoints (published model files) you must accept terms on the Hugging Face Hub first, and some have non-commercial licenses. Check the license before production use.
+  </p>
+  <p>
+    The idea is supervised learning, applied to evaluation. People rated a large number of translations. A model then learned
+    to map the texts to the rating. At evaluation time, it reads new texts and predicts the rating a person would give. This
+    explains both its strength and its limits. It can reward a correct translation that shares no words with the reference. It
+    is reliable only for languages and kinds of text that resemble its training ratings.
   </p>
   <p><strong>By hand:</strong> you cannot compute it by hand, because a neural network produces the number. Two facts help you read it. Scores are comparable only within one model checkpoint. The system score is the mean of the segment scores.</p>
   <p><strong>Misleads when:</strong></p>
@@ -460,11 +555,24 @@ comet-compare -s src.txt -t sysA.txt sysB.txt -r ref.txt</code></pre>
 
   <h3>Perplexity</h3>
   <p><strong>Measures:</strong> how well a language model predicts a text it was not trained on (held-out text). For each token, take the probability the model gave to the token that really came next. Perplexity (PPL) combines these into one number: the exponential of the average negative log-probability per token. <a href="../m04-sequences-attention/language-modeling.html">Language Modeling &amp; Perplexity</a> has the derivation.</p>
+  <p>
+    Picture a guessing game. The model reads a text one token at a time. Before each token, it states a probability for every
+    token that could come next. You score it by the probability it gave to the token that really came. A model that fits this
+    kind of text gives the real tokens high probabilities. Perplexity turns the average into a count of choices. If the model
+    gave every real token a probability of 1/4, the perplexity is 4: it was as unsure as someone choosing among four equally
+    likely options.
+  </p>
   <div class="formula">
     <div class="math">PPL = exp( −(1/N) Σ<sub>i=1..N</sub> log p(w<sub>i</sub> | w<sub>&lt;i</sub>) )</div>
+    <ul class="where">
+      <li><code class="fx">w<sub>i</sub></code> token number i of the text; w<sub>&lt;i</sub> is all tokens before it</li>
+      <li><code class="fx">p(w<sub>i</sub> | w<sub>&lt;i</sub>)</code> the probability the model gave to the real token i, having read the tokens before it</li>
+      <li><code class="fx">−(1/N) Σ log</code> the average negative log-probability per token: the cross-entropy loss of the model on this text</li>
+      <li><code class="fx">exp</code> turns that average back from a logarithm into a number of choices</li>
+    </ul>
     <div class="plain"><b>In plain words:</b> p(w<sub>i</sub> | w<sub>&lt;i</sub>) is the probability of token i given all tokens before it, and <b>N</b> is the number of tokens. Perplexity 1 means the model was always certain and right. Higher means more surprised.</div>
   </div>
-  <p><strong>By hand:</strong> a model predicts four tokens with probabilities 0.5, 0.25, 0.5 and 0.125. The mean log-probability is (−0.693 − 1.386 − 0.693 − 2.079)/4 = −1.213, so PPL = e<sup>1.213</sup> = <strong>3.36</strong>. The model is as uncertain as a fair choice among about 3.4 tokens.</p>
+  <p><strong>By hand:</strong> a model predicts four tokens with probabilities 0.5, 0.25, 0.5 and 0.125. The mean log-probability is <code class="fx">(−0.693 − 1.386 − 0.693 − 2.079)/4</code> = −1.213, so <code class="fx">PPL = e<sup>1.213</sup></code> = <strong>3.36</strong>. The model is as uncertain as a fair choice among about 3.4 tokens.</p>
   <p>
     <strong>What it tells you:</strong> how well a model fits a kind of text. It is useful for comparing checkpoints (saved versions) of the same model
     during pretraining or domain adaptation (<a href="../n06-fine-tuning/debugging-and-domain-adaptation.html">Debugging &amp; Domain Adaptation, N6.4</a>). It can also
@@ -515,6 +623,11 @@ print(round(perplexity(in_domain_texts), 2), round(perplexity(new_domain_texts),
   <div class="formula">
     <div class="math">distinct-n = |unique n-grams| / |n-grams|&nbsp;&nbsp; self-BLEU = mean<sub>i</sub> BLEU(y<sub>i</sub>, {y<sub>j</sub> : j ≠ i})</div>
     <div class="math">length ratio = |hyp| / |ref|&nbsp;&nbsp; compression ratio = |source| / |summary|&nbsp;&nbsp; repetition = 1 − distinct-n within one output</div>
+    <ul class="where">
+      <li><code class="fx">|unique n-grams|, |n-grams|</code> the number of different n-grams, and of all n-grams, in the set of outputs</li>
+      <li><code class="fx">BLEU(y<sub>i</sub>, {…})</code> the BLEU score of output i with all other outputs as its references</li>
+      <li><code class="fx">|hyp|, |ref|, |source|, |summary|</code> lengths in words</li>
+    </ul>
     <div class="plain">y<sub>i</sub> is one output and {y<sub>j</sub> : j ≠ i} is all the others. |hyp| is the length of the hypothesis in words.</div>
   </div>
   <ul>
@@ -530,8 +643,14 @@ print(round(perplexity(in_domain_texts), 2), round(perplexity(new_domain_texts),
   <div class="formula">
     <div class="math">Flesch Reading Ease = 206.835 − 1.015 · (words/sentences) − 84.6 · (syllables/words)</div>
     <div class="math">Flesch–Kincaid Grade = 0.39 · (words/sentences) + 11.8 · (syllables/words) − 15.59</div>
+    <ul class="where">
+      <li><code class="fx">words/sentences</code> the average sentence length in words</li>
+      <li><code class="fx">syllables/words</code> the average word length in syllables</li>
+      <li><code class="fx">206.835, 1.015, 84.6, …</code> fixed constants, fitted on English texts</li>
+    </ul>
+    <div class="plain"><b>In plain words:</b> both formulas use the same two averages. Longer sentences and longer words lower the Reading Ease score and raise the grade.</div>
   </div>
-  <p><strong>By hand:</strong> a text has 100 words, 5 sentences and 150 syllables. Flesch Reading Ease = 206.835 − 20.3 − 126.9 = <strong>59.6</strong>; plain English is roughly 60 to 70. The Flesch–Kincaid grade = 7.8 + 17.7 − 15.59 = <strong>9.9</strong>.</p>
+  <p><strong>By hand:</strong> a text has 100 words, 5 sentences and 150 syllables. Flesch Reading Ease = <code class="fx">206.835 − 20.3 − 126.9</code> = <strong>59.6</strong>; plain English is roughly 60 to 70. The Flesch–Kincaid grade = <code class="fx">7.8 + 17.7 − 15.59</code> = <strong>9.9</strong>.</p>
   <p><strong>Misleads when:</strong> used as a quality score, because short words in short sentences can still be wrong or rude. It also misleads on non-English text, and on text full of codes, URLs and lists.</p>
 
   <p>The first block implements the diversity checks as small functions; <code>ngrams</code> comes from the BLEU code. The second block collects all statistics for one test set.</p>
@@ -591,6 +710,13 @@ print({k: round(v, 3) for k, v in stats.items()})</code></pre>
   </ul>
   <div class="formula">
     <div class="math">consistency(summary) = min<sub>s ∈ sentences</sub> max<sub>c ∈ chunks</sub> P<sub>NLI</sub>(entail | c, s)</div>
+    <ul class="where">
+      <li><code class="fx">s</code> one sentence of the summary</li>
+      <li><code class="fx">c</code> one chunk of the source text</li>
+      <li><code class="fx">P<sub>NLI</sub>(entail | c, s)</code> the probability, from the NLI model, that chunk c supports sentence s</li>
+      <li><code class="fx">max<sub>c</sub></code> a sentence needs only one chunk that supports it, so take its best chunk</li>
+      <li><code class="fx">min<sub>s</sub></code> a summary is only as trustworthy as its weakest sentence, so take the worst sentence</li>
+    </ul>
     <div class="plain"><b>In plain words:</b> for each summary sentence s, find the source chunk c that supports it best. Then take the worst of these sentence scores. Use min when one unsupported sentence should fail the whole summary; use mean for a softer score. The RAGAS library applies the same idea to single claims, which an LLM extracts from the text (N7.5).</div>
   </div>
   <p><strong>By hand:</strong> a 3-sentence summary has best entailment scores 0.97, 0.91 and 0.12; the third sentence invents a refund amount. The mean is 0.67 and the min is <strong>0.12</strong>. The min flags the problem; the mean hides it.</p>
@@ -650,6 +776,11 @@ print(zs.score([ticket_text], [generated_summary])["scores"][0],
 
   <h3>Grammatical error correction: ERRANT F0.5 and GLEU</h3>
   <p>
+    Why score edits and not the corrected text? A corrected sentence is mostly a copy of the input. A system that changes
+    nothing already shares nearly all words with the reference, so an overlap metric scores it high. The edits are the part
+    the system actually decided. Comparing edits with the reference edits measures those decisions and nothing else.
+  </p>
+  <p>
     <strong>ERRANT</strong> (Bryant et al., 2017) is a tool that scores grammatical error correction (GEC). An edit is one change, such as "go → went". ERRANT finds the edits between source
     and hypothesis, and between source and reference. It classifies each edit (noun number, verb tense, spelling, and so on).
     Then it computes precision, recall and <strong>F0.5</strong> over edits. F0.5 weights precision twice as much as recall,
@@ -658,7 +789,7 @@ print(zs.score([ticket_text], [generated_summary])["scores"][0],
     penalizes n-grams kept from the source that the reference changed. Do not confuse it with Google-BLEU, which some
     libraries also call GLEU.
   </p>
-  <p><strong>By hand:</strong> the reference has 4 edits. The system makes 3 edits, and 2 of them match the reference. P = 2/3, R = 2/4, and F0.5 = 1.25 × 0.667 × 0.5 / (0.25 × 0.667 + 0.5) = <strong>0.625</strong>.</p>
+  <p><strong>By hand:</strong> the reference has 4 edits. The system makes 3 edits, and 2 of them match the reference. P = 2/3, R = 2/4, and F0.5 = <code class="fx">1.25 × 0.667 × 0.5 / (0.25 × 0.667 + 0.5)</code> = <strong>0.625</strong>.</p>
   <p><strong>Misleads when:</strong> the system makes a valid correction that differs from the single reference edit. That correction counts as both a false positive and a false negative.</p>
 
   <p>The Python code lists the edits in one sentence, each with its error type (R means "replaced"). The shell commands score a whole test set. M2 is a text file format that stores sentences with their edits.</p>
@@ -688,11 +819,23 @@ errant_compare -hyp hyp.m2 -ref ref.m2 -cat 2   # per error type</code></pre>
     undercounts correct queries that are written differently. For code, <strong>pass@k</strong> is the probability that at
     least one of k samples passes the unit tests. Chen et al. (2021) estimate it from n ≥ k samples, of which c pass. Their formula is correct on average (unbiased):
   </p>
+  <p>
+    Why a formula, when you could generate k samples and look whether one passes? That single draw is noisy. With k other
+    samples the result could flip. The better way is to generate n samples once, with n larger than k, and count the c that
+    pass. The formula then gives the average result over every possible way to pick k of the n samples.
+  </p>
   <div class="formula">
     <div class="math">pass@k = 1 − C(n − c, k) / C(n, k)</div>
+    <ul class="where">
+      <li><code class="fx">n</code> the number of samples generated for one problem</li>
+      <li><code class="fx">c</code> the number of those samples that pass the tests</li>
+      <li><code class="fx">k</code> the number of attempts the metric allows</li>
+      <li><code class="fx">C(n, k)</code> the number of ways to choose k samples from all n</li>
+      <li><code class="fx">C(n − c, k)</code> the number of ways to choose k samples from the n − c failing ones</li>
+    </ul>
     <div class="plain"><b>In plain words:</b> C(n, k) is the number of ways to choose k items from n. The fraction is the chance that all k chosen samples are failures. One minus that is the chance that at least one passes.</div>
   </div>
-  <p><strong>By hand:</strong> n = 10 samples, c = 3 pass. pass@1 = 0.30. pass@5 = 1 − C(7,5)/C(10,5) = 1 − 21/252 = <strong>0.917</strong>.</p>
+  <p><strong>By hand:</strong> n = 10 samples, c = 3 pass. pass@1 = 0.30. pass@5 = <code class="fx">1 − C(7,5)/C(10,5) = 1 − 21/252</code> = <strong>0.917</strong>.</p>
   <p><strong>Misleads when:</strong> the test database is tiny, so a wrong query happens to return the right rows; test with several versions of the data. It also misleads when unit tests are weak, or when you report pass@k with large k for a product that shows users one answer.</p>
 
   <p>The code runs both queries in read-only mode and compares the rows. It stops queries that run too long. The example shows the trap from above: a wrong query passes on a tiny database and fails when one more row is added. The last function is the pass@k formula.</p>

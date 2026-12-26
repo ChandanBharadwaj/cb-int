@@ -56,16 +56,51 @@
     </ul>
   </aside>
 
+  <h2>How the ideas on this page fit together</h2>
+
+  <p>
+    A model that writes text has one job: given the text so far, say which token comes next. Everything on this page follows
+    from that job.
+  </p>
+  <ol>
+    <li><strong>The mask</strong> makes the job honest. During training the whole text is in the input, so the model must be
+    stopped from reading the answer.</li>
+    <li><strong>Parallel training</strong> is what the mask buys. One pass over a text trains every position at once.</li>
+    <li><strong>The generation loop</strong> is the same job at run time. Now the next token does not exist yet, so the model
+    must produce it, add it to the text, and start again.</li>
+    <li><strong>Prefill and decode</strong> are the two speeds of that loop. They explain latency and prices.</li>
+  </ol>
+  <p>
+    Keep one sentence in mind as the running example: "the cat sat down". To train on it, the model predicts "cat" from "the",
+    "sat" from "the cat", and "down" from "the cat sat".
+  </p>
+
   <h2>The causal mask: hide all later tokens</h2>
 
   <p>
+    Think of a student who practices with a workbook that prints each answer next to its question. The student gets every
+    question right and learns nothing. An encoder that trains on next-token prediction is in the same position. The token it
+    must predict is in the input, one position to the right, and attention can read it.
+  </p>
+  <p>
+    You could avoid this by feeding the text in pieces: first "the", then "the cat", then "the cat sat". That works, but it
+    needs one pass per token. The mask reaches the same result in one pass. The whole text goes in, and each position is
+    blocked from reading anything to its right. "Causal" means that a token can depend only on what came before it, as an
+    effect depends only on earlier causes.
+  </p>
+  <p>
     In self-attention, every token compares its query with every token's key. The result is a grid
-    of scores (QKᵀ), and softmax turns each row into weights (<a href="self-attention-qkv.html">Self-Attention, M5.3</a>). The mask changes one step. Before the
+    of scores (<code class="fx">QKᵀ</code>), and softmax turns each row into weights (<a href="self-attention-qkv.html">Self-Attention, M5.3</a>). The mask changes one step. Before the
     softmax, <strong>set every score where a token would look at a later position to
-    −∞</strong> (minus infinity). Softmax computes e to the power of each score, and e^−∞ = 0. So those
+    −∞</strong> (minus infinity). Softmax computes e to the power of each score, and <code class="fx">e<sup>−∞</sup> = 0</code>. So those
     positions get a weight of exactly 0, and later
     tokens contribute nothing to the mix. Everything else stays the same: Q/K/V, heads,
     residuals, the Feed-Forward Network (FFN), and stacking.
+  </p>
+
+  <p>
+    The animation shows the score grid for "the cat sat down". Each row is a token that looks. Each column is a token that is
+    looked at. Watch the cells above the diagonal: those are the cells where a token looks at a later one.
   </p>
 
   <figure class="anim" id="fig-mask">
@@ -134,8 +169,17 @@
     });
   </script>
 
+  <p>
+    After the mask, the grid is a triangle. The first row has one open cell, the second has two, and the last row sees
+    the whole text. Each token still attends to itself.
+  </p>
+
   <h2>Encoder and decoder are the same block with a different mask</h2>
 
+  <p>
+    You might expect a model that writes to need a different design from a model that reads. It does not. The mask
+    changes which numbers enter the softmax, and nothing else in the block.
+  </p>
   <p>
     The mask is not a new layer, and it has nothing to learn. It is a fixed <strong>matrix of numbers
     added to the scores</strong>:
@@ -143,6 +187,14 @@
 
   <div class="formula">
     <div class="math">Attention = softmax((QKᵀ + M) / √d) · V,&nbsp;&nbsp; M[i,j] = −∞ if j &gt; i, else 0</div>
+    <ul class="where">
+      <li><code class="fx">QKᵀ</code> the score grid: row i, column j says how well token i's query matches token j's key</li>
+      <li><code class="fx">M</code> the mask, a grid of the same size, fixed and not learned</li>
+      <li><code class="fx">M[i,j]</code> the entry for "token i looks at token j"; <code class="fx">j &gt; i</code> means j comes later</li>
+      <li><code class="fx">√d</code> the usual scaling by the square root of the key length</li>
+      <li><code class="fx">softmax</code> turns each row of scores into weights that sum to 1</li>
+      <li><code class="fx">V</code> the value vectors that the weights mix</li>
+    </ul>
     <div class="plain">
       <b>In plain words:</b> compute the same score grid as always. M is a grid of the same size. It holds 0 where
       looking is allowed, and −∞ where token i would look at a later token j. Add M to the scores, then
@@ -175,6 +227,17 @@
   <h2>Training: predict the next token at every position at once</h2>
 
   <p>
+    Training a language model needs a huge number of exercises of the form "here is some text, what comes next?". Nobody has
+    to write these exercises. Any text already contains them: cut it at any point, and the next token is the answer. The open
+    question is how cheaply the model can work through them.
+  </p>
+  <p>
+    Without the mask, each cut needs its own pass, because each exercise shows a different amount of text. With the mask,
+    the output at position i has only seen tokens 1 to i. So the output at position i is already the model's answer to the
+    exercise "text cut after token i". One pass answers all the exercises of a text. For "the cat sat down", one pass gives
+    three predictions: "cat", "sat" and "down".
+  </p>
+  <p>
     The mask makes decoder pretraining efficient. With the mask in place,
     <strong>every position can be trained at the same time</strong>. Position 1
     predicts token 2, position 2 predicts token 3, and so on, all in <em>one forward
@@ -189,7 +252,31 @@
     often covers its data less than once (under one epoch, <a href="../m03-neural-nets/gradient-descent-training-loop.html">The Training Loop, M3.3</a>).
   </p>
 
+  <p>
+    The catch: this shortcut needs the full text in advance. During training it exists. When the model answers a user, it
+    does not, and the next section shows what changes.
+  </p>
+
   <h2>Generating text: predict one token, append it, repeat</h2>
+
+  <p>
+    A trained decoder gives one thing: for the text so far, a probability for every token in the vocabulary as the next
+    token. It has no way to output a sentence in one step. So text is produced with a loop around the model:
+  </p>
+  <ol>
+    <li>Run the model on the text so far.</li>
+    <li>Take the output of the last position and turn it into probabilities.</li>
+    <li>Pick one token from those probabilities.</li>
+    <li>Append the token to the text and go back to step 1.</li>
+  </ol>
+  <p>
+    The wrong first guess is that the model plans a whole answer and then prints it. It does not. It commits to one token at a
+    time and cannot take a token back. This kind of generation is called autoregressive: each output becomes part of the next input.
+  </p>
+  <p>
+    The animation runs the loop on the prompt "The capital of France". Watch how the input grows by one token per step, and
+    notice that every step runs the whole model again.
+  </p>
 
   <figure class="anim" id="fig-gen">
     <div class="fig-title">Animation · Generating text, token by token</div>
@@ -252,6 +339,10 @@
   </script>
 
   <p>
+    The loop ends in one of two ways. The model picks a special end-of-sequence token, or the text reaches a length limit.
+  </p>
+
+  <p>
     Training and generation differ in one important way. Training gives each position the <em>true</em> previous tokens. This is
     called teacher forcing. Generation gives the model its own previous outputs instead.
     So an early mistake can lead to more mistakes, in situations the model never saw in
@@ -262,6 +353,11 @@
 
   <h2>Prefill vs decode: reading is fast, writing is slow</h2>
 
+  <p>
+    A GPU is fast when it can do a lot of similar work at the same time. The prompt allows that, because every prompt token is
+    known up front. The answer does not allow it, because token 2 of the answer cannot be computed before token 1 is chosen.
+    The model and the hardware are the same in both cases. Only the dependency between the tokens differs.
+  </p>
   <p>
     Generating an answer has two phases, and they behave in opposite ways:
   </p>
@@ -290,6 +386,11 @@
     Reading is cheap and parallel. Writing is expensive, because it happens one token at a time. This is the most
     important performance fact about LLMs. <a href="../m07-compute-and-scale/inference-economics.html">Inference Costs (M7.5)</a> works out its cost, and <a href="../m11-llm-era/context-windows-and-kv-cache.html">Context Windows &amp; the KV Cache (M11.2)</a> shows the
     KV cache, which makes decode fast enough.
+  </p>
+
+  <p>
+    The animation puts both phases on one time axis, with illustrative timings. Compare the width of the single prefill bar
+    with the row of decode steps that follows it.
   </p>
 
   <figure class="anim" id="fig-prefill">
@@ -352,6 +453,12 @@
       });
     });
   </script>
+
+  <p>
+    In this example the prompt is five times longer than the answer, and the answer still takes about 99% of the time:
+    <code class="fx">200 × 30 ms = 6,000 ms</code> against 50 ms. So the two phases need different fixes. A shorter prompt
+    makes the first token arrive sooner. A shorter answer makes the whole call end sooner.
+  </p>
 
   <div class="realnum callout">
     <div class="co-head">Real numbers</div>
@@ -460,7 +567,7 @@ for _ in range(8):                                   # the animation's loop, in 
     </details>
     <details>
       <summary>Why is the causal mask applied before the softmax rather than zeroing attention weights after it?</summary>
-      <div><p>Adding −∞ to future scores before softmax makes those positions contribute e^−∞ = 0 <em>inside</em> the normalization. The remaining weights automatically sum to 1. Setting weights to 0 afterward causes three problems:</p><ul><li>Rows sum to less than 1. The output is no longer a weighted average and shrinks toward zero.</li><li>You need an extra step that rescales each row to sum to 1.</li><li>Without that step, later tokens still leak into the result. Softmax divides every weight by a total that includes the later scores, so the visible weights would change with tokens the model must not see.</li></ul><p>Adding a mask matrix is also practical. Masks for padding or for a limited window can be added at the same point. Fast implementations such as FlashAttention expect masks in this form.</p></div>
+      <div><p>Adding −∞ to future scores before softmax makes those positions contribute <code class="fx">e<sup>−∞</sup> = 0</code> <em>inside</em> the normalization. The remaining weights automatically sum to 1. Setting weights to 0 afterward causes three problems:</p><ul><li>Rows sum to less than 1. The output is no longer a weighted average and shrinks toward zero.</li><li>You need an extra step that rescales each row to sum to 1.</li><li>Without that step, later tokens still leak into the result. Softmax divides every weight by a total that includes the later scores, so the visible weights would change with tokens the model must not see.</li></ul><p>Adding a mask matrix is also practical. Masks for padding or for a limited window can be added at the same point. Fast implementations such as FlashAttention expect masks in this form.</p></div>
     </details>
     <details>
       <summary>You fine-tune a decoder and the causal mask is switched off by accident. What goes wrong, without any error message?</summary>

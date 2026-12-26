@@ -67,7 +67,37 @@
     </ul>
   </aside>
 
+  <h2>The idea: several detectors, tuned to miss little, then a controlled replacement</h2>
+
+  <p>
+    The task has two halves. Detection answers "which characters of this text are personal data?". Replacement answers "what
+    do I put there instead?". Both halves are harder than they look.
+  </p>
+  <p>
+    The usual first guess for detection is one list of regular expressions. That works for a card number, which has a fixed
+    layout. It fails for "Priya Sharma" or "22 Park Street", because a name or an address has no layout. A single NER model is
+    the opposite first guess. It reads names well, but it sometimes misses a card number that a pattern would always catch, and
+    it costs far more per message.
+  </p>
+  <p>
+    So the approach is to layer detectors that fail in different ways. Patterns with a check digit handle everything that has a
+    format. Models handle everything that needs reading. A message leaks only when every layer misses the same value. Because a
+    miss costs more than a false hit, each layer runs with settings that favor finding too much. This is the same reasoning as
+    a smoke detector: a false alarm is cheap, a missed fire is not.
+  </p>
+  <p>
+    For replacement, there is one question to ask first: does anyone need the real value back? If nobody does, as in a log,
+    remove it. If your own service does, as when an LLM drafts a reply to the customer, swap the value for a placeholder and
+    keep the mapping locked away. The rest of the page follows this order: detect, combine, replace, restore.
+  </p>
+
   <h2>Pipeline at a glance</h2>
+
+  <p>
+    The diagram follows one message from left to right. The second and third stages are the two detector layers. "Analyze"
+    merges their findings into one list of spans, and "Anonymize" replaces each span. The vault stage is needed only when the
+    values must come back later.
+  </p>
 
   <div class="flow" role="list" aria-label="PII detection and redaction pipeline">
     <div class="stage in" role="listitem">
@@ -109,6 +139,12 @@
 
   <h2>What counts, and why it matters</h2>
 
+  <p>
+    Before you detect anything, you need a list of what to detect. "Personal data" is wider than names and phone numbers. The
+    table groups it into five categories. The last column matters for the design: it says which layer, patterns or models, can
+    find each category.
+  </p>
+
   <table class="libs">
     <tr><th>Category</th><th>Examples</th><th>Detection difficulty</th></tr>
     <tr><td>Direct identifiers (PII)</td><td>Name, email, phone, postal address, national ids: the US Social Security Number (SSN), India's Aadhaar and Permanent Account Number (PAN), passport</td><td>Ids are easy with patterns. Names and addresses need models.</td></tr>
@@ -129,6 +165,12 @@
   <h2>Detect patterns: regex plus checksum validators</h2>
 
   <p>
+    A regex describes what a value looks like. It cannot tell whether the value is real. "Sixteen digits" matches a card
+    number, and it also matches an order number, a tracking code and a timestamp. If every 16-digit string is removed, the text
+    becomes useless. The designers of id numbers solved a related problem long ago, and this layer reuses their solution.
+  </p>
+
+  <p>
     Many id numbers have a fixed format and often a check digit: an extra digit calculated from the others. If someone mistypes the number, the
     calculation no longer fits. A regular expression (regex)
     finds candidates. A validator then repeats the calculation and rejects the ones that only look right. Each id type has its
@@ -142,6 +184,14 @@
     <li>PAN has a fixed letter-digit layout. Its fourth letter encodes the holder type.</li>
     <li>SSNs exclude known invalid ranges.</li>
   </ul>
+
+  <p>
+    Luhn shows how such a check works. Start from the right. Double every second digit, and if a doubled digit is above 9,
+    subtract 9. Add everything up. The number is valid when the sum is divisible by 10. Take the test card number
+    4111 1111 1111 1111. The doubled positions are the 4 and seven of the 1s: <code class="fx">8 + 7 × 2 = 22</code>. The other
+    eight 1s add <code class="fx">8</code>. The total is <code class="fx">22 + 8 = 30</code>, which is divisible by 10, so the
+    number passes. Change any single digit and the sum no longer ends in 0.
+  </p>
 
   <p>
     <code>python-stdnum</code> implements these validators for many countries. A checksum improves
@@ -199,6 +249,12 @@ print(pattern_pii("Card 4111 1111 1111 1111, PAN ABCPS1234K, ref 1234 5678 9012"
   <h2>Detect entities: NER and GLiNER PII models</h2>
 
   <p>
+    The pattern layer is blind to anything without a format. No regex separates "Priya Sharma" from "Park Street" or from
+    "Thank You". To decide that two words are a person's name, something has to read the sentence around them. That is the job
+    of a model. It looks at each piece of text in its context and returns the pieces that look like a given kind of entity.
+  </p>
+
+  <p>
     Names, addresses and free-text identifiers have no checksum. General NER models find PERSON,
     LOCATION and ORG (organization) reasonably well on clean, well-written text. Examples are spaCy's
     <code>en_core_web_lg</code> and transformer token classifiers. GLiNER models trained on PII take
@@ -210,6 +266,11 @@ print(pattern_pii("Card 4111 1111 1111 1111, PAN ABCPS1234K, ref 1234 5678 9012"
     <li><code>nvidia/gliner-PII</code> (NVIDIA Open Model License)</li>
     <li>Fastino's GLiNER2 privacy checkpoints</li>
   </ul>
+
+  <p>
+    A GLiNER model has one practical advantage here. You name the entity types in plain words when you call it, so adding
+    "passport number" needs a new label, not new training.
+  </p>
 
   <p>
     Each result has a confidence score. Accept even low scores here (a low threshold), so that few entities are missed (high recall). The
@@ -238,6 +299,13 @@ for e in pii_model.predict_entities(text, PII_LABELS, threshold=0.3):   # low th
   <h2>Analyze: Microsoft Presidio</h2>
 
   <p>
+    You now have two layers that each return findings in their own format, and they overlap. The pattern layer and the model
+    may both report the phone number, with different boundaries and different scores. Someone must merge these findings,
+    resolve the overlaps, and decide which ones are certain enough to act on. You could write that code yourself. Presidio
+    already contains it, together with ready-made detectors for many id types.
+  </p>
+
+  <p>
     Presidio splits the job in two packages. <code>presidio-analyzer</code> finds the PII, and
     <code>presidio-anonymizer</code> replaces it.
     The <code>AnalyzerEngine</code> runs a list of detectors, called <em>recognizers</em>. There are two main kinds:
@@ -249,6 +317,12 @@ for e in pii_model.predict_entities(text, PII_LABELS, threshold=0.3):   # low th
     <li><strong>Model recognizers</strong> use a Natural Language Processing (NLP) model: spaCy, a transformers model, or GLiNER through
     <code>GLiNERRecognizer</code>.</li>
   </ul>
+
+  <p>
+    Every finding carries a score between 0 and 1, and the score is how the layers are combined. A pattern match starts with
+    a modest score, because a pattern alone proves little. A passed check digit raises it to the maximum. A context word
+    nearby raises it too. You then set one threshold, and everything above it is treated as PII.
+  </p>
 
   <p>
     The analyzer returns <code>RecognizerResult</code> objects with the
@@ -320,9 +394,24 @@ clinical_analyzer = AnalyzerEngine(nlp_engine=engine, supported_languages=["en"]
   <p>
     The example uses a check digit of the "mod-11" kind.
     Multiply the first six digits by 7, 6, 5, 4, 3 and 2, add the results, and take the remainder after dividing by 11.
-    For 123456 the sum is 7 + 12 + 15 + 16 + 15 + 12 = 77, and 77 divided by 11 leaves 0.
+    For 123456 the sum is <code class="fx">7 + 12 + 15 + 16 + 15 + 12 = 77</code>, and 77 divided by 11 leaves 0.
     So CUS-1234560 is valid, and CUS-1234567 is rejected.
   </p>
+
+  <div class="formula">
+    <div class="math">check = (7·d₁ + 6·d₂ + 5·d₃ + 4·d₄ + 3·d₅ + 2·d₆) mod 11 mod 10</div>
+    <ul class="where">
+      <li><code class="fx">d₁ … d₆</code> the first six digits of the id, from left to right</li>
+      <li><code class="fx">7, 6, … 2</code> the weights; each position has its own, so swapping two digits changes the sum</li>
+      <li><code class="fx">mod 11</code> the remainder after dividing by 11, a number from 0 to 10</li>
+      <li><code class="fx">mod 10</code> turns a remainder of 10 into 0, so the check always fits in one digit</li>
+      <li><code class="fx">check</code> must equal the seventh digit of the id</li>
+    </ul>
+    <div class="plain">
+      <b>In plain words:</b> multiply each digit by its weight, add the products, and keep the remainder. Example for 123456:
+      the sum is 77, 77 mod 11 = 0, and 0 mod 10 = 0. The seventh digit must be 0.
+    </div>
+  </div>
 
 <pre><code>from presidio_analyzer import Pattern, PatternRecognizer
 
@@ -352,7 +441,18 @@ analyzer.registry.add_recognizer(projects)</code></pre>
   <h2>Anonymize: operators</h2>
 
   <p>
+    Detection gives you a list of spans. What you put in their place depends on who reads the text next. A log reader needs
+    nothing. An analyst needs to count customers without knowing who they are. A model in training needs text that still
+    reads naturally. One replacement rule cannot serve all three, so the replacement is configurable per entity type.
+  </p>
+
+  <p>
     An operator is what you do with a value after you find it. You can choose a different one for each entity type:
+  </p>
+
+  <p>
+    Read the table with two questions in mind. Can the original value be recovered? Do two occurrences of the same value still
+    look the same afterwards? The second property is what lets you join or count records by person.
   </p>
 
   <table class="libs">
@@ -405,6 +505,14 @@ back = DeanonymizeEngine().deanonymize(text=res.text, entities=pan_items,
   <h2>Vault: hide values from an LLM and restore them later</h2>
 
   <p>
+    Plain redaction is a one-way street. That is a problem when the output must contain the real values again. A drafted
+    reply that starts "Dear &lt;PERSON&gt;" cannot be sent to the customer. If the text has two people in it, a single
+    <code>&lt;PERSON&gt;</code> label also hides who did what. The solution is a coat-check ticket: hand over the value, get a
+    numbered ticket, and exchange the ticket for the value on the way out. The ticket is the placeholder, and the vault is the
+    cloakroom.
+  </p>
+
+  <p>
     Sometimes a third-party LLM must summarize or answer a ticket without seeing the customer's data.
     Replace each entity with a typed placeholder, such as <code>&lt;PERSON_1&gt;</code>. Keep the
     list of placeholders and real values in an encrypted store, the vault. Each vault entry has a short time to live (TTL),
@@ -417,6 +525,11 @@ back = DeanonymizeEngine().deanonymize(text=res.text, entities=pan_items,
     <li><strong>Consistency.</strong> The same value gets the same placeholder throughout the document, and across a conversation if needed. The model can then tell that <code>&lt;PERSON_1&gt;</code> in line 1 and line 9 is one person.</li>
     <li><strong>Safe restore.</strong> Each placeholder must lead back to exactly one value, and the model must copy it without changes. Check the answer, and flag any placeholder that is not in the vault.</li>
   </ul>
+
+  <p>
+    The diagram shows the round trip. Watch where the real values are. They exist in your service at the start and at the
+    end, and in the encrypted vault in between. The LLM in the fourth stage only ever sees placeholders.
+  </p>
 
   <div class="flow-title">Redact → LLM → de-redact round trip</div>
   <div class="flow" role="list" aria-label="Pseudonymization round trip through a third-party LLM">
@@ -451,6 +564,12 @@ back = DeanonymizeEngine().deanonymize(text=res.text, entities=pan_items,
       <span class="st-note">answer with real values</span>
     </div>
   </div>
+
+  <p>
+    The class below implements both directions. <code>redact()</code> assigns the placeholders and stores the encrypted map.
+    <code>restore()</code> loads the map, puts the values back, and returns any placeholder it does not know. The second code
+    block uses the class around one LLM call.
+  </p>
 
 <pre><code>import json
 import re
@@ -566,6 +685,11 @@ logging.getLogger("app").addHandler(handler)</code></pre>
   <h2>Streaming redaction</h2>
 
   <p>
+    All code so far saw the complete text before it decided anything. A streamed answer breaks that assumption, because you
+    must decide what to send before the rest of the text exists.
+  </p>
+
+  <p>
     Streaming means sending an LLM's answer in small pieces (chunks) while it is being written. A phone number can then arrive split across two
     chunks, and neither half looks like a phone number.
   </p>
@@ -607,6 +731,12 @@ def stream_redact(chunks: Iterable[str]) -&gt; Iterator[str]:
   <h2>Multilingual and code-mixed text</h2>
 
   <p>
+    Both layers carry hidden assumptions about language. A pattern for digits may match only the ASCII digits 0 to 9. A NER
+    model learned what names look like from its training texts, which are mostly well-formed sentences in one language. Real
+    traffic breaks both assumptions.
+  </p>
+
+  <p>
     Indian support traffic mixes English, Hindi in Devanagari script and romanized Hindi ("mera
     number 98765 43210 hai"). Mixing languages in one message is called code-mixing. English NER
     models miss Hindi names written in Latin letters. Automatic language detection often fails on mixed sentences,
@@ -639,6 +769,12 @@ print(pii_model.predict_entities(msg, ["person", "phone number"], threshold=0.3)
   <h2>Evaluate recall first</h2>
 
   <p>
+    A redaction system that looks fine on a few examples can still leak one message in fifty. You only see that by counting
+    against texts where the correct answer is known. Two measures are in play. Recall asks how much of the real PII was found.
+    Precision asks how much of what was removed was really PII. The introduction explained why recall comes first here.
+  </p>
+
+  <p>
     The most important question is how much PII gets through. Build a gold set: texts in which people have marked every piece of PII. Include messy cases: names in email signatures, numbers split by spaces, ids in URLs.
     Report two numbers:
   </p>
@@ -653,6 +789,38 @@ print(pii_model.predict_entities(msg, ["person", "phone number"], threshold=0.3)
     but not for typed recall. Track precision too, because text with too much removed is
     useless for the next step. Precision is the share of redactions that were really PII. Still, choose thresholds for a recall target. Or choose the threshold with the best F2, a score that combines both but weights
     recall twice as much as precision. See the lesson on extraction metrics (<a href="../n07-evaluation/extraction-metrics.html">N7.3</a>).
+  </p>
+
+  <div class="formula">
+    <div class="math">recall(type) = found gold spans of that type / all gold spans of that type</div>
+    <div class="math">leak rate = uncovered gold PII characters / all gold PII characters</div>
+    <ul class="where">
+      <li><code class="fx">gold span</code> a piece of PII that a person marked in the test text</li>
+      <li><code class="fx">found</code> some predicted span of the same type overlaps the gold span</li>
+      <li><code class="fx">uncovered</code> a character inside a gold span that no redaction covers, whatever its type</li>
+    </ul>
+    <div class="plain">
+      <b>In plain words:</b> recall counts spans, the leak rate counts characters. Example (illustrative): 97 of 100 gold phone
+      numbers found gives a recall of 0.97. If the gold PII adds up to 2,000 characters and 40 stay visible, the leak rate is
+      40 / 2,000 = 0.02.
+    </div>
+  </div>
+
+  <div class="formula">
+    <div class="math">F2 = 5 × P × R / (4 × P + R)</div>
+    <ul class="where">
+      <li><code class="fx">P</code> precision, the share of redactions that were really PII</li>
+      <li><code class="fx">R</code> recall, the share of real PII that was found</li>
+    </ul>
+    <div class="plain">
+      <b>In plain words:</b> one score from both numbers, pulled toward recall. Example: P = 0.60 and R = 0.95 give
+      5 × 0.60 × 0.95 / (4 × 0.60 + 0.95) = 2.85 / 3.35 ≈ 0.85. Swap the two values and F2 drops to about 0.65, because low
+      recall is punished harder.
+    </div>
+  </div>
+
+  <p>
+    The code computes typed recall and the leak rate. The example has one text, in which the detector found only part of the name.
   </p>
 
 <pre data-run><code>from collections import defaultdict
@@ -693,6 +861,11 @@ print(pii_recall(gold, pred, texts))
   <h2>Audit logging</h2>
 
   <p>
+    Redaction removes the evidence of what it did. After the fact, nobody can tell from the safe text what was in the original,
+    or whether a detector ran at all. An audit record keeps that evidence without keeping the personal data itself.
+  </p>
+
+  <p>
     For each redaction, record the document id, entity type, recognizer, score, operator and pipeline version. Never log the raw value. To prove later which value was present, log a hash made with a secret
     key (HMAC, Hash-based Message Authentication Code). Audit records answer the question "did
     we send this customer's data to the vendor?". They also let you re-run detection when a
@@ -722,6 +895,11 @@ print(pii_recall(gold, pred, texts))
   </table>
 
   <h2>In production</h2>
+
+  <p>
+    A PII filter is a safety control, so it must hold when something goes wrong: a slow model, a lost key, a new input format.
+    The points below cover where it runs, what it costs, and how you notice that it got worse.
+  </p>
 
   <ul>
     <li><strong>Latency (illustrative).</strong> The pattern layer costs microseconds. Presidio with spaCy <code>lg</code> adds a few to tens of milliseconds per short message on a CPU (central processor). A GLiNER recognizer adds roughly one model run per piece of text. It splits long transcripts into pieces by itself.</li>

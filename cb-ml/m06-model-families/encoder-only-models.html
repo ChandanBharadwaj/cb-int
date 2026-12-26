@@ -74,7 +74,41 @@
     </ul>
   </aside>
 
+  <h2>The idea: read once, then answer from a fixed set</h2>
+
+  <p>
+    Many text tasks do not ask for new text. A support ticket needs one of four queue names. A contract needs its dates and
+    amounts marked. A search needs a number that says how well a document matches a query. In all of these, the possible
+    answers are known before the text arrives. Only the choice is open.
+  </p>
+  <p>
+    A model that writes text is a poor fit for such a task. It must produce the answer token by token, and each token is one
+    more run of the model. It may also write something outside the allowed set, such as a fifth queue name. And you get words back,
+    not a score that you can compare with a cut-off.
+  </p>
+  <p>
+    An encoder works in a different way. Think of a reviewer who reads the whole document first and then fills in a form.
+    The reading step is the encoder. It runs once and gives every token a vector that already reflects the full text around it.
+    The form is the head: a small layer with one output per allowed answer. The model cannot answer outside the form, because the
+    form has no field for anything else.
+  </p>
+  <p>
+    Bidirectional reading is what makes these vectors good. Take the word "charge" in "charge my card twice" and in "charge the battery".
+    The words to the right decide the meaning. An encoder sees them. A model that reads only left to right must decide the vector for
+    "charge" before it has seen them.
+  </p>
+  <p>
+    A common wrong first guess is that a different task needs a different model. It does not. The same encoder body serves
+    all tasks on this page. Only two small things change per task: which vectors the head reads, and how its raw scores become an answer.
+    The page follows that split. First it lists the encoder bodies. Then it shows the heads. Then it covers cost and how to choose.
+  </p>
+
   <h2>Pipeline at a glance</h2>
+
+  <p>
+    The five boxes below are the steps that every encoder task runs, from left to right. The middle box, "Pool / select",
+    is the step that differs most between tasks. A label for the whole text needs one vector. A tag per token needs all of them.
+  </p>
 
   <div class="flow" role="list" aria-label="Encoder-only inference pipeline">
     <div class="stage in" role="listitem">
@@ -126,6 +160,14 @@
   <h2>The main models, and what each one changed</h2>
 
   <p>
+    The list of encoder names is long, and it looks as if each name were a new invention. It is not. BERT fixed the design in 2018.
+    The original BERT then turned out to have three practical limits. It was trained less than it could have been. It was too slow
+    for some services. And it stopped at 512 tokens. Almost every later model removes one of these limits and keeps the rest.
+  </p>
+  <p>
+    So read the table below as a list of fixes, not as ten separate designs. The last column says which limit each model removed.
+  </p>
+  <p>
     Every model below has the same basic shape: a stack of transformer encoder blocks. Each was pretrained on
     a task that needs no labels, such as guessing hidden words (the objective). Three things changed between generations:
   </p>
@@ -162,6 +204,17 @@
 
   <h3>Multilingual encoders</h3>
 
+  <p>
+    The models above were trained mostly on English text. An English model splits a Hindi or Polish sentence into many tiny
+    pieces, and it never learned what those pieces mean. A multilingual encoder solves this with one shared vocabulary and one set
+    of weights, trained on text in many languages at once. You do not need one model per language.
+  </p>
+  <p>
+    This has a useful side effect. Words with the same meaning in different languages end up with similar vectors.
+    So a classifier that you fine-tune on English examples often works on other languages too, with lower accuracy (cross-lingual transfer).
+    The price is size: the vocabulary is far larger, so the models are bigger than their English counterparts.
+  </p>
+
   <table class="libs">
     <tr><th>Model</th><th>Year</th><th>Sizes</th><th>Languages</th><th>Max tokens</th><th>Notes</th></tr>
     <tr><td>mBERT</td><td>2018</td><td>178M</td><td>104</td><td>512</td><td>Multilingual BERT. A historical baseline. XLM-R scores higher on almost every multilingual benchmark.</td></tr>
@@ -194,6 +247,12 @@
   <h3>Long-context options</h3>
 
   <p>
+    Every encoder has a maximum input length. The limit comes from how the model stores positions and from cost.
+    Each token looks at every other token, so the work grows with the square of the length:
+    <code class="fx">cost ∝ n²</code>, where n is the number of tokens. An input that is 4 times longer needs about
+    <code class="fx">4² = 16</code> times the attention work.
+  </p>
+  <p>
     BERT-era models stop at 512 tokens. The tokenizer drops everything after that without an error. For
     longer inputs you have three options:
   </p>
@@ -210,6 +269,17 @@
   <h2>What encoders are for: which head, which Auto class</h2>
 
   <p>
+    The encoder gives you a table of numbers: one row per token, and a few hundred columns per row. That table is not an answer.
+    A ticket router needs one label. A name finder needs one tag per word. A search needs one vector. Something must turn the table
+    into the shape that the task needs. That part is the head.
+  </p>
+  <p>
+    A head answers two questions. Which rows does it read: one summary row, the average of all rows, or every row?
+    And how many numbers does it output per row it reads: one per label, one per tag, or a single score? The head is tiny
+    compared with the encoder. For a classifier with 4 labels on a 768-wide encoder it is about
+    <code class="fx">768 × 4 + 4 = 3,076</code> weights, next to more than 100 million in the body.
+  </p>
+  <p>
     The same encoder body (the backbone) works for every task. Only the head changes. In the
     <code>transformers</code> library, you choose the head by choosing an Auto class. The class loads the
     encoder by name and puts the right head on top. Some heads read the vector of
@@ -219,9 +289,47 @@
     post-process.
   </p>
   <p>
+    Logits are not probabilities. They can be negative, and they do not add up to anything fixed. You cannot compare a logit
+    with a cut-off such as 0.5. So the last step converts them. Which conversion is right depends on whether the labels
+    compete with each other.
+  </p>
+  <p>
     Post-processing depends on the question you ask. Take the logits 2.0, 1.0 and -1.0 for three labels.
     If exactly one label is right, softmax turns them into probabilities that add up to 1.
     If several labels can be right at once, sigmoid turns each one into its own probability:
+  </p>
+
+  <div class="formula">
+    <div class="math">softmax: P(i) = e<sup>zᵢ</sup> / Σⱼ e<sup>zⱼ</sup></div>
+    <ul class="where">
+      <li><code class="fx">P(i)</code> the probability of label i</li>
+      <li><code class="fx">zᵢ</code> the logit of label i</li>
+      <li><code class="fx">e</code> the constant 2.718…; <code class="fx">e<sup>zᵢ</sup></code> is always positive</li>
+      <li><code class="fx">Σⱼ</code> "add up over all labels j"</li>
+    </ul>
+    <div class="plain">
+      <b>In plain words:</b> make every score positive, then give each label its share of the total. The shares add up to 1,
+      so a higher share for one label means a lower share for the others. Example with the logits 2.0, 1.0 and −1.0:
+      e² ≈ 7.39, e¹ ≈ 2.72 and e⁻¹ ≈ 0.37. The total is 10.48, so "billing" gets 7.39 / 10.48 ≈ 0.71.
+      <a href="../m03-neural-nets/softmax-and-cross-entropy.html">Softmax &amp; Cross-Entropy (M3.2)</a> explains it in full.
+    </div>
+  </div>
+
+  <div class="formula">
+    <div class="math">sigmoid: P(i) = 1 / (1 + e<sup>−zᵢ</sup>)</div>
+    <ul class="where">
+      <li><code class="fx">P(i)</code> the probability that label i applies, between 0 and 1</li>
+      <li><code class="fx">zᵢ</code> the logit of label i; no other label appears in the formula</li>
+    </ul>
+    <div class="plain">
+      <b>In plain words:</b> each label gets its own yes-or-no probability, and the labels do not share a total.
+      A logit of 0 gives 0.5, a positive logit gives more, and a negative logit gives less. Example: for the logit 2.0,
+      e⁻² ≈ 0.135, so P = 1 / 1.135 ≈ 0.88.
+    </div>
+  </div>
+
+  <p>
+    The code runs both conversions on the same three logits. Compare the two output rows: the first adds up to 1, the second does not.
   </p>
 
 <pre data-run><code>import numpy as np
@@ -236,6 +344,10 @@ print("several labels:", sigmoid.round(2))
 
   <p>
     With softmax, "billing" wins. With sigmoid and a cut-off of 0.5, the text gets both "billing" and "refund".
+  </p>
+  <p>
+    The table below lists the common tasks. Read each row as the two answers from above: the column "Head reads" says which
+    vectors the head takes, and "Output" says what it returns. The Auto class is the name that loads this combination.
   </p>
 
   <table class="libs">
@@ -304,6 +416,15 @@ print(ents("Priya Shah emailed Acme Ltd from Leeds"))
   <h3>Extractive QA: start and end logits</h3>
 
   <p>
+    In extractive question answering, the answer is a piece of a text that you give the model together with the question.
+    The model does not write the answer. It points at it. This looks hard to express as a fixed set of outputs, because
+    a text of n tokens has many possible pieces, and the number changes with every text.
+  </p>
+  <p>
+    The trick is that a piece of text is fully described by two positions: where it starts and where it ends. So the head
+    does not score pieces. It scores positions, and the number of positions always equals the number of tokens.
+  </p>
+  <p>
     The QA head scores every token twice: once as a possible answer start and once as a possible answer
     end. The answer is the text between the best start and the best end. The end must not come before the start.
     So good code scores pairs instead of picking the two maxima separately. A small example with five tokens:
@@ -347,6 +468,12 @@ print(tok.decode(enc["input_ids"][0][start:end + 1]))   # 49.99 GBP
   <h3>Embeddings and re-ranking from the same family</h3>
 
   <p>
+    Search asks a different kind of question: which of my documents fit this query? There are two ways to use an encoder for it.
+    You can turn each text into one vector on its own and compare the vectors afterward. Or you can give the model the query and one
+    document together and let it output a match score. The first way is fast, because the document vectors are computed in advance.
+    The second is more accurate, because the model sees which words of the query meet which words of the document.
+  </p>
+  <p>
     An embedding model is an encoder plus pooling, trained with a contrastive loss. Contrastive training
     pulls matching texts together and pushes unrelated texts apart. A cross-encoder re-ranker is an encoder
     with a head that outputs a single number. It reads a query and a document together, and the number says how
@@ -384,6 +511,13 @@ with torch.inference_mode():
   <h2>Sizes and latency</h2>
 
   <p>
+    You need two numbers before you choose a model: how much memory it takes, and how long one request takes.
+    Memory follows from the parameter count. Each parameter stored as a 32-bit float takes 4 bytes, so
+    <code class="fx">size ≈ parameters × 4 bytes</code>. For BERT-base that is
+    <code class="fx">110M × 4 bytes = 440 MB</code>. Latency has no such formula. It depends on how many layers the input passes through,
+    how wide they are, and how many tokens the input has.
+  </p>
+  <p>
     Encoders are small. Latency depends far more on sequence length, batch size, runtime and hardware than
     on the model name. The table gives orders of magnitude for one request of about 128 tokens. One column is for a
     central processing unit (CPU) with ONNX Runtime, a fast engine for models saved in the Open Neural
@@ -412,7 +546,12 @@ with torch.inference_mode():
   </div>
 
   <p>
+    A table like this can only tell you which size class to try first. Your texts, your hardware and your runtime decide
+    the real number, so measure it. Measure the slow requests too, not only the typical one. A user who waits notices the slow ones.
+  </p>
+  <p>
     The code converts a model to ONNX and times 200 requests. It prints the median (p50) and the slow end (p95).
+    The median is the time that half of the requests stay under. The p95 is the time that 95% stay under.
   </p>
 
 <pre><code>import time
@@ -440,6 +579,13 @@ print(f"p50={np.percentile(times, 50):.1f} ms  p95={np.percentile(times, 95):.1f
 
   <h2>How to choose an encoder</h2>
 
+  <p>
+    Choosing by name or by a public ranking does not work well here. Rankings are mostly measured on English, on short texts
+    and on general topics. Your task may differ in each of these points. So choose by removing models that cannot do the job at all.
+    Start with the hard limits: the shape of the answer, the language and the input length. A model that fails one of them
+    is out, however good its scores are. Domain and latency come after, because you can often fix those with training
+    or with a smaller copy of the model.
+  </p>
   <p>
     Go through the boxes from left to right. Each one removes some models. At the end you have two or three
     candidates. Test those on your gold set, a set of examples with hand-checked labels.
@@ -488,6 +634,12 @@ print(f"p50={np.percentile(times, 50):.1f} ms  p95={np.percentile(times, 95):.1f
 
   <h2>Why encoders are still so common in production</h2>
 
+  <p>
+    It is fair to ask why this family still matters. An LLM can classify a ticket from a prompt, with no training at all.
+    The answer is in how the two kinds of model do their work. An encoder reads the text once and its head outputs all label scores
+    in the same pass. An LLM also reads the text, and then runs again for every token of its answer. It is also many times larger.
+    For a task with a fixed set of answers, that extra work buys nothing once you have labeled examples.
+  </p>
   <p>
     BERT-family checkpoints remain among the most downloaded models on the Hugging Face Hub. That is still
     true years after large language models (LLMs) arrived. When the answer comes from a fixed set, encoders are better at most

@@ -58,6 +58,7 @@
     <nav class="toc" aria-label="On this page">
       <div class="toc__title">On this page</div>
       <ol>
+        <li><a href="#fit">How the parts of an agent fit together</a></li>
         <li><a href="#loop">The agent loop in short, and when to use it</a></li>
         <li><a href="#tools">Tool design</a></li>
         <li><a href="#memory">Memory</a></li>
@@ -79,6 +80,31 @@
       </ul>
     </aside>
 
+    <h2 id="fit">How the parts of an agent fit together</h2>
+    <p>
+      One LLM call turns a text into another text, and then it stops. Two things are missing for real work.
+      The model cannot look anything up or change anything: it cannot read an order, check a price or send an email.
+      It also cannot react to what it finds, because it gets no second turn.
+    </p>
+    <p>
+      An agent adds both with ordinary code around the model. Tools give the model a way to ask for facts and actions.
+      A loop gives it another turn after each result. The model stays the same. What changes is the program around it.
+    </p>
+    <p>
+      Think of a capable new colleague who sits in a room without a computer. They can only pass notes under the door.
+      You read each note, do what it asks if it is allowed, and pass the result back.
+      The comparison has one limit: this colleague forgets everything between two notes, so each note you pass back must contain the whole history.
+      Every section of this page is about one part of that arrangement:
+    </p>
+    <ul>
+      <li><strong>The loop</strong>: who decides the next step, and when that freedom is worth its cost.</li>
+      <li><strong>Tools</strong>: what the model may ask for, and what your code checks before it acts.</li>
+      <li><strong>Memory</strong>: how facts from earlier steps and earlier conversations get back into the prompt.</li>
+      <li><strong>Patterns</strong>: how to organize the loop, with one agent or several.</li>
+      <li><strong>MCP</strong>: a shared way to connect tools, so that you do not rewrite each connection.</li>
+      <li><strong>Evaluation and guardrails</strong>: how you find out whether the agent works, and how you limit the damage when it does not.</li>
+    </ul>
+
     <h2 id="loop">The agent loop in short, and when to use it</h2>
     <p>
       A short recap. The most common pattern is <strong><a href="../glossary.html#react">ReAct</a></strong> (<em>Reason + Act</em>).
@@ -92,6 +118,16 @@
       Nobody programmed the order of these steps: the model chose the second tool because of the first result.
     </p>
     <p>
+      This freedom is the reason to use an agent, and it is also the price. In a normal program, you can read the code and say which steps will run.
+      In an agent, the path exists only after the run. Two runs on the same question can take different paths.
+      So an agent is harder to test, and its cost per task is harder to predict.
+    </p>
+    <p>
+      A useful test: can you write down the steps before you see the input? If yes, write them as code. You only need the model to choose
+      the steps when the right next step depends on a result that nobody can know in advance.
+      The three cases below go from the least freedom to the most.
+    </p>
+    <p>
       Do you need this loop at all? Often not:
     </p>
     <div class="ig" role="group" aria-label="Which design to use: one call, a fixed workflow, or an agent">
@@ -103,12 +139,45 @@
       </ul>
     </div>
     <p>
+      Notice that the middle case still uses an LLM. A workflow can call a model inside a step, for example to read the invoice.
+      The difference is who holds the control flow: your code in a workflow, the model in an agent.
+    </p>
+    <p>
       The loop also has a cost that is easy to miss. The model remembers nothing between calls, so every step sends the whole conversation again. Say the first call has 2,000 input tokens, and each step adds 500 tokens of requests and
-      results. Ten steps then send 2,000 + 2,500 + … + 6,500 = 42,500 input tokens, not 6,500. <a href="context-engineering.html">Context Engineering for Agents (A1.4)</a> shows how to keep this under control.
+      results. Ten steps then send <code class="fx">2,000 + 2,500 + … + 6,500 = 42,500</code> input tokens, not 6,500. <a href="context-engineering.html">Context Engineering for Agents (A1.4)</a> shows how to keep this under control.
+    </p>
+    <p>
+      The usual wrong guess is that a task costs what the last call costs. It costs the sum of all calls, because you pay for every token each time it is sent:
+    </p>
+    <div class="formula">
+      <div class="math">input(k) = first + (k − 1) × added</div>
+      <ul class="where">
+        <li><code class="fx">input(k)</code> the input tokens that step k sends</li>
+        <li><code class="fx">first</code> the input tokens of the first call: system prompt, tool descriptions and the question</li>
+        <li><code class="fx">added</code> the tokens that each step adds: one request and one result</li>
+      </ul>
+      <div class="plain">
+        <b>In plain words:</b> every step sends the first prompt again, plus everything the earlier steps added.
+        Example with the numbers above: step 1 sends 2,000 tokens, step 2 sends 2,000 + 500 = 2,500, and step 10 sends 2,000 + 9 × 500 = 6,500.
+        The task pays for all ten: the average step sends 4,250 tokens, and 10 × 4,250 = 42,500.
+      </div>
+    </div>
+    <p>
+      Each call grows in a straight line, so the total grows roughly with the square of the number of steps. Twice as many steps cost more than twice as much.
+      This is one more reason to keep runs short.
     </p>
 
     <!-- ===== Tools ===== -->
     <h2 id="tools">Tool design</h2>
+    <p>
+      The loop is only as good as what the model can ask for. Here the model is in an unusual position. It cannot read your source code, try a function
+      to see what happens, or ask a colleague. All it has is a short text about each tool, and that text is part of the prompt.
+      It must pick the right tool and fill in the arguments from that text alone.
+    </p>
+    <p>
+      So designing a tool is closer to writing an API for a stranger than to writing an internal helper. The stranger is fast and well read,
+      but takes your description literally and sometimes makes mistakes. Your code must expect both.
+    </p>
     <p>
       A <strong>tool</strong> is a function you describe to the model with a name, a description, and a JSON schema of its arguments.
       The model does not run code. It writes a request, and <strong>your code</strong> runs the function and adds the result to the conversation.
@@ -119,7 +188,8 @@
       The <a href="#code">code at the end of this page</a> has these checks.
     </p>
     <p>
-      The model chooses a tool only from its description, so the description matters as much as the code. Rules that help:
+      The model chooses a tool only from its description, so the description matters as much as the code.
+      Everything a tool returns also lands in the prompt, where it costs tokens on every later step and can hide the one fact that matters. Rules that help:
     </p>
     <ul>
       <li><strong>Say when to use it.</strong> “Get one order by its number. Use find_orders if you only have the customer’s name” is better than “Order API”.</li>
@@ -139,6 +209,15 @@
     <h2 id="memory">Memory</h2>
     <p>
       The model keeps no state between calls. All it knows about the task is what your code sends. So “memory” means storing text somewhere and putting the right part back into the prompt. Three kinds are useful to tell apart:
+    </p>
+    <p>
+      A common wrong guess is that the model learns from its conversations. It does not. Its weights (the numbers that training set) stay fixed while you use it.
+      If a customer told the agent something yesterday, the model knows it today only if your code wrote it down and sends it again.
+    </p>
+    <p>
+      That turns memory into two ordinary engineering questions. What do you save, and where? And which saved text do you load into this prompt?
+      The second question is the harder one, because the prompt has limited room and every loaded token costs money.
+      The table sorts memory by how long the text must live. Read the last column as the answer to "where does my code keep it?".
     </p>
     <div class="tablewrap">
       <table>
@@ -162,6 +241,16 @@
 
     <!-- ===== Patterns ===== -->
     <h2 id="patterns">Patterns &amp; multi-agent</h2>
+    <p>
+      A pattern is a way to organize the loop: when the model plans, who checks the work, and how many separate conversations run.
+      The plain loop from the first section decides one step at a time. That is flexible, and it has three weak points.
+      Nobody sees the whole plan before actions start. Nobody checks the result before it goes to the user.
+      And one conversation must hold everything, so it fills up on a long task.
+    </p>
+    <p>
+      Each pattern after ReAct in the list answers one of these weak points. Plan-and-execute makes the plan visible first.
+      Reflection adds a check. Multi-agent splits the work over several conversations. Each one pays for its answer with extra calls.
+    </p>
     <ul>
       <li><strong>ReAct</strong>: alternate reasoning and tool calls. This is the default single agent, and the loop you wrote in M12.4.</li>
       <li><strong>Plan-and-execute</strong>: write a full plan first, then run the steps.
@@ -171,6 +260,10 @@
       <li><strong>Multi-agent</strong>: specialized agents (planner, coder, reviewer) coordinated by an orchestrator.
         Its real advantage is a separate context for each part of the work: a search agent can read 50 pages and return only half a page.</li>
     </ul>
+    <p>
+      The patterns combine. A system can plan first, run each step as a small ReAct loop, and review the result at the end.
+      The question for each addition is the same: which failure that you have seen does it remove, and what does it cost per task?
+    </p>
     <div class="callout warn">
       <div class="callout__title">Engineer's judgment</div>
       Start with one agent and good tools. Every added agent costs more calls, and information gets lost when one agent briefs another, as between two teams.
@@ -180,12 +273,34 @@
     <!-- ===== MCP ===== -->
     <h2 id="mcp">MCP: a standard for tools</h2>
     <p>
+      So far, every tool was a function inside your own application. That stops working when tools are shared.
+      Suppose your company has a ticket system. The chat assistant needs it, the coding assistant needs it, and so does the support agent.
+      Each application has its own way to describe a tool and to call it. Someone must write and maintain the same connection three times.
+      The same happens for every other system that these applications use.
+    </p>
+    <p>
       The <strong>Model Context Protocol (<a href="../glossary.html#mcp">MCP</a>)</strong> is an open standard for connecting models to tools and data through one common interface.
       Anthropic introduced it in 2024.
-      Without it, you write a separate integration for every pair of application and tool. With 4 applications and 6 tools, that is 4 × 6 = 24 integrations.
-      With it, each application speaks MCP once and each tool gets one MCP server: 4 + 6 = 10 parts.
+      Without it, you write a separate integration for every pair of application and tool. With 4 applications and 6 tools, that is <code class="fx">4 × 6 = 24</code> integrations.
+      With it, each application speaks MCP once and each tool gets one MCP server: <code class="fx">4 + 6 = 10</code> parts.
       The idea is similar to JDBC, where one interface lets Java programs use many databases.
       Another common comparison is a USB port: the connection is the same everywhere.
+    </p>
+    <div class="formula">
+      <div class="math">without a standard: apps × tools &nbsp;&nbsp;·&nbsp;&nbsp; with a standard: apps + tools</div>
+      <ul class="where">
+        <li><code class="fx">apps</code> the number of LLM applications that need tools</li>
+        <li><code class="fx">tools</code> the number of tools or data sources to connect</li>
+      </ul>
+      <div class="plain">
+        <b>In plain words:</b> without a standard, every application needs its own connection to every tool, so the counts multiply.
+        With a standard, each side is built once, so the counts add. Example: one new tool costs 4 more integrations without the standard, and 1 server with it.
+      </div>
+    </div>
+    <p>
+      The saving comes from agreeing on the interface, not from new technology. Both sides must agree on three things:
+      who talks to whom, what a server can offer, and how the messages travel. The list below names these parts in the words of the standard,
+      and ends with the risks that a shared interface brings.
     </p>
     <ul>
       <li><strong>Roles</strong>: the <em>host</em> is the LLM application (a chat app such as Claude Desktop, or an IDE).
@@ -224,7 +339,29 @@
     <!-- ===== Eval ===== -->
     <h2 id="eval">Evaluation &amp; guardrails</h2>
     <p>
-      Agents are hard to test and run, because an error in one step carries into every later step. Small error rates add up quickly. Suppose each step is right 95% of the time, and one wrong step ruins the task:
+      Agents are hard to test and run, because an error in one step carries into every later step. Small error rates add up quickly.
+    </p>
+    <p>
+      The reason is that the steps form a chain. The task succeeds only if step 1 is right, and step 2, and every step after it.
+      A wrong order number in step 2 means that step 3 works on the wrong order, however well step 3 is done.
+      The usual wrong guess is that an agent with 95% good steps finishes 95% of its tasks. For a chain, the chances multiply:
+    </p>
+    <div class="formula">
+      <div class="math">P(task) = p<sup>n</sup></div>
+      <ul class="where">
+        <li><code class="fx">P(task)</code> the chance that the whole task succeeds</li>
+        <li><code class="fx">p</code> the chance that one step is right, the same for every step</li>
+        <li><code class="fx">n</code> the number of steps</li>
+      </ul>
+      <div class="plain">
+        <b>In plain words:</b> multiply the chance of one right step by itself, once per step.
+        Example: with p = 0.95 and 2 steps, 0.95 × 0.95 ≈ 0.90. With 5 steps, 0.95⁵ ≈ 0.77.
+        The formula assumes that steps fail independently and that no step repairs an earlier mistake.
+      </div>
+    </div>
+    <p>
+      The bars below apply this formula. Suppose each step is right 95% of the time, and one wrong step ruins the task.
+      Watch how fast the bar shrinks as the number of steps doubles:
     </p>
     <div class="ig" role="group" aria-label="Chance that a whole task succeeds when each step is right 95 percent of the time">
       <p class="ig-title">Chance that the whole task succeeds</p>
@@ -237,6 +374,10 @@
       </div>
       <p class="ig-note">0.95 multiplied by itself once per step. Real agents can notice and repair some errors, so they often do better.</p>
     </div>
+    <p>
+      At 20 steps, the task fails more often than it succeeds, although every single step looks reliable.
+      Two things raise the result: fewer steps (a smaller n) and a check after a step, which lets the agent repair a mistake instead of carrying it on.
+    </p>
     <p>
       So use few steps, and add checks that catch errors early: validated arguments, tests, a comparison with the database. Also put these in place:
     </p>
@@ -251,6 +392,11 @@
       <li><strong>Least privilege</strong>: give each tool only the rights it needs. Run a query tool with a read-only database user.
         Assume prompt injection can manipulate the model, and limit what a manipulated agent can damage.</li>
     </ul>
+    <p>
+      The four items answer different questions. Trajectory evaluation tells you before release how often the agent succeeds.
+      Observability tells you after a failure what happened. Guardrails and least privilege limit what a wrong step can do while the agent runs.
+      You need all of them, because testing cannot find every path that an agent may take.
+    </p>
     <p>
       The loop that these checks wrap is in <a href="../m12-your-stack/tool-calling-and-agents.html">Tool Calling &amp; Agents (M12.4)</a>.
       <a href="../m11-llm-era/safety-and-guardrails.html">LLM Safety, Prompt Injection &amp; Guardrails (M11.6)</a> explains why prompt injection works, and four protections against it.
@@ -373,6 +519,12 @@
       You can run it without an API key. A small function plays the role of the model and follows the refund example from above.
       Its first request contains a mistake, so you can watch the check work.
       Agent frameworks such as LangGraph build on this same loop.
+    </p>
+    <p>
+      The code has four numbered parts. Part 3, <code>run_tool</code>, is the new one. It asks the three questions from the section on tool design, in order:
+      is the tool known, are the arguments complete, and does each argument have the right type?
+      On a failed check it does not raise an exception. It returns an error as a normal tool result, so the model reads the message and can correct its request.
+      Part 4 limits the loop to <code>max_steps</code> steps, so that a confused model cannot run forever.
     </p>
     <div class="codewrap">
       <div class="codewrap__bar"><span class="codewrap__lang">python</span><span>the agent loop with checks and a limit</span><button class="copybtn" type="button">Copy</button></div>

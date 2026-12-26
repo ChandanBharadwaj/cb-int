@@ -66,8 +66,35 @@
     </ul>
   </aside>
 
+  <h2>The problem tokenization solves</h2>
+
+  <p>
+    A neural network computes with numbers, and text is a string of characters.
+    Something has to translate between the two before the model starts and after it finishes.
+    The translation works like a dictionary with a fixed number of entries.
+    Each entry is a piece of text, and its line number in the dictionary is its ID.
+  </p>
+  <p>
+    The number of entries must be fixed before training, because two parts of the model have one row per entry.
+    The input side stores one vector per entry.
+    The output side produces one probability per entry at every step.
+    So the designer cannot add entries later without retraining, and must decide up front what an entry is.
+  </p>
+  <p>
+    That decision is the subject of this page.
+    The first section shows why the two natural choices, whole words and single characters, both fail.
+    The second shows the algorithm that finds a middle ground by counting.
+    The third compares the variants used by real model families.
+    The last sections follow the effects into things you can observe: letter counting, prices and languages.
+  </p>
+
   <h2>Why not words? Why not characters?</h2>
 
+  <p>
+    A good set of entries has to meet two goals that pull against each other.
+    It must cover every possible input, including words invented next year.
+    And it must keep sequences short, with pieces that carry meaning.
+  </p>
   <p>
     <strong>Whole words fail</strong> because a fixed word list cannot
     cover a language that keeps growing (<a href="../m02-embeddings/embedding-properties-and-limits.html">Properties &amp; Limits of Embeddings, M2.4</a>). Words like "Kubernetes" and "COVID-19" fall outside it.
@@ -85,15 +112,39 @@
     The answer sits between the two: <strong>subwords</strong>. Frequent words stay
     whole. Rare words split into reusable pieces, for example "un" + "happi" + "ness".
   </p>
+  <p>
+    This meets both goals.
+    Single characters stay in the list as a fallback, so any string can be spelled out and nothing is out of vocabulary.
+    Common words cost one token, so typical text stays short.
+    The open question is which pieces to put on the list.
+    Nobody writes that list by hand: an algorithm derives it from text.
+  </p>
 
   <h2>BPE: build a vocabulary by merging frequent pairs</h2>
 
+  <p>
+    Which pieces deserve an entry of their own?
+    The ones that occur often, because a frequent piece saves a token every time it appears.
+    If "th" occurs a million times in the training text, one entry for "th" shortens the text by a million tokens.
+    An entry for a rare pair saves almost nothing.
+  </p>
+  <p>
+    This is a compression idea, and BPE began as a text compression method before it was used for language models.
+    You do not need to know anything about grammar or word endings.
+    You count which neighbors occur together most, glue them, and count again.
+    Pieces that were glued earlier can be glued again, so long pieces grow out of short ones.
+  </p>
   <p>
     <strong>Byte-Pair Encoding (BPE)</strong> builds the vocabulary from training text,
     from small pieces up. It starts with single characters. Then it repeats one step:
     <em>find the pair of neighboring tokens that appears most often in the training text (the corpus),
     merge that pair into a new token, and add it to the vocabulary.</em> Typical runs do 30,000–200,000
     merges. That loop is the entire algorithm:
+  </p>
+  <p>
+    The animation below runs the loop on a corpus of four words: "low" (5 times), "lower" (2), "newest" (6) and "widest" (3).
+    Each step shows the pair that wins the count and the new piece it creates.
+    Watch how "es" turns into "est" one step later, and what happens to an unseen word in the last step.
   </p>
 
   <figure class="anim" id="fig-bpe">
@@ -147,6 +198,12 @@
       });
     });
   </script>
+
+  <p>
+    Four merges were enough to produce "est" and "low".
+    The algorithm never looked at meaning: it found the ending "-est" because that letter group is frequent.
+    The unseen word still got tokens, because single characters are always available.
+  </p>
 
   <p>
     The whole algorithm fits in a short program.
@@ -207,6 +264,13 @@ print(tokenize("lowest"), tokenize("lowness"))
   <h2>WordPiece vs BPE vs SentencePiece: what actually differs</h2>
 
   <p>
+    BPE leaves several design choices open, and real tokenizers answer them differently.
+    What are the starting pieces: characters or bytes?
+    Which pair is merged next: the most frequent one, or the one that belongs together most strongly?
+    How is the space between words handled?
+    You need this section to read the output of a tokenizer and to know which model family it belongs to.
+  </p>
+  <p>
     The common subword tokenizers are close relatives of BPE, each with some rules changed.
     You can often tell them apart by a visible mark in the tokens they output (the
     "fingerprint" in the table below).
@@ -240,8 +304,21 @@ print(tokenize("lowest"), tokenize("lowness"))
     </li>
   </ul>
 
+  <p>
+    The difference between the BPE rule and the WordPiece rule is easiest to see as two scores.
+    Raw frequency has a weakness: very common pieces form frequent pairs by accident, because they stand next to everything.
+    WordPiece corrects for that.
+    It asks how often the pair occurs compared with how often its two parts occur at all.
+  </p>
+
   <div class="formula">
     <div class="math">BPE: merge argmax count(a,b) &nbsp;·&nbsp; WordPiece: merge argmax count(ab) / (count(a)·count(b))</div>
+    <ul class="where">
+      <li><code class="fx">a</code>, <code class="fx">b</code> two pieces that stand next to each other in the training text</li>
+      <li><code class="fx">count(a,b)</code> and <code class="fx">count(ab)</code> how often a is directly followed by b</li>
+      <li><code class="fx">count(a)</code>, <code class="fx">count(b)</code> how often each piece occurs on its own</li>
+      <li><code class="fx">argmax</code> "pick the pair with the highest value"</li>
+    </ul>
     <div class="plain">
       <b>In plain words:</b> count(a,b) is how often piece a is followed by piece b.
       "argmax" means "pick the pair with the highest value". BPE picks the pair with the highest
@@ -249,9 +326,14 @@ print(tokenize("lowest"), tokenize("lowness"))
       pairs that appear together more often than chance would explain.
       <br>Example with made-up counts: "t" occurs 1,000 times, "h" 500 times and "th" 300 times.
       "q" occurs 20 times, "u" 200 times and "qu" 19 times. BPE merges "th" first (300 beats 19).
-      WordPiece compares 300 / (1,000·500) = 0.0006 with 19 / (20·200) = 0.0048, so it merges "qu" first.
+      WordPiece compares <code class="fx">300 / (1,000·500) = 0.0006</code> with <code class="fx">19 / (20·200) = 0.0048</code>, so it merges "qu" first.
     </div>
   </div>
+
+  <p>
+    The table below lists which scheme each well-known model family uses.
+    "Vocab" is the number of entries, and "Fingerprint" is the mark you can spot in the tokens.
+  </p>
 
   <table>
     <tr><th>Model family</th><th>Scheme</th><th>Vocab</th><th>Fingerprint</th></tr>
@@ -262,6 +344,17 @@ print(tokenize("lowest"), tokenize("lowness"))
   </table>
 
   <h2>Four everyday effects of tokenization</h2>
+
+  <p>
+    One fact explains everything in this section: the model never receives your text.
+    It receives a list of token IDs, and it returns token IDs.
+    The model has no access to anything that the tokenizer does not preserve, such as the individual letters inside a token.
+    Everything that is measured around the model is measured in tokens too: the input limit, the speed and the price.
+  </p>
+  <p>
+    The animation below takes the four observations from the top of the page, one per step.
+    For each one, look for the place where "text" was replaced by "tokens".
+  </p>
 
   <figure class="anim" id="fig-conseq">
     <div class="fig-title">Animation · Four common questions, one cause</div>
@@ -306,6 +399,11 @@ print(tokenize("lowest"), tokenize("lowness"))
     });
   </script>
 
+  <p>
+    All four effects had the same cause.
+    The unit that the model reads, the limit counts and the bill charges is the token, not the letter or the word.
+  </p>
+
   <h2>Three more tokenizer problems to know about</h2>
 
   <p>
@@ -338,6 +436,13 @@ print(tokenize("lowest"), tokenize("lowness"))
     All three come from the same fact. The merges are learned once from a training text and then
     never change. So the tokenizer <strong>permanently reflects what was common in that text</strong>.
     Whatever was rare there always costs more tokens.
+  </p>
+
+  <p>
+    Languages show this most strongly.
+    The animation below tokenizes one sentence in English, German and Kannada with the same tokenizer.
+    The meaning is identical each time.
+    Watch the token count grow, and then see what a newer tokenizer does with the same three sentences.
   </p>
 
   <figure class="anim" id="fig-langtax">
@@ -389,6 +494,11 @@ print(tokenize("lowest"), tokenize("lowness"))
     });
   </script>
 
+  <p>
+    The counts were 5, 15 and 82 tokens for one meaning.
+    The difference comes from the merge table, not from the languages themselves: the newer tokenizer needed 5, 10 and 16.
+  </p>
+
   <div class="realnum callout">
     <div class="co-head">Real numbers</div>
     <p>
@@ -401,7 +511,7 @@ print(tokenize("lowest"), tokenize("lowness"))
       <li>BERT WordPiece (30k vocabulary): <strong>8 tokens</strong>: the, transform, ##er, architecture, revolution, ##ized, nl, ##p.</li>
     </ul>
     <p>
-      Rule of thumb for English: 1 token ≈ 4 characters ≈ 0.75 words.
+      Rule of thumb for English: <code class="fx">1 token ≈ 4 characters ≈ 0.75 words</code>.
       Vocabulary size is a trade-off. A bigger vocabulary gives shorter sequences, so
       attention costs less. But the embedding table grows. 100k tokens × 4,096 dimensions
       ≈ <strong>400M parameters</strong> (learned numbers), before the first transformer layer runs.
@@ -417,7 +527,7 @@ print(tokenize("lowest"), tokenize("lowness"))
     <p>
       MiniLM is a small model often used to turn text into vectors for search. Its config file says
       <code>"vocab_size": 30522</code>. That is a WordPiece vocabulary. Each token gets a vector of
-      384 numbers, so the embedding table has 30,522 × 384 = 11.7M parameters. RAG systems that use
+      384 numbers, so the embedding table has <code class="fx">30,522 × 384 = 11.7M</code> parameters. RAG systems that use
       MiniLM must keep chunks short. The hard limit is 512 tokens. It comes from MiniLM's
       <code>max_position_embeddings</code> setting, which <a href="embeddings-and-positional-encoding.html">the next page</a> explains.
       The popular all-MiniLM-L6-v2 is set even lower by default: the sentence-transformers library cuts its input at 256 tokens. When an

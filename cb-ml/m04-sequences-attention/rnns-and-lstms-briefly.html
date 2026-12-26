@@ -43,16 +43,46 @@
     </dl>
   </div>
 
+  <h2>How the ideas on this page fit together</h2>
+
+  <p>
+    The page follows one design through its life.
+    First comes the idea: read a text in order and keep a running summary.
+    Then comes the one equation that updates the summary.
+    That equation is repeated at every word, and the repetition causes two weaknesses: early words fade, and the steps cannot run in parallel.
+    The LSTM reduces the first weakness and leaves the second.
+    The transformer, in the next module, removes both.
+  </p>
+
   <h2>The idea: read in order, carry a memory</h2>
 
   <p>
     The basic networks in module 3 took inputs of a fixed size.
     Language is a sequence of any length.
+    One sentence has 5 words and the next has 50, and the order of the words changes the meaning.
+    "Dog bites man" and "man bites dog" contain the same words.
+    A first idea is to pick a maximum length and give every position its own input slot.
+    Then the network must learn what "not" means separately for slot 3, slot 4 and every other slot.
+    Nothing it learns at one position carries over to another.
+  </p>
+  <p>
     A <strong>recurrent</strong> network handles this by reading one token at a time.
     It keeps one vector called the <strong>hidden state</strong>: a running summary of everything read so far.
     At each step, the network combines the old state with the current token to get the new state.
     It reuses the same weights (its learned numbers) at every position.
     Picture one reader moving along a line of text and updating their notes after each word.
+  </p>
+  <p>
+    Two details of this picture decide everything that follows.
+    The notes have a fixed size: the hidden state is a vector of, say, 512 numbers (illustrative), whether the text has 5 words or 5,000.
+    And the reader never looks back at the text.
+    After a word is read, the only trace of it is whatever the notes still hold.
+    A developer would call this a fold (reduce) over the sequence: <code>state = step(state, token)</code>, with the same <code>step</code> function every time.
+  </p>
+  <p>
+    The animation below runs this on "The keys to the cabinet".
+    Each box is the hidden state after one more word.
+    Watch the color of the boxes: it stands for how much of the word "keys" is still in the summary.
   </p>
 
   <figure class="anim" id="fig-rnn">
@@ -127,10 +157,38 @@
     });
   </script>
 
+  <p>
+    The boxes got paler from left to right.
+    Nothing deleted "keys" on purpose.
+    Each update had to fit new information into the same fixed space, and that pushed out a little of the old.
+  </p>
+
   <h2>Inside one step: the update equation</h2>
+
+  <p>
+    The picture above leaves one question open: how exactly are the old notes and the new word combined?
+    The step needs to do three things.
+    It must keep part of the old memory, take in the new token, and produce a vector of the same size, so that the next step can use it as its old memory.
+  </p>
+  <p>
+    The RNN does this with the simplest tool a neural network has.
+    It multiplies the old memory by one grid of learned numbers and the new token by another, then adds the two results.
+    The weights decide how much of each to keep.
+    One more operation follows: a squashing function called tanh, which maps any number into the range −1 to 1.
+    Without it, the values could grow at every step, and a long text would push them toward infinity.
+    The tanh is also the non-linear part: without it, the whole chain would collapse into one matrix multiplication.
+  </p>
 
   <div class="formula">
     <div class="math">hₜ = tanh(W_h·hₜ₋₁ + W_x·xₜ + b)</div>
+    <ul class="where">
+      <li><code class="fx">hₜ</code> the new hidden state (memory) after reading token number t</li>
+      <li><code class="fx">hₜ₋₁</code> the hidden state from the step before</li>
+      <li><code class="fx">xₜ</code> the vector (embedding) of the token read at step t</li>
+      <li><code class="fx">W_h</code>, <code class="fx">W_x</code> two matrices of learned weights, the same at every step</li>
+      <li><code class="fx">b</code> a learned constant vector (the bias)</li>
+      <li><code class="fx">tanh</code> a function that squashes each number into the range −1 to 1</li>
+    </ul>
     <div class="plain">
       <b>In plain words:</b> hₜ₋₁ is the old memory and xₜ is the vector for the new token.
       The matrix W_h (a grid of learned numbers) is multiplied with the old memory.
@@ -148,6 +206,15 @@
     Notice what does <em>not</em> change with position: <strong>W_h is the same matrix at every step</strong>.
     This is useful, because the same network can read text of any length.
     It also causes the main problem.
+  </p>
+  <p>
+    To see why, follow how the network learns.
+    Suppose the model reads 100 words and then makes a wrong prediction.
+    The cause may be word 1, so training must adjust how word 1 was handled.
+    But word 1 reached the prediction only through the chain h₁, h₂, … h₁₀₀.
+    The correction has to travel the same chain in reverse, one step at a time.
+  </p>
+  <p>
     A network learns by backpropagation (backprop).
     Backprop sends an error signal, called the gradient, backward through every step.
     The gradient tells each weight how to change.
@@ -176,6 +243,10 @@
   <h2>Two built-in weaknesses: fading memory and no parallel training</h2>
 
   <p>
+    The equation has two consequences that no choice of weights can remove.
+    Both follow from the chain structure itself: every step takes the output of the previous step as its input.
+  </p>
+  <p>
     <strong>Weakness 1: information fades over distance.</strong>
     This is the vanishing gradient from the last section.
     The error signal from word 100 has almost disappeared when it reaches word 1.
@@ -185,7 +256,7 @@
   </p>
   <p>
     <strong>Weakness 2: the steps must run one after another.</strong>
-    The network cannot compute h₅ before h₄.
+    The network cannot compute h₅ before h₄, because h₄ is an input of the formula for h₅.
     So training cannot run in parallel across the words of a text.
     A 1,000-token document is a chain of 1,000 steps.
     A Graphics Processing Unit (GPU) has thousands of small cores that work best on one large matrix multiplication (<a href="../m01-math/matrices-transform.html">Matrices, M1.3</a> explains why).
@@ -195,6 +266,12 @@
 
   <h2>LSTMs: a better memory, but the same two limits</h2>
 
+  <p>
+    The plain RNN rewrites its whole memory at every step.
+    Every value passes through a matrix and a tanh each time, whether the new word is important or not.
+    A memory that must last 50 steps has to survive 50 rewrites.
+    The LSTM starts from a different question: what if the default were to keep the memory, and changes had to be made on purpose?
+  </p>
   <p>
     The <strong>LSTM</strong> was published in 1997 and was the leading design from 2014 to 2017.
     It reduced weakness 1 with <strong>gates</strong>.
@@ -225,8 +302,27 @@
     <li>the <strong>output gate</strong> decides how much of the memory becomes this step's hidden state.</li>
   </ul>
 
+  <p>
+    Why three gates, and not one?
+    Each one answers a different question about the same memory.
+    Should the old content stay?
+    Is the new token worth storing?
+    Is the stored content relevant right now?
+    A plain RNN has to answer all three with one matrix.
+    The gate values are computed from the previous hidden state and the current token, so they change from word to word.
+    The formula below is the memory update, which uses the first two gates.
+  </p>
+
   <div class="formula">
     <div class="math">cₜ = f ⊙ cₜ₋₁ + i ⊙ c̃ₜ</div>
+    <ul class="where">
+      <li><code class="fx">cₜ</code> the new cell state (long-term memory) after step t</li>
+      <li><code class="fx">cₜ₋₁</code> the cell state from the step before</li>
+      <li><code class="fx">f</code> the forget gate: one number from 0 to 1 per memory entry</li>
+      <li><code class="fx">i</code> the input gate: one number from 0 to 1 per memory entry</li>
+      <li><code class="fx">c̃ₜ</code> the candidate: the new content proposed at this step</li>
+      <li><code class="fx">⊙</code> multiply element by element</li>
+    </ul>
     <div class="plain">
       <b>In plain words:</b> new memory = (forget gate f) × old memory <b>+</b> (input gate i) × new candidate c̃ₜ.
       The candidate is the new information proposed at this step.
@@ -240,6 +336,13 @@
       Most of the old value is still there.
     </div>
   </div>
+
+  <p>
+    The animation below shows one LSTM step with the same numbers.
+    The blue bar along the top is the cell state.
+    Watch where each gate touches it, and notice that the bar is only scaled and added to.
+    The output gate appears last and does not change the cell state at all.
+  </p>
 
   <figure class="anim" id="fig-gates">
     <div class="fig-title">Animation · One LSTM step, gate by gate</div>
@@ -314,6 +417,12 @@
     });
   </script>
 
+  <p>
+    The step kept 90% of the old memory and added a small share of new content.
+    Repeat that for 50 steps with the forget gate near 1, and an early value is still there.
+    A plain RNN has no such path.
+  </p>
+
   </details>
 
   <p>
@@ -340,7 +449,7 @@
     <p>
       Here is the fading in one number.
       Suppose each step multiplies the gradient by 0.9, which sounds harmless.
-      A gradient that crosses 50 steps arrives scaled by 0.9⁵⁰ ≈ <strong>0.005</strong>.
+      A gradient that crosses 50 steps arrives scaled by <code class="fx">0.9⁵⁰ ≈ <strong>0.005</strong></code>.
       That is 200× weaker, so the early words barely influence what the model learns.
     </p>
     <p>
@@ -416,7 +525,7 @@ for steps in [1, 10, 25, 50, 100]:
     </details>
     <details>
       <summary>Walk through the three LSTM gates and the failure each addresses.</summary>
-      <div><p>All three are learned sigmoid layers that output values between 0 and 1. Each is applied element by element.</p><ul><li>The <strong>forget gate</strong> scales the old cell state. It addresses "everything gets overwritten": it can hold a memory at ~1.0 for many steps.</li><li>The <strong>input gate</strong> scales the newly proposed candidate. It addresses "everything gets written": the cell can mostly ignore irrelevant tokens instead of letting them dilute memory.</li><li>The <strong>output gate</strong> filters what the cell state exposes as the hidden state. It addresses "memory is not the same as what is useful now": the cell can carry information quietly until it is needed.</li></ul><p>The memory is updated by adding: cₜ = f⊙cₜ₋₁ + i⊙c̃ₜ. So gradients can flow through the part that is kept, without being multiplied by a matrix and squashed at every step.</p></div>
+      <div><p>All three are learned sigmoid layers that output values between 0 and 1. Each is applied element by element.</p><ul><li>The <strong>forget gate</strong> scales the old cell state. It addresses "everything gets overwritten": it can hold a memory at ~1.0 for many steps.</li><li>The <strong>input gate</strong> scales the newly proposed candidate. It addresses "everything gets written": the cell can mostly ignore irrelevant tokens instead of letting them dilute memory.</li><li>The <strong>output gate</strong> filters what the cell state exposes as the hidden state. It addresses "memory is not the same as what is useful now": the cell can carry information quietly until it is needed.</li></ul><p>The memory is updated by adding: <code class="fx">cₜ = f⊙cₜ₋₁ + i⊙c̃ₜ</code>. So gradients can flow through the part that is kept, without being multiplied by a matrix and squashed at every step.</p></div>
     </details>
     <details>
       <summary>Why does gradient clipping help exploding but not vanishing gradients?</summary>

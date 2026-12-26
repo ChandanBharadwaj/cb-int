@@ -58,11 +58,38 @@
     networks would be far too slow to be practical.
   </p>
 
+  <div class="formula">
+    <div class="math">slope of w ≈ (loss(w + h) − loss(w)) / h</div>
+    <ul class="where">
+      <li><code class="fx">w</code> one weight; all other weights stay as they are</li>
+      <li><code class="fx">h</code> a small change, for example 0.001</li>
+      <li><code class="fx">loss(w)</code> the loss of the whole network with this value of w: one full forward pass</li>
+    </ul>
+    <div class="plain">
+      <b>In plain words:</b> change the weight a little, measure how far the loss moved, and divide by the size of the change.
+      Example: the loss goes from 0.500 to 0.503 when w grows by 0.001. The slope is
+      <code class="fx">0.003 / 0.001 = 3</code>. This is the simple way. It is correct, and it needs one extra forward pass
+      per weight.
+    </div>
+  </div>
+
+  <p>
+    The simple way wastes work. Two weights in the same layer affect the loss through the same later layers. Measuring them
+    separately runs through those later layers twice and learns the same thing about them both times. Backprop computes what
+    the later layers do to the loss once and reuses it for every weight in front of them.
+  </p>
+
   <h2>The idea: go backward from the loss and multiply the slopes</h2>
 
   <p>
+    A network is a pipeline. A weight does not touch the loss directly. It changes the output of its own layer, that changes
+    the next layer, and so on until the loss. To know the effect of the weight on the loss, you need the effect of each stage
+    on the next one, and a way to combine them. Currency exchange works the same way. If 1 euro buys 1.1 dollars and 1 dollar
+    buys 150 yen, then 1 euro buys <code class="fx">1.1 × 150 = 165</code> yen. Rates along a chain multiply.
+  </p>
+  <p>
     Suppose A affects B, and B affects C. If raising A by 1 raises B by 3, and raising B by 1 raises C by 2, then
-    raising A by 1 raises C by 3 × 2 = 6. That is the chain rule. A network is a
+    raising A by 1 raises C by <code class="fx">3 × 2 = 6</code>. That is the chain rule. A network is a
     chain of stages in the same way: weight → layer → next layer → loss. Backprop works like this:
   </p>
   <ol>
@@ -74,8 +101,31 @@
     <li>If a value affects the loss along several paths, add the results of the paths.</li>
   </ol>
   <p>
+    Why backward and not forward? Every parameter ends at the same place, the one loss. Starting there, the gradient computed
+    at a stage is valid for everything that feeds into that stage. So each stage is visited once, and its result is passed on
+    to all the stages before it.
+  </p>
+  <p>
     Along one path, a parameter's gradient is the product of all the slopes between it and the
-    loss. Here it is with small numbers:
+    loss.
+  </p>
+
+  <div class="formula">
+    <div class="math">gradient of w = s<sub>loss</sub> × s<sub>bend</sub> × s<sub>multiply</sub></div>
+    <ul class="where">
+      <li><code class="fx">s<sub>loss</sub></code> the local slope of the loss stage: how the loss changes when its input changes</li>
+      <li><code class="fx">s<sub>bend</sub></code> the local slope of the activation function at the current input</li>
+      <li><code class="fx">s<sub>multiply</sub></code> the local slope of the stage that multiplies w by the input x; it equals x</li>
+    </ul>
+    <div class="plain">
+      <b>In plain words:</b> multiply the local slopes of all stages between the weight and the loss. With the numbers of the
+      animation: <code class="fx">2 × 0.5 × 3 = 3</code>. A longer network has more factors, one or two per layer.
+    </div>
+  </div>
+
+  <p>
+    The animation computes the same product one stage at a time. The grey arrows are the forward pass, already done. Watch the
+    red boxes: each one holds the gradient that has arrived at that point, and each is the previous red box times one local slope.
   </p>
 
   <figure class="anim" id="fig-blame">
@@ -158,12 +208,16 @@
   </script>
 
   <p>
+    The red value at each point is the slope of the loss with respect to the value at that point. The last red box, 3, belongs
+    to the weight. The boxes on the way were not wasted: in a real network, other weights that feed the same stages reuse them.
+  </p>
+  <p>
     Two details complete the algorithm:
   </p>
   <ul>
     <li>When a value feeds <em>several</em> later paths, the gradients from those paths
     <strong>add up</strong>, because the value affects the loss through each of them. For example, a value feeds two neurons.
-    The gradient that comes back through the first is 3, and through the second −1. The value's gradient is 3 + (−1) = 2.</li>
+    The gradient that comes back through the first is 3, and through the second −1. The value's gradient is <code class="fx">3 + (−1) = 2</code>.</li>
     <li>The forward pass already computes and stores the values each local slope needs.
       These stored values (activations) are a main reason why training needs so much memory
     (<a href="../m07-compute-and-scale/model-memory-math.html">Model Memory Math, M7.2</a>).
@@ -173,10 +227,38 @@
   <h2>Vanishing and exploding gradients: when many slopes multiply</h2>
 
   <p>
+    The example had three stages. A deep network has dozens or hundreds, and the product gets one factor per stage. That is
+    where the method that makes training possible also creates its main problem. A weight in an early layer can only learn if
+    a usable gradient reaches it, and the gradient must pass through every later layer first.
+  </p>
+  <p>
     The gradient is a <strong>product of local slopes</strong>, roughly one factor per
     layer. A product of many numbers can go wrong in two ways. If most factors are below 1, the result shrinks toward 0
-    (vanishing). If most are above 1, it grows without limit (exploding). For example, 0.5<sup>20</sup> ≈ 0.000001 and 1.5<sup>20</sup> ≈ 3,325. Both made deep
-    networks very hard to train before about 2015:
+    (vanishing). If most are above 1, it grows without limit (exploding). For example, <code class="fx">0.5<sup>20</sup> ≈ 0.000001</code> and <code class="fx">1.5<sup>20</sup> ≈ 3,325</code>. Both made deep
+    networks very hard to train before about 2015.
+  </p>
+  <p>
+    The size of the factors depends mostly on the activation function. The sigmoid is the classic bad case. Its slope has a
+    simple formula:
+  </p>
+
+  <div class="formula">
+    <div class="math">slope of σ at z = σ(z) × (1 − σ(z))</div>
+    <ul class="where">
+      <li><code class="fx">σ(z)</code> the sigmoid of z, a number between 0 and 1</li>
+      <li><code class="fx">z</code> the input of the activation function, the neuron's raw score</li>
+    </ul>
+    <div class="plain">
+      <b>In plain words:</b> the slope is the output times the rest up to 1. It is largest in the middle:
+      <code class="fx">σ(0) = 0.5</code> gives <code class="fx">0.5 × 0.5 = 0.25</code>. Far from the middle it is tiny:
+      <code class="fx">σ(6) ≈ 0.9975</code> gives <code class="fx">0.9975 × 0.0025 ≈ 0.0025</code>. So every sigmoid layer
+      multiplies the gradient by 0.25 at best.
+    </div>
+  </div>
+
+  <p>
+    The animation shows the gradient as a bar at each of ten layers, on its way back from layer 10 to layer 1. Each layer has
+    a local slope of 0.5. Watch how fast the bars shrink, and compare the first bar with the last.
   </p>
 
   <figure class="anim" id="fig-vanish">
@@ -223,8 +305,18 @@
     });
   </script>
 
+  <p>
+    After ten layers, about a thousandth is left. The update of a weight is its gradient times the learning rate, so layer 1
+    changes a thousand times more slowly than layer 10. Each fix in the last step attacks the product itself: it keeps the
+    factors near 1 or adds a path that skips the multiplication.
+  </p>
+
   <h2>In practice: PyTorch computes the gradients for you</h2>
 
+  <p>
+    The local slope of every common operation is known: multiplication, addition, each activation function. So a program can
+    apply the procedure of this page mechanically to any network, as long as it knows which operations ran and in what order.
+  </p>
   <p>
     You do not work out these slopes by hand. Frameworks such as PyTorch and JAX (Python libraries for
     neural networks) do it

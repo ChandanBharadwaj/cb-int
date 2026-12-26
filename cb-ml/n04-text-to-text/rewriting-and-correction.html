@@ -39,6 +39,38 @@
     </dl>
   </div>
 
+  <h2>The idea: the model proposes, code checks</h2>
+
+  <p>
+    Start with why a rewrite can go wrong at all. A rewriting model does not edit your text in place. It reads the input and then
+    writes a new text, one token (word or word piece) at a time. Nothing ties an output word to an input word. The model was
+    trained to produce fluent text, and "Refund £45 to Priya" is as fluent as "Refund £49.99 to Priya".
+  </p>
+  <p>
+    The result is a failure that nobody notices. The output reads well, so a reader who sees only the output has no reason to doubt it.
+    The usual first idea is a stricter prompt: "do not change any facts". That lowers the error rate. It does not give a guarantee,
+    and it does not tell you <em>which</em> outputs went wrong.
+  </p>
+  <p>
+    So the approach on this page splits the work. The model is an author who proposes a new text. Ordinary code is the editor who
+    compares the proposal with the original. Code is good at exactly the things the model is unreliable at: finding every number,
+    listing every changed word, and counting. Three questions decide whether a proposal passes:
+  </p>
+  <ol>
+    <li><strong>What changed?</strong> A diff lists the exact words.</li>
+    <li><strong>How much changed?</strong> The edit ratio turns the diff into one number that you can limit.</li>
+    <li><strong>Did something protected change?</strong> Guards compare numbers, names, negations and meaning.</li>
+  </ol>
+  <p>
+    Rewriting has one advantage over most other tasks: the input is already an acceptable output. When a check fails, the system can return the
+    original text, and the user loses nothing. A question-answering system has no such safe answer.
+  </p>
+  <p>
+    The tasks on this page differ mainly in how much change they allow. Grammar and spelling correction should change almost nothing.
+    Paraphrasing, simplification and style transfer may change the wording freely, but not the facts. Headlines are mostly new text, but they
+    must not claim anything new. So every task uses the same checks with different limits.
+  </p>
+
   <h2>Pipeline at a glance</h2>
 
   <p>
@@ -106,8 +138,13 @@
   <h2>Grammatical error correction</h2>
 
   <p>
+    Grammar correction has an unusual property: most of the input is already correct. A sentence with one error needs one change,
+    and the best output is nearly a copy of the input. A good corrector is therefore judged twice. Did it fix the errors? And did it
+    leave everything else alone? The second question is the harder one for a model that writes freely.
+  </p>
+  <p>
     GEC fixes grammar, spelling and punctuation and leaves correct text alone. There are three
-    families of model:
+    families of model. They differ in how much freedom the model has to change the text:
   </p>
   <ul>
     <li><strong>Seq2seq</strong> models read a sentence and write the whole corrected sentence. An example is CoEdIT from Grammarly. It is
@@ -145,6 +182,11 @@ print(coedit_rewrite("When I grow up, I start to understand what he said is quit
 print(coedit_rewrite("gimme the report asap", "Make this text more formal"))
 # Please send me the report as soon as possible.</code></pre>
 
+  <p>
+    The LLM route needs one more idea. When a model writes the whole corrected text, every word is a new chance to change something.
+    When it only lists replacements, the text outside those replacements cannot change, because your code copies it from the original.
+    The model's freedom shrinks from "any text" to "a few substitutions".
+  </p>
   <p>
     With an LLM, ask for an <strong>edit list</strong> instead of a rewritten text. Each item says which words to replace and with what. Then apply the
     edits in code. This is the best protection against over-editing, for three reasons:
@@ -190,6 +232,15 @@ def llm_gec(text: str) -&gt; tuple[str, list[Edit]]:
   <h2>Spelling and query correction</h2>
 
   <p>
+    A misspelled word is close to many real words. The typo "hte" is one swap away from "the" and one inserted letter away from
+    "hate". A corrector that picks the nearest dictionary word has no way to choose between them. It needs a second kind of evidence: some words are
+    far more common than others, so they are far more likely to be what the user meant.
+  </p>
+  <p>
+    The name "noisy channel" describes the picture. The user had a correct word in mind. It passed through a channel that adds
+    noise: fingers, a small keyboard, autocorrect. You see only what came out. The task is to reason backward to the most probable word that went in.
+  </p>
+  <p>
     The classic approach is the <strong>noisy channel</strong> model. The user meant word
     <em>w</em> and typed <em>x</em>. Among all candidates, pick the <em>w</em> with the highest value of
     P(<em>x</em>|<em>w</em>) · P(<em>w</em>). In words: how likely is this typo for that word, times how common is that word? The two factors are:
@@ -199,9 +250,29 @@ def llm_gec(text: str) -&gt; tuple[str, list[Edit]]:
       number of single-letter changes) is a rough stand-in.</li>
     <li>a language model, P(<em>w</em>): how common the intended word or phrase is.</li>
   </ul>
+  <div class="formula">
+    <div class="math">best w = the w with the largest &nbsp;P(x | w) × P(w)</div>
+    <ul class="where">
+      <li><code class="fx">x</code> the text the user typed</li>
+      <li><code class="fx">w</code> one candidate for the word the user meant</li>
+      <li><code class="fx">P(x | w)</code> the error model: the probability of typing x when you mean w</li>
+      <li><code class="fx">P(w)</code> the language model: how often people use w at all</li>
+    </ul>
+    <div class="plain"><b>In plain words:</b> score every candidate by "how plausible is this slip" times "how common is this word", and keep the best. For "hte" and the candidate "the": 0.001 × 0.05 = 0.00005 (illustrative).</div>
+  </div>
+  <p>
+    Why multiply? What you want is the probability that the user meant <em>w</em>, given that they typed <em>x</em>. Bayes' rule
+    rewrites that as <code class="fx">P(x | w) × P(w) / P(x)</code>. The divisor <code class="fx">P(x)</code> is the same for every candidate, so it
+    cannot change the winner, and you drop it.
+  </p>
   <p>
     Take the typo "hte". Suppose P("hte"|"the") = 0.001 and P("the") = 0.05. Their product is 0.00005.
     For the rarer word "hate", suppose 0.002 and 0.0001. The product is 0.0000002, so "the" wins (illustrative numbers).
+  </p>
+  <p>
+    The formula says how to score candidates. It does not say how to find them. The slow way computes the edit distance from the typed word to
+    every dictionary word, on every keystroke. SymSpell avoids that with one observation. If two words are within a small edit distance, you can
+    delete a few letters from each and arrive at the same string. Delete the "h" from "hte" and from "the", and both become "te".
   </p>
   <p>
     <strong>SymSpell</strong> is a library that finds the candidates fast. In advance, it stores every
@@ -285,6 +356,23 @@ print(correct_query("noise cancling"))         # noise candling   (wrong)</code>
     <li><strong>Measure and reject.</strong> Compute the edit ratio (the share of words changed) with <code>difflib</code>. Reject or retry outputs above a per-task threshold. The threshold is small for GEC and larger for simplification.</li>
   </ul>
 
+  <p>
+    "Measure and reject" needs a number, so here is how the edit ratio is defined. Split both texts into words. Let
+    <code>difflib</code> find the runs of words that both texts share in the same order. The more words fall into such runs, the less was edited.
+  </p>
+  <div class="formula">
+    <div class="math">edit ratio = 1 − 2 × M / (N<sub>1</sub> + N<sub>2</sub>)</div>
+    <ul class="where">
+      <li><code class="fx">M</code> the number of words in the matching runs</li>
+      <li><code class="fx">N<sub>1</sub></code> the number of words in the original</li>
+      <li><code class="fx">N<sub>2</sub></code> the number of words in the rewrite</li>
+    </ul>
+    <div class="plain"><b>In plain words:</b> the share of all words, in both texts together, that are not part of a match. Identical texts give 0. Texts with no shared word give 1. In the example below, the original has 8 words and the rewrite has 9. They share 4 words ("going to deliver" and "morning."). So the ratio is 1 − 8 / 17 = 0.53.</div>
+  </div>
+  <p>
+    The first function in the code lists the changes. The second computes the ratio. The third compares it with a limit per task.
+  </p>
+
 <pre data-run><code>import difflib
 
 def word_diff(a: str, b: str) -&gt; list[tuple[str, str, str]]:
@@ -318,11 +406,25 @@ print(round(edit_ratio(src, out), 2), accept("gec", src, out))
   <h2>Preserving meaning, entities and numbers</h2>
 
   <p>
+    The edit ratio measures the size of a change, not its importance. Changing "£49.99" to "£45" is a tiny edit, and it is the worst one on this
+    page. So a second set of checks looks at <em>what</em> changed. No single check is enough, because each one is blind to something.
+  </p>
+  <p>
     Every rewrite should pass automatic checks (guards) before it reaches a user. Cheap exact checks
     catch the worst failures: a changed amount, a dropped "not", a renamed person. A meaning check
     catches changes that exact checks miss. It uses two models. An embedding model scores how close the meanings are. A Natural Language
     Inference (NLI) model decides whether one text logically supports (entails) another. If each text entails the other, they
     say the same thing.
+  </p>
+
+  <p>
+    Why two models for meaning? An embedding score is high when two texts are about the same thing. "The refund was approved" and
+    "The refund was not approved" are about the same thing, so they score high although they say the opposite. An NLI model is trained on
+    such contradictions and catches them. Checking both directions matters too. If the source entails the rewrite, the rewrite added nothing.
+    If the rewrite entails the source, the rewrite lost nothing.
+  </p>
+  <p>
+    The first block defines the exact checks as three patterns: numbers, web and email addresses, and negation words.
   </p>
 
 <pre data-run><code>import re
@@ -372,6 +474,11 @@ print(g)   # {'numbers': False, ...}  -&gt; reject and retry, or return the orig
     Check both.
   </p>
   <p>
+    Why check both? A system that copies its input scores perfectly on meaning, and it has paraphrased nothing. A system that writes
+    an unrelated sentence shares no words with the source, and it has kept nothing. Only the two checks together describe a paraphrase:
+    high meaning similarity, and a high edit ratio.
+  </p>
+  <p>
     <strong>Simplification</strong> lowers the reading level, for accessibility, patient information
     or plain-language policies. It may split sentences, replace technical words and leave out less important
     detail. So check the facts against the source. Measure readability with the Flesch-Kincaid
@@ -379,6 +486,15 @@ print(g)   # {'numbers': False, ...}  -&gt; reject and retry, or return the orig
     A good grade alone is not enough, because a text with short words can still be confusing or wrong.
   </p>
 
+  <div class="formula">
+    <div class="math">grade = 0.39 × (words / sentences) + 11.8 × (syllables / words) − 15.59</div>
+    <ul class="where">
+      <li><code class="fx">words / sentences</code> the average sentence length, in words</li>
+      <li><code class="fx">syllables / words</code> the average word length, in syllables</li>
+      <li><code class="fx">grade</code> the estimated US school grade; 6 is about age 12</li>
+    </ul>
+    <div class="plain"><b>In plain words:</b> longer sentences and longer words both raise the grade. A text with 20 words per sentence and 1.5 syllables per word gets 0.39 × 20 + 11.8 × 1.5 − 15.59 = 9.9. Cut the sentences to 10 words and the grade drops to 6.0.</div>
+  </div>
   <p>
     The code asks for three candidates, removes those that changed a number or too many words, and returns the most readable one left.
     The most readable candidate can also be the one that left out the most. For medical or legal text, also check that the source entails the result, and let a person compare the facts.
@@ -569,6 +685,11 @@ def detox(text: str) -&gt; dict:
   <h2>Evaluation</h2>
 
   <p>
+    Each family of tasks needs its own way of scoring, because "good" means something different for each. Start with grammar correction.
+    Comparing whole sentences with a reference does not work well. Most words in a sentence need no change, so a system that changes nothing
+    would already look almost perfect. The useful unit is the single edit.
+  </p>
+  <p>
     <strong>GEC</strong> evaluation compares the edits a system makes with human-made (gold) edits.
     <strong>ERRANT</strong> (ERRor ANnotation Toolkit) finds each edit and gives it a type, for example
     <code>R:VERB:TENSE</code> for a replaced verb tense. It reports three numbers. Precision is the share of the system's edits that are right.
@@ -576,6 +697,15 @@ def detox(text: str) -&gt; dict:
     precision twice as much as recall, because a wrong correction annoys users more than a missed
     one. System A has precision 0.8 and recall 0.4. System B has precision 0.4 and recall 0.8. Both have an F1 of 0.53. F0.5 is 0.67 for A and 0.44 for B, so A wins.
   </p>
+  <div class="formula">
+    <div class="math">F<sub>0.5</sub> = 1.25 × P × R / (0.25 × P + R)</div>
+    <ul class="where">
+      <li><code class="fx">P</code> precision: correct edits ÷ all edits the system made</li>
+      <li><code class="fx">R</code> recall: correct edits ÷ all edits that were needed</li>
+      <li><code class="fx">0.5</code> the weight β; the general form is (1 + β²) × P × R / (β² × P + R), and β = 1 gives F1</li>
+    </ul>
+    <div class="plain"><b>In plain words:</b> a combined score that drops faster when precision is low than when recall is low. System A: 1.25 × 0.8 × 0.4 / (0.25 × 0.8 + 0.4) = 0.4 / 0.6 = 0.67. System B: 1.25 × 0.4 × 0.8 / (0.25 × 0.4 + 0.8) = 0.4 / 0.9 = 0.44.</div>
+  </div>
   <p>
     <strong>GLEU</strong> here means the GEC variant by Napoles et al. It is not the metric with the same name from Google, which is
     in the <code>nltk</code> library. It counts word sequences (n-grams). It rewards changes that match the

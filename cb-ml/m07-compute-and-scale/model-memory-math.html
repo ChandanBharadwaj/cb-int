@@ -52,10 +52,46 @@
     </ul>
   </aside>
 
+  <h2>Three kinds of memory, and what makes each one grow</h2>
+
+  <p>
+    A GPU has a fixed amount of memory, and everything the model touches must be in it at the same moment. If the total is one byte too large,
+    the program stops with an error. Nothing runs slower first as a warning. So you want to know the total before you rent the hardware.
+  </p>
+  <p>
+    The usual first guess is "a bigger model needs more memory". That is true and not enough. The same model needs 14 GB to answer
+    questions and over 120 GB to be trained. And a model that fits today can fail tomorrow with a longer prompt. The reason is that
+    GPU memory holds three kinds of things, and each kind grows with something different:
+  </p>
+  <ol>
+    <li><strong>Things that grow with the model.</strong> The weights, and in training several extra numbers per weight. The parameter count sets them. Your input does not.</li>
+    <li><strong>Things that grow with the batch.</strong> The activations: what each layer computes for the texts it is processing right now.</li>
+    <li><strong>Things that grow with the conversation.</strong> The KV cache of a model that writes text, which gets longer with every token.</li>
+  </ol>
+  <p>
+    The page takes them in this order: first the weights, then the extras of training, then the cache. For each one you get a
+    multiplication. Every "will it fit?" question is then a sum of a few products.
+  </p>
+
   <h2>Inference: parameters × bytes</h2>
+
+  <p>
+    Start with the simplest case, running a model. The weights file is a long list of numbers, and running the model means holding
+    that list in GPU memory. A computer stores each number in a fixed count of bytes. So the size of the list is a multiplication:
+    how many numbers, times how many bytes each.
+  </p>
+  <p>
+    The count of bytes per number is a choice, called the precision or format. More bytes keep more digits of each weight. Fewer bytes round the
+    weights more coarsely and save memory. Models are usually run with 2 bytes per weight, and with less when memory is tight.
+  </p>
 
   <div class="formula">
     <div class="math">weights memory = parameter count × bytes per number</div>
+    <ul class="where">
+      <li><code class="fx">parameter count</code> how many weights the model has, for example 7 billion ("7B")</li>
+      <li><code class="fx">bytes per number</code> the memory one stored weight takes: 4, 2, 1 or 0.5, depending on the format</li>
+      <li><code class="fx">weights memory</code> the result in bytes; one GB is one billion bytes here</li>
+    </ul>
     <div class="plain">
       <b>Bytes per number, by format:</b> 32-bit float (fp32) = 4, 16-bit float
       (fp16 or bfloat16, written bf16) = 2, 8-bit integer (int8) = 1, 4-bit integer (int4) = 0.5.
@@ -67,6 +103,30 @@
       fit in 14.0 GB of memory.
     </div>
   </div>
+
+  <h2>Training: the extra numbers stored for every weight</h2>
+
+  <p>
+    Running a model only reads the weights. Training changes them, many thousands of times, and each change needs information that
+    inference never stores. Ask what one training step must know about a single weight:
+  </p>
+  <ul>
+    <li><strong>Which way to change it.</strong> That is its gradient, one number per weight
+      (<a href="../m03-neural-nets/backprop-intuition.html">M3.4</a>).</li>
+    <li><strong>How it has been changing lately.</strong> The Adam optimizer does not trust one gradient. It keeps two running averages per weight,
+      the recent direction and the recent size of its gradients, and sets the step from them
+      (<a href="../m03-neural-nets/optimizers-and-regularization.html">M3.5</a>).</li>
+    <li><strong>Its exact value.</strong> A typical update changes a weight by a tiny fraction. In a 16-bit format, the weight plus such an update
+      often rounds back to the old weight, and the update is lost. So training keeps a 32-bit copy that can hold small changes.</li>
+  </ul>
+  <p>
+    Each of these is stored for every weight. So their memory, like that of the weights, is the parameter count times some bytes. A fourth
+    item is different: the results of each layer for the current batch, which the backward pass needs again.
+  </p>
+  <p>
+    The animation below stacks these items for a 7B model, one bar per step. The length of each bar is its memory. Watch which bar is
+    the longest, and how small the blue bar of inference looks at the end.
+  </p>
 
   <figure class="anim" id="fig-mem">
     <div class="fig-title">Animation · What takes up memory in training, item by
@@ -139,18 +199,47 @@
     <li>8 bytes for Adam's two fp32 averages (called moments);</li>
     <li>4 bytes for the fp32 master copy.</li>
   </ul>
+
+  <div class="formula">
+    <div class="math">training memory ≈ parameter count × 16 bytes + activations</div>
+    <ul class="where">
+      <li><code class="fx">16 bytes</code> the sum of the four per-weight items: 2 + 2 + 8 + 4</li>
+      <li><code class="fx">activations</code> the saved layer results; the only term that depends on the batch</li>
+    </ul>
+    <div class="plain">
+      <b>In plain words:</b> sixteen bytes for every weight, whatever you feed the model, plus a part that grows with the input.
+      Example: 7 billion × 16 bytes = 112 GB. With 18 GB of activations the total is 130 GB.
+    </div>
+  </div>
+
   <p>
-    A 7B model therefore needs 7 × 16 = 112 GB before activations. Inference needs 2 bytes per
-    parameter, so the ratio is 16 ÷ 2 = <strong>8×</strong>. Activations come on top. They depend
+    A 7B model therefore needs <code class="fx">7 × 16 = 112 GB</code> before activations. Inference needs 2 bytes per
+    parameter, so the ratio is <code class="fx">16 ÷ 2 = 8</code>, that is <strong>8×</strong>. Activations come on top. They depend
     on batch size × sequence length, and they usually bring the ratio to about 8–10×.
   </p>
   <p>
     You can estimate the activations too. A layer saves about 17 numbers for each unit of the hidden size, for
     every token. (The hidden size is the length of the vector that describes one token. The 17 comes from a
     <a href="https://arxiv.org/abs/2205.05198">2022 NVIDIA paper</a>.) At 2 bytes each that is 34 bytes. A 7B model has 32 layers and
-    a hidden size of 4,096. With 2 texts of 2,048 tokens: 34 × 2 × 2,048 × 32 × 4,096 ≈ 18 GB.
+    a hidden size of 4,096. With 2 texts of 2,048 tokens: <code class="fx">34 × 2 × 2,048 × 32 × 4,096 ≈ 18 GB</code>.
     With 8 texts it is 73 GB, more than any other bar.
   </p>
+
+  <div class="formula">
+    <div class="math">activation bytes ≈ 34 × batch × seq_len × layers × hidden</div>
+    <ul class="where">
+      <li><code class="fx">34</code> about 17 saved numbers per hidden unit, at 2 bytes each</li>
+      <li><code class="fx">batch</code> the number of texts processed together</li>
+      <li><code class="fx">seq_len</code> the number of tokens per text</li>
+      <li><code class="fx">layers</code> the number of blocks in the model</li>
+      <li><code class="fx">hidden</code> the hidden size, the length of the vector for one token</li>
+    </ul>
+    <div class="plain">
+      <b>In plain words:</b> every token of every text leaves a few saved vectors behind in every layer.
+      The first two factors are yours to choose, the last two belong to the model. Halve the batch or the text length, and this term halves.
+      It is a rough estimate, good for deciding whether a plan is realistic.
+    </div>
+  </div>
   <p>
     Two later techniques exist because of that multiplier. Sharding splits the training
     memory across several GPUs (<a href="training-at-scale.html">training at scale, M7.3</a>). QLoRA avoids most of it by training
@@ -165,6 +254,11 @@
 
   <h2>What to do about an out-of-memory error</h2>
 
+  <p>
+    The error message reports only that the total was too large. It does not say which item caused it. Many people then lower the batch size
+    until the error goes away, or give up when it does not. With the list of items you can do better: each fix shrinks one item, so you can tell in
+    advance whether it can help.
+  </p>
   <p>
     You will see this error as "CUDA out of memory". CUDA is NVIDIA's GPU programming platform. The list of memory items above tells you what each fix
     does. Try them in this order:
@@ -204,17 +298,36 @@
     <a href="../m11-llm-era/context-windows-and-kv-cache.html">the KV cache, M11.2</a>). You can
     calculate its size too. Unlike the weights, it <strong>grows with the conversation</strong>:
   </p>
+  <p>
+    The cache is a table with one row per token so far. A row holds what every layer needs to remember about that token.
+    So the size is the size of one row times the number of tokens:
+  </p>
 
   <div class="formula">
     <div class="math">KV bytes = 2 · layers · kv_heads · head_dim · seq_len · bytes-per-number</div>
+    <ul class="where">
+      <li><code class="fx">2</code> one key vector and one value vector</li>
+      <li><code class="fx">layers</code> the number of blocks; each keeps its own keys and values</li>
+      <li><code class="fx">kv_heads</code> the number of attention heads that store keys and values</li>
+      <li><code class="fx">head_dim</code> the length of one such vector</li>
+      <li><code class="fx">seq_len</code> the number of tokens in the context so far</li>
+      <li><code class="fx">bytes-per-number</code> 2 in fp16</li>
+    </ul>
     <div class="plain">
       <b>In plain words:</b> the cache holds two vectors (K and V) per layer, per KV head,
       per token in context. That is where the 2 comes from. A head is one of several attention
       calculations that run side by side, and head_dim is the length of its vectors.
       The model config fixes every factor except <b>seq_len</b>, the number of tokens so far.
       So the cache grows as the text grows. Each concurrent user needs a separate cache.
+      Example for Llama-3.1-8B in fp16: 2 × 32 × 8 × 128 × 2 bytes = 131,072 bytes, about 131 KB for each token.
+      With 8,192 tokens that is about 1.1 GB.
     </div>
   </div>
+
+  <p>
+    The animation below applies the formula to one model at three context lengths. The blue bar is the weights and never changes.
+    Watch the orange bar: it starts almost invisible and ends longer than the blue one.
+  </p>
 
   <figure class="anim" id="fig-kv">
     <div class="fig-title">Animation · The KV cache can grow larger than the model</div>
@@ -263,6 +376,10 @@
   </script>
 
   <p>
+    The cache grew 16 times because the context grew 16 times, from 8k to 128k tokens. Nothing else in the formula moved.
+    And the last step counted one user only.
+  </p>
+  <p>
     A common surprise follows: a model that fits on a card may not fit once it has users. Take Llama-3.1-8B on a 24 GB card,
     with 8 users who each fill 8,192 tokens of context:
   </p>
@@ -281,6 +398,19 @@
   <p>
     The general rule is: users per GPU = (VRAM − weights) ÷ cache per user.
   </p>
+
+  <div class="formula">
+    <div class="math">users per GPU = (VRAM − weights) / cache per user</div>
+    <ul class="where">
+      <li><code class="fx">VRAM</code> the memory of the GPU</li>
+      <li><code class="fx">weights</code> the memory of the model weights, loaded once and shared by all users</li>
+      <li><code class="fx">cache per user</code> the KV cache of one user at the context length you allow</li>
+    </ul>
+    <div class="plain">
+      <b>In plain words:</b> what is left after the weights, divided by what one user needs. Round down.
+      Example from above: (24 − 16) / 1.1 ≈ 7.3, so 7 users.
+    </div>
+  </div>
 
   <div class="realnum callout">
     <div class="co-head">Real numbers: common model sizes</div>

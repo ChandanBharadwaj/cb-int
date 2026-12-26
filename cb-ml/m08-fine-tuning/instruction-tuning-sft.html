@@ -41,7 +41,34 @@
     </dl>
   </div>
 
+  <h2>How the parts of this page fit together</h2>
+
+  <p>
+    An assistant needs three things that a base model does not have. It must treat a question as something to answer.
+    It must know who is speaking at each point of a conversation. And it must stop when its answer is complete. None
+    of these needs a new architecture. All three are learned from examples, and this page follows that process:
+  </p>
+  <ol>
+    <li><strong>The gap:</strong> what a base model does with a question, and why.</li>
+    <li><strong>The training:</strong> how examples of good answers close the gap, and why only the answer is graded.</li>
+    <li><strong>The data:</strong> where thousands of good answers come from.</li>
+    <li><strong>The format:</strong> how a conversation with several speakers becomes the single text a model can read.</li>
+    <li><strong>The limits:</strong> what this kind of training can teach and what it cannot.</li>
+  </ol>
+
   <h2>Base model vs assistant: one continues text, the other answers</h2>
+
+  <p>
+    A base model has one skill: given some text, it predicts what text comes next. It learned this from web pages, books
+    and forums. So its idea of "what comes next" is "what usually follows such text on the internet". After a question
+    on a forum, the next text is often another question, a signature or an off-topic reply. An answer is only one of
+    many likely continuations.
+  </p>
+  <p>
+    The usual wrong guess is that a base model cannot answer because it lacks knowledge. It has the knowledge. It lacks
+    the habit of using it at this moment. The animation gives the same prompt to a base model and to its SFT version.
+    Compare what each one writes, and note that nothing else differs between them.
+  </p>
 
   <figure class="anim" id="fig-basevs">
     <div class="fig-title">Animation · One prompt, two behaviors</div>
@@ -96,8 +123,18 @@
     });
   </script>
 
+  <p>
+    The base model continued the text, and the tuned model answered and stopped. Both outputs are "probable next text".
+    Training changed which text is probable. The next section shows how.
+  </p>
+
   <h2>How SFT works: example answers, and a loss on the answer only</h2>
 
+  <p>
+    How do you change what a model finds probable? You show it many texts in which a question is followed by a good
+    answer, and you train it to predict those answers. It is the same next-token training as in pretraining, on
+    different text. After enough examples, "question, then a helpful answer" becomes the most likely pattern.
+  </p>
   <p>
     SFT uses the normal fine-tuning recipe (<a href="the-finetune-recipe.html">M8.2</a>) on a decoder, a model that
     generates text. One thing is different, explained below. The data is thousands to
@@ -116,10 +153,35 @@
     learn to write questions like a user.
   </p>
   <p>
+    Why does that matter? Training effort follows the loss. Every token that counts in the loss pulls the weights
+    toward predicting it. A user's question is hard to predict, so it would produce a large share of the loss. The
+    model would spend much of its training on guessing what users type, which it never has to do.
+  </p>
+
+  <div class="formula">
+    <div class="math">SFT loss = average over response positions of −log P(correct token)</div>
+    <ul class="where">
+      <li><code class="fx">P(correct token)</code> the probability the model gave to the token that really comes next</li>
+      <li><code class="fx">−log</code> the cross-entropy penalty: near 0 for a confident right guess, large for a wrong one</li>
+      <li><code class="fx">response positions</code> the tokens of the answer and its end marker; all other positions are skipped</li>
+    </ul>
+    <div class="plain">
+      <b>In plain words:</b> compute the usual next-token loss at every position, then average only the positions that
+      belong to the answer. Example: a row has 3 instruction tokens and 2 answer tokens. The loss is the average of
+      2 numbers, not of 5.
+    </div>
+  </div>
+
+  <p>
     In code, every token has a <em>label</em>: the token the model should have predicted. To leave a token out,
     you give it the label −100, the value that PyTorch's loss function ignores. In this small example the vocabulary has
     10 tokens, the first three positions are the instruction and the last two are the answer. (Normally each position
     predicts the token after it. The training library handles that shift, so the example leaves it out.)
+  </p>
+  <p>
+    The code computes the loss twice on the same scores: once over all five positions, once with the mask. The scores
+    are set so that the model is unsure about the instruction and nearly right about the answer. Compare the two
+    numbers it prints.
   </p>
 
 <pre data-run><code>import torch
@@ -137,6 +199,12 @@ print(f"loss on the answer:  {F.cross_entropy(logits, masked):.2f}")
 #> loss on all tokens:  1.44
 #> loss on the answer:  0.15
 </code></pre>
+  <p>
+    You can check both numbers by hand. At an answer position, the correct token has a probability of about 0.86, and
+    <code class="fx">−ln(0.86) ≈ 0.15</code>. At an instruction position, all 10 tokens are equally likely, so the loss
+    is <code class="fx">ln(10) ≈ 2.30</code>. The average over all five positions is
+    <code class="fx">(3 × 2.30 + 2 × 0.15) ÷ 5 ≈ 1.44</code>.
+  </p>
   <p>
     The answer is nearly right, and the masked loss shows that. Without the mask, most of the loss comes from the user's
     words, and training would spend its effort on predicting those.
@@ -221,6 +289,11 @@ for name, row in build_example([11, 12, 13], [21, 22], eos=0, pad=0, max_len=8).
   <h2>Chat templates: what your API call becomes before the model reads it</h2>
 
   <p>
+    An API call looks structured: a list of messages, each with a role. It is easy to assume that the model receives
+    this structure, with a protected channel for the system message. It does not. The structure exists only in your
+    code and in the provider's server.
+  </p>
+  <p>
     A model reads one long sequence of tokens. It has no separate input for "system" or "user". So each conversation is
     <strong>serialized</strong>: written out as one text, with special marker tokens that show where each message starts and ends. The model is
     SFT-trained on exactly that format. Here is Llama 3's template for a system message
@@ -250,6 +323,15 @@ How do I center a div?&lt;|eot_id|&gt;&lt;|start_header_id|&gt;assistant&lt;|end
     <li>Using the wrong template, or none, degrades the model without any error message.
       This is a common production bug when teams self-host models.</li>
   </ol>
+  <p>
+    The reason for the third point: the markers are tokens the model saw in every training example. A text without
+    them, or with another model's markers, does not look like anything it was trained to answer. It still produces
+    text, because a language model always can. The text is worse, and nothing reports why.
+  </p>
+  <p>
+    The animation joins the two ideas of this page. It writes the template as one training row and puts the labels
+    row below it. Watch which positions get the value −100 and which keep a real label.
+  </p>
 
   <figure class="anim" id="fig-lossmask">
     <div class="fig-title">Animation · Loss masking on a chat transcript</div>
@@ -320,8 +402,18 @@ How do I center a div?&lt;|eot_id|&gt;&lt;|start_header_id|&gt;assistant&lt;|end
     });
   </script>
 
+  <p>
+    You should have seen that the system and user tokens are read but not graded. Only the assistant's words and the
+    stop token carry a label. That is the loss mask from the earlier section, applied to a real chat format.
+  </p>
+
   <h2>What SFT can and cannot fix</h2>
 
+  <p>
+    SFT teaches by imitation: "in a situation like this, write text like that". This one fact predicts its strengths
+    and weaknesses. Whatever is visible on the surface of the examples is easy to imitate. Whatever depends on facts the
+    model does not have, or on its own uncertainty, is not visible in the examples and is not learned.
+  </p>
   <p>
     SFT works very well for some goals and badly for others:
   </p>

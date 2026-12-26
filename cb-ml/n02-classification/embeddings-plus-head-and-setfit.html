@@ -43,7 +43,38 @@
     </dl>
   </div>
 
+  <h2>The task, and the idea behind the approach</h2>
+
+  <p>
+    The task is to give each support ticket one of 11 intents. The obstacle is wording.
+    Customers describe the same problem in many ways, and a model that counts words must see each wording in its training data.
+    That takes hundreds of labeled tickets per class, and labels are the expensive part of the project.
+  </p>
+  <p>
+    The idea is to split the work in two. Understanding language is hard and needs huge amounts of text.
+    Someone else has done that part: the pretrained embedding model.
+    Mapping meaning to your 11 labels is easy by comparison, and it is the only part you train.
+  </p>
+  <p>
+    Picture every ticket as a point on a map. The embedding model places tickets with similar meaning near each other, whatever words they use.
+    Classifying then means dividing the map into regions, one per intent. The three variants differ in how they do that:
+  </p>
+  <ul>
+    <li>A <strong>head</strong> learns the borders between regions from labeled points.</li>
+    <li><strong>kNN</strong> draws no borders. It looks at which labeled points sit closest to the new point.</li>
+    <li><strong>SetFit</strong> first redraws the map so that each intent forms a tight group, and then learns the borders.</li>
+  </ul>
+  <p>
+    A common wrong first guess is that you must train a neural network to use one. Here the network only runs. In the first two variants, none of its weights change.
+    The map picture has one limit to keep in mind: the real space has hundreds of dimensions, not two, so "near" always means "high cosine similarity".
+  </p>
+
   <h2>Pipeline at a glance</h2>
+
+  <p>
+    The two diagrams read from left to right. The first is the frozen path: encode once, then train a head or fill a kNN index.
+    The second is SetFit training, which adds a fine-tuning step for the encoder before the head. Each box names the stage, the library call and the result.
+  </p>
 
   <div class="flow-title">Frozen embeddings + head (or kNN)</div>
   <div class="flow" role="list" aria-label="Frozen embedding classifier pipeline">
@@ -110,6 +141,7 @@
     It runs a transformer encoder, a neural network that reads the whole text, and gets one vector per token (a word or word piece).
     It then averages those token vectors into one fixed-size vector (mean pooling). Some models use the vector of the first token instead.
     Training makes texts with similar meaning point in nearly the same direction. Cosine similarity measures this: 1 means the same direction.
+    A value near 0 means the two texts are unrelated. The length of a vector plays no role, only its direction.
     Three pages cover the background:
   </p>
 
@@ -131,9 +163,34 @@
   <h2>Encode</h2>
 
   <p>
+    Every later stage works on vectors, not on text. So the first stage turns each ticket into its vector, once.
+  </p>
+
+  <p>
     Load a small embedding model and define <code>embed()</code>, which turns texts into vectors.
     The option <code>normalize_embeddings=True</code> scales each vector to length 1.
     A plain dot product (multiply the vectors position by position and add up) then equals the cosine similarity.
+    This matters because a dot product is the cheapest comparison there is, and the kNN index below relies on it.
+  </p>
+
+  <div class="formula">
+    <div class="math">cos(a, b) = (a · b) / (‖a‖ × ‖b‖)</div>
+    <ul class="where">
+      <li><code class="fx">a</code>, <code class="fx">b</code> the vectors of two texts</li>
+      <li><code class="fx">a · b</code> the dot product: <code class="fx">a₁ × b₁ + a₂ × b₂ + …</code> over all positions</li>
+      <li><code class="fx">‖a‖</code> the length of a: the square root of <code class="fx">a · a</code></li>
+    </ul>
+    <div class="plain">
+      <b>In plain words:</b> the dot product, divided by both lengths so that long vectors get no advantage.
+      When both lengths are 1, the division does nothing and the dot product is the cosine similarity.
+      Example with two positions: a = (0.6, 0.8) and b = (0.8, 0.6) both have length 1, and
+      <code class="fx">0.6 × 0.8 + 0.8 × 0.6 = 0.96</code>.
+    </div>
+  </div>
+
+  <p>
+    The code loads the model, reads the three splits and defines <code>embed()</code>.
+    The last line prints the size of each vector (384 numbers) and the longest input the model reads (512 tokens).
   </p>
 
 <pre><code>import numpy as np
@@ -185,6 +242,12 @@ print(X_tr.shape)    # (8530, 384)</code></pre>
   <h2>Train head</h2>
 
   <p>
+    The vectors hold meaning, but they do not know your labels. Nothing in a vector says "this is a <code>double_charge</code> ticket".
+    The head learns that link. It gets one vector and its label per training ticket, and learns which directions in the vector space belong to which intent.
+    Because the hard work is already in the vectors, the head can be very small.
+  </p>
+
+  <p>
     Logistic regression is the default head.
     It is fast and gives probabilities.
     Its training problem has a single best solution (it is convex), so results do not depend on luck.
@@ -197,6 +260,7 @@ print(X_tr.shape)    # (8530, 384)</code></pre>
     F1 is one score that is high only when the model finds most cases of a class and raises few false alarms. Macro-F1 is its average over all classes.
     Because the vectors are cached, it can also test how many examples you need.
     It picks 8, 16, 32 and more examples per class at random and trains a new head each time.
+    In the output, watch how fast the score rises at first and how little the last step adds. That curve tells you how many labels are worth paying for.
   </p>
 
 <pre><code>from sklearn.linear_model import LogisticRegression
@@ -228,6 +292,12 @@ for n in [8, 16, 32, 64, 200]:
   <h2>kNN index</h2>
 
   <p>
+    A trained head has one weakness in a product that changes: every new class or corrected label means training again.
+    kNN removes training completely. It rests on one assumption, the same one as the map picture: tickets that sit close together have the same intent.
+    If that holds, the labels of the closest stored tickets are a good guess for a new one.
+  </p>
+
+  <p>
     A <strong>kNN classifier</strong> learns no weights.
     It stores the vector of every labeled ticket.
     To label a new ticket, it finds the k most similar stored tickets (its nearest neighbors).
@@ -250,9 +320,29 @@ for n in [8, 16, 32, 64, 200]:
   </p>
 
   <p>
+    One detail remains: how much each neighbor's vote counts. If all 10 neighbors counted equally, three very close tickets could lose to four distant ones.
+    So the vote must grow with similarity. Cosine values of neighbors sit close together, for example 0.90 and 0.80, and a vote equal to the similarity would hardly differ.
+    The exponential function stretches those small gaps into large ones.
     In <code>predict()</code>, each neighbor's vote is <code>exp(similarity / 0.05)</code>.
+  </p>
+
+  <div class="formula">
+    <div class="math">vote = e<sup>s / T</sup></div>
+    <ul class="where">
+      <li><code class="fx">s</code> the cosine similarity between the new ticket and one neighbor</li>
+      <li><code class="fx">T</code> the temperature, here 0.05; smaller values make the closest neighbors count more</li>
+      <li><code class="fx">e</code> the constant 2.718…</li>
+    </ul>
+    <div class="plain">
+      <b>In plain words:</b> divide the similarity by a small number, then raise e to the result. Each class adds up the votes of its neighbors.
+      The score of the winning class is its share of all votes, so it lies between 0 and 1.
+    </div>
+  </div>
+
+  <p>
     The small number 0.05 is called the temperature. It makes votes grow quickly with similarity, so the closest tickets decide.
-    A neighbor at similarity 0.90 gets exp(18) and one at 0.80 gets exp(16). The first vote is therefore exp(2), about 7 times, bigger.
+    A neighbor at similarity 0.90 gets <code class="fx">exp(18)</code> and one at 0.80 gets <code class="fx">exp(16)</code>. The first vote is therefore <code class="fx">exp(2)</code>, about 7 times, bigger.
+    The class <code>KnnClassifier</code> has two methods: <code>add()</code> stores vectors with their labels, and <code>predict()</code> returns the label, its vote share and the ids of the neighbors.
     The last lines add a new intent by inserting 20 examples.
   </p>
 
@@ -296,6 +386,14 @@ knn.add(embed(new["text"]), ["gift_card_issue"] * len(new))</code></pre>
   <h2>SetFit</h2>
 
   <p>
+    A frozen embedding model was trained for general similarity, not for your intents.
+    It may place a refund request and a damaged-item report close together, because both talk about a broken product.
+    A head cannot fix that with 8 examples per class: the points overlap, and there is too little data to find a border.
+    The fix is to move the points, which means changing the embedding model itself.
+    The problem is that ordinary fine-tuning needs far more than 8 examples per class. SetFit gets around this by training on pairs of examples, because a few examples make many pairs.
+  </p>
+
+  <p>
     <strong>SetFit</strong> (Sentence Transformer Fine-tuning) comes from Hugging Face and Intel Labs.
     It keeps the encoder-plus-head design above, but first fine-tunes the embedding model (the body) on your data.
     Fine-tuning means training a pretrained model a little more on your own examples.
@@ -311,7 +409,24 @@ knn.add(embed(new["text"]), ["gift_card_issue"] * len(new))</code></pre>
   </ol>
 
   <p>
+    This is where the training data comes from. A pair needs no new labeling: two labeled tickets already tell you if they share an intent.
     The number of pairs grows with the square of the number of examples.
+  </p>
+
+  <div class="formula">
+    <div class="math">pairs = n × (n − 1) / 2</div>
+    <ul class="where">
+      <li><code class="fx">n</code> the number of labeled tickets</li>
+      <li><code class="fx">pairs</code> the number of different pairs you can form from them</li>
+    </ul>
+    <div class="plain">
+      <b>In plain words:</b> each of the n tickets can pair with the other n − 1, and dividing by 2 avoids counting each pair twice.
+      For 176 tickets: <code class="fx">176 × 175 / 2 = 15,400</code> pairs. Inside one class of 16: <code class="fx">16 × 15 / 2 = 120</code> pairs, so 11 classes give 1,320 same-class pairs.
+      The other 14,080 pairs mix two classes.
+    </div>
+  </div>
+
+  <p>
     With 16 tickets in each of 11 classes, you have 176 tickets.
     They form 1,320 same-class pairs and 14,080 different-class pairs.
     SetFit repeats the smaller group until both are equally large (oversampling).
@@ -321,6 +436,7 @@ knn.add(embed(new["text"]), ["gift_card_issue"] * len(new))</code></pre>
   <p>
     The code pretends you have only 16 labeled tickets per intent.
     One call to <code>train()</code> makes the pairs, tunes the body and fits the head.
+    Compare the printed score with the few-shot curve above: at 16 examples per class the frozen head reached 0.70, and SetFit reaches 0.83 (both illustrative).
   </p>
 
   <p>
@@ -395,6 +511,11 @@ model.save_pretrained("setfit-intent-16shot")</code></pre>
   <h3>Multilabel with SetFit</h3>
 
   <p>
+    So far each ticket had exactly one intent. Real tickets sometimes carry two: "the parcel arrived smashed, refund me" is both a damage report and a refund request.
+    A head that picks the single best class cannot answer that. The model needs one independent yes/no decision per label.
+  </p>
+
+  <p>
     Multilabel means one ticket can have several labels. For this, pass a <code>multi_target_strategy</code>.
     With <code>"one-vs-rest"</code>, SetFit fits one yes/no head per label, such as "refund request or not?".
     All heads share the same tuned body.
@@ -436,6 +557,10 @@ print([LABELS[j] for j in np.flatnonzero(np.asarray(proba)[0] &gt; 0.5)])
   </p>
 
   <h2>Hosted embedding APIs as features</h2>
+
+  <p>
+    The head and the kNN index do not care where the vectors come from. That makes the encoder a part you can swap.
+  </p>
 
   <p>
     You can replace the local encoder with a hosted embedding API: you send text over HTTP and get vectors back.

@@ -52,6 +52,30 @@
     </dl>
   </div>
 
+  <h2>The task, and the idea behind the approach</h2>
+
+  <p>
+    The pretrained encoder answers one question only: which token is hidden here? Nobody needs that answer in a product.
+    A product asks "is this review positive?", "which words are a place name?" or "which two texts mean the same?".
+    The encoder cannot answer these, because its output has the wrong form. It returns L vectors of 384 numbers per text.
+    A sentiment task needs two scores per text.
+  </p>
+  <p>
+    The usual first guess is to train a new model for each task. That wastes what pretraining learned, and labeled
+    data is scarce: SST-2 has 67k short sentences, while pretraining read about 130M tokens. The better idea is to split the model in two.
+    The <strong>body</strong> (the encoder) stays and keeps its knowledge of language. The <strong>head</strong> is new, small and
+    specific to one task. It only converts the vectors of the body into the form the task needs.
+  </p>
+  <p>
+    Why can a head with fewer than a thousand weights be enough? Pretraining already arranged the vectors so that texts with similar meaning
+    lie close together. The head only has to draw a border through that arrangement. Fine-tuning then trains both parts on
+    the labeled examples: the head from random values, the body with small corrections.
+  </p>
+  <p>
+    The diagram below shows the six stages. The page explains "Add head" before "Load encoder", because you must know
+    the shape of the model before you can load weights into it.
+  </p>
+
   <h2>Pipeline at a glance</h2>
 
   <div class="flow" role="list" aria-label="Fine-tuning and packaging pipeline">
@@ -99,6 +123,10 @@
   <h3>Sequence classification: [CLS] vs mean pooling</h3>
 
   <p>
+    A linear layer can turn one vector of size d into C class scores. But the encoder returns L vectors per text, and L changes from
+    text to text. So a step must first reduce any number of token vectors to one vector of fixed size. That step is called pooling.
+  </p>
+  <p>
     A sequence classifier needs one vector per text. There are two common choices. You can take the
     output at the <code>[CLS]</code> position. Or you can average the token vectors over real
     (non-pad) tokens, which is called mean pooling. Original BERT (Bidirectional Encoder
@@ -110,7 +138,27 @@
     labeled data both give similar results, so try both.
   </p>
   <p>
-    The average must skip padding. This example has two real tokens and two padding tokens, with vectors of size 2:
+    The average must skip padding. A padding position still has an output vector, but it describes nothing in the text.
+    If it enters the average, the result depends on how much padding the batch needed. The fix is to multiply each vector by
+    its mask value, 1 or 0, and to divide by the number of real tokens:
+  </p>
+
+  <div class="formula">
+    <div class="math">mean = Σᵢ mᵢ hᵢ / Σᵢ mᵢ</div>
+    <ul class="where">
+      <li><code class="fx">hᵢ</code> the output vector of token i</li>
+      <li><code class="fx">mᵢ</code> the mask value of token i: 1 for a real token, 0 for padding</li>
+      <li><code class="fx">Σᵢ</code> "add up over all positions i"; the bottom is the number of real tokens</li>
+    </ul>
+    <div class="plain">
+      <b>In plain words:</b> add up the vectors of the real tokens and divide by how many there are.
+      Example: the real vectors are (1, 1) and (3, 1), and two padding vectors are (9, 9). The masked mean is
+      (1 + 3) / 2 = 2 and (1 + 1) / 2 = 1. The plain mean over all four would be (5.5, 5.0).
+    </div>
+  </div>
+
+  <p>
+    The code runs the same numbers. This example has two real tokens and two padding tokens, with vectors of size 2:
   </p>
 
 <pre data-run><code>import torch
@@ -166,6 +214,10 @@ class EncoderForSequenceClassification(nn.Module):
   <h3>Token classification and sentence embeddings</h3>
 
   <p>
+    Not every task wants one answer per text. Some want one answer per token, and some want no class at all but a vector to compare
+    with other vectors. Both use the same body. Only the last step differs: the first skips pooling, the second skips the classifier.
+  </p>
+  <p>
     A token classifier applies the same linear layer to every token and outputs
     <code>(B, L, C)</code>. Typical tasks are Named Entity Recognition (NER), detection of personally
     identifiable information (PII) and part-of-speech tagging. The datasets have one label per word, but
@@ -181,6 +233,13 @@ class EncoderForSequenceClassification(nn.Module):
     makes the two vectors of a pair more alike. It also makes each vector less like all other texts in the batch.
     The library sentence-transformers calls this loss <code>MultipleNegativesRankingLoss</code>
     (semantic similarity, <a href="../n05-similarity-search/semantic-similarity-and-dedup.html">N5.1</a>).
+  </p>
+  <p>
+    The loss reuses cross-entropy. Take a batch of B pairs. Compare every first text with every second text.
+    That gives a B × B table of similarity scores. In row i, the correct "class" is column i, the real partner. All other columns are
+    wrong answers that came for free with the batch. So the loss is a B-way classification: pick your partner among all texts in the batch.
+    Unit-length vectors have scores between −1 and 1, which is too narrow a range for softmax to produce confident probabilities.
+    The code therefore multiplies the scores by 20.
   </p>
 
 <pre><code># finetune.py: Token classification and sentence-embedding heads
@@ -229,6 +288,10 @@ def in_batch_contrastive_loss(q: torch.Tensor, p: torch.Tensor, scale: float = 2
 
   <h2>Load encoder</h2>
 
+  <p>
+    A checkpoint is a dictionary from weight names to tensors. Loading means matching names. The risk is a name that does not match:
+    the weight then keeps its random value, the model still runs, and the only symptom is a poor score.
+  </p>
   <p>
     The pretraining checkpoint stores <code>EncoderForMLM</code> weights under two prefixes:
     <code>encoder.*</code> and <code>head.*</code>. Keep the encoder weights and drop the head weights: the old head guessed hidden words, and we now need another output. Load
@@ -295,14 +358,32 @@ def sst2_loaders(tokenizer, batch_size: int = 32, max_length: int = 128):
   <h3>Layer-wise learning-rate decay and freezing</h3>
 
   <p>
+    Fine-tuning starts with two very different parts. The head is random and must change a lot. The body is trained and should change
+    little, or it loses what pretraining taught it. One learning rate cannot suit both. The idea here is to give each part its own rate.
+  </p>
+  <p>
     Lower layers hold general features, such as word structure and syntax, that every task needs.
     Top layers are more task-specific. So the top should change more than the bottom during fine-tuning.
     <em>Layer-wise learning-rate decay</em> (LLRD) does that. The head gets the
     full learning rate, which is the size of each weight change. Each layer further down gets the rate
     of the layer above times a factor between 0.8 and 0.95. For example,
-    take a base rate of 1e-4 and a factor of 0.85. The head gets 1e-4 and the top layer 1e-4 × 0.85 = 8.5e-5.
-    The bottom layer gets 1e-4 × 0.85⁶ ≈ 3.8e-5 and the embeddings 1e-4 × 0.85⁷ ≈ 3.2e-5.
+    take a base rate of 1e-4 and a factor of 0.85. The head gets 1e-4 and the top layer <code class="fx">1e-4 × 0.85 = 8.5e-5</code>.
+    The bottom layer gets <code class="fx">1e-4 × 0.85⁶ ≈ 3.8e-5</code> and the embeddings <code class="fx">1e-4 × 0.85⁷ ≈ 3.2e-5</code>.
   </p>
+
+  <div class="formula">
+    <div class="math">lr(k) = base × decay<sup>N + 1 − k</sup></div>
+    <ul class="where">
+      <li><code class="fx">k</code> the depth of a group: 0 for the embeddings, 1 to N for the blocks, N + 1 for the head</li>
+      <li><code class="fx">N</code> the number of blocks, here 6</li>
+      <li><code class="fx">base</code> the learning rate of the head, here 1e-4</li>
+      <li><code class="fx">decay</code> the factor per layer, here 0.85</li>
+    </ul>
+    <div class="plain">
+      <b>In plain words:</b> count how many steps a group lies below the head, and multiply the base rate by the factor once per step.
+      Example: block 3 lies 6 + 1 − 3 = 4 steps below the head, so it gets 1e-4 × 0.85⁴ ≈ 5.2e-5.
+    </div>
+  </div>
   <p>
     <em>Freezing</em> goes further: the embeddings or the first k layers get no updates at
     all. It saves memory. With little data, it also helps against overfitting, where a model learns the
@@ -343,6 +424,10 @@ def freeze(model, n_layers: int = 0, embeddings: bool = False, whole_body: bool 
 
   <h3>The fine-tuning loop</h3>
 
+  <p>
+    Pretraining started from random weights and had to travel far. Fine-tuning starts close to a good solution and only adjusts it.
+    So it needs fewer steps and smaller ones. Large steps would overwrite the pretrained weights before the head has learned anything useful.
+  </p>
   <p>The loop has the same shape as the pretraining loop, with smaller numbers:</p>
   <ul>
     <li>a few epochs (full passes over the training data);</li>
@@ -415,6 +500,11 @@ if __name__ == "__main__":
   <h2>Evaluate &amp; compare</h2>
 
   <p>
+    One accuracy number says little by itself. To learn what pretraining was worth, change one thing and keep the rest fixed.
+    Here the data, the loop and the head stay the same, and only the starting weights of the body differ. Any difference in the score
+    then comes from those weights.
+  </p>
+  <p>
     This experiment shows why the amount of pretraining matters. We fine-tune four models with the same
     data and loop. The first two are our own model, once with random weights and once pretrained.
     The other two are public models (checkpoints), which load through
@@ -457,6 +547,11 @@ for name, lr in [("google/bert_uncased_L-4_H-256_A-4", 1e-4), ("answerdotai/Mode
 for k, v in results.items():
     print(f"{k:40s} acc={v['acc']:.3f}")</code></pre>
 
+  <p>
+    The table lists the four starting points from least to most pretraining text. Read the middle column first:
+    the expected order of the results follows it.
+  </p>
+
   <table class="libs">
     <tr><th>Starting point</th><th>Pretraining text</th><th>What to expect on SST-2</th></tr>
     <tr><td>Random init, same architecture</td><td>None</td><td>Learns only which words go with which label, from 67k sentences. The weakest of the four. Often no better than a word-counting model with TF-IDF weights (term frequency-inverse document frequency), as in the baseline lesson (<a href="../n02-classification/tfidf-linear-baseline.html">N2.2</a>).</td></tr>
@@ -479,6 +574,11 @@ for k, v in results.items():
 
   <h2>Wrap for Hugging Face</h2>
 
+  <p>
+    So far the model is a plain PyTorch class that only your own scripts can build. Another program cannot load it, because it does not
+    know which class to create or with which sizes. The <code>transformers</code> library solves this with a convention: a folder holds a
+    <code>config.json</code> that names the model type and its sizes, next to the weights. A loader reads the type and looks up the matching class.
+  </p>
   <p>
     Many tools work only with models that follow the conventions of the <code>transformers</code> library.
     Examples are <code>pipeline</code> (ready-to-use prediction), Trainer (a training loop) and the
@@ -616,6 +716,10 @@ if __name__ == "__main__":
   <h2>Export</h2>
 
   <p>
+    A PyTorch model needs Python and PyTorch to run. A serving system often has neither, or wants something lighter and faster.
+    Exporting writes the model down as a fixed list of math operations plus the weights, which other programs can execute.
+  </p>
+  <p>
     <code>save_pretrained</code> already wrote <code>model.safetensors</code>. Safetensors is a
     file format for weights. It loads fast, and unlike Python's pickle format it cannot run code when loaded.
   </p>
@@ -623,7 +727,8 @@ if __name__ == "__main__":
     You may want to run the model outside Python, or faster on a CPU (central processing unit). Then
     export it to ONNX and run it with ONNX Runtime. Mark the batch size and text length as dynamic, so
     the exported model accepts any size and not only that of the example input. Then check that
-    its outputs match PyTorch (a parity check). The exporter also needs the package <code>onnxscript</code>. The serving lesson
+    its outputs match PyTorch (a parity check). The check runs the same inputs through both and takes the largest absolute
+    difference between the two sets of logits. Tiny differences from rounding are normal. A large one means the export changed the model. The exporter also needs the package <code>onnxscript</code>. The serving lesson
     (<a href="../p2-serving-text-models/serving-encoders.html">P2.1</a>) covers serving, and quantization, which stores
     weights with fewer bits.
   </p>
@@ -680,7 +785,13 @@ print(np.abs(onnx_logits - torch_logits).max())       # expect ~1e-5 or smaller<
     <li><strong>Flash Attention</strong>: a GPU program that computes attention faster and with less memory.</li>
   </ul>
   <p>
-    The diagram and table compare each change with our code from M6L.2 and M6L.3. WSD is a learning-rate schedule:
+    Most of these changes answer one of two problems of the 2018 design. The first is length: a position table ends at 512, and full
+    attention compares every token with every other one. At 8,192 tokens that is <code class="fx">8,192² ≈ 67M</code> pairs per head and layer.
+    A window of 64 tokens to each side needs about <code class="fx">8,192 × 129 ≈ 1.06M</code>. The second problem is wasted work: padding and slow
+    attention code cost time and add nothing.
+  </p>
+  <p>
+    The diagram and table compare each change with our code from M6L.2 and M6L.3. Each box of the diagram names one part of our block and what replaces it. WSD is a learning-rate schedule:
     warm up, stay at the peak, then decay fast at the end.
   </p>
 
@@ -722,7 +833,7 @@ print(np.abs(onnx_logits - torch_logits).max())       # expect ~1e-5 or smaller<
     <tr><th>Change</th><th>What we built</th><th>Modern encoders</th><th>Why</th></tr>
     <tr><td>Rotary position embeddings (RoPE)</td><td>Learned table of 512 positions, added to the inputs</td><td>Rotate q and k by a position-dependent angle in every layer. ModernBERT uses a larger RoPE base for global layers.</td><td>The model sees the distance between two tokens, not only absolute positions. It also works for long texts, because there is no table that ends at 512.</td></tr>
     <tr><td>Pre-norm</td><td>Yes (flag)</td><td>Pre-norm. ModernBERT adds a LayerNorm after the embeddings and drops the now redundant first one in block 1.</td><td>Stability at high learning rates</td></tr>
-    <tr><td>GeGLU</td><td>GELU feed-forward network (FFN)</td><td>GELU-gated linear unit: <code>(GELU(xW) ⊙ xV)W₂</code>. NeoBERT uses SwiGLU, the same idea with a Swish gate.</td><td>Better quality for the same number of parameters. LLMs such as Llama use the same idea.</td></tr>
+    <tr><td>GeGLU</td><td>GELU feed-forward network (FFN)</td><td>GELU-gated linear unit: <code class="fx">(GELU(xW) ⊙ xV)W₂</code>. NeoBERT uses SwiGLU, the same idea with a Swish gate.</td><td>Better quality for the same number of parameters. LLMs such as Llama use the same idea.</td></tr>
     <tr><td>Bias removal</td><td>Biases everywhere</td><td>ModernBERT: no bias in linear layers except the final decoder, and none in LayerNorms</td><td>All parameters go into the weight matrices, where they help more. The computation gets simpler too.</td></tr>
     <tr><td>Alternating local/global attention</td><td>Global everywhere</td><td>ModernBERT: global attention every third layer, a 128-token sliding window elsewhere</td><td>Long inputs at a fraction of full attention cost</td></tr>
     <tr><td>Flash Attention</td><td>Scaled dot-product attention (SDPA), which may pick Flash</td><td>Flash Attention kernels, including variable-length and windowed variants</td><td>Memory grows in step with the length, not with its square. Faster on long inputs.</td></tr>
@@ -732,9 +843,36 @@ print(np.abs(onnx_logits - torch_logits).max())       # expect ~1e-5 or smaller<
   </table>
 
   <p>
-    RoPE is the hardest of these ideas, so here it is on vectors with two numbers. Attention scores a query and a key
-    by their dot product. RoPE first turns both, by an angle that grows with the position:
+    In the GeGLU formula, <code class="fx">x</code> is the token vector, <code class="fx">W</code>, <code class="fx">V</code> and
+    <code class="fx">W₂</code> are weight matrices, and <code class="fx">⊙</code> multiplies two vectors value by value.
+    One half of the layer, passed through GELU, acts as a gate for the other half.
   </p>
+  <p>
+    RoPE is the hardest of these ideas, so here it is on vectors with two numbers. Attention scores a query and a key
+    by their dot product. RoPE first turns both, by an angle that grows with the position.
+  </p>
+  <p>
+    Why does turning help? The dot product of two vectors depends on their lengths and on the angle between them. Turning both by the
+    same angle changes neither, so the score stays the same. If the query at position i is turned by i steps and the key at position j by j steps,
+    the angle between them changes by j − i steps. The absolute positions cancel, and only the distance is left:
+  </p>
+
+  <div class="formula">
+    <div class="math">score(i, j) = R(i·θ) q · R(j·θ) k = q · R((j − i)·θ) k</div>
+    <ul class="where">
+      <li><code class="fx">q</code>, <code class="fx">k</code> the query and key vectors, here with two numbers each</li>
+      <li><code class="fx">i</code>, <code class="fx">j</code> the positions of the query token and the key token</li>
+      <li><code class="fx">θ</code> the angle per position, 0.5 radians in the code below</li>
+      <li><code class="fx">R(a)</code> "turn the vector by the angle a"</li>
+      <li><code class="fx">·</code> between two vectors: the dot product</li>
+    </ul>
+    <div class="plain">
+      <b>In plain words:</b> turning both vectors is the same as turning only the key by the difference of the two angles.
+      Example: positions 0 and 2 give a difference of 2 × 0.5 = 1 radian. Positions 10 and 12 give the same 1 radian, so the same score.
+    </div>
+  </div>
+
+  <p>The code checks this with three pairs of positions. Compare the first two printed scores:</p>
 
 <pre data-run><code>import math
 
@@ -828,6 +966,10 @@ class ModernBlock(nn.Module):
     each text ends:
   </p>
 
+  <p>
+    The example has two texts in a batch of length 6. Watch how 12 slots become 10 tokens, and what the list of ends looks like:
+  </p>
+
 <pre data-run><code># modern.py: unpadding: one flat stream of real tokens plus document boundaries
 def unpad(input_ids: torch.Tensor, attention_mask: torch.Tensor):
     seqlens = attention_mask.sum(dim=1, dtype=torch.int32)                 # (B,)
@@ -845,6 +987,11 @@ print(ends.tolist(), longest)
 # Every layer then works on (T, d); attention runs per document without padding:
 # from flash_attn import flash_attn_varlen_func
 # out = flash_attn_varlen_func(q, k, v, cu_seqlens, cu_seqlens, max_len, max_len)  # q: (T, H, Dh)</code></pre>
+
+  <p>
+    The list <code>[0, 4, 10]</code> holds the borders: text 1 is the flat tokens 0 to 3, and text 2 is the tokens 4 to 9.
+    The two padding slots are gone, so no layer spends time on them. The attention kernel uses the borders to keep the two texts apart.
+  </p>
 
   <h3>Modern encoders you can use (late 2026)</h3>
 

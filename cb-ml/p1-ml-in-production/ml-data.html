@@ -51,6 +51,7 @@
     <nav class="toc" aria-label="On this page">
       <div class="toc__title">On this page</div>
       <ol>
+        <li><a href="#overview">One rule behind the whole page</a></li>
         <li><a href="#skew">Training-serving skew: two versions of one feature</a></li>
         <li><a href="#pit">Point-in-time correct training tables</a></li>
         <li><a href="#clocks">Two clocks: when it happened and when you knew</a></li>
@@ -67,6 +68,26 @@
         <li><a href="#qa">Interview Q&amp;A</a></li>
       </ol>
     </nav>
+    <h2 id="overview">One rule behind the whole page</h2>
+    <p>
+      A model learns from a table of past rows. Later it receives live requests. Training assumes that the two look alike:
+      the same columns, computed in the same way, from information that exists at the moment of the prediction.
+      Every problem on this page is one way to break that assumption.
+    </p>
+    <p>
+      The assumption breaks easily, because the two sides are built at different times, by different code, from different views of the data.
+      Training looks back at a history that is complete and corrected. The live service sees only what has arrived so far.
+      A training table that uses the complete history describes a situation that the live model will never be in.
+    </p>
+    <p>The sections follow one path:</p>
+    <ol>
+      <li><strong>The damage.</strong> Training-serving skew, measured on a model that nobody changed.</li>
+      <li><strong>A correct training table.</strong> Point-in-time joins and the two clocks give each row only what was known then.</li>
+      <li><strong>One home for each feature.</strong> Logging, feature stores, batch and streaming decide where a value is computed, so that both sides share it.</li>
+      <li><strong>The answer column.</strong> Labels arrive late, so the newest rows are not finished.</li>
+      <li><strong>Keeping it right.</strong> Checks, versions, retraining, backfill and deletion.</li>
+    </ol>
+
     <h2 id="skew">Training-serving skew: two versions of one feature</h2>
     <p>
       The example on this page is a model that scores card payments. A high score sends the payment to a person for review. One of its features is the number
@@ -76,6 +97,11 @@
       In many teams this feature exists twice. A data scientist computes it in Python for the training table. A backend developer writes it again in Java or SQL
       for the live service. The two versions look the same but differ in a detail. That difference is <strong>training-serving skew</strong>. The model learned rules for one kind of
       number and now receives another kind. Nothing crashes, and no log shows an error.
+    </p>
+    <p>
+      Why can a small detail matter? A tree model learns limits, such as “more than 2 declined attempts”. If the live count is
+      always a little lower than the training count, many payments land on the other side of that limit. The model applies a rule
+      that it learned for different customers.
     </p>
     <div class="ig" role="group" aria-label="Four common causes of training-serving skew">
       <p class="ig-title">Four ways the two versions drift apart</p>
@@ -155,12 +181,22 @@ for name, features in live.items():
       The AUC drops look harmless, from 0.840 to between 0.814 and 0.822. The daily work changes much more. The limit for a review was chosen so that 2% of the payments go to a person. With missing values sent as 0,
       5.4% go there, so the team has 2.7 times the work. With late events only 1.1% are reviewed, and 45 frauds are found instead of 68. All three together mean twice the work and 40 frauds found.
     </p>
+    <p>
+      The directions differ for a reason. A usual amount of 0 makes every payment of a new customer look far above the usual one, so scores rise and reviews grow.
+      Attempts that arrive late make a risky customer look calm, so scores fall and frauds pass.
+      AUC shows little of this, because it measures only the order of the scores, not where they lie relative to the limit.
+    </p>
     <div class="callout">
       <div class="callout__title">Three defenses</div>
       Compute each feature with <strong>one shared definition</strong>. <strong>Log the values</strong> that the live model received. <strong>Compare</strong> the two regularly. The next sections build all three.
     </div>
 
     <h2 id="pit">Point-in-time correct training tables</h2>
+    <p>
+      A database stores the present. A column such as a customer’s risk level holds today’s value, and today’s value may already
+      contain the outcome that the model should predict. A training row is a past prediction, replayed. It needs the value from that past moment,
+      and the current table no longer has it unless you kept the history.
+    </p>
     <p>
       A training row must look exactly like the live request looked at that moment. The usual way to break this rule is a plain join. Here is a small example. Customers have a risk level.
       Support raises it to 3 after a confirmed fraud.
@@ -194,6 +230,10 @@ JOIN  (SELECT DISTINCT ON (customer_id) customer_id, level
        ORDER  BY customer_id, valid_from DESC) r USING (customer_id)
 ORDER  BY p.id;</code></pre>
     </div>
+    <p>
+      The fix is an <strong>as-of join</strong>. For each payment, it takes the newest row of the history that is older than the payment.
+      In Postgres, <code>LATERAL</code> lets a subquery run once per payment and use that payment’s columns, here the customer and the time.
+    </p>
     <p>And the correct version. It looks up the level separately for each payment:</p>
     <div class="codewrap">
       <div class="codewrap__bar"><span class="codewrap__lang">sql</span><span>right: an as-of join</span><button class="copybtn" type="button">Copy</button></div>
@@ -209,6 +249,7 @@ LEFT   JOIN LATERAL (
          LIMIT  1) r ON true
 ORDER  BY p.id;</code></pre>
     </div>
+    <p>The two queries agree for customer 8, whose level never changed. They disagree for both payments of customer 7:</p>
     <div class="tablewrap">
       <table>
         <thead><tr><th>Payment</th><th>Customer</th><th>Paid at</th><th>Fraud?</th><th>Wrong query</th><th>Right query</th></tr></thead>
@@ -263,7 +304,16 @@ print(dict(zip(table["id"], table["level"])))
       Customer 7 has seven declined attempts. The one from 11:00 arrived at 15:00. Move the payment time and compare three ways to count.
       The correct count uses attempts from the last 24 hours that were already recorded.
     </p>
+    <p>
+      In the chart, each row is one attempt, and a dashed arrow leads from the late attempt to its arrival time.
+      A filled circle is an attempt that the count uses correctly. A cross is an attempt that the count uses although nobody knew it yet.
+      Start with “Whole day”. Then switch to the other two ways and move the payment time between 11:30 and 15:00.
+    </p>
     <div class="viz" id="as-of" data-viz="as-of"></div>
+    <p>
+      You should have seen that only “Known at that time” returns the correct value for every payment time.
+      The other two are right for some payment times, by luck. That is why such a bug survives a spot check.
+    </p>
     <p>These are the three versions in SQL, for the payment at 14:00:</p>
     <div class="codewrap">
       <div class="codewrap__bar"><span class="codewrap__lang">sql</span><span>three ways to count, only the last one is correct</span><button class="copybtn" type="button">Copy</button></div>
@@ -285,6 +335,9 @@ GROUP  BY p.id;
     <p>
       The first version counts two attempts from the future. It is common, because daily tables with one row per customer and date invite this join. Its result also changes with the time zone of the database session. The second version has the right window, but it
       includes the late attempt. The third version equals what the live service saw.
+    </p>
+    <p>
+      Three versions of one count show how easily two people write different ones. The fix for skew is to have only one version.
     </p>
     <p>
       Now give this logic one home. A Postgres function takes a customer and a time. The live service calls it with <code>now()</code>. The training job calls it for every past payment:
@@ -323,6 +376,10 @@ ORDER  BY p.id;
     <p>
       There is an even safer way to get training data. When the live service predicts, it saves the exact feature values. Weeks later the labels arrive, and you join them to the saved rows.
       This is called <strong>log and wait</strong>. Skew is impossible for these rows, because the training values <em>are</em> the live values.
+    </p>
+    <p>
+      The idea turns the problem around. The sections above rebuild what the model could have known. Log and wait records it.
+      The table below needs one row per prediction, with the features as the model received them and the versions that produced them.
     </p>
     <div class="codewrap">
       <div class="codewrap__bar"><span class="codewrap__lang">sql</span><span>one row per prediction</span><button class="copybtn" type="button">Copy</button></div>
@@ -371,6 +428,10 @@ JOIN   rebuilt r USING (payment_id);
 
     <h2 id="store">Feature stores, and when Postgres is enough</h2>
     <p>
+      With one model, a shared SQL function is enough. With twenty models in several teams, the same features are written again and again,
+      and every copy is a new chance for skew.
+    </p>
+    <p>
       A <strong>feature store</strong> packages these ideas as a product. Feast is a well-known open-source one, and the large cloud ML platforms include their own. It usually has three parts:
     </p>
     <ul>
@@ -379,7 +440,14 @@ JOIN   rebuilt r USING (payment_id);
       <li><strong>An online store.</strong> Only the newest value per customer, in a fast key-value database such as Redis. It answers “give me 50 features for customer 7” in a few milliseconds.</li>
     </ul>
     <p>
+      There are two stores because training and serving ask opposite questions. Training reads millions of rows with their history and may take minutes.
+      Serving reads one customer and must answer in milliseconds. At a large scale, one database rarely does both well.
+    </p>
+    <p>
       A job copies new values from the offline to the online store. The price is another system to run, and a new source of skew: the online copy can be old. It also cannot repair a wrong definition.
+    </p>
+    <p>
+      Most teams do not need the full product. Each row below names a situation and the smallest setup that handles it.
     </p>
     <div class="ig" role="group" aria-label="Which feature setup to choose">
       <p class="ig-title">Which setup do you need?</p>
@@ -392,6 +460,10 @@ JOIN   rebuilt r USING (payment_id);
     </div>
 
     <h2 id="stream">Batch and streaming features</h2>
+    <p>
+      How old may a feature value be when the model uses it? That question decides where the value is computed.
+      “Average spending over a year” barely changes in a day. “Declined attempts in the last ten minutes” is useless when it is a day old.
+    </p>
     <p>
       A <strong>batch</strong> feature is computed by a scheduled job, for example every night. A <strong>streaming</strong> feature is updated with every event, usually from a log of events such as Kafka.
       A third option is often forgotten: compute the value <strong>on request</strong> with a query, as the function above does.
@@ -406,6 +478,10 @@ JOIN   rebuilt r USING (payment_id);
         </tbody>
       </table>
     </div>
+    <p>
+      Streaming brings back the two clocks. A stream never ends, so a job cannot wait for “all events” before it counts.
+      It has to declare a time range complete at some point, and an event that arrives after that point is lost for the count.
+    </p>
     <p>
       A streaming job counts events in <strong>windows</strong>, for example one count per hour. It must decide how long to wait for late events. Kafka Streams calls this waiting time the <strong>grace period</strong>:
     </p>
@@ -441,7 +517,14 @@ JOIN   rebuilt r USING (payment_id);
 
     <h2 id="labels">Label delay: the newest rows are not finished</h2>
     <p>
+      So far the features were the problem. The label column has a clock of its own.
+    </p>
+    <p>
       Card owners report fraud days or weeks after the payment. A payment from yesterday without a report is not “no fraud”. It is “not known yet”. If you mark it as normal, the model learns that new fraud patterns are fine.
+    </p>
+    <p>
+      The bars below show, for a given number of days after the payment, which share of all frauds has been reported by then.
+      Read them as: if you train on payments that are 14 days old, half of their frauds still carry the label “normal”.
     </p>
     <div class="ig" role="group" aria-label="Share of fraud reports that have arrived after some days">
       <p class="ig-title">How much of the fraud is known after some days?</p>
@@ -552,6 +635,9 @@ WHERE  c.ok IS NOT TRUE;                            -- a NULL result also fails<
     </ul>
 
     <h2 id="mistakes">Common mistakes</h2>
+    <p>
+      Four mistakes cause most of the leaks and the skew described above. Each one looks reasonable when you write it.
+    </p>
     <div class="ig" role="group" aria-label="Common mistakes with ML data in production">
       <div class="ig-cards">
         <div class="ig-card t-bad"><div class="ig-h"><i class="ig-i i-x" aria-hidden="true"></i>Joining the current value</div><div class="ig-d">Customer status, risk level or total spending as of today. Use the value from before the prediction.</div></div>
@@ -562,6 +648,10 @@ WHERE  c.ok IS NOT TRUE;                            -- a NULL result also fails<
     </div>
 
     <h2 id="when">What to build first</h2>
+    <p>
+      You do not need all of this on the first day. Build the parts that match how your model is used.
+      Add the rest when a measured problem asks for it.
+    </p>
     <div class="tablewrap">
       <table>
         <thead><tr><th>Your situation</th><th>Build this</th><th>Leave out for now</th></tr></thead>

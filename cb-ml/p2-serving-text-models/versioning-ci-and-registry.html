@@ -40,7 +40,41 @@
     </dl>
   </div>
 
+  <h2>The task, and the idea behind the approach</h2>
+
+  <p>
+    Picture a Monday morning. The share of tickets routed to the wrong queue doubled over the weekend. Nobody deployed a new
+    model. After a day of searching, someone finds that a colleague lowered a confidence threshold in a config file on Friday.
+    The change was never reviewed, never tested and never recorded. This page exists to make that story impossible.
+  </p>
+
+  <p>
+    Ordinary software has solved the problem for code. A commit identifies the source, tests guard the merge, and a release is
+    one artifact you can redeploy. A model breaks two assumptions behind that routine. First, its behavior comes from many
+    inputs that live outside the code: data, weights, prompts and settings. Second, a test cannot compare the output with one
+    exact expected value, because a model is never right on every input. "Correct" becomes "good enough on a fixed set of
+    examples, and not worse than before".
+  </p>
+
+  <p>
+    The approach has three parts that build on each other:
+  </p>
+
+  <ul>
+    <li><strong>One identifier for everything.</strong> Give every input its own version, and record all of them in one release.
+      Then a change anywhere creates a new release that you can name, compare and undo.</li>
+    <li><strong>A gate that measures behavior.</strong> Before a release may go live, score it on the same labeled examples as
+      the live version, and block it if it does worse.</li>
+    <li><strong>A pointer that says what is live.</strong> Production loads "the version the pointer names". Releasing and
+      rolling back are then the same small action: move the pointer.</li>
+  </ul>
+
   <h2>Pipeline at a glance</h2>
+
+  <p>
+    The diagram shows the path of one change, from left to right. The first four boxes produce a candidate and record what it
+    was made from. The CI gate decides whether it may continue. The last two boxes ship it. Each section below covers one box.
+  </p>
 
   <div class="flow-title">From change to production</div>
   <div class="flow" role="list" aria-label="Model release pipeline">
@@ -127,6 +161,14 @@
 
   <h2>Which tool stores which part</h2>
 
+  <p>
+    One tool cannot hold the whole bundle, because the parts differ too much in size and in how they change. Git handles text
+    files well, where a change is a few lines. It handles a 2 GB data file or a file of weights badly: every version is stored
+    in full, and every clone downloads all of them. So large files go into storage built for them, and git keeps only a short
+    reference. The rule is the same for each tool below: the content gets an identifier that never changes, and the release
+    records that identifier.
+  </p>
+
   <ul>
     <li><strong>git</strong> for code, configs, label schemas and (small) prompts. Tag releases.</li>
     <li><strong>DVC</strong> (Data Version Control) puts large data files in object storage and commits a small pointer file to git. A git checkout plus <code>dvc pull</code> then restores the exact data. <strong>lakeFS</strong> gives git-like branches and commits over a whole data lake. Delta Lake and Iceberg, two table formats for data lakes, keep old versions of a table in the same way.</li>
@@ -154,6 +196,12 @@ git checkout data-2026-11-01 &amp;&amp; dvc pull</code></pre>
   <h2>Train: a pipeline as code</h2>
 
   <p>
+    A versioned data snapshot is only useful if the step from data to model is also fixed. In a notebook it is not. The
+    result depends on which cells ran and in which order, and that order is stored nowhere. Two people with the same notebook
+    and the same data can produce different models and not know why.
+  </p>
+
+  <p>
     Write training as a script that can run again without manual steps, not as a notebook where cells run in any order. The steps are prepare, train, evaluate and
     register. An orchestrator is a tool that runs such steps in order, on a schedule, and retries failures. Any of these works; choose the one your platform already has.
   </p>
@@ -167,6 +215,14 @@ git checkout data-2026-11-01 &amp;&amp; dvc pull</code></pre>
   </ul>
 
   <h2>Track and Register with MLflow</h2>
+
+  <p>
+    A team trains many models before one is good enough. Without a record, the knowledge about each attempt lives in file
+    names such as <code>model_final_v2</code> and in people's memory. Tracking and registering are two separate records that
+    replace it. <strong>Tracking</strong> is a lab notebook: one entry per training run, with what went in and what came out.
+    <strong>Registering</strong> is a catalog of the few runs worth keeping: each gets a version number under a model name.
+    An alias is a label you stick on one of those versions.
+  </p>
 
   <p>
     The code below runs one training job and records it. It logs the settings, scores, thresholds and report. Then it registers the model as a new version and
@@ -242,6 +298,13 @@ system_text = prompt.format(company="Acme")</code></pre>
   <h2>CI gate: tests for models and prompts</h2>
 
   <p>
+    A unit test for code states one input and one exact expected output. For a model that is not enough. A classifier that is
+    right on 91% of texts is a good classifier, yet 9% of exact-match tests would fail. So the main tests for a model are
+    statistical. They compute a score over many labeled examples and compare it with a limit. The tests still fail or pass like
+    any other test, so the same CI system can run them.
+  </p>
+
+  <p>
     A gate is a check that must pass before a change can be merged. CI for a model has five layers of checks, cheapest first. All of them run on every pull request that touches
     code, data pointers, configs or prompts.
   </p>
@@ -297,6 +360,27 @@ def test_pii_masked_before_model():
     Next, the golden-set test. It scores both the candidate (challenger) and the live model (champion) on the same labeled texts. The candidate must pass three checks:
     a minimum macro-F1, at most a tiny drop against the live model, and a minimum recall for billing. Recall is the share of real billing tickets that the model finds.
   </p>
+
+  <p>
+    Why three checks and not one? Each covers a gap the others leave. The minimum alone would let a model through that is worse
+    than the live one, as long as it stays above the floor. The comparison alone would let quality slide by a small step with every release.
+    And both use an average over all classes, which can hide a fall in the one class the business cares about most.
+  </p>
+
+  <div class="formula">
+    <div class="math">challenger score ≥ champion score − MAX_DROP</div>
+    <ul class="where">
+      <li><code class="fx">challenger score</code> macro-F1 of the candidate on the golden set</li>
+      <li><code class="fx">champion score</code> macro-F1 of the live model on the same golden set</li>
+      <li><code class="fx">MAX_DROP</code> the tolerance: how much lower the candidate may score and still pass</li>
+    </ul>
+    <div class="plain">
+      <b>In plain words:</b> the candidate may be a little worse than the live model, but only within the tolerance. Example
+      (illustrative): the champion scores 0.915 and the tolerance is 0.005, so the limit is 0.910. A challenger with 0.912 passes.
+      One with 0.905 fails. The tolerance exists because a score on a finite test set moves a little by chance. The box after the
+      workflow shows how to size it.
+    </div>
+  </div>
 
 <pre><code># tests/regression/test_golden.py: a minimum score, and not worse than the champion
 import json
@@ -511,6 +595,12 @@ jobs:
   <h2>Package: put the model into an image</h2>
 
   <p>
+    The candidate has passed the gate. Now it must reach the servers as exactly the files that were tested. A serving container
+    needs two things: the code and the model files. The code is always in the image. The question is where the model files come
+    from, and it matters more than it looks, because it decides what a rollback means.
+  </p>
+
+  <p>
     There are two ways to get weights into a container:
   </p>
 
@@ -552,7 +642,14 @@ CMD ["uv", "run", "--no-sync", "uvicorn", "nlp.serving:app", "--host", "0.0.0.0"
   <h2>Roll out: shadow, canary, then everyone</h2>
 
   <p>
-    A model can pass every test and still fail on live traffic. So expose it in steps, and be ready to go back at each one.
+    The golden set is a sample of the past. Live traffic contains inputs that nobody thought to put in it: a new client that
+    sends HTML, a language you did not label, texts ten times longer than usual. Live traffic also adds load, which a test on
+    300 texts does not.
+  </p>
+
+  <p>
+    A model can pass every test and still fail on live traffic. So expose it in steps, and be ready to go back at each one. Each step in the diagram below risks more users than the one before, and gives stronger evidence in return.
+    Shadow risks nobody and shows how the model behaves. Canary risks a few users and shows how they react.
   </p>
 
   <div class="flow" role="list" aria-label="Progressive rollout of a model version">
@@ -592,6 +689,11 @@ CMD ["uv", "run", "--no-sync", "uvicorn", "nlp.serving:app", "--host", "0.0.0.0"
   </ul>
 
   <h2>Reproducibility: getting the same model again</h2>
+
+  <p>
+    Suppose an auditor, or a bug hunt, needs the model from six months ago and the file is gone. Can you make it again from the
+    recorded data and code? Only if nothing in training was left to chance or to "whatever version was installed that day".
+  </p>
 
   <p>
     Reproducible means that the same code and data give the same model again. Training uses random numbers, for example to shuffle the data. A seed fixes them. The code below sets the seed, asks PyTorch for

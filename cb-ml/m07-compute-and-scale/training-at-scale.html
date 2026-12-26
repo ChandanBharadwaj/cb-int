@@ -44,14 +44,44 @@
     </dl>
   </div>
 
+  <h2>Two limits, and what each technique trades</h2>
+
+  <p>
+    Training a large model runs into two limits. The first is memory: the training state of the model is larger than one GPU. The second is time:
+    even if the model fits, one GPU would need years for the amount of text. Every technique on this page pushes one of these limits back.
+    None of them is free. Each one pays with something else, and knowing the price tells you when to use it.
+  </p>
+  <p>
+    The page has two halves. The first half stays on one GPU and makes better use of it:
+  </p>
+  <ul>
+    <li>mixed precision pays some memory and gets speed;</li>
+    <li>gradient accumulation pays time and gets a large batch in little memory;</li>
+    <li>gradient checkpointing pays compute and gets memory.</li>
+  </ul>
+  <p>
+    The second half adds GPUs. More GPUs only help if the work can be cut into parts that run at the same time. A training step offers three places to cut:
+    the batch, each weight matrix, and the stack of layers. These are the three parallelism strategies. The last technique, sharding, does not cut the
+    computation at all. It cuts the stored training state, so that many GPUs do not all hold the same copy.
+  </p>
+  <p>
+    One idea returns in every section: the GPUs must end up with the same result as one very large GPU would. So each strategy comes with a rule for
+    what the GPUs must send each other, and that communication is its price.
+  </p>
+
   <h2>Three techniques for training on a single GPU</h2>
 
   <p>
-    <strong>Mixed precision.</strong> The GPU does the heavy math in bfloat16 (bf16), a
+    Start with what one GPU can do. A GPU has two resources, memory and compute time, and the number format decides how much of each a
+    number costs. The three techniques below each move cost from one of these to another.
+  </p>
+  <p>
+    <strong>Mixed precision.</strong> A 16-bit number is half the size of a 32-bit one, and the GPU multiplies it faster. The idea is to use 16 bits wherever
+    the lost digits do no harm, and 32 bits in the one place where they do. The GPU does the heavy math in bfloat16 (bf16), a
     number format that takes 2 bytes. bf16 matrix multiplications run 2–4× faster than 32-bit float
     (fp32) on the GPU's matrix units (tensor cores). But bf16 stores few digits. After 1.0, the next number it can store is about 1.008. Each
     training step changes a weight by a tiny amount. So 1.0 + 0.001 rounds back to 1.0, and the change is lost. So the optimizer, the code that updates the weights, works on an fp32 master
-    copy. For a 7B model that copy costs +28 GB (7B × 4 bytes). You accept that cost to get the speed.
+    copy. For a 7B model that copy costs +28 GB (<code class="fx">7B × 4 bytes = 28 GB</code>). You accept that cost to get the speed.
   </p>
   <p>
     Why bf16 and not fp16, the other 16-bit format? fp16 cannot store very small numbers:
@@ -68,11 +98,33 @@
     only 4 examples are in memory at once.
   </p>
   <p>
+    Why is the math the same? The gradient of a batch is the average of the gradients of its examples. An average can be computed in parts:
+  </p>
+
+  <div class="formula">
+    <div class="math">g = (g₁ + g₂ + … + g<sub>k</sub>) / k</div>
+    <ul class="where">
+      <li><code class="fx">g</code> the gradient of the big batch</li>
+      <li><code class="fx">g₁ … g<sub>k</sub></code> the gradients of the micro-batches, each an average over its own examples</li>
+      <li><code class="fx">k</code> the number of micro-batches, all of the same size</li>
+    </ul>
+    <div class="plain">
+      <b>In plain words:</b> the average of equal-sized group averages is the overall average. Example: the numbers 1, 3, 5, 7 average to 4.
+      In two groups, (1, 3) averages to 2 and (5, 7) to 6, and the average of 2 and 6 is also 4.
+      Here <code class="fx">k = 16</code>, because <code class="fx">16 × 4 = 64</code>.
+    </div>
+  </div>
+
+  <p>
+    The optimizer only ever sees g. It cannot tell whether g came from one pass or from sixteen.
+  </p>
+  <p>
     <strong>Gradient checkpointing.</strong> Training runs forward through the layers, then
     backward to compute the gradients. The backward pass needs the activations from the
-    forward pass. With checkpointing, the model keeps only some of them
+    forward pass. The reason: the gradient of a layer's weights depends on what went into that layer. So normal training keeps the
+    input of every layer in memory until the backward pass reaches it. For a deep model and long texts, that is the largest item that you control. With checkpointing, the model keeps only some of them
     and recomputes the rest during the backward pass. The recomputing is about one extra forward pass. A training step is
-    normally one forward pass plus a backward pass that costs about twice as much. So 3 units of work become 4, or ~30% more compute.
+    normally one forward pass plus a backward pass that costs about twice as much. So 3 units of work become 4, or ~30% more compute (<code class="fx">4 / 3 ≈ 1.33</code>).
     In return, the activations bar shrinks by a large factor.
   </p>
   <p>
@@ -81,6 +133,28 @@
   </p>
 
   <h2>Beyond one GPU: three ways to split the work</h2>
+
+  <p>
+    The single-GPU techniques stretch one card. They cannot make an 80 GB card hold 112 GB of training state, and they do not make it faster
+    than its chips allow. The next step is more GPUs. That raises a new question, because a GPU cannot use another GPU's memory as its own.
+    The work must be divided so that each GPU holds its own piece and computes on it.
+  </p>
+  <p>
+    A training step multiplies a batch of inputs by weight matrices, layer after layer. So there are three things to divide:
+  </p>
+  <ul>
+    <li><strong>The batch.</strong> The examples in a batch do not depend on each other. Give each GPU some of them.</li>
+    <li><strong>A matrix.</strong> The columns of a weight matrix are used independently in a multiplication. Give each GPU some columns.</li>
+    <li><strong>The layers.</strong> They run in order. Give each GPU a run of consecutive layers.</li>
+  </ul>
+  <p>
+    The usual first guess is that eight GPUs are eight times as fast. They are not, because after dividing the work the GPUs must
+    exchange results, and that takes time on the links between them. The three strategies differ in how much they send and how often.
+  </p>
+  <p>
+    The animation below shows the three strategies on four GPUs, one per step. For each one, look at what is inside a GPU box:
+    a full model with part of the batch, a slice of a matrix, or a group of layers.
+  </p>
 
   <figure class="anim" id="fig-par">
     <div class="fig-title">Animation · Data, tensor, and pipeline parallelism</div>
@@ -157,6 +231,15 @@
   </script>
 
   <p>
+    The three steps also show three different prices. Data parallelism sends gradients once per step, but every GPU must hold the full model.
+    Tensor parallelism has no such limit, but it sends partial results inside every matrix multiplication, so it needs the fastest links.
+    Pipeline parallelism sends only at the border between two groups of layers, but some stations wait while the line fills up.
+  </p>
+  <p>
+    Why does data parallelism give the right result? It is gradient accumulation run side by side. Each GPU computes the gradient of its
+    quarter of the batch, and the all-reduce step averages the four. By the formula above, that average is the gradient of the full batch.
+  </p>
+  <p>
     Training the largest models (frontier training) combines all three, which is called
     "3D parallelism":
   </p>
@@ -170,7 +253,8 @@
   <p>
     Example: 64 GPUs in 8 nodes. Tensor parallelism splits each matrix across the 8 GPUs of a node.
     Pipeline parallelism puts half of the layers on one node and half on another, so 2 nodes hold one copy of the model. That leaves
-    4 copies, and data parallelism gives each one a quarter of the batch.
+    4 copies, and data parallelism gives each one a quarter of the batch. The three factors multiply to the GPU count:
+    <code class="fx">8 × 2 × 4 = 64</code>.
   </p>
   <p>
     Each GPU also uses the three single-GPU techniques. Recent runs split the work in even more
@@ -188,15 +272,21 @@
     tools in this section fix that, and you will see their names in many training configs.
   </p>
   <p>
+    Why is it safe to split this state? Look at what an update needs. To update one weight, Adam needs that weight, its gradient and its two
+    running averages. It needs nothing about any other weight. So the weights can be divided into groups, and a different GPU can
+    own and update each group. No GPU has to store the bookkeeping for weights it does not own.
+  </p>
+  <p>
     DeepSpeed's <strong>Zero Redundancy Optimizer (ZeRO)</strong> and PyTorch's
     <strong>Fully Sharded Data Parallel (FSDP)</strong> remove the copies. Each GPU keeps
     only one slice (a shard) of each item. Splitting an item this way is called sharding.
     There are three stages, and each one shards more. The numbers are for a 7B model on four GPUs, before activations. Plain
-    data parallelism needs 112 GB on each GPU:
+    data parallelism needs 112 GB on each GPU. Per parameter, that is 8 bytes of Adam averages, 4 bytes of master copy, 2 bytes of gradient
+    and 2 bytes of bf16 weight. For 7B parameters: 56 + 28 + 14 + 14 GB.
   </p>
   <ul>
     <li><strong>Stage 1</strong> shards the optimizer state. Each of four GPUs keeps ¼ of
-      Adam's running averages (called moments) and of the fp32 master weights. These 84 GB become 21 GB, so each GPU needs 49 GB.</li>
+      Adam's running averages (called moments) and of the fp32 master weights. These 84 GB become 21 GB, so each GPU needs 49 GB (<code class="fx">21 + 14 + 14 = 49</code>).</li>
     <li><strong>Stage 2</strong> also shards the gradients: 14 GB become 3.5 GB. Each GPU needs 38.5 GB.</li>
     <li><strong>Stage 3</strong> also shards the bf16 weights: another 14 GB become 3.5 GB. Each GPU needs 28 GB. It stores only its slice.
       When a layer runs, the GPUs collect its full weights from each other (all-gather),
@@ -213,6 +303,12 @@
 
   <div class="formula">
     <div class="math">ZeRO-3 per-GPU bytes ≈ 16 · params / N_gpus + activations</div>
+    <ul class="where">
+      <li><code class="fx">16</code> the bytes of training state per parameter: weight, gradient, Adam averages and master copy</li>
+      <li><code class="fx">params</code> the parameter count of the model</li>
+      <li><code class="fx">N_gpus</code> the number of GPUs that share the state</li>
+      <li><code class="fx">activations</code> the layer results for the part of the batch on this GPU</li>
+    </ul>
     <div class="plain">
       <b>In plain words:</b> full training stores about 16 bytes per parameter (M7.2).
       Divide that total by the number of GPUs that share it. Add each GPU's own activations,
@@ -220,6 +316,12 @@
       28 GB each, plus activations. That fits on an 80 GB card with room to spare.
     </div>
   </div>
+
+  <p>
+    The animation below shows the same four GPUs through the three stages. The top row is plain data parallelism: every GPU holds the three
+    bars in full. Each stage then adds a thin row that shows what is left of one bar on each GPU. Watch which bar goes first, and why that order makes sense:
+    the tallest bar brings the largest saving.
+  </p>
 
   <figure class="anim" id="fig-zero">
     <div class="fig-title">Animation · What each ZeRO stage splits</div>
@@ -287,8 +389,18 @@
     });
   </script>
 
+  <p>
+    After stage 3, no GPU holds a full copy of anything except its own activations. The total state exists once, spread over the four cards.
+    The last step named the price: every layer now starts with a transfer of weights between GPUs.
+  </p>
+
   <h2>What a real training run looks like</h2>
 
+  <p>
+    The techniques above make a large run possible. They do not make it smooth. Scale changes what counts as normal: a fault that one GPU
+    shows once in several years shows up several times a day among 16,000 of them. A run of weeks must therefore expect to be interrupted
+    and must be able to continue on its own.
+  </p>
   <p>
     The loss is the number that measures the model's error during training. Papers show it falling in a
     smooth curve. A real run is a long operation in which engineers step in all the time:
@@ -312,9 +424,9 @@
     <div class="co-head">Real numbers</div>
     <p>
       Meta's Llama 3 paper describes the 405B run on <strong>~16,000 H100s</strong>. In one 54-day period it counted
-      <strong>466 job interruptions</strong>, about one every 3 hours. Only 47 of them were planned maintenance. Most of the others (about 78%) came from
+      <strong>466 job interruptions</strong>, about one every 3 hours (<code class="fx">54 × 24 / 466 ≈ 2.8 hours</code>). Only 47 of them were planned maintenance. Most of the others (about 78%) came from
       hardware such as GPUs and their High Bandwidth Memory (HBM). Compute was ≈ 3.8×10²⁵
-      floating-point operations (FLOPs). At 700 W each, the GPUs alone draw about 11 MW, as much as thousands of homes.
+      floating-point operations (FLOPs). At 700 W each, the GPUs alone draw about 11 MW (<code class="fx">16,000 × 700 W = 11.2 MW</code>), as much as thousands of homes.
     </p>
     <p>
       Compare a job you could run yourself. Quantized Low-Rank Adaptation (QLoRA) trains a small set of added

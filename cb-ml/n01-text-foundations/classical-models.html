@@ -65,7 +65,62 @@
     </p>
   </div>
 
+  <h2>The idea: every word votes, and the votes are added up</h2>
+
+  <p>
+    Think about how you would sort support tickets by hand.
+    You would not parse grammar. You would notice "refund" and "charged" and think billing, or "parcel" and "tracking" and think shipping.
+    Some words are strong hints, some are weak, and some point away from a label.
+    A linear model turns exactly this habit into arithmetic.
+  </p>
+  <p>
+    The model is a table of numbers: one weight for every pair of word and label.
+    A positive weight means "this word speaks for this label". A negative weight speaks against it. A weight near 0 means the word says nothing.
+    To classify a text, the model adds up the weights of the words that occur, once per label.
+  </p>
+
+  <div class="formula">
+    <div class="math">score(label) = b + Σ<sub>t</sub> x<sub>t</sub> × w<sub>t</sub></div>
+    <ul class="where">
+      <li><code class="fx">t</code> a term: a word or a word pair</li>
+      <li><code class="fx">x<sub>t</sub></code> the feature value of term t in this text, for example its count or its TF-IDF weight; 0 if the term is absent</li>
+      <li><code class="fx">w<sub>t</sub></code> the learned weight of term t for this label</li>
+      <li><code class="fx">b</code> a learned constant per label (the bias); it is higher for labels that are common</li>
+      <li><code class="fx">Σ<sub>t</sub></code> "add up over all terms"</li>
+    </ul>
+    <div class="plain">
+      <b>In plain words:</b> multiply each word's value by its weight and add everything up. Do this once per label and pick the highest total.
+      Example with illustrative weights for "refund my card", all values 1 and no constant:
+      billing gets <code class="fx">1.2 + 0.0 + 0.6 = 1.8</code>, shipping gets <code class="fx">−0.8 + 0.0 − 0.2 = −1.0</code>. Billing wins.
+    </div>
+  </div>
+
+  <p>
+    "Linear" means only this: each word adds its share on its own, and the shares are summed.
+    The model cannot express "this word counts only when that other word is also there".
+    Word pairs as extra features repair a part of that, which is why "not working" gets its own column.
+  </p>
+  <p>
+    All four models on this page predict with such a sum. They differ in how they find the weights:
+  </p>
+  <ul>
+    <li><strong>Naive Bayes</strong> counts. A word's weight comes directly from how often the word occurs in each class. Nothing is adjusted afterwards.</li>
+    <li><strong>Logistic regression</strong> starts with any weights and corrects them step by step, until the probabilities it outputs fit the training labels.</li>
+    <li><strong>A linear SVM</strong> also corrects step by step. It stops caring about an example once that example is safely on the correct side.</li>
+    <li><strong>fastText</strong> learns a short list of numbers per word instead of one weight per word and label, then applies a linear model to the average.</li>
+  </ul>
+  <p>
+    The usual first guess is that an old, small model must be much worse than a neural one.
+    On tasks where certain words decide the label, the gap is often a few points, at a fraction of the cost.
+    Section 9 compares them.
+  </p>
+
   <h2>Pipeline at a glance</h2>
+
+  <p>
+    Two flows follow. The first shows training, from the split of the data to one saved file.
+    The second shows what happens to one request in production. Note the second box of the serving flow: the request goes through the same cleaning version as the training data.
+  </p>
 
   <div class="flow-title">Training</div>
   <div class="flow" role="list" aria-label="Classical text classifier training">
@@ -138,10 +193,37 @@
   <h2>1. Naive Bayes: Multinomial and Complement</h2>
 
   <p>
+    You want to know how likely a class is, given the words of a text. That is hard to count directly: most texts occur only once.
+    The reverse question is easy. For each class, count how often each word occurs in its training texts.
+    Naive Bayes answers the hard question with these easy counts.
+    Imagine each class as a bag of words with its own mix. The billing bag holds many "refund" and "charge" tokens. The shipping bag holds many "parcel" tokens.
+    For a new text, the model asks: from which bag would I most likely draw exactly these words?
+  </p>
+  <p>
     <strong>Multinomial Naive Bayes (MNB)</strong> learns how often each word occurs in each class.
     For a new text, it asks which class would most likely produce these words.
-    It scores a document by log P(class) + Σ count(w) · log P(w | class).
-    In words: start with how common the class is. Then, for each word w, add how typical that word is for the class, once per occurrence.
+    It scores a document by adding logarithms, one score per class:
+  </p>
+
+  <div class="formula">
+    <div class="math">score(class) = log P(class) + Σ<sub>w</sub> count(w) · log P(w | class)</div>
+    <ul class="where">
+      <li><code class="fx">P(class)</code> the share of training texts that have this class</li>
+      <li><code class="fx">w</code> a word, <code class="fx">count(w)</code> how often it occurs in the new text</li>
+      <li><code class="fx">P(w | class)</code> the share of all word occurrences in this class that are the word w</li>
+      <li><code class="fx">log</code> the logarithm; it turns a product of many small probabilities into a sum</li>
+    </ul>
+    <div class="plain">
+      <b>In plain words:</b> start with how common the class is. Then, for each word w, add how typical that word is for the class, once per occurrence.
+      The class with the highest total wins.
+      Compare this with the sum above: <code class="fx">log P(w | class)</code> is the weight of the word, and <code class="fx">log P(class)</code> is the constant.
+      Naive Bayes is a linear model whose weights come from counting.
+    </div>
+  </div>
+
+  <p>
+    The logarithm is there for a practical reason. The chance of drawing a whole text is the product of the chances of its words.
+    A product of hundreds of numbers below 1 becomes too small for a floating-point number. A sum of logarithms does not.
     The "naive" part is the assumption that, within a class, words occur independently of each other.
     That is false: "credit" and "card" often come together.
     The model still works, because it only needs to put the right class first. The probabilities themselves can be off.
@@ -151,7 +233,24 @@
     It is also strong with very little data.
     <code>alpha</code> adds a small count to every word (Laplace smoothing).
     Without it, one unseen word would give a class a probability of zero.
+    The chances of the words are multiplied, and one factor of zero makes the whole product zero, whatever the other words say.
   </p>
+
+  <div class="formula">
+    <div class="math">P(w | class) = (count(w, class) + α) / (words(class) + α × V)</div>
+    <ul class="where">
+      <li><code class="fx">count(w, class)</code> how often word w occurs in the training texts of the class</li>
+      <li><code class="fx">words(class)</code> all word occurrences in the training texts of the class</li>
+      <li><code class="fx">α</code> the smoothing setting <code>alpha</code>, often between 0.1 and 1</li>
+      <li><code class="fx">V</code> the vocabulary size: the number of different words in all training texts</li>
+    </ul>
+    <div class="plain">
+      <b>In plain words:</b> pretend every word of the vocabulary occurred α extra times in every class.
+      Example from the code below, with α = 1 and 12 different words:
+      "refund" occurs 2 times among the 11 billing words, so <code class="fx">P = (2 + 1) / (11 + 12) = 0.13</code>.
+      It never occurs among the 7 shipping words, and still gets <code class="fx">(0 + 1) / (7 + 12) = 0.053</code>, not 0.
+    </div>
+  </div>
   <p>
     A small example shows the arithmetic. It has three billing tickets and two shipping tickets:
   </p>
@@ -219,22 +318,58 @@ for nb in (MultinomialNB(alpha=0.1), ComplementNB(alpha=0.3)):
     Each coefficient (learned weight) reads as "how much this term pushes toward this class".
   </p>
   <p>
-    For two classes, the model adds up value × weight for every term, plus a constant.
-    It then turns the total z into a probability with 1 / (1 + e<sup>−z</sup>).
-    Say "refund" adds 1.2, "card" adds 0.6 and the constant is −0.3. The total is 1.5, and the probability of billing is 0.82.
-    A total of 0 gives exactly 0.5.
+    Naive Bayes sets each weight from counts and never checks the result.
+    Logistic regression checks. It predicts every training text, compares the prediction with the true label and corrects the weights.
+    To compare, it needs a prediction on a fixed scale. A raw total can be any number, such as 7.3 or −12.
+    A probability between 0 and 1 can be compared with a label of 1 ("billing") or 0 ("not billing").
+  </p>
+  <p>
+    For two classes, the model adds up <code class="fx">value × weight</code> for every term, plus a constant.
+    It then turns the total z into a probability with <code class="fx">1 / (1 + e<sup>−z</sup>)</code>.
+  </p>
+
+  <div class="formula">
+    <div class="math">P(billing) = 1 / (1 + e<sup>−z</sup>),&nbsp;&nbsp; z = b + Σ<sub>t</sub> x<sub>t</sub> × w<sub>t</sub></div>
+    <ul class="where">
+      <li><code class="fx">z</code> the total from the linear sum; it can be any number</li>
+      <li><code class="fx">e</code> the constant 2.718…</li>
+      <li><code class="fx">b</code>, <code class="fx">x<sub>t</sub></code>, <code class="fx">w<sub>t</sub></code> the constant, the feature values and the weights, as in the sum at the top of the page</li>
+    </ul>
+    <div class="plain">
+      <b>In plain words:</b> a large positive total gives a probability near 1, a large negative total gives one near 0.
+      Say "refund" adds 1.2, "card" adds 0.6 and the constant is −0.3. The total is 1.5, and the probability of billing is 0.82.
+      A total of 0 gives exactly 0.5.
+    </div>
+  </div>
+
+  <p>
+    Training repeats one step many times.
+    If the model says 0.30 for a ticket that is billing, it raises the weights of the words in that ticket a little.
+    If it says 0.90 for a ticket that is not billing, it lowers them.
+    Words that occur in both kinds of tickets get pushed both ways and end near 0.
+    Words that occur mostly in one class end with a large weight.
+  </p>
+  <p>
+    Left alone, this goes too far. A word that occurs in one single training ticket can get a huge weight, because that fits this one ticket perfectly.
+    On new text the huge weight is wrong more often than right. The model has memorized instead of learned (overfitting).
+    Regularization adds a cost for large weights, so a weight grows only when many examples support it.
   </p>
   <p>
     A hyperparameter is a setting you choose before training. The one that always matters here is <code>C</code>.
     It controls the penalty on large weights. A smaller C means a stronger penalty and smaller weights.
     On text, C is often higher than on tabular data: 1 to 20.
     Each word appears in few documents, so a useful word needs a larger weight to have an effect.
-    scikit-learn 1.10 (December 2026) renames this setting. It deprecates <code>C</code> in favor of <code>alpha</code>, where alpha = 1 / C.
+    scikit-learn 1.10 (December 2026) renames this setting. It deprecates <code>C</code> in favor of <code>alpha</code>, where <code class="fx">alpha = 1 / C</code>.
     So <code>C=8</code> becomes <code>alpha=0.125</code>, and a larger alpha means a stronger penalty.
     <code>C</code> still works, with a warning, until version 1.14. <code>LinearSVC</code> keeps <code>C</code>.
   </p>
   <p>
     For more than two classes, the <code>lbfgs</code> and <code>saga</code> solvers use the multinomial (softmax) loss automatically.
+  </p>
+
+  <p>
+    The code trains the model and prints the probabilities for one test ticket.
+    The comments name the settings that matter. The last line shows a variant that sets many weights to exactly 0.
   </p>
 
 <pre><code>from sklearn.linear_model import LogisticRegression
@@ -259,6 +394,10 @@ sparse_lr = LogisticRegression(C=4.0, l1_ratio=1.0, solver="saga", max_iter=3000
   <h2>3. Linear SVM: LinearSVC and SGDClassifier</h2>
 
   <p>
+    Logistic regression never finishes with an example. Even at a probability of 0.99 it still pushes the weights a little toward 1.0.
+    A support vector machine asks a different question: is this example on the correct side, with some room to spare?
+    If yes, the example is done and no longer changes anything.
+    The model spends all its effort on the hard cases near the border between two classes.
     A linear <strong>support vector machine</strong> learns the same kind of weight vector as logistic regression.
     The loss is the error measure that training tries to lower. An SVM uses the hinge loss.
     It ignores examples that are well on the correct side.
@@ -266,7 +405,23 @@ sparse_lr = LogisticRegression(C=4.0, l1_ratio=1.0, solver="saga", max_iter=3000
   </p>
   <p>
     The <strong>margin</strong> of an example is its score, counted as positive on the correct side.
-    The hinge loss is 1 − margin, and never less than 0.
+    The hinge loss is <code class="fx">1 − margin</code>, and never less than 0.
+  </p>
+
+  <div class="formula">
+    <div class="math">hinge loss = max(0, 1 − margin)</div>
+    <ul class="where">
+      <li><code class="fx">margin</code> the score of the example, positive on the correct side and negative on the wrong side</li>
+      <li><code class="fx">1</code> the room the model must leave: a correct score below 1 still costs something</li>
+      <li><code class="fx">max(0, …)</code> the loss never goes below 0, so an example far on the correct side costs nothing</li>
+    </ul>
+    <div class="plain">
+      <b>In plain words:</b> no cost at a margin of 1 or more. Below that, the cost grows in a straight line.
+      Example: a margin of 0.5 costs <code class="fx">1 − 0.5 = 0.5</code>, and a margin of −1 costs <code class="fx">1 − (−1) = 2</code>.
+    </div>
+  </div>
+
+  <p>
     <code>LinearSVC</code> squares it by default (<code>loss="squared_hinge"</code>), so big mistakes count more.
     The table shows the loss for three examples. Log loss is the one logistic regression uses.
   </p>
@@ -335,6 +490,13 @@ print(sgd.predict_proba(hv.transform(["charged twice, please refund"])).round(2)
   <h2>4. Tune with Pipeline + GridSearchCV</h2>
 
   <p>
+    Training finds the weights, but it cannot find the settings: n-gram range, <code>min_df</code>, <code>C</code>.
+    You have to try values and compare the results.
+    The comparison needs data that the model did not train on. Otherwise the setting that memorizes best would always win.
+    The test set is not available for this. Once you choose settings by their test score, that score is no longer an honest measure.
+    Cross-validation solves it by cutting test parts out of the training data, in turns.
+  </p>
+  <p>
     Cross-validation splits the training data into equal parts (folds), here 5.
     It trains on four, tests on the fifth, and repeats until each fold has been the test once.
     <code>GridSearchCV</code> does this for every combination of settings and keeps the best one.
@@ -348,7 +510,7 @@ print(sgd.predict_proba(hv.transform(["charged twice, please refund"])).round(2)
   <p>
     In the code, <code>clf__C</code> means "the setting C of the step named clf".
     A grid parameter can even be a whole model, so one search can compare model families.
-    Count the runs before you start. The grid below has 12 + 3 + 3 = 18 combinations. With 5 folds that is 90 training runs.
+    Count the runs before you start. The grid below has <code class="fx">12 + 3 + 3 = 18</code> combinations. With 5 folds that is <code class="fx">18 × 5 = 90</code> training runs.
     When classes are imbalanced, score with macro-F1, the average F1 across classes.
     Small classes then count as much as big ones
     (classification metrics, <a href="../n07-evaluation/classification-metrics.html">N7.2</a>).
@@ -393,8 +555,12 @@ print(classification_report(y_te, best.predict(X_te), digits=3))
   <h2>5. Read the coefficients</h2>
 
   <p>
-    A linear model's score for a class is a sum of (feature value × weight).
+    A linear model's score for a class is a sum of (<code class="fx">feature value × weight</code>).
     You can therefore read the reasons for a decision from the weights, at two levels.
+    Each part of the sum belongs to one term, so you can say how much that term added.
+    Say "refund" has a TF-IDF value of 0.5 in a ticket and a billing weight of 1.8 (illustrative).
+    It adds <code class="fx">0.5 × 1.8 = 0.9</code> to the billing score of that ticket.
+    A neural model has no such breakdown, because its inputs are mixed through many layers.
   </p>
   <ul>
     <li><strong>For the whole model</strong> (global), the largest positive weights for a class are the terms that most indicate it.
@@ -404,6 +570,11 @@ print(classification_report(y_te, best.predict(X_te), digits=3))
       You get each term's contribution to that prediction.
       This is what a compliance reviewer or a support agent needs to see.</li>
   </ul>
+
+  <p>
+    The code does both. The first loop prints the eight strongest terms per class.
+    The function <code>explain</code> returns the terms that added most to one ticket's winning class.
+  </p>
 
 <pre><code>import numpy as np
 
@@ -438,6 +609,10 @@ print(explain("I was charged twice, please refund the duplicate payment"))
   <h2>6. fastText supervised</h2>
 
   <p>
+    The models so far give every word its own column, so "refund" and "refunds" share nothing.
+    fastText changes the representation. Each word gets a short list of numbers, for example 100 of them, and the model learns these numbers during training.
+    Words that are used in the same kind of tickets end up with similar lists.
+    A text is then the average of its word lists: one list of 100 numbers, whatever the length of the text.
     fastText's classifier (Joulin et al., 2016) learns one vector (embedding) per word and per word pair, and averages them over the text.
     A final linear layer with softmax turns the average into one probability per label.
     It can also use <strong>pieces of words</strong> (character n-grams, set with <code>minn</code>/<code>maxn</code>).
@@ -550,6 +725,8 @@ print(classification_report(y_te, clf_vec.predict(Xm_te), digits=3))</code></pre
     A tree splits on one feature at a time.
     Text evidence is spread thinly over thousands of sparse terms, each present in a small fraction of documents.
     Trees need many splits to get close to what a linear model gets from one weighted sum.
+    A split asks one yes/no question, such as "does the text contain refund?".
+    A ticket with five weak hints needs five questions in a row, and each question cuts the remaining data in two.
   </p>
   <p>
     Boosting is the right tool when text is <em>one input among many</em>.
@@ -587,6 +764,8 @@ print(dict(zip(tab.columns, booster.feature_importances_)))
   <h2>9. How they compare</h2>
 
   <p>
+    The table puts the four classical options next to the two heavier ones.
+    Read each row from left to right as a trade: what you must invest in labels and compute, and what you get back in accuracy and insight.
     The table is qualitative.
     It assumes a typical single-label task, such as ticket routing, with short to medium texts.
     Real numbers depend on your data, so measure on your own gold set, a set of examples with hand-checked labels

@@ -62,7 +62,40 @@
     </ul>
   </aside>
 
+  <h2>The idea: the schema fixes the shape, your code checks the truth</h2>
+
+  <p>
+    Start with the problem. A program cannot use free text. It needs to read <code>invoice.total_amount</code> and get a number.
+    Ask an LLM "what is the total?" and it answers in a sentence, in a different wording each time. Your code would have to
+    parse that sentence, and the parsing would break on the first unusual answer.
+  </p>
+  <p>
+    The usual first guess is to write "answer in JSON" in the prompt. That works most of the time, and "most of the time" is
+    the problem. At 100,000 documents a day, a failure rate of 1% is 1,000 broken records a day (illustrative numbers). The model
+    may add a sentence before the JSON, rename a key, or write <code>"three"</code> where your code expects <code>3</code>.
+  </p>
+  <p>
+    The approach on this page splits the work into two guarantees, and each one has a different owner:
+  </p>
+  <ol>
+    <li><strong>Shape.</strong> The server enforces the schema while the model writes. The output can then only be an object
+    with your fields and your types. This part is mechanical and can be made certain.</li>
+    <li><strong>Truth.</strong> No schema can know whether <code>120.00</code> is the real total. So the model must also return
+    the words it read the value from, and your code checks that those words exist in the document.</li>
+  </ol>
+  <p>
+    Think of a paper form with boxes. The boxes force the clerk to write a date where a date belongs. They do not stop the clerk
+    from writing the wrong date. For that you ask the clerk to point at the line in the document. Everything below is one of
+    these two parts, plus what to do when a check fails.
+  </p>
+
   <h2>Pipeline at a glance</h2>
+
+  <p>
+    The diagram shows one document going through one model call. Read it from left to right. The first three stages prepare the
+    request. The fourth stage is the shape guarantee. The two stages after it, Validate and Ground, are the truth checks that
+    your own code runs.
+  </p>
 
   <div class="flow-title">Single-call path</div>
   <div class="flow" role="list" aria-label="Single-call LLM extraction">
@@ -103,6 +136,12 @@
     </div>
   </div>
 
+  <p>
+    Notice that the model is called in one stage only. Every other stage is ordinary code that you can test without a model.
+    The sections below follow the stages. One exception: the call is explained before the prompt, because the prompt rules
+    depend on what the call can guarantee.
+  </p>
+
   <div class="connect callout">
     <div class="co-head">Recap: tool calling, and LLM versus GLiNER</div>
     <p>
@@ -122,6 +161,13 @@
   <h2>Define schema</h2>
 
   <p>
+    The model and your code need a shared, exact description of the result. Without one, each side has its own idea of the
+    field names, of what counts as a date, and of what to do when a value is missing. The schema is that description. You
+    write it once, as a Python class, and three readers use it: the model reads it as instructions, the server uses it to
+    block invalid output, and your code uses it to check the result.
+  </p>
+
+  <p>
     Pydantic is a Python library that checks data against a class with typed fields.
     The class is the agreement between the LLM and your code. Pydantic turns it into a
     JavaScript Object Notation (JSON) schema, a standard description of which fields and types are allowed.
@@ -134,6 +180,12 @@
     The catch: only some hosted APIs add the schema to the prompt for you.
     vLLM and similar servers use it only to block invalid tokens, so the model never reads your descriptions.
     To be safe, paste the schema into the system prompt yourself, as the code in the next section does.
+  </p>
+
+  <p>
+    The most important design choice is how the model says "not in the text". A model that must fill a field will fill it. If
+    <code>invoice_date</code> has to be a string, an invoice without a date still gets one, and that date is invented. A field
+    that may be <code>null</code> gives the model an honest way out.
   </p>
 
   <p>
@@ -186,9 +238,20 @@ SCHEMA = Invoice.model_json_schema()       # the LineItem schema is stored under
   <h2>Constrained call: three API mechanisms</h2>
 
   <p>
+    A schema in the prompt is a request. The model usually follows it, but nothing forces it to. This section is about the
+    request options that turn the schema from a request into a constraint. The word to watch is "guarantee": some options only
+    promise that the output parses as JSON, and others promise that it matches your schema.
+  </p>
+
+  <p>
     Most LLM servers accept the same request format as OpenAI's chat API. That includes hosted providers, vLLM
     and the server of llama.cpp, a program that runs LLMs on small machines. This API offers three ways to ask for JSON. The three ways differ in what they
     <em>guarantee</em>.
+  </p>
+
+  <p>
+    Read the table by its "Guarantees" column. The first row is the weakest guarantee and the second is the strongest. The
+    third row gives the same guarantee as the second, through a different part of the API.
   </p>
 
   <table class="libs">
@@ -248,6 +311,17 @@ def extract_tool(text: str, model: str) -&gt; Invoice:
   </p>
 
   <h2>Constrained decoding for local models</h2>
+
+  <p>
+    The previous section said that strict mode guarantees the shape. This section explains how a server can promise that,
+    although the model itself only predicts likely text. You need this when you run your own model, because then you choose and
+    configure the mechanism. It also explains a quality problem that the guarantee can cause.
+  </p>
+  <p>
+    The idea is a filter between the model and its output. The model still proposes what to write next. Before anything is
+    written, the server removes every option that would make the JSON invalid. The model can then only choose among valid
+    continuations. It is like a form field that accepts digits only: you can press any key, but only digits appear.
+  </p>
 
   <p>
     <strong>How it works.</strong> An LLM writes one token (a word or word piece) at a time. Before each token, it gives every
@@ -328,6 +402,12 @@ ws        ::= [ \t\n]*</code></pre>
   <h2>Build prompt: instructions that reduce guessing</h2>
 
   <p>
+    Constrained decoding controls the format. It has no influence on which value the model picks. A model that is unsure about
+    a date will still write its best guess, in perfect format. The only lever on that behavior is the instructions. So the
+    prompt has one main job here: make "I did not find it" an acceptable answer, and make every answer checkable.
+  </p>
+
+  <p>
     The schema carries the instructions for each field. The system prompt carries the global rules.
     Four rules matter most for extraction:
   </p>
@@ -359,11 +439,24 @@ Rules:
   <h2>Ground: check every value against the source</h2>
 
   <p>
+    Grounding answers one question: can this value be traced back to words in the document? The schema asked the model for
+    two things per important field, the value and the quote it came from. The quote is easy to check, because it is either in
+    the document or it is not. That turns "is this value true?", which code cannot answer, into "is this string in that
+    string?", which code answers in microseconds.
+  </p>
+
+  <p>
     A hallucinated value has the right type and looks real, so a type check cannot catch it. Evidence
     quotes make it possible to catch. If the quote is not in the text, do not trust the value. Try an exact
     match first. Then try a fuzzy match, which accepts small differences, because models
     sometimes change spaces or quote marks. Record the character positions, so a reviewer screen can
     highlight the source.
+  </p>
+
+  <p>
+    A real quote is not enough. The model could quote a real line and still report a different number. So a second check
+    confirms that the value itself appears inside its quote. Grounding does not prove that the model chose the right line. A
+    subtotal quoted as the total passes both checks. Business rules in the next section catch part of that.
   </p>
 
   <p>
@@ -403,8 +496,20 @@ def ground(inv: Invoice, source: str) -&gt; list[str]:
   <h2>Validate, retry, escalate</h2>
 
   <p>
+    Some documents will fail a check. The question is what to do next without wasting money and without storing bad data. A
+    failed check is useful information: it names the field and says what is wrong with it. A model that sees this message
+    often corrects itself, the same way a developer fixes code after reading a compiler error.
+  </p>
+
+  <p>
     When a check fails, first tell the model what was wrong and let it try again.
     If it still fails, use a larger model once (escalate). If that fails too, send the document to a person.
+  </p>
+
+  <p>
+    The diagram shows this order as a ladder. Each step to the right costs more than the one before it, so a document moves
+    right only when the cheaper step failed. Watch the two exits: a document either passes the checks and is stored, or it
+    ends in the human review queue. It is never stored unchecked.
   </p>
 
   <div class="flow-title">Validate-retry-escalate path</div>
@@ -521,6 +626,13 @@ def extract_with_escalation(text: str) -&gt; tuple[Invoice | None, dict]:
   <h2>Long documents: map, then reduce</h2>
 
   <p>
+    Everything so far assumed one document in one call. Long documents break that assumption in two ways: the text may not fit
+    into the model's input limit, and the model reads long inputs less carefully. The fix is the same idea as splitting a large
+    job across workers. Each worker gets one section and fills in what it finds there. A final step combines the partial forms
+    into one.
+  </p>
+
+  <p>
     A 100-page contract may fit in one call. The largest current models accept roughly 200k to over 1M
     tokens. Smaller self-hosted models often accept far fewer, commonly 32k to 128k. Even when the
     document fits, accuracy on details in the middle of very long inputs drops. So split the
@@ -540,6 +652,11 @@ def extract_with_escalation(text: str) -&gt; tuple[Invoice | None, dict]:
   <p>
     If no rule decides, make one small LLM call to settle the conflict (reconcile). It sees only the different values
     and their evidence, never the whole document again.
+  </p>
+
+  <p>
+    The diagram shows the four steps. Note where the LLM is used: once per section in the map step, and once more only if two
+    sections disagree and no rule decides.
   </p>
 
   <div class="flow-title">Long-document map-reduce</div>
@@ -620,6 +737,12 @@ async def extract_long(chunks: list[str]) -&gt; tuple[dict, dict]:
 
   <h2>Cost control</h2>
 
+  <p>
+    An LLM bills per token, for the text it reads and, at a higher rate, for the text it writes. Extraction runs on every
+    document, so small savings per call add up. Each measure below reduces one of three things: the price per token, the number
+    of tokens, or the number of calls that need the expensive model.
+  </p>
+
   <ul>
     <li><strong>Small model first, escalate on failure.</strong> A failed check tells you, at no extra cost, that this document needs the larger model. Track how often that happens per document type. If it climbs, improve the small model or the prompt.</li>
     <li><strong>Send less text.</strong> Use rules or a classifier to keep only the sections that can contain the fields. Remove repeated text that carries no information before the call: signatures, disclaimers and quoted email history.</li>
@@ -631,12 +754,35 @@ async def extract_long(chunks: list[str]) -&gt; tuple[dict, dict]:
   <h2>Evaluate field-level accuracy</h2>
 
   <p>
+    One score for the whole document hides too much. "92% of invoices correct" does not tell you which field to fix. Fields
+    also differ in how much an error costs: a wrong vendor name is an annoyance, a wrong total is a wrong payment. So
+    evaluation works field by field, and it separates the kinds of error.
+  </p>
+
+  <p>
     Score each field separately against a gold set, documents whose correct values people have checked. First clean up both values the same way
     production does: trim spaces, ignore upper and lower case, parse numbers. A correct <code>null</code> is a correct answer.
     A value where gold is null is a hallucination. Count hallucinations separately, because they are
     the most expensive error. For list fields, measure how many returned items are right (precision) and how many real items were found (recall).
     The lesson on extraction metrics (<a href="../n07-evaluation/extraction-metrics.html">N7.3</a>) covers the details.
   </p>
+
+  <p>
+    The headline number per field is accuracy:
+  </p>
+
+  <div class="formula">
+    <div class="math">accuracy = correct / n</div>
+    <ul class="where">
+      <li><code class="fx">correct</code> the number of documents where the predicted value equals the gold value, after clean-up</li>
+      <li><code class="fx">n</code> the number of documents scored for this field</li>
+    </ul>
+    <div class="plain">
+      <b>In plain words:</b> the share of documents where this field is right. Example: 188 correct values in 200 documents
+      give 188 / 200 = 0.94 (illustrative). Accuracy alone hides the kind of error, so the code also counts the three ways
+      to be wrong: hallucinated, missed and wrong.
+    </div>
+  </div>
 
   <p>
     Temperature controls how random the output is. Run the evaluation several times when it is above zero. Even at temperature 0,
@@ -685,6 +831,12 @@ for field, c in field_scores(preds, golds, ["vendor", "po_number"]).items():
 
   <h2>When to replace the LLM</h2>
 
+  <p>
+    The LLM is the most flexible extractor and the most expensive one per document. It is a good start, because it needs no
+    training data. Once the system runs, its own validated outputs become training data for cheaper models. The table lists
+    the signals that a field, or the whole task, is ready to move.
+  </p>
+
   <table class="libs">
     <tr><th>Signal</th><th>Move to</th></tr>
     <tr><td>Fields are exact pieces of the text (names, ids, amounts as written) and volume is high</td><td>GLiNER zero-shot or fine-tuned, with an LLM fallback when required fields are missing (<a href="ner-and-gliner-pipelines.html">N3.1</a>)</td></tr>
@@ -707,6 +859,11 @@ for field, c in field_scores(preds, golds, ["vendor", "po_number"]).items():
   </table>
 
   <h2>In production</h2>
+
+  <p>
+    A working extractor can still fail quietly in operation. Its output always fits the schema, so a drop in quality raises no
+    error. The points below are about making such changes visible and keeping cost and latency bounded.
+  </p>
 
   <ul>
     <li><strong>Latency and cost (illustrative).</strong> A single extraction call usually takes from under a second to a few seconds. Most of that time goes into writing the output, one token after another. An invoice with 20 line items and evidence quotes can emit over a thousand tokens. Evidence fields roughly double output length, so quote only the fields you must audit.</li>

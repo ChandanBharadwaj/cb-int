@@ -54,6 +54,16 @@
   <h2>The key idea: the entity type becomes an input</h2>
 
   <p>
+    Start with why the classic model cannot learn a new type on the spot. Its knowledge of "person" is a row of numbers in the
+    last layer, set during training. The word "person" itself is never shown to the model. So there is no place where you
+    could hand it a new word such as "medication" and have it mean something.
+  </p>
+  <p>
+    Compare that with a search engine. Nobody retrains a search engine for a new query. You type words, the engine turns them
+    into a vector, and it returns the documents whose vectors are close. GLiNER applies this to NER. The type name is the
+    query, and every piece of the sentence is a document.
+  </p>
+  <p>
     Classic NER asks: "given this span, which of my K fixed classes is it?" The types
     are K rows of a weight matrix in the model's last layer (the head). They are learned once
     and then fixed. GLiNER asks a different question: "given this span <em>and this
@@ -67,9 +77,20 @@
     <li>Matching needs a number that says how similar two vectors are. The dot product gives it
       (<a href="../m01-math/dot-product-similarity.html">dot product, M1.2</a>).</li>
   </ul>
+  <p>
+    The model has two jobs to do, and the page takes them in order. Step 1 turns the label names and the text into vectors.
+    Step 2 builds one vector for every candidate span and compares it with every label vector. After that, the page explains
+    why the comparison also works for type names the model never saw, and where the design stops working.
+  </p>
 
   <h2>Step 1: labels and text go through the encoder together</h2>
 
+  <p>
+    To compare a label with a span, both must first become vectors. The obvious way is to embed them separately: the word
+    "drug" once, the sentence once. That is cheap, but the label vector is then the same for every sentence. The word "drug"
+    alone does not say whether you mean a medicine or something illegal. The sentence could tell, if the label were allowed to
+    read it.
+  </p>
   <p>
     The key design choice is <em>where</em> the label names go. They go into the input
     sequence next to the sentence. Each one gets a special <code>[ENT]</code> token (entity) in
@@ -81,6 +102,16 @@
     The output vector at each <code>[ENT]</code> position becomes the vector (embedding) of the label that follows it. It is not the
     same every time, as in a dictionary. It depends on the
     sentence. The vectors of the sentence's tokens also depend on the labels.
+  </p>
+  <p>
+    Why does the marker get the vector, and not the label word? A label can have several tokens, such as "invoice number".
+    The model needs exactly one vector per label. The <code>[ENT]</code> token is one fixed position per label, and attention
+    lets it collect the meaning of the words that follow it.
+  </p>
+  <p>
+    The animation below builds the input step by step. Watch where the label list is placed, and follow the curved lines in
+    step 4. They show attention running from labels to text and from text to labels. At the end, note the two kinds of
+    output: one vector per label and one per token.
   </p>
 
   <figure class="anim" id="fig-onepass">
@@ -163,14 +194,37 @@
     });
   </script>
 
+  <p>
+    After this step the encoder's work is finished. It ran once, and it produced a vector for every label and every token.
+    No entity has been found yet. Step 2 does that with cheap arithmetic on these vectors.
+  </p>
+
   <h2>Step 2: score every span against every label</h2>
 
+  <p>
+    The encoder gives one vector per token, but an entity is often several tokens long. The model does not know in advance
+    which runs of tokens are entities. GLiNER's answer is brute force: treat <em>every</em> short run of words as a candidate,
+    give each candidate a vector, and ask every label "is this one of yours?". Most candidates get a "no" from every label.
+    The few that get a "yes" are the entities.
+  </p>
   <p>
     GLiNER now needs one vector per span and one per label, of the same length, so it can compare them. A candidate <strong>span</strong>
     is a run of consecutive words, up to 12 words wide. GLiNER counts whole words here and represents each word by its first token.
     Each span gets a vector built from the vectors of its first and last word. A small Feed-Forward Network (FFN, two matrix layers, as in
     <a href="../m05-transformer/residuals-layernorm-ffn.html">M5.5</a>) combines them. Each <strong>label</strong> embedding goes through its own small network. Both
-    networks are trained so that a span and its correct label get similar vectors. Then the model does three things:
+    networks are trained so that a span and its correct label get similar vectors.
+  </p>
+  <p>
+    Why the first and last word, and not all words of the span? The encoder's vectors are contextual. The vector of a span's
+    first word already holds information about the words after it, and the last word's vector about the words before it. So
+    the two ends describe the span well, and every span costs the same small amount of work, whatever its width.
+  </p>
+  <p>
+    The comparison itself is a dot product: multiply the two vectors number by number and add up the results. The sum is large
+    and positive when the vectors point the same way, and negative when they point in opposite ways. A dot product can be any
+    number, such as 7.3 or −4. To read it as "how sure", the model passes it through the sigmoid, which squeezes any number
+    into the range 0 to 1. A dot product of 0 becomes 0.5, a large positive one comes close to 1, and a large negative one
+    comes close to 0. Then the model does three things:
   </p>
   <ol>
     <li>Score every span against every label with a dot product.</li>
@@ -185,15 +239,36 @@
 
   <div class="formula">
     <div class="math">score(span, type) = σ( FFN<sub>span</sub>(h<sub>start</sub> ⊕ h<sub>end</sub>) · FFN<sub>type</sub>(q<sub>type</sub>) )</div>
+    <ul class="where">
+      <li><code class="fx">score(span, type)</code> a number from 0 to 1: how sure the model is that this span is an entity of this type</li>
+      <li><code class="fx">h<sub>start</sub></code>, <code class="fx">h<sub>end</sub></code> the encoder's vectors of the span's first and last word</li>
+      <li><code class="fx">⊕</code> concatenation: write the two vectors one after the other, as one longer vector</li>
+      <li><code class="fx">q<sub>type</sub></code> the encoder's vector at the label's <code>[ENT]</code> position</li>
+      <li><code class="fx">FFN<sub>span</sub></code>, <code class="fx">FFN<sub>type</sub></code> two small networks that bring spans and labels to the same vector length</li>
+      <li><code class="fx">·</code> the dot product of the two results</li>
+      <li><code class="fx">σ</code> the sigmoid, <code class="fx">σ(x) = 1 / (1 + e<sup>−x</sup>)</code></li>
+    </ul>
     <p class="plain">
       In words: take the vectors of the span's first and last token (h<sub>start</sub> and h<sub>end</sub>). Put them one after the other (⊕) and
       send them through a small network. That gives the span's vector. Send the label's vector (q<sub>type</sub>) through another small network. That
       gives the query. The dot product measures how well they agree (M1.2). The sigmoid σ
-      turns it into a 0–1 probability for "is this span an entity of this type?". Each
+      turns it into a 0–1 probability for "is this span an entity of this type?". Example with illustrative numbers: a dot product of 2.75
+      gives σ(2.75) ≈ 0.94, which is above a threshold of 0.5. A dot product of −2 gives σ(−2) ≈ 0.12, which is below it. Each
       span-label pair is scored independently, so you can add or remove labels freely. The catch: the labels share the encoder's limited input
       length with the text. A very long list leaves less room for the text and usually lowers the scores, so keep it to a few dozen at most.
     </p>
   </div>
+
+  <p>
+    Note one difference from softmax (<a href="../m03-neural-nets/softmax-and-cross-entropy.html">M3</a>). Softmax makes the
+    options compete, so their probabilities sum to 1. The sigmoid scores each pair alone. The scores in one row do not sum to
+    1, and a span can score low for every label. That is how GLiNER says "this span is not an entity".
+  </p>
+  <p>
+    The animation below draws the scores as a grid, with spans as rows and labels as columns. Watch which cells pass the
+    threshold, and how the model chooses between two overlapping spans. Then watch what a new label costs: one more column,
+    and nothing else in the grid changes.
+  </p>
 
   <figure class="anim" id="fig-grid">
     <div class="fig-title">Animation · The span × label grid, and what happens when you
@@ -279,7 +354,13 @@
   </script>
 
   <p>
-    The next code does the same with invented vectors of only 3 numbers. In the real model, the two small networks produce
+    The grid shows the two properties that matter. Every cell is computed alone, so labels can come and go. And the final
+    answer needs one more step after scoring: choosing among overlapping spans, best score first.
+  </p>
+
+  <p>
+    The next code does the same with invented vectors of only 3 numbers. <code>S</code> holds one row per span and
+    <code>L</code> one row per label, so <code>S @ L.T</code> computes all 12 dot products at once. In the real model, the two small networks produce
     these vectors, and they are longer:
   </p>
 
@@ -316,6 +397,10 @@ for score, i, j in sorted(found, reverse=True):       # best score first
   <h2>Why does it work for types it never saw?</h2>
 
   <p>
+    The scoring step explains how a new label is <em>processed</em>. It does not yet explain why the result is any good. A
+    model could accept any string as a label and still return noise for strings it never trained on.
+  </p>
+  <p>
     Suppose the model never saw <code>"brand"</code> in training. Why does it still produce a
     useful query vector for it? Because GLiNER was trained on <strong>thousands
     of different entity-type names</strong>, not four. Its training set is called Pile-NER. A
@@ -330,10 +415,18 @@ for score, i, j in sorted(found, reverse=True):       # best score first
     vectors. So "brand" gets a vector close to related names it did see, such as "product" or
     "company", and it matches similar spans.
   </p>
+  <p>
+    Put differently: the classic model learns "what does a person look like in text?", one answer per type. GLiNER learns one
+    general skill, "does this span fit this description?". A general skill carries over to descriptions it has not seen. It
+    carries over less well to names that are far from anything in its training data, such as rare jargon.
+  </p>
 
   <h2>Three limits of GLiNER</h2>
 
   <p>
+    Each design choice above has a price. Listing all spans needs a width cap, or the list grows too large. Dropping
+    overlapping spans loses entities that sit inside other entities. And using the label's words as the query makes the result
+    depend on those words.
     Three limits follow from the architecture:
   </p>
   <ol>

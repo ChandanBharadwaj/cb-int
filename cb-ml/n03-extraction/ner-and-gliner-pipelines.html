@@ -70,7 +70,35 @@
     </ul>
   </aside>
 
+  <h2>The task, and the idea behind the pipeline</h2>
+
+  <p>
+    Business systems work on fields: an order id column, an amount, a customer name. Customers write free text.
+    Someone has to find the pieces of that text that belong in the fields. NER is the automatic version of a person with a highlighter:
+    it marks a stretch of text and writes a type next to it.
+  </p>
+  <p>
+    What goes in is a string. What comes out is a list of spans, each with a start position, an end position, a type and usually a score.
+    NER does not invent or rephrase anything. Every result is a substring of the input, which is why it suits fields that are written out in the text.
+  </p>
+  <p>
+    The usual wrong first guess is that one good model solves the task. It does not, because the entities are of two different kinds:
+  </p>
+  <ul>
+    <li><strong>Entities defined by their form.</strong> An order id always looks like "A-4471". A pattern describes it completely, and a model can only do worse than the pattern.</li>
+    <li><strong>Entities defined by their context.</strong> "Priya" is a person because of the words around it. No pattern lists all names, so this needs a model that has learned from examples.</li>
+  </ul>
+  <p>
+    So a production pipeline runs several detectors, each on the kind of entity it is good at. That choice creates the remaining work.
+    Detectors disagree, so their results must be merged. Found text is still text, so it must be converted to typed values.
+    Models read a limited length, so long documents must be split. And a model is sometimes wrong, so its score must decide what a person checks.
+  </p>
+
   <h2>Pipeline at a glance</h2>
+
+  <p>
+    The diagram reads from left to right and shows the order at run time. The sections below explain the detectors first, because the other stages exist to combine their results.
+  </p>
 
   <div class="flow" role="list" aria-label="Applied NER pipeline">
     <div class="stage in" role="listitem">
@@ -132,6 +160,11 @@
   <h2>Five detectors, side by side</h2>
 
   <p>
+    The detectors differ on four things: how much labeled data they need, how fast they run, how easily you add a new entity type, and how accurate they are.
+    No detector wins on all four. The table lets you pick per entity type, and most pipelines use two or three of the rows together.
+  </p>
+
+  <p>
     Fine-tuned means trained further on your own labeled examples. Zero-shot means used as it is, with no
     labeled examples. A gazetteer is a list of known names.
   </p>
@@ -154,6 +187,11 @@
   </p>
 
   <h2>Detect: rules and gazetteers</h2>
+
+  <p>
+    Start with the entities you can describe exactly. If you can write down what an order id looks like, a program can find every one of them, at no training cost and with the same answer every time.
+    The limit is as clear as the strength: a rule finds only what you described. A new id format, or a product missing from the list, is not found at all.
+  </p>
 
   <p>
     A rule is the right tool when the format is fixed. A regex finds candidates. A validator then
@@ -228,6 +266,12 @@ print(gazetteer_spans("Invoice from ACME Corporation, cc Globex."))
   <h2>Detect: spaCy statistical NER</h2>
 
   <p>
+    Names of people and companies have no fixed form, so a rule cannot find them. A statistical model can.
+    It learned from many annotated sentences which words, in which surroundings, tend to be names.
+    "Statistical" means exactly this: the model predicts from patterns in its training data, and it can be wrong.
+  </p>
+
+  <p>
     spaCy also ships trained models that find a fixed set of types, taken from the OntoNotes dataset. The CPU
     versions come in three sizes, from <code>en_core_web_sm</code> to <code>en_core_web_lg</code>.
     <code>en_core_web_trf</code> uses a transformer, which is more accurate and slower. spaCy is the cheapest way to get PERSON, ORG,
@@ -263,11 +307,18 @@ print(spacy_spans(["Priya Sharma paid £49.99 to Acme Corp on 3 March."])[0])
   <h2>Detect: fine-tuned token classifier</h2>
 
   <p>
+    A ready-made model knows general types such as PERSON and ORG. It does not know your types, such as a product model or a policy number, and it was not trained on text like your tickets.
+    To get both, train a model on your own annotated examples. The model frames the task as a decision per token: for each token, is it the start of an entity, the continuation of one, or neither?
+    A span is then a run of tokens with matching tags.
+  </p>
+
+  <p>
     When the list of types is stable and you have labeled data, fine-tune an encoder with a token
     classification head (a small layer that predicts one tag per token).
   </p>
 
   <p>
+    Training needs one label per token the model sees. Your annotations do not have that shape, and this mismatch causes the next problem.
     The step that most often goes wrong is <strong>label alignment</strong>. Your correct (gold) labels are per word, but the tokenizer
     splits words into sub-words. "A-4471" may become four tokens ("A", "-", "44", "71") with only one label between them. The tokenizer's <code>word_ids()</code> tells you which word each
     token came from. Give the word's label to its first sub-token. Give <code>-100</code> to the remaining
@@ -377,6 +428,12 @@ print(encoder_spans("My Pixel 9 Pro from order #A-4471 arrived cracked."))
   <h2>Detect: GLiNER zero-shot and fine-tuned</h2>
 
   <p>
+    A token classifier has its label list built into its last layer. A new entity type means new annotations and a new training run, which takes days.
+    GLiNER removes that limit by treating the label as text. It reads the label name and the document together, and asks for each possible span: does this span match this label name?
+    Because the label is an input, you can ask for a type the model was never trained on. That is why it works with no labeled examples (zero-shot).
+  </p>
+
+  <p>
     The <code>gliner</code> package (<code>pip install gliner</code>) loads GLiNER models.
     Common English ones are <code>urchade/gliner_medium-v2.1</code> and
     <code>gliner-community/gliner_small-v2.5</code>. For many languages, use
@@ -470,6 +527,11 @@ gl.save_pretrained("gliner-ft/final")</code></pre>
   <h2>Merge spans</h2>
 
   <p>
+    Each detector works alone and knows nothing about the others. Put their outputs in one list and the same characters may appear twice, or with two different types.
+    A database field can hold one value, so something must choose.
+  </p>
+
+  <p>
     Several detectors produce duplicates, such as "Acme Corp" from both the gazetteer and the model.
     They also produce conflicts: "Acme Corp" vs "ACME Corporation", or ORDER_ID vs PRODUCT on the
     same characters. Settle them with a written rule that you can test. Otherwise the result depends on which detector
@@ -549,11 +611,21 @@ for s in resolve_overlaps(found):
   <h2>Normalize</h2>
 
   <p>
+    Detection answers "where is the date?". It does not answer "which date is it?".
+    The strings "3 March", "03/03/2026" and "last Tuesday" can all mean the same day, and a program that sorts or compares dates needs one form for all of them.
+    Normalization is that conversion, and it often needs information that is not in the span itself.
+  </p>
+
+  <p>
     A span is a string, but your database wants a typed value. Dates need a reference point for
     relative expressions such as "yesterday" or "next Friday". They also need a day/month order to
     read "03/04". For money, separate the amount from the currency and handle the decimal separator.
     Keep the raw text, the normalized value and the offsets. A reviewer can then see where every
     value came from.
+  </p>
+
+  <p>
+    In the code, <code>normalise_date</code> takes the time the message arrived as its reference point. The four printed lines show a plain date, a relative date and two ways of writing money.
   </p>
 
 <pre><code>from datetime import datetime
@@ -583,6 +655,11 @@ print(normalise_money("Rs. 1,25,000"))                    # (Decimal('125000'), 
   <h2>Chunk: long documents</h2>
 
   <p>
+    A model reads a fixed maximum length, and what lies beyond it is not read at all. On a long document that means entities are lost without any error.
+    The fix is to cut the document into pieces the model can read. The cut creates its own problem: an entity that sits on a cut is split in two, and neither half is found correctly.
+  </p>
+
+  <p>
     Every encoder has a maximum input length. GLiNER v2.x checkpoints handle roughly 384 words. They
     cut off the rest and only log a warning. BERT-style token classifiers stop at 512 tokens. A
     contract is far longer, so you split it into overlapping windows (chunks). Run the detector on
@@ -590,6 +667,15 @@ print(normalise_money("Rs. 1,25,000"))                    # (Decimal('125000'), 
     catches entities that cross a cut. An edge guard drops spans that touch a chunk boundary, because they may be cut in half.
     The neighboring chunk contains the whole entity and finds it there.
     This works only if the overlap is longer than your longest entity. A 250-character address does not fit in an overlap of 200.
+  </p>
+
+  <p>
+    Shifting an offset is one addition: <code class="fx">document position = position in chunk + chunk start</code>.
+    A span at characters 40 to 46 of a chunk that starts at 1,300 sits at 1,340 to 1,346 in the document.
+  </p>
+
+  <p>
+    The diagram below shows the five steps in order. In the code after it, look at the printed windows: each one starts 200 characters before the previous one ended.
   </p>
 
   <div class="flow-title">Long-document NER</div>
@@ -654,6 +740,12 @@ print(list(windows("x" * 3000)))      # no sentence ends here, so every cut is a
 #> [(0, 1500), (1300, 2800), (2600, 3000)]</code></pre>
 
   <h2>Threshold &amp; route: the hybrid pipeline</h2>
+
+  <p>
+    A model's result comes with a score, and the score is the only hint about which results are wrong.
+    A single cut-off forces a bad choice: set it high and you lose real values, set it low and you store wrong ones.
+    A person can check the doubtful cases, but only if the pipeline can tell which ones are doubtful.
+  </p>
 
   <p>
     Now put it together. Rules handle fixed formats and your product catalog. A model handles the other types.

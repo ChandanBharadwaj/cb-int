@@ -43,12 +43,47 @@
     </dl>
   </div>
 
+  <h2>The task, and the idea behind the cascade</h2>
+
+  <p>
+    Moderation has two ways to be wrong, and both hurt. The system can remove a post that was allowed (a false positive). The
+    author is then punished for nothing. Or it can let a post through that breaks a rule (a false negative). Other users then
+    see it. No check is free of both errors, so the design question is which error to accept, where, and at what cost.
+  </p>
+  <p>
+    Two first ideas fail. The first is a list of forbidden words. It is fast, but a word list cannot read context. It removes a news
+    report that quotes an insult, and it misses a threat written in polite words. The second idea is to let a large language
+    model (LLM) read every post. An LLM understands context far better, but it needs about a second and a large GPU per item.
+    At tens of millions of posts a day, that is too slow and too expensive.
+  </p>
+  <p>
+    The cascade rests on one observation: most items are easy. A known scam link is certain to be spam. A comment that says "great photo" is
+    certain to be fine. Only a small share is hard. So the system spends effort in proportion to difficulty. Each stage has
+    three possible answers: "certainly allowed", "certainly a violation" and "I cannot tell". Only the third answer moves the
+    item to the next, more expensive stage.
+  </p>
+  <p>
+    For this to work, every stage must know when it is unsure. A word list is sure only for exact matches. The classifier
+    returns a score from 0 to 1, and scores in the middle mean "unsure". The LLM can return an answer that does not parse. In each
+    case the rule is the same: an unsure stage passes the item on and never guesses.
+  </p>
+  <p>
+    The second design idea is that policies differ. A wrongly removed spam comment annoys one user. A missed self-harm post can cost
+    much more. So each policy gets its own limits and its own action, and the page never uses one global setting.
+  </p>
+
   <h2>Scenario and requirements</h2>
 
   <div class="realnum callout">
     <div class="co-head">Illustrative numbers</div>
     <p>The volumes, latencies, prices and staffing below are examples that make the arithmetic concrete. They are not measurements of any particular platform or model.</p>
   </div>
+
+  <p>
+    The requirements decide the shape of the cascade before any model is chosen. In the table, the second column is the
+    constraint and the third is the design decision it forces. Volume and latency together rule out an LLM as the first check.
+    The accuracy row shows two policies with opposite goals: spam needs precision, self-harm needs recall.
+  </p>
 
   <table class="libs">
     <tr><th>Requirement</th><th>Target (illustrative)</th><th>Why it shapes the design</th></tr>
@@ -63,6 +98,11 @@
   <p>Separate systems moderate images, video and audio. This page covers text only.</p>
 
   <h2>Pipeline at a glance</h2>
+
+  <p>
+    The diagram shows the path of one item, from cheap checks on the left to expensive ones on the right. Read the notes under
+    each stage for the share of items that reaches it. That share falls from all items, to about 2%, to about 0.1%.
+  </p>
 
   <div class="flow-title">Online: serving path (a cascade)</div>
   <div class="flow" role="list" aria-label="Online content moderation cascade">
@@ -107,6 +147,11 @@
       <span class="st-note">remove, limit, label, notify</span>
     </div>
   </div>
+
+  <p>
+    An item leaves the cascade at the first stage that is certain. Most items never reach the LLM, and almost none reach a
+    person. Every exit, at every stage, ends in the same last box: an action and a row in the audit log.
+  </p>
 
   <h2>Offline path</h2>
 
@@ -154,6 +199,11 @@
     </div>
   </div>
 
+  <p>
+    Compare this loop with an ordinary retraining loop. The "Sample" stage is the difference. It does not take items at random.
+    It looks for the items that teach the model the most: the ones it got wrong or was unsure about.
+  </p>
+
   <h2>Stage by stage</h2>
 
   <h3>Normalize</h3>
@@ -176,6 +226,12 @@
   <p>
     Look-alike letters need care. A real Russian word also contains Cyrillic letters, and replacing them with Latin ones would ruin it for the classifier. So the code
     replaces letters only inside a word that mixes both alphabets. Real words almost never do that, but disguised words do.
+  </p>
+
+  <p>
+    The code applies the repairs in a fixed order: standard character forms, invisible characters, look-alike letters, separators,
+    then repeated letters. The three printed lines at the end show one disguise undone by each kind of repair, and one Russian
+    sentence that must come out unchanged.
   </p>
 
 <pre data-run><code>import re
@@ -222,6 +278,12 @@ print(normalise("хорошая погода")["match"])               # Russian
     The fast path acts only when it is certain. Some words are offensive in one post and fine in another, for example in a news report that quotes them. Such words do not block an item. The code returns them as hints. Later checks and the reviewer can see them.
   </p>
 
+  <p>
+    A hash is a short fingerprint of a text. Two texts with the same characters give the same hash, so one set lookup tells
+    whether this exact text was removed before. The hash is computed on the normalized text. That way a copy with
+    different capital letters or an added invisible character still matches.
+  </p>
+
 <pre><code>import hashlib
 import ahocorasick
 
@@ -262,6 +324,31 @@ def fast_path(norm: dict) -&gt; dict:
     the <code>transformers</code> library this is <code>problem_type="multi_label_classification"</code>. It is trained with
     binary cross-entropy (BCE) loss, which measures the error of each yes/no answer separately. Training follows
     <a href="../n02-classification/fine-tuned-encoder-classifier.html">Fine-Tuned Encoder Classifier, N2.4</a>.
+  </p>
+
+  <p>
+    The model's last layer gives one raw score per policy, called a logit. A logit can be any number. The sigmoid function
+    squeezes each one into the range 0 to 1, without looking at the other seven:
+  </p>
+
+  <div class="formula">
+    <div class="math">score = 1 / (1 + e<sup>−z</sup>)</div>
+    <ul class="where">
+      <li><code class="fx">z</code> the raw score (logit) of one policy; any number, positive or negative</li>
+      <li><code class="fx">e</code> the constant 2.718…</li>
+      <li><code class="fx">score</code> the result, always between 0 and 1; higher means "more likely a violation"</li>
+    </ul>
+    <div class="plain">
+      <b>In plain words:</b> a large positive logit gives a score near 1, a large negative one gives a score near 0, and a logit of 0
+      gives 0.5. Example: z = 3 gives 1 / (1 + 0.05) ≈ 0.95. z = −2 gives 1 / (1 + 7.39) ≈ 0.12. Each policy is computed alone,
+      so two policies can both score 0.95 for the same comment.
+    </div>
+  </div>
+
+  <p>
+    A score alone decides nothing. Somebody must choose the score at which the system acts. With one threshold, every item is
+    forced into "act" or "allow", and the model makes most of its mistakes on items that score close to that threshold. Two
+    thresholds take those items out and give them to a more careful check.
   </p>
 
   <p>
@@ -324,6 +411,12 @@ def decide(scores: np.ndarray) -&gt; dict:
   </p>
 
   <h3>LLM adjudication for the uncertain band</h3>
+
+  <p>
+    Items in the uncertain band are hard for a reason. They often depend on context: who is speaking, what the comment replies to,
+    whether an insult is quoted or meant. The encoder saw only the item itself. The next stage needs a model that can read
+    more text and follow written rules.
+  </p>
 
   <p>
     About 1 to 3% of items land in the uncertain band. For these, an LLM reads the item,
@@ -396,6 +489,27 @@ def adjudicate(item: str, context: str, policies: list[str]) -&gt; dict:
     Each decision, by a model or a person, adds one row to an audit log. The log is append-only: rows are never changed or deleted. If an appeal reverses a decision, that is a new row.
   </p>
 
+  <p>
+    The priority score multiplies its inputs, so an item rises in the queue only when it is both severe and widely seen. Views enter
+    through a logarithm. Without it, one viral post would outrank everything else by a factor of thousands.
+  </p>
+
+  <div class="formula">
+    <div class="math">priority = severity × (1 + log<sub>10</sub>(1 + views)) × disagreement × appeal</div>
+    <ul class="where">
+      <li><code class="fx">severity</code> the highest severity among the suspected policies, from 2 (spam) to 10 (illustrative scale)</li>
+      <li><code class="fx">views</code> the expected number of views in the next hour</li>
+      <li><code class="fx">log<sub>10</sub></code> the base-10 logarithm: ten times more views adds 1 instead of multiplying by 10</li>
+      <li><code class="fx">disagreement</code> 1.5 when the LLM disagreed with the encoder or gave no verdict, otherwise 1.0</li>
+      <li><code class="fx">appeal</code> 1.2 for an appeal, otherwise 1.0</li>
+    </ul>
+    <div class="plain">
+      <b>In plain words:</b> start from how bad the suspected violation is, then scale it up for reach, for doubt and for appeals.
+      Example: a possible threat (severity 8) with 50,000 expected views and no LLM verdict.
+      log<sub>10</sub>(50,001) ≈ 4.70, so the priority is 8 × 5.70 × 1.5 ≈ 68.4. The code below prints the same number.
+    </div>
+  </div>
+
 <pre data-run><code>import numpy as np
 
 SEVERITY = {"sexual_minors": 10, "violence_threat": 8, "self_harm": 8, "doxxing": 7,
@@ -413,6 +527,11 @@ print(round(review_priority(["violence_threat"], 50_000, None, False), 1))
 #&gt; 68.4
 print(round(review_priority(["spam_scam"], 10, True, False), 1))
 #&gt; 4.1</code></pre>
+
+  <p>
+    The table below is the audit log. Two details enforce "append-only". The <code>supersedes</code> column lets a new row point
+    to the decision it replaces. The last line takes away the application's right to change or delete rows.
+  </p>
 
 <pre data-lang="sql"><code>CREATE TABLE moderation_decisions (
   decision_id     bigserial PRIMARY KEY,
@@ -433,6 +552,25 @@ REVOKE UPDATE, DELETE ON moderation_decisions FROM moderation_app;</code></pre>
   <h3>Offline: test with disguised text, and choose the thresholds</h3>
 
   <p>
+    The online stages use numbers that somebody must choose: two thresholds per policy. They also rely on a claim that somebody must
+    test: that the model still works on disguised text. Both come from offline work on labeled data. Two definitions carry
+    this section:
+  </p>
+
+  <div class="formula">
+    <div class="math">precision = correct removals / all removals<br>recall = violations found / all violations</div>
+    <ul class="where">
+      <li><code class="fx">all removals</code> the items the system acted on; <code class="fx">correct removals</code> those that really broke the rule</li>
+      <li><code class="fx">all violations</code> every item in the test set that breaks the rule; <code class="fx">violations found</code> those the system acted on or sent to review</li>
+    </ul>
+    <div class="plain">
+      <b>In plain words:</b> precision measures how often the system is right when it acts. Recall measures how much it catches.
+      Illustrative example: the system removes 200 items and 198 broke the rule, so precision is 198 / 200 = 99%. The test set
+      holds 500 violations and the system found 475, so recall is 475 / 500 = 95%. A higher threshold raises precision and lowers recall.
+    </div>
+  </div>
+
+  <p>
     Two results of the offline work matter most. The first is an <strong>adversarial set</strong>. It holds test
     items rewritten with the tricks seen in production. It answers one question: how many violations does the model miss only because the text is disguised? This number is the robustness gap: recall on clean
     text minus recall on disguised text. The second result is the pair of thresholds for each policy:
@@ -441,6 +579,24 @@ REVOKE UPDATE, DELETE ON moderation_decisions FROM moderation_app;</code></pre>
     <li><code>high</code> is the lowest score at which enough automatic actions are correct (precision), for example 99% for spam.</li>
     <li><code>low</code> is the highest score at which enough violations are still found (recall). Items in the uncertain band count as found, because someone will look at them.</li>
   </ul>
+
+  <div class="formula">
+    <div class="math">robustness gap = recall on clean text − recall on disguised text</div>
+    <ul class="where">
+      <li><code class="fx">recall on clean text</code> the share of violations found in the normal test set</li>
+      <li><code class="fx">recall on disguised text</code> the same share, measured on the same items after rewriting them with known tricks</li>
+    </ul>
+    <div class="plain">
+      <b>In plain words:</b> the gap is the recall you lose to disguises. Illustrative example: recall is 0.93 on clean text and
+      0.81 on the disguised copies, so the gap is 0.93 − 0.81 = 0.12. A gap of 0 means disguises do not help the writer at all.
+    </div>
+  </div>
+
+  <p>
+    The code below has three parts. <code>obfuscate</code> rewrites a text with one of four tricks, to build the adversarial set.
+    <code>operating_point</code> picks the two thresholds from labeled scores. The last block runs both on invented data. Watch
+    the final line: it shows how narrow the uncertain band is when the scores of violations and allowed items overlap only a little.
+  </p>
 
 <pre data-run><code>import random
 from sklearn.metrics import precision_recall_curve
@@ -484,7 +640,18 @@ print(f"low={low:.2f} high={high:.2f} in the band: {((s &gt;= low) &amp; (s &lt;
     Compute the robustness gap per policy, and raise an alert if it is above, for example, 0.05.
   </p>
 
+  <p>
+    The last printed line gives the thresholds for the invented data: allow below 0.45, act at 0.56 or above. Only 1.3% of the items
+    fall between them. That small share is what the LLM and the reviewers must handle. If the classifier were worse, the two
+    groups of scores would overlap more, the band would widen, and the cost of the later stages would grow.
+  </p>
+
   <h2>Model choices</h2>
+
+  <p>
+    Each stage has a first choice and a fallback for the time before you have labels or GPUs. The last column gives the reason
+    for the first choice.
+  </p>
 
   <table class="libs">
     <tr><th>Stage</th><th>First choice</th><th>Fallback</th><th>Why</th></tr>
@@ -496,6 +663,12 @@ print(f"low={low:.2f} high={high:.2f} in the band: {((s &gt;= low) &amp; (s &lt;
 
   <h2>Evaluation plan</h2>
 
+  <p>
+    Moderation is hard to measure for one reason: violations are rare, and the ones the system missed are invisible in its own logs.
+    So the plan has two parts. Offline tests use labeled data with extra violations added. Online measurement samples what
+    users really saw, including what every stage let through.
+  </p>
+
   <ul>
     <li><strong>Gold set.</strong> Include every policy, language and surface (stratified sampling). Add extra violations, because a random sample would contain almost none. Two people label each item, and you report how often they agree (inter-annotator agreement) per policy (<a href="../n07-evaluation/eval-design-and-gold-sets.html">Designing an Evaluation &amp; Gold Sets, N7.1</a>). If trained reviewers often disagree, the policy text is unclear and needs a rewrite.</li>
     <li><strong>Offline metrics.</strong> Per policy: precision at the auto-action threshold, and recall that counts the uncertain band as caught. Also the area under the precision-recall curve (PR-AUC), one number for quality over all thresholds. Report the same numbers per language and on the adversarial set (<a href="../n07-evaluation/classification-metrics.html">N7.2</a>). Test separately on posts that criticize or report abuse (counter-speech and news quotes). They contain the same words but are allowed, so they show how often the system removes the wrong posts.</li>
@@ -505,12 +678,17 @@ print(f"low={low:.2f} high={high:.2f} in the band: {((s &gt;= low) &amp; (s &lt;
 
   <h2>Cost and latency budget</h2>
 
+  <p>
+    The budget follows one item count through the cascade. Each row shows the share of items that reaches the stage, how long the
+    stage takes, and what capacity that implies. The share falls at every row while the cost per item rises.
+  </p>
+
   <table class="libs">
     <tr><th>Stage</th><th>Share of items</th><th>Latency (illustrative)</th><th>Capacity arithmetic (illustrative)</th></tr>
     <tr><td>Normalize + fast path</td><td>100%</td><td>&lt; 1 ms</td><td>CPU, negligible</td></tr>
     <tr><td>Encoder (192 tokens, batched)</td><td>~95% (the fast path settles the rest)</td><td>10 to 25 ms, including the batching wait</td><td>If one GPU sustains ~1,500 items/s, a 3,000/s peak needs 2 GPUs. Add headroom: 3 to 4.</td></tr>
     <tr><td>LLM adjudication</td><td>~2% = 1M/day</td><td>0.5 to 2 s, after publish or with a hold</td><td>1M/day ≈ 12/s average. Measure how many items per second one GPU handles, then choose the number of GPUs.</td></tr>
-    <tr><td>Human review</td><td>~0.1% = 50,000/day</td><td>minutes to hours</td><td>50,000 × 30 s = 417 reviewer-hours/day ≈ 70 reviewers on 6-hour review shifts</td></tr>
+    <tr><td>Human review</td><td>~0.1% = 50,000/day</td><td>minutes to hours</td><td><code class="fx">50,000 × 30 s = 417 reviewer-hours/day ≈ 70 reviewers</code> on 6-hour review shifts</td></tr>
   </table>
 
   <p>
@@ -521,6 +699,10 @@ print(f"low={low:.2f} high={high:.2f} in the band: {((s &gt;= low) &amp; (s &lt;
   </p>
 
   <h2>Libraries on this page</h2>
+
+  <p>
+    The table lists each library used in the code above, its job in this pipeline, and what you could use in its place.
+  </p>
 
   <table class="libs">
     <tr><th>Library</th><th>What it does here</th><th>Alternative</th></tr>
@@ -534,6 +716,11 @@ print(f"low={low:.2f} high={high:.2f} in the band: {((s &gt;= low) &amp; (s &lt;
 
   <h2>In production: failure modes and guardrails</h2>
 
+  <p>
+    A moderation system fails in ways an ordinary classifier does not, because people study it and because its mistakes fall
+    on real users. Each case below names what goes wrong and the guardrail against it.
+  </p>
+
   <ul>
     <li><strong>New tricks spread fast (adversarial drift).</strong> When one disguise works, others copy it. Search user reports and appeals for terms the classifier missed. Add them to the adversarial set and retrain often. Do not release a model whose robustness gap is too large.</li>
     <li><strong>Removing posts by the people the policy protects.</strong> In training data, words for a religion or ethnic group often appear in hateful posts. The classifier can learn that the word itself is bad. It then removes people who talk about their own identity, or who quote abuse to report it. Keep such allowed posts in the gold set, and do not release a model that removes too many of them (false positives).</li>
@@ -544,6 +731,11 @@ print(f"low={low:.2f} high={high:.2f} in the band: {((s &gt;= low) &amp; (s &lt;
   </ul>
 
   <h2>How it evolves</h2>
+
+  <p>
+    Your own classifier needs labels for your own policies, and those exist only after reviewers have worked for a while. So
+    the system starts with bought parts and replaces them as labels arrive.
+  </p>
 
   <ul>
     <li><strong>v1: hosted endpoint + lists + reports.</strong> A hosted moderation application programming interface (API) checks every item. Add a blocklist and human review of user reports. This is cheap to ship. But the categories are the vendor's, not yours, and you cannot tune them per surface.</li>

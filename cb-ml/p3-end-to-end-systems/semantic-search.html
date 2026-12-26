@@ -56,12 +56,50 @@
     </ul>
   </aside>
 
+  <h2>The task, and the idea behind the approach</h2>
+
+  <p>
+    Keyword search fails when the user and the author choose different words. A staff member types "give part of the money back". The
+    help article is titled "Partial refund". The two texts share no word, so keyword search returns nothing, although the answer exists.
+    The same happens across languages: a German query does not match an English article.
+  </p>
+  <p>
+    The usual first reaction is to replace keyword search with vector search. That trades one failure for another. An embedding
+    squeezes a whole text into one vector of about a thousand numbers. General meaning survives. Exact details do not: the product codes
+    "AB-1234" and "AB-1243" get almost the same vector. A shopper who pastes a code wants that exact product, and keyword search
+    finds it at once.
+  </p>
+  <p>
+    So the approach keeps both methods, and then adds a second idea: a funnel. The most accurate way to judge a result is to let
+    a model read the query and the document together. That takes milliseconds per document, which is far too slow for millions of
+    documents. The funnel solves this in two steps:
+  </p>
+  <ol>
+    <li><strong>Retrieve wide and cheap.</strong> Keyword search and vector search each return 100 candidates in a few milliseconds. This step only has to make sure the right document is among them.</li>
+    <li><strong>Rank narrow and exact.</strong> The accurate model reads only the best 50 candidates and puts them in order.</li>
+  </ol>
+  <p>
+    Vector search is cheap because the work is done ahead of time. The document vectors are computed once, when a document is
+    created or changed. At query time, the system embeds only the short query and compares numbers. That is why a search system
+    needs an ingestion pipeline next to the query pipeline: the first prepares what the second reads.
+  </p>
+  <p>
+    The funnel also tells you how to measure. Step 1 is judged by recall: is the right document in the candidate list at all? Step 2
+    is judged by ranking quality: is it near the top? A weak step 1 cannot be repaired by step 2.
+  </p>
+
   <h2>Scenario and requirements</h2>
 
   <div class="realnum callout">
     <div class="co-head">Illustrative numbers</div>
     <p>The corpus sizes, query rates, latencies and costs below are examples for the arithmetic. They are not measurements of any system.</p>
   </div>
+
+  <p>
+    In the table, the second column is the constraint and the third is the design decision it forces. Two rows cause most of the
+    design. Freshness explains why fast-changing fields stay out of the embedding. Access control explains why permissions are
+    stored in the index itself and checked more than once.
+  </p>
 
   <table class="libs">
     <tr><th>Requirement</th><th>Target (illustrative)</th><th>Why it shapes the design</th></tr>
@@ -74,6 +112,11 @@
   </table>
 
   <h2>Pipeline at a glance</h2>
+
+  <p>
+    Two diagrams follow. The first shows what happens to one query. Follow the numbers in the notes: 100 plus 100 candidates
+    become about 150 after merging, then 50 are scored, then 10 are shown. That narrowing is the funnel.
+  </p>
 
   <div class="flow-title">Online: query path</div>
   <div class="flow" role="list" aria-label="Online semantic search query path">
@@ -118,6 +161,11 @@
       <span class="st-note">KB queries only, with citations</span>
     </div>
   </div>
+
+  <p>
+    The second diagram shows what happens when a product or an article changes. The query path can find only what this path has
+    put into the index, so it runs all the time, not once.
+  </p>
 
   <div class="flow-title">Continuous: ingestion path</div>
   <div class="flow" role="list" aria-label="Ingestion path for the search index">
@@ -191,6 +239,11 @@
     </div>
   </div>
 
+  <p>
+    Two stages in this loop guard against a bad model. "Offline eval" compares it with the old model on graded queries. The A/B
+    test then checks that real users also do better with it.
+  </p>
+
   <h2>Stage by stage: ingestion</h2>
 
   <h3>The index: one table, two retrieval paths</h3>
@@ -205,6 +258,12 @@
     stays the same; only the store changes. Index internals are in
     <a href="../m12-your-stack/rag-internals.html">RAG internals</a> (retrieval-augmented
     generation) and <a href="../../cb-sys-design/system-design/systems/vector-db.html">the vector database design</a>.
+  </p>
+
+  <p>
+    Read the table definition with the two search methods in mind. The <code>tsv</code> column and its index serve keyword search.
+    The <code>embedding</code> column and its index serve vector search. The other columns exist for filtering, for skipping
+    unchanged text and for model changes.
   </p>
 
 <pre data-lang="sql"><code>CREATE EXTENSION IF NOT EXISTS vector;
@@ -284,6 +343,8 @@ for c in article_chunks(art):
   <h3>Embed and upsert, handle deletes</h3>
 
   <p>
+    The index is a copy of data that lives elsewhere, and a copy goes stale. Each change in the source tables must reach the index
+    quickly, and embedding is the slow, costly step, so the indexer must avoid embedding text that did not change.
     Debezium is a tool that reads the database's change log. It sends each change in the product and article tables to Kafka. The indexer reads these
     events and works in four steps:
   </p>
@@ -427,10 +488,45 @@ def understand(q: str) -&gt; ParsedQuery:
   </p>
 
   <p>
-    Now you have two lists with scores that cannot be compared. Reciprocal rank fusion (RRF) merges them by position only. A document at rank r gets 1 / (60 + r) points from each list, and the points are added.
-    So a document that is high in both lists comes first. Example: a document at rank 1 in one list and rank 3 in the other gets 1/61 + 1/63 = 0.032 points. A document
-    at rank 1 in only one list gets 1/61 = 0.016.
+    Dense search needs a number that says how close two vectors are. This page uses cosine similarity, which compares the
+    directions of two vectors and ignores their lengths:
   </p>
+
+  <div class="formula">
+    <div class="math">cos(a, b) = (a · b) / (‖a‖ × ‖b‖)</div>
+    <ul class="where">
+      <li><code class="fx">a</code>, <code class="fx">b</code> the query vector and one document vector, here 1,024 numbers each</li>
+      <li><code class="fx">a · b</code> the dot product: multiply the two vectors position by position and add the results</li>
+      <li><code class="fx">‖a‖</code> the length of a: the square root of the sum of its squared numbers</li>
+    </ul>
+    <div class="plain">
+      <b>In plain words:</b> 1 means the same direction, 0 means unrelated, and negative values mean opposite. Example with two
+      numbers per vector: a = (0.6, 0.8) and b = (0.8, 0.6) both have length 1, so the result is 0.6 × 0.8 + 0.8 × 0.6 = 0.96.
+      In the SQL below, <code>&lt;=&gt;</code> returns the cosine distance, which is 1 minus this value. Ordering by it puts
+      the closest rows first.
+    </div>
+  </div>
+
+  <p>
+    Now you have two lists with scores that cannot be compared. A keyword score has no fixed upper limit and depends on the words in the query. A vector score is a cosine similarity, which stays between −1 and 1. Adding the two would let the keyword score decide almost alone. Reciprocal rank fusion (RRF) merges them by position only. A document at rank r gets <code class="fx">1 / (60 + r)</code> points from each list, and the points are added.
+    So a document that is high in both lists comes first. Example: a document at rank 1 in one list and rank 3 in the other gets <code class="fx">1/61 + 1/63 = 0.032</code> points. A document
+    at rank 1 in only one list gets <code class="fx">1/61 = 0.016</code>.
+  </p>
+
+  <div class="formula">
+    <div class="math">RRF(d) = Σ<sub>lists</sub> 1 / (k + rank(d))</div>
+    <ul class="where">
+      <li><code class="fx">d</code> one document</li>
+      <li><code class="fx">rank(d)</code> the position of d in one result list, starting at 1; a list that does not contain d adds nothing</li>
+      <li><code class="fx">k</code> a constant, 60 by convention; it keeps the top ranks close together</li>
+      <li><code class="fx">Σ<sub>lists</sub></code> "add up over all result lists", here two</li>
+    </ul>
+    <div class="plain">
+      <b>In plain words:</b> each list gives a document a few points, more for a higher position, and the points are added.
+      The constant k decides how much the very top counts. With k = 60, rank 1 gives 1/61 and rank 2 gives 1/62, which is almost the
+      same. So one first place in a single list is worth less than two good places in both lists.
+    </div>
+  </div>
 
   <p>
     The first catch: in Postgres, <code>websearch_to_tsquery</code> finds only rows that contain <em>every</em> word of the query. A long question often finds nothing, and then only the
@@ -483,8 +579,10 @@ def hybrid_retrieve(conn, pq: ParsedQuery, groups: list[str], langs: list[str]) 
   <h3>Re-rank and apply business rules</h3>
 
   <p>
+    The merged list holds the right documents, but its order is rough. Each document vector was computed before anyone typed the
+    query, so it had to summarize the text for every possible question.
     The first search step compares vectors that were computed separately. A cross-encoder is a model that reads the query and one candidate together and outputs a relevance score. It can see how the words relate, so it ranks much
-    better. The cost is one model run per candidate, so it sees only the
+    better. Its score depends on the query, so nothing can be computed ahead of time. The cost is one model run per candidate, so it sees only the
     top 50 of the merged list
     (<a href="../m12-your-stack/reranking-and-retrieval-quality.html">Hybrid Search, Re-ranking &amp; Retrieval Quality, M12.2</a>).
     Business rules run after relevance, not instead of it:
@@ -525,6 +623,9 @@ def rerank_and_rules(conn, pq: ParsedQuery, ids: list[str], user_groups: set[str
   <h3>LLM answer with citations (optional)</h3>
 
   <p>
+    A ranked list answers "where is it written?". A staff member with a question often wants the answer itself. An LLM can write
+    it, but an LLM alone may state things that no article says. So the answer is built only from the retrieved chunks, and
+    every claim must point to one of them.
     For question-like KB queries, an LLM writes a short answer from the top chunks and cites them by
     number. The results list renders immediately, and the answer streams in beside it. The service checks
     that every cited number exists. It drops the answer if it cites nothing. It logs the chunk ids for
@@ -573,6 +674,17 @@ def answer(query: str, docs: list[dict]):
     or MNRL (see <a href="../m09-sentence-embeddings/contrastive-training-mnr.html">contrastive training with MNRL</a>).
   </p>
 
+  <p>
+    Why does a batch supply the wrong documents for free? A batch holds, for example, 128 pairs. For one query, its own document
+    is the right one. The other 127 documents belong to other queries, so they are almost certainly wrong for this one. No extra
+    labeling is needed. Hard negatives add what a random batch lacks: wrong documents that are close enough to confuse the model.
+  </p>
+  <p>
+    In the code, <code>mine_hard_negatives</code> picks such a document for each pair from positions 10 to 50 of the current
+    model's results. The evaluator scores the model on the judged queries during training. Compare its last printed nDCG@10 with
+    the value of the old model before you go any further.
+  </p>
+
 <pre><code>from datasets import Dataset
 from sentence_transformers import (SentenceTransformer, SentenceTransformerTrainer,
                                    SentenceTransformerTrainingArguments)
@@ -601,6 +713,11 @@ print(evaluator(model))      # compare judged-500_cosine_ndcg@10 with the old mo
 
   <h2>Model choices</h2>
 
+  <p>
+    Each stage of the query path has a first choice and a fallback. The fallback matters here more than elsewhere, because
+    search must keep answering when a model is slow or down.
+  </p>
+
   <table class="libs">
     <tr><th>Stage</th><th>First choice</th><th>Fallback</th><th>Why</th></tr>
     <tr><td>Lexical</td><td>Postgres full-text search (FTS)</td><td>OpenSearch BM25, or ParadeDB <code>pg_search</code> for true BM25 scoring at scale</td><td>Already in the stack. RRF does not need exact BM25 scores.</td></tr>
@@ -611,6 +728,42 @@ print(evaluator(model))      # compare judged-500_cosine_ndcg@10 with the old mo
 
   <h2>Evaluation plan</h2>
 
+  <p>
+    The plan follows the funnel: one metric for each step. Recall measures the retrieval step. It asks whether the relevant
+    documents made it into the candidate list, in any order:
+  </p>
+
+  <div class="formula">
+    <div class="math">recall@100 = relevant documents in the first 100 results / all relevant documents</div>
+    <ul class="where">
+      <li><code class="fx">relevant documents</code> the documents that people graded as good answers to the query</li>
+      <li><code class="fx">@100</code> only the first 100 results count</li>
+    </ul>
+    <div class="plain">
+      <b>In plain words:</b> the share of the good documents that the search found at all. Illustrative example: a query has 10
+      relevant documents and 8 of them are among the first 100 results, so recall@100 is 8 / 10 = 0.8.
+    </div>
+  </div>
+
+  <p>
+    nDCG measures the ranking step. It rewards a good document more when it stands higher in the list. One common form:
+  </p>
+
+  <div class="formula">
+    <div class="math">DCG@k = Σ<sub>i=1..k</sub> grade<sub>i</sub> / log<sub>2</sub>(i + 1)<br>nDCG@k = DCG@k / DCG@k of the ideal order</div>
+    <ul class="where">
+      <li><code class="fx">i</code> a position in the result list, from 1 to k</li>
+      <li><code class="fx">grade<sub>i</sub></code> the human grade (0 to 3) of the result at position i</li>
+      <li><code class="fx">log<sub>2</sub>(i + 1)</code> the discount: 1 at position 1, about 1.58 at position 2, 2 at position 3</li>
+      <li><code class="fx">ideal order</code> the same results sorted by grade, best first</li>
+    </ul>
+    <div class="plain">
+      <b>In plain words:</b> add up the grades, but divide each by a number that grows with the position. Then divide by the best
+      score any order could reach, so the result lies between 0 and 1. Example with three results graded 3, 0, 2:
+      DCG = 3/1 + 0/1.58 + 2/2 = 4.0. The ideal order 3, 2, 0 gives 3/1 + 2/1.58 + 0 = 4.26. So nDCG@3 = 4.0 / 4.26 ≈ 0.94.
+    </div>
+  </div>
+
   <ul>
     <li><strong>Judged set.</strong> 500 queries sampled from logs: some frequent, some less common and some rare. For each query, collect the top 20 results from every version of the system. People grade them 0 to 3 with written guidelines (<a href="../n07-evaluation/eval-design-and-gold-sets.html">Designing an Evaluation &amp; Gold Sets, N7.1</a>).</li>
     <li><strong>Offline metrics.</strong> Recall@100 for each search method and for the merged list. If the right document is not in the list, the re-ranker cannot add it. After re-ranking: nDCG@10 and mean reciprocal rank (MRR), which shows how high the first good result is. Compute all of them per language and query type. For answers: the share of citations that support the claim, and faithfulness, scored by an LLM judge whose grades match those of people (<a href="../n07-evaluation/llm-judges-faithfulness-human-eval.html">N7.5</a>; <a href="../m12-your-stack/rag-evaluation.html">RAG evaluation</a>).</li>
@@ -618,6 +771,11 @@ print(evaluator(model))      # compare judged-500_cosine_ndcg@10 with the old mo
   </ul>
 
   <h2>Cost and latency budget</h2>
+
+  <p>
+    The budget splits the 300 ms limit over the stages of the query path. The values are p50, the latency that half of the
+    queries stay under. Look for the largest row: it is the first thing to cut under load.
+  </p>
 
   <table class="libs">
     <tr><th>Stage</th><th>p50 (illustrative)</th><th>Notes</th></tr>
@@ -632,13 +790,17 @@ print(evaluator(model))      # compare judged-500_cosine_ndcg@10 with the old mo
   </table>
 
   <p>
-    Storage, illustrative: 7M chunks × 1024 dimensions × 2 bytes (halfvec) ≈ 14 GB of vectors. In pgvector, the HNSW
+    Storage, illustrative: <code class="fx">7M chunks × 1024 dimensions × 2 bytes (halfvec) ≈ 14 GB</code> of vectors. In pgvector, the HNSW
     index holds its own copy of the vectors plus the links between them, so plan for roughly 20 GB more. The index should fit in RAM, because reading it from disk is much slower. Re-embedding:
-    7M chunks × ~200 tokens = 1.4B tokens. If one GPU embeds 50,000 tokens/s, that is about 8 hours on one
+    <code class="fx">7M chunks × ~200 tokens = 1.4B tokens</code>. If one GPU embeds 50,000 tokens/s, that is <code class="fx">1.4B / 50,000 = 28,000 s</code>, about 8 hours on one
     GPU, or one hour on eight. This number decides how often you can afford to change embedding models.
   </p>
 
   <h2>Libraries on this page</h2>
+
+  <p>
+    The table lists each library used in the code above, its job in this system, and what you could use in its place.
+  </p>
 
   <table class="libs">
     <tr><th>Library</th><th>What it does here</th><th>Alternative</th></tr>
@@ -652,6 +814,11 @@ print(evaluator(model))      # compare judged-500_cosine_ndcg@10 with the old mo
 
   <h2>In production: failure modes and guardrails</h2>
 
+  <p>
+    Most search failures raise no error. The page still shows ten results, and they are stale, incomplete or not meant for this
+    user. So each case below pairs the failure with a way to detect or prevent it.
+  </p>
+
   <ul>
     <li><strong>Showing results the user may not see (ACL leaks).</strong> Do not search first and filter the results afterwards. If someone forgets the filter, results leak. And if the user may see only a few documents, almost nothing remains of the top results. Filter inside the search query and re-check before display. Include the user's groups in every cache key. Test with a user who can see nothing.</li>
     <li><strong>Mixed embedding versions.</strong> If you re-embed half of the index and stop, the query vectors match only one half. The other half returns unrelated results. Store the model tag per row, and refuse to serve a column that is not fully backfilled.</li>
@@ -663,6 +830,11 @@ print(evaluator(model))      # compare judged-500_cosine_ndcg@10 with the old mo
   </ul>
 
   <h2>How it evolves</h2>
+
+  <p>
+    Each version adds one layer of the funnel and keeps the previous one as its fallback. Logging starts in the first version,
+    because the later ones are trained and judged on those logs.
+  </p>
 
   <ul>
     <li><strong>v1: lexical.</strong> Postgres full-text search or OpenSearch BM25, with synonyms and field boosts. Log queries, impressions and clicks from day one. This is the baseline every later version must beat.</li>

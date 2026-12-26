@@ -47,7 +47,34 @@
     </dl>
   </div>
 
+  <h2>The idea: let distance do the grouping</h2>
+
+  <p>
+    Picture 48,000 support messages from the last quarter. Nobody has labeled them, and nobody can read them all. You still want to know
+    what people write about, and how often. A classifier cannot help yet, because a classifier needs a list of categories, and that list is
+    the thing you are missing.
+  </p>
+  <p>
+    Clustering starts from the embeddings. Messages about the same topic get nearby vectors, so they form crowded regions in the vector space.
+    A clustering algorithm finds those regions. It never reads a word. It sees only distances between points, and it returns a group number
+    per message.
+  </p>
+  <p>
+    Two consequences follow, and they explain most stages of the pipeline. First, the algorithm groups by whatever makes vectors close.
+    That can be the topic. It can also be a shared greeting, the language or the length of the text. So you clean the texts first, and a
+    person judges the groups at the end. Second, there is no single correct result. "Billing" can be one cluster or five, and both can be
+    useful. You evaluate a clustering by whether people can act on it.
+  </p>
+  <p>
+    Text matching uses the same tools for a stricter question: do these two records refer to the same real thing? This question has a
+    right answer for every pair, and one wrong link can merge two companies. So the second half of the page adds more evidence per pair and stricter checks.
+  </p>
+
   <h2>Pipeline at a glance</h2>
+
+  <p>
+    The diagram shows the clustering flow, from raw messages to named groups. Each stage has its own section below.
+  </p>
 
   <div class="flow-title">Clustering unlabeled text</div>
   <div class="flow" role="list" aria-label="Text clustering pipeline">
@@ -120,6 +147,10 @@ print(emb.shape)       # (48210, 768)</code></pre>
     looks denser than another, and the run is slow. Reducing to 5
     to 15 dimensions first usually gives cleaner, faster clusters. Two reducers are common:
   </p>
+  <p>
+    The reason is arithmetic. Every one of the 768 dimensions adds a little to every distance, and these many small contributions average
+    out. The nearest and the farthest neighbor of a point then differ by only a small margin. A method that asks "where is it crowded?" gets no clear answer.
+  </p>
   <ul>
     <li><strong>UMAP</strong> (Uniform Manifold Approximation and Projection) keeps each point's nearest neighbors near it. It is the standard choice before HDBSCAN. BERTopic, a popular topic-discovery library, uses it.</li>
     <li><strong>PCA</strong> (Principal Component Analysis) finds the directions in which the data varies most and keeps only those. It is fast and gives the same result every run. It is enough before k-means, a method that groups points around k center points.</li>
@@ -162,6 +193,16 @@ x2 = umap.UMAP(n_neighbors=15, n_components=2, min_dist=0.1, metric="cosine",
     <li><strong>HDBSCAN</strong> finds the dense groups and leaves the rest out as noise, with label −1.</li>
   </ul>
 
+  <p>
+    The three methods define "a group" differently, and that decides which one fits. For k-means, a group is everything nearest to one
+    center. It finds the centers with a short loop: start with k guesses, give each point to its nearest center, move each center to the average
+    of its points, and repeat until nothing moves. This assumes roughly round groups of similar size, and it forces every point into a group.
+  </p>
+  <p>
+    For HDBSCAN, a group is a crowded region, and a point in a sparse region belongs to no group. That suits support text, where many
+    messages are one-offs. Forced into the nearest cluster, they would blur its topic. The table compares the methods on the points that decide the choice.
+  </p>
+
   <table class="libs">
     <tr><th>Algorithm</th><th>Needs k?</th><th>Noise label</th><th>Scale</th><th>Good for</th></tr>
     <tr><td>k-means / <code>MiniBatchKMeans</code></td><td>Yes</td><td>No: every point gets a cluster</td><td>Millions (mini-batch)</td><td>Splitting everything into a fixed number of buckets; centroids for fast assignment</td></tr>
@@ -196,12 +237,29 @@ labels_agg = agg.fit_predict(sample)</code></pre>
   <h3>Choosing k</h3>
 
   <p>
+    k-means cannot tell you how many groups the data has. It returns exactly as many as you ask for. So you run it several times and
+    score each result. A natural first score is the distance from each point to its center, where smaller is better. On its own it fails:
+    it keeps falling as k grows, and it reaches zero when every point is its own cluster. You need a second score that punishes splitting too far.
+  </p>
+  <p>
     For k-means, try a range of k values and look at two curves.
   </p>
   <ul>
     <li><strong>Inertia</strong> is the sum of squared distances from points to their centroids. It falls as k rises, because more centers means a closer center for each point. Look for the "elbow": the k after which adding clusters helps much less. It is a hint, often a vague one.</li>
     <li><strong>Silhouette</strong> compares each point's mean distance to its own cluster (a) with its mean distance to the nearest other cluster (b): s = (b − a) / max(a, b). It runs from −1 to 1, and higher is better. For example, a = 0.4 and b = 0.5 give 0.1 / 0.5 = 0.2.</li>
   </ul>
+  <div class="formula">
+    <div class="math">inertia = Σᵢ ‖xᵢ − c(xᵢ)‖² &nbsp;&nbsp;&nbsp; s = (b − a) / max(a, b)</div>
+    <ul class="where">
+      <li><code class="fx">xᵢ</code> the vector of text i</li>
+      <li><code class="fx">c(xᵢ)</code> the centroid of the cluster that text i belongs to</li>
+      <li><code class="fx">Σᵢ</code> "add up over all texts i"</li>
+      <li><code class="fx">a</code> the mean distance from one text to the other members of its own cluster</li>
+      <li><code class="fx">b</code> the mean distance from that text to the members of the nearest other cluster</li>
+      <li><code class="fx">s</code> the silhouette of that text; the reported score is the mean over all texts</li>
+    </ul>
+    <div class="plain"><b>In plain words:</b> inertia measures how tightly points sit around their centers. Silhouette asks, for each point, "how much closer is my own cluster than the next one?". With a = 0.4 and b = 0.5, s = 0.1 / 0.5 = 0.2. A point halfway between two clusters has a = b and s = 0. A negative s means the point is closer to another cluster than to its own.</div>
+  </div>
   <p>
     On text, silhouette values are typically low (0.05 to 0.2) because topics overlap. Use both
     curves to shortlist a few k values. Then choose among them by reading the clusters.
@@ -222,6 +280,10 @@ for k in (20, 30, 40, 60, 80, 120):
   <h2>Evaluate</h2>
 
   <p>
+    A classifier is evaluated against correct labels. A clustering has none, so "is it good?" splits into three weaker questions. Are the
+    groups compact? Do they agree with a small labeled sample? Does a person find them useful?
+  </p>
+  <p>
     There are three kinds of evidence, from least to most valuable.
   </p>
   <ul>
@@ -233,6 +295,17 @@ for k in (20, 30, 40, 60, 80, 120):
     Do not trust purity alone. It always rises when you make more clusters. With one text per cluster,
     every cluster is "pure" and purity is 1.0, but nothing was grouped. The example below has 10 tickets with two true labels.
   </p>
+
+  <div class="formula">
+    <div class="math">purity = (1 / N) × Σ<sub>c</sub> max<sub>label</sub> n(c, label)</div>
+    <ul class="where">
+      <li><code class="fx">N</code> the number of labeled texts</li>
+      <li><code class="fx">n(c, label)</code> how many texts in cluster c carry that label</li>
+      <li><code class="fx">max<sub>label</sub></code> take the count of the most common label in the cluster</li>
+      <li><code class="fx">Σ<sub>c</sub></code> "add up over all clusters c"</li>
+    </ul>
+    <div class="plain"><b>In plain words:</b> for each cluster, count the texts with its most common label, add the counts and divide by the total. In the example below, cluster 0 holds 4 billing tickets. Cluster 1 holds 5 shipping tickets and 1 billing ticket. Purity is (4 + 5) / 10 = 0.9.</div>
+  </div>
 
 <pre data-run><code>import numpy as np
 from sklearn.metrics import adjusted_rand_score, normalized_mutual_info_score
@@ -277,6 +350,11 @@ pd.DataFrame(sheet, columns=["cluster", "text"]).to_csv("review.csv", index=Fals
   <h2>Label</h2>
 
   <p>
+    At this point a cluster is a list of row numbers. People can only use it once it has a name, and reading thousands of messages per
+    cluster to find one does not scale. The name comes in two steps: statistics propose keywords, and a language model writes the label. The keywords
+    come first because they are cheap, and because they keep the model close to what is really in the cluster.
+  </p>
+  <p>
     TF-IDF (term frequency-inverse document frequency) scores a word high when it is frequent in one
     document and rare elsewhere. <strong>c-TF-IDF</strong> (class-based TF-IDF, from BERTopic) treats all
     text in a cluster as one document. It scores each word by how frequent it is in that cluster
@@ -288,6 +366,12 @@ pd.DataFrame(sheet, columns=["cluster", "text"]).to_csv("review.csv", index=Fals
 
   <div class="formula">
     <div class="math">W<sub>t,c</sub> = tf<sub>t,c</sub> · log(1 + A / f<sub>t</sub>)</div>
+    <ul class="where">
+      <li><code class="fx">W<sub>t,c</sub></code> the weight of term t in cluster c; the top weights become the keywords</li>
+      <li><code class="fx">tf<sub>t,c</sub></code> the share of the words in cluster c that are term t</li>
+      <li><code class="fx">A</code> the average number of words per cluster</li>
+      <li><code class="fx">f<sub>t</sub></code> the count of term t over all clusters</li>
+    </ul>
     <div class="plain"><b>In plain words:</b> a term's weight in cluster c is its share of the words in that cluster (tf) times a log factor. The log factor is large when the term is rare across all clusters. A is the average number of words per cluster, and f<sub>t</sub> is the term's total count over all clusters. So "refund" scores high in a refund cluster. "Please" appears in every cluster and scores low.</div>
   </div>
 
@@ -454,6 +538,11 @@ print(assign_online(np.array([0.1, 0.99, 0.0, 0.0]), old_ids, old_c),    # close
     </div>
   </div>
 
+  <p>
+    Why not reuse sentence embeddings alone? A name or a code carries little meaning for a model to work with. Its identity is in the characters.
+    So short records are compared character by character and word by word first, and embeddings are one signal among several.
+  </p>
+
   <h3>Fuzzy string measures</h3>
 
   <p>
@@ -510,7 +599,8 @@ print(process.extract("acme holding", choices, scorer=fuzz.WRatio, limit=3,
   <h3>Block</h3>
 
   <p>
-    Comparing every record with every other is too slow: 1 million records make about 500 billion pairs.
+    Comparing every record with every other is too slow: 1 million records make about 500 billion pairs
+    (<code class="fx">n × (n − 1) / 2</code> with n = 1,000,000).
     Blocking keeps only pairs that share something cheap to compute. Typical blocking rules:
   </p>
   <ul>
@@ -526,6 +616,11 @@ print(process.extract("acme holding", choices, scorer=fuzz.WRatio, limit=3,
     <code>%</code> operator means "similar enough". A Generalized Inverted Index (GIN) maps each trigram
     to the rows that contain it, which makes a join on <code>%</code> fast enough to use. The <code>fuzzystrmatch</code> extension adds
     <code>levenshtein()</code> and Double Metaphone, a code for how a word sounds.
+  </p>
+
+  <p>
+    As a formula: <code class="fx">pair completeness = true matches kept by blocking ÷ all true matches</code>. If the labeled data holds
+    1,000 true matches and blocking keeps 950 of them, pair completeness is 0.95 (illustrative). The final recall can never be higher than this number.
   </p>
 
 <pre data-lang="sql"><code>CREATE EXTENSION IF NOT EXISTS pg_trgm;
@@ -559,6 +654,10 @@ FROM company ORDER BY name_norm &lt;-&gt; 'acme holding' LIMIT 10;</code></pre>
     One fuzzy score with a threshold works for a demo. But two different companies can have similar names,
     and one company can have two addresses. So production matchers combine several signals (features)
     in a small classifier, a model that outputs the probability that a pair is a match:
+  </p>
+  <p>
+    The idea is the one a careful person uses. Nobody decides from the name alone. You look at the name, then the postcode, then the email
+    domain, and weigh them. The classifier learns these weights from labeled pairs, so you do not have to guess them.
   </p>
   <ul>
     <li>fuzzy scores per field</li>
@@ -636,6 +735,17 @@ clf.fit(X, y)</code></pre>
     completeness separately, so you know which stage loses matches.
   </p>
 
+  <div class="formula">
+    <div class="math">pairs(n) = n × (n − 1) / 2 &nbsp;&nbsp;&nbsp; precision = |P ∩ T| / |P| &nbsp;&nbsp;&nbsp; recall = |P ∩ T| / |T|</div>
+    <ul class="where">
+      <li><code class="fx">n</code> the number of records in one entity</li>
+      <li><code class="fx">P</code> the set of all within-entity pairs in the predicted entities</li>
+      <li><code class="fx">T</code> the set of all within-entity pairs in the true entities</li>
+      <li><code class="fx">|P ∩ T|</code> the number of pairs that are in both sets</li>
+    </ul>
+    <div class="plain"><b>In plain words:</b> count pairs, not entities, because one wrong merge of large groups is worse than one wrong merge of small ones. An entity of 3 records has 3 pairs, and an entity of 5 has 10. In the example below, the true entities have 3, 2 and 1 records, so T has 3 + 1 + 0 = 4 pairs. One wrong link merges the first two into an entity of 5 with 10 pairs. Precision is 4 / 10 = 0.4.</div>
+  </div>
+
 <pre data-run><code>from collections import defaultdict
 from itertools import combinations
 import numpy as np
@@ -688,6 +798,10 @@ for accepted in (good, one_bad_link):
     uses one encoder per side, or one shared encoder with a different prompt per side. You index one
     side with ANN and encode the other side at request time. For example, all open jobs sit in the index,
     and each CV is encoded when a candidate opens the page.
+  </p>
+  <p>
+    This is a different task from duplicate detection. A job ad and a good CV for it are not paraphrases of each other. They are two kinds of text
+    that belong together. The model must learn that relation from examples, which is why training data matters more here than anywhere else on this page.
   </p>
   <p>
     Off-the-shelf models capture topic: "Java developer" lands near "Spring Boot engineer". They do not

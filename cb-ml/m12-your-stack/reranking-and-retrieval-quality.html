@@ -52,8 +52,36 @@
     </ul>
   </aside>
 
+  <h2>How the parts of this page fit together</h2>
+
+  <p>
+    Think of retrieval as a funnel. A million chunks go in at the top, and five come out at the bottom and reach the LLM.
+    Each step of the funnel may spend more time per chunk than the step before, because it handles fewer chunks.
+    Two numbers describe how well the funnel works, and they pull in different directions:
+  </p>
+  <ul>
+    <li><strong>Recall</strong>: of the chunks that would help, how many are still in the funnel? Recall can only fall on the way down. No later step brings back a chunk that an earlier step dropped.</li>
+    <li><strong>Precision</strong>: of the chunks in the funnel, how many help? Precision should rise on the way down, because the LLM reads only what comes out.</li>
+  </ul>
+  <p>
+    So the wide top of the funnel is built for recall, and the narrow bottom for precision. Every technique on this page serves one of the two:
+  </p>
+  <ol>
+    <li><strong>Hybrid search</strong> (BM25 next to vector search, merged with RRF) raises recall at the top. Two searches with different weak points drop fewer good chunks than one.</li>
+    <li><strong>Re-ranking</strong> with a cross-encoder raises precision at the bottom. It puts the best of the candidates first.</li>
+    <li><strong>Diversity, chunk context and query rewriting</strong> repair what the two stages cannot: near-copies in the result, chunks that say too little, and questions that are badly worded.</li>
+    <li><strong>Filters</strong> decide which chunks may enter the funnel at all, and <strong>measuring</strong> tells you which step loses the right chunk.</li>
+  </ol>
+
   <h2>Two stages: find 50 candidates fast, then sort them carefully</h2>
 
+  <p>
+    There are two ways to let a model compare a query with a chunk, and each has a flaw.
+    The first way turns each text into a vector on its own and compares the vectors. This is fast, because the chunk vectors exist before the query arrives.
+    But the model never sees the two texts side by side, so it judges only rough similarity of meaning.
+    The second way lets the model read query and chunk together. This is accurate, but nothing can be prepared ahead of time.
+    Neither way alone gives a search that is both fast and accurate.
+  </p>
   <p>
     The key point: you do not need high accuracy on all million chunks.
     You need it only for the few chunks that you give to the LLM.
@@ -75,6 +103,15 @@
     The cross-encoder must run once per chunk.
     On a GPU, 50 runs take a fraction of a second. Running it on millions of chunks for every question would take far too long.
     So stage 1 reduces the work, and stage 2 can use the slow, accurate model.
+  </p>
+  <p>
+    The numbers make the point. Suppose one run of the cross-encoder takes 2 ms (illustrative). For 50 candidates that is
+    <code class="fx">50 × 2 ms = 100 ms</code>. For a million chunks it is <code class="fx">1,000,000 × 2 ms = 2,000 s</code>, more than half an hour per question.
+    A hiring process works the same way: a quick screen of all applications, then long interviews with a few people.
+  </p>
+  <p>
+    The animation shows the funnel with its three sizes: one million chunks, 50 candidates, 5 results. Watch which model works at each step,
+    and what happens to a relevant chunk that stage 1 placed low in its list.
   </p>
 
   <figure class="anim" id="fig-funnel">
@@ -148,6 +185,10 @@
   <h2>Why vector search alone misses exact words</h2>
 
   <p>
+    Stage 1 has to put the right chunk among the candidates. A vector search does that well for most questions, so it is tempting to stop there.
+    This section shows the kind of query where it fails, because that failure is the reason for everything in the next two sections.
+  </p>
+  <p>
     A user searches for "QX-411 refund EU". Two chunks would help: the runbook for the error code QX-411, and the refund rules for customers in the European Union.
     Vector search is also called <strong>dense retrieval</strong>, because every number of an embedding is filled.
     It handles "refund EU" well. It even finds "European customers can return items", which shares almost no words with the query.
@@ -170,6 +211,12 @@
   <h2>Keyword search with BM25: rare words count the most</h2>
 
   <p>
+    The simplest keyword search would return every chunk that contains a word of the query. That is not enough, because it gives no order.
+    For "QX-411 refund EU", hundreds of chunks may contain "EU". The search needs a score that says which matches matter.
+    A plain count of matching words is the usual first guess. It fails in three ways: it treats "EU" like "QX-411", it rewards a chunk that repeats one word many times,
+    and it favors long chunks, which contain more words of every kind. BM25 corrects each of the three.
+  </p>
+  <p>
     A keyword search counts words. It is also called <strong>sparse</strong> or <strong>lexical retrieval</strong>.
     "Sparse" means: if you write one count per word of the vocabulary for each text, most counts are zero.
     <strong>BM25</strong> (Best Matching 25) is the standard scoring formula. It gives each chunk a score for a query, built on three ideas:
@@ -180,15 +227,36 @@
     <li><strong>Long chunks get no advantage.</strong> A long text contains more words, so a match there is more likely to be chance. BM25 lowers the score of chunks that are longer than average.</li>
   </ul>
 
+  <p>
+    The formula has one term per idea. Read it as "weight of the word, times a count that flattens out and is corrected for length":
+  </p>
+
   <div class="formula">
     <div class="math">score(D, Q) = Σ<sub>w ∈ Q</sub> IDF(w) · f·(k1 + 1) / ( f + k1·(1 − b + b·|D| / avgdl) )</div>
     <div class="math">IDF(w) = ln( 1 + (N − n + 0.5) / (n + 0.5) )</div>
+    <ul class="where">
+      <li><code class="fx">D</code>, <code class="fx">Q</code> one chunk and the query</li>
+      <li><code class="fx">Σ<sub>w ∈ Q</sub></code> add up over every word w of the query</li>
+      <li><code class="fx">IDF(w)</code> how rare the word is: high when few chunks contain it</li>
+      <li><code class="fx">N</code>, <code class="fx">n</code> the number of chunks, and the number of chunks that contain w</li>
+      <li><code class="fx">f</code> how often w occurs in this chunk</li>
+      <li><code class="fx">|D|</code>, <code class="fx">avgdl</code> the length of this chunk in words, and the average chunk length</li>
+      <li><code class="fx">k1</code> how fast repeats stop counting (usually 1.2)</li>
+      <li><code class="fx">b</code> how much length matters, from 0 (not at all) to 1 (fully); usually 0.75</li>
+    </ul>
     <div class="plain">
       <b>In plain words:</b> D is a chunk and Q is the query. For each word w of the query, multiply how rare the word is (IDF) by how often it occurs in this chunk, then add up the results (Σ).
       f is the count of w in D. |D| is the length of the chunk in words, and avgdl is the average length. N is the number of chunks, and n is the number of chunks that contain w.
       k1 (usually 1.2) sets how fast repeats stop counting. b (usually 0.75) sets how much length matters.
+      Example for the IDF with N = 5 chunks: a word in one chunk gets ln(1 + 4.5 / 1.5) = ln 4 ≈ 1.39. A word in three chunks gets ln(1 + 2.5 / 3.5) ≈ 0.54.
+      Example for saturation, in a chunk of average length: one occurrence gives 1 × 2.2 / (1 + 1.2) = 1.0, and ten occurrences give 10 × 2.2 / (10 + 1.2) ≈ 1.96. Ten times the count, less than twice the credit.
     </div>
   </div>
+
+  <p>
+    Why does the fraction flatten out? The count f stands above and below the line. As f grows, the fraction approaches k1 + 1 = 2.2 and never passes it.
+    A long chunk makes the bottom larger through <code class="fx">|D| / avgdl</code>, so the same count gives a smaller result.
+  </p>
 
   <p>
     The code below runs the formula on five short chunks. Only chunk C contains the code "QX-411":
@@ -259,9 +327,21 @@ print(bm25_search("QX-411 refund EU"))
     So the common solution ignores the scores.
     <strong>Reciprocal Rank Fusion (RRF)</strong> uses only each document's <em>rank</em> in each list.
   </p>
+  <p>
+    A rank means the same thing in every list: "this search found nothing better than this, except the entries above it".
+    So ranks can be combined where scores cannot. Think of two judges who use different point scales. You cannot add their points,
+    but you can trust a candidate whom both place near the top. RRF turns each rank into points with a simple rule: a better rank gives more points,
+    and a document collects points from every list that contains it.
+  </p>
 
   <div class="formula">
     <div class="math">RRF(d) = Σᵢ 1 / (k + rankᵢ(d)), &nbsp; k ≈ 60</div>
+    <ul class="where">
+      <li><code class="fx">RRF(d)</code> the fused score of document d; a higher score means a better final position</li>
+      <li><code class="fx">Σᵢ</code> add up over all result lists i (here two: dense and BM25)</li>
+      <li><code class="fx">rankᵢ(d)</code> the position of d in list i, starting at 1</li>
+      <li><code class="fx">k</code> a constant that flattens the difference between neighboring ranks; 60 is the usual value</li>
+    </ul>
     <div class="plain">
       <b>In plain words:</b> d is a document, and rankᵢ(d) is its position in list i. It gets 1/(60 + rank) points from every list that contains it, and the points are added (Σ).
       A document that is missing from a list gets 0 points from it.
@@ -271,6 +351,11 @@ print(bm25_search("QX-411 refund EU"))
       That is why many hybrid search systems use RRF by default.
     </div>
   </div>
+
+  <p>
+    The animation runs the example query "QX-411 refund EU" through both searches and then merges the lists.
+    Watch the runbook for QX-411. The vector search places it low and BM25 places it first. See where it lands in the merged list, and what happens to a chunk that only one search found.
+  </p>
 
   <figure class="anim" id="fig-fusion">
     <div class="fig-title">Animation · One query, two searches, one merged list</div>
@@ -349,17 +434,20 @@ print(bm25_search("QX-411 refund EU"))
   <h3>Weighted score fusion, and why putting scores on one scale is hard</h3>
 
   <p>
-    The alternative to RRF mixes the scores themselves: <code>α · norm(dense) + (1 − α) · norm(bm25)</code>.
+    RRF throws information away. It knows that a chunk was first, but not whether it won by a wide margin or a narrow one.
+    The alternative to RRF mixes the scores themselves: <code class="fx">α · norm(dense) + (1 − α) · norm(bm25)</code>.
     Here <code>norm</code> rescales the scores of each list to a common range, and α (alpha) is the weight of the dense side.
     With α = 0.6, dense counts for 60% and BM25 for 40%.
     If you tune α on labeled queries, this can beat RRF, because it uses how <em>sure</em> each search is and not only the order.
     The catch is the rescaling (normalization). The usual method is min-max scaling: the best score in the list becomes 1 and the worst becomes 0.
+    Each score becomes <code class="fx">(score − min) / (max − min)</code>, where min and max are the lowest and highest score of that one list.
+    That sounds harmless, but it causes four problems:
   </p>
   <ul>
     <li>BM25 scores have no upper limit and depend on the length of the query.</li>
     <li>Cosines from many models lie in a narrow band, such as 0.75 to 0.9. Min-max stretches that small difference to the full range from 0 to 1.</li>
     <li>The worst result of a list always gets 0, and the best always gets 1. A list of uniformly bad results then looks as strong as a good list.</li>
-    <li>One very high score (an outlier) pushes all the others close to zero. With BM25 scores of 14.2, 5.1, 4.8 and 4.5, the 4.8 becomes (4.8 − 4.5) / (14.2 − 4.5) = 0.03.</li>
+    <li>One very high score (an outlier) pushes all the others close to zero. With BM25 scores of 14.2, 5.1, 4.8 and 4.5, the 4.8 becomes <code class="fx">(4.8 − 4.5) / (14.2 − 4.5) = 0.03</code>.</li>
   </ul>
   <p>
     Z-score normalization helps with outliers. It expresses each score as its distance from the average of the list, measured in standard deviations (the typical spread of the scores).
@@ -406,14 +494,28 @@ print([(doc, round(float(s), 2)) for doc, s in weighted_fusion(dense_scores, bm2
   <h2>Why a cross-encoder is more accurate, and why it is slow</h2>
 
   <p>
+    Stage 1 now delivers good candidates. Their order is still rough, and the LLM will read only the first few.
+    To see why a second model can sort them better, look at what the first model cannot do.
+  </p>
+  <p>
     A bi-encoder compresses the query into one vector and each document into another, <em>before</em> they are compared.
     So small but important details can get lost. "Hotels that do not allow pets" and "hotels that allow pets" get similar vectors.
+  </p>
+  <p>
+    The cause is the fixed size of the vector. A few hundred numbers must stand for the whole text, whatever the later question will be.
+    The model keeps what matters for most questions: the topic. Both sentences are about hotels and pets, so they land close together.
+    The single word "not" changes the meaning completely, but it changes the topic very little.
   </p>
   <p>
     A cross-encoder feeds <code>[query] [SEP] [document]</code> through the transformer as one sequence.
     (<code>[SEP]</code> is a special token that separates the two texts.)
     Through attention, every word of the query can be compared with every word of the document (<a href="../m05-transformer/self-attention-qkv.html">self-attention (M5.3)</a>).
     So it can notice a "not", or see which name in the document a word in the query refers to (coreference).
+    Its output is not a vector. It is one number: how well this chunk answers this query.
+  </p>
+  <p>
+    The difference is like judging two people from their one-line summaries, against sitting them in the same room and listening to them talk.
+    The bi-encoder compares two summaries that were written without knowledge of each other. The cross-encoder reads the chunk with the question in mind.
   </p>
   <p>
     The disadvantage: you cannot compute anything ahead of time.
@@ -431,6 +533,10 @@ print([(doc, round(float(s), 2)) for doc, s in weighted_fusion(dense_scores, bm2
     <li><strong>The number of candidates.</strong> 30 to 50 is common. Twice as many pairs take about twice as long.</li>
     <li><strong>The maximum length of a pair.</strong> Cut the query plus chunk at 256 to 512 tokens. Longer pairs cost more than their share, because attention compares every token with every other token.</li>
   </ul>
+  <p>
+    "More than their share" in numbers: attention over n tokens makes about <code class="fx">n × n</code> comparisons. A pair of 256 tokens needs 256 × 256 ≈ 65,500 of them.
+    A pair of 512 tokens needs 512 × 512 ≈ 262,000. Twice the length costs four times the attention work.
+  </p>
   <p>
     Re-rankers range from the small English <code>cross-encoder/ms-marco-MiniLM-L6-v2</code>, which is fast enough for a CPU, to the multilingual <code>BAAI/bge-reranker-v2-m3</code>.
     Above those are re-rankers built on an LLM and hosted re-rank APIs (M9.7 compares them in a table).
@@ -458,6 +564,27 @@ print([(doc, round(float(s), 2)) for doc, s in weighted_fusion(dense_scores, bm2
     <li><strong>A minimum score.</strong> Drop chunks below a minimum re-rank score, so the system can say "no good answer" and does not pass weak text to the LLM.</li>
   </ul>
   <p>
+    MMR needs a closer look. A plain top-k asks one question per chunk: how relevant is it? MMR asks a second one: how much does it add to what is already picked?
+    It builds the result one chunk at a time. For every chunk that is still available, it computes this score and takes the highest:
+  </p>
+
+  <div class="formula">
+    <div class="math">MMR(c) = λ · relevance(c) − (1 − λ) · max<sub>p ∈ picked</sub> sim(c, p)</div>
+    <ul class="where">
+      <li><code class="fx">c</code> a chunk that is not picked yet</li>
+      <li><code class="fx">relevance(c)</code> how well c fits the query, for example its re-rank score scaled to 0 to 1</li>
+      <li><code class="fx">sim(c, p)</code> the cosine similarity between c and an already picked chunk p</li>
+      <li><code class="fx">max<sub>p ∈ picked</sub></code> take the picked chunk that is most similar to c; for the first pick this term is 0</li>
+      <li><code class="fx">λ</code> (lambda) the balance, from 0 to 1: 1 means relevance only, lower values punish repetition more</li>
+    </ul>
+    <div class="plain">
+      <b>In plain words:</b> start from the relevance of a chunk and subtract a penalty if it nearly repeats something already picked.
+      Example with λ = 0.7: a chunk with relevance 0.94 that is a near-copy of a picked chunk (similarity 0.96) scores 0.7 × 0.94 − 0.3 × 0.96 ≈ 0.37.
+      A less relevant chunk (0.80) that differs more (similarity 0.6) scores 0.7 × 0.80 − 0.3 × 0.6 = 0.38 and wins.
+    </div>
+  </div>
+
+  <p>
     In the code, <code>lam</code> (lambda) sets the balance. At 0.7, relevance counts for 70% and being different from the picked chunks counts for 30%.
   </p>
 
@@ -483,13 +610,17 @@ print(mmr(vecs, relevance, k=2, lam=1.0), mmr(vecs, relevance, k=2, lam=0.7))
 </code></pre>
 
   <p>
-    With <code>lam=1.0</code>, the two near-copies win. With 0.7, chunk 1 scores 0.7 · 0.94 − 0.3 · 0.96 = 0.37, and chunk 2 scores 0.7 · 0.80 − 0.3 · 0.6 = 0.38.
+    With <code>lam=1.0</code>, the two near-copies win. With 0.7, chunk 1 scores <code class="fx">0.7 · 0.94 − 0.3 · 0.96 = 0.37</code>, and chunk 2 scores <code class="fx">0.7 · 0.80 − 0.3 · 0.6 = 0.38</code>.
     So the different chunk gets the second place.
     Relevance and similarity must be on the same scale, about 0 to 1. Otherwise one of them decides everything.
   </p>
 
   <h2>When the right chunk is still not found</h2>
 
+  <p>
+    A search compares two texts: the chunk as it was indexed and the question as the user typed it. Everything so far improved the comparison.
+    This section improves the two texts.
+  </p>
   <p>
     Hybrid search and re-ranking work on the chunks and the question as they are.
     Sometimes the search fails because one of the two is badly worded. Both can be improved before the search.
@@ -561,6 +692,8 @@ def chunk_document(doc_id: str, title: str, markdown: str) -&gt; list[dict]:
       <strong>HyDE (Hypothetical Document Embeddings)</strong>: an LLM writes a fake <em>answer</em>, and you search with that answer's embedding.
       The invented answer may be wrong, but it looks like the text you want to find: same length, same style, similar words.
       So its vector is often closer to the real answer than the vector of the short question. The invented text itself is never shown to the user.
+      The reasoning: an embedding reflects more than the topic. Length, style and wording also move the vector. A six-word question and a paragraph from a help center
+      differ in all three, even when they are about the same thing. HyDE compares a paragraph with paragraphs.
     </li>
     <li>
       <strong>Decomposition</strong>: split a question with several parts into smaller questions, search for each, then combine the results.
@@ -618,6 +751,11 @@ def hyde_vector(query: str, embedder):              # embedder: the bi-encoder o
   <h2>Filters and permissions belong inside both searches</h2>
 
   <p>
+    Ranking answers "which chunks fit best?". A filter answers a different question: "which chunks are allowed at all?".
+    A filter is a hard rule, not a preference. A chunk of another customer must not appear even if it is the best match.
+    The tempting design is to search first and remove forbidden results afterwards, because that needs no change to the search. It is the wrong order.
+  </p>
+  <p>
     Most real searches also filter: only the documents of one customer (tenant), only one product, only pages newer than a date, only what this user may read.
     Put these filters into <em>both</em> searches, not after them. Filtering afterwards goes wrong in two ways.
   </p>
@@ -643,6 +781,10 @@ def hyde_vector(query: str, embedder):              # embedder: the bi-encoder o
 
   <h2>The whole hybrid search in one Postgres query</h2>
 
+  <p>
+    So far the steps were separate Python functions. In a real system, both searches, the filters and the fusion usually run inside the data store,
+    so that only the candidates travel to the application. This section shows that for Postgres, as one example of how the pieces map onto a real engine.
+  </p>
   <p>
     Postgres can hold both indexes in one table, with pgvector for the vectors (P3.4 shows a full table and how to keep it up to date).
     For keyword search, a generated column stores a <code>tsvector</code>: the list of normalized words of the chunk, where "refunds" is stored as "refund".
@@ -733,13 +875,17 @@ COMMIT;</code></pre>
   <h2>Measuring retrieval quality, stage by stage</h2>
 
   <p>
+    When an answer is wrong, the pipeline does not tell you which step lost the right chunk. Was it never found, found but ranked low, or passed on and ignored by the LLM?
+    Each cause has a different fix, and a fix for the wrong stage changes nothing. So you measure each stage against its own job.
+  </p>
+  <p>
     You need a test set: 50 to 500 real queries, each with the chunks that a person judged relevant
     (<a href="../m09-sentence-embeddings/evaluating-and-tuning-embeddings.html">Evaluating &amp; Tuning Embeddings (M9.5)</a> shows how to build one and explains the metrics).
     Each stage has its own metric, because each stage has its own job:
   </p>
   <ul>
     <li><strong>Stage 1: recall@k</strong> of the candidate list. It is the share of all relevant chunks that appear in the top k. If 3 of 4 relevant chunks are in the top 50, recall@50 is 0.75. The re-ranker never sees the fourth.</li>
-    <li><strong>Stage 2: MRR</strong> (mean reciprocal rank) of the final list. It averages 1/rank of the first relevant result. If that result is at rank 1 for one query and at rank 4 for another, MRR is (1 + 0.25) / 2 = 0.625.</li>
+    <li><strong>Stage 2: MRR</strong> (mean reciprocal rank) of the final list. It averages 1/rank of the first relevant result. If that result is at rank 1 for one query and at rank 4 for another, MRR is <code class="fx">(1 + 0.25) / 2 = 0.625</code>.</li>
     <li><strong>Stage 2 with graded judgments: nDCG@10</strong> (normalized discounted cumulative gain). Use it when people grade results, for example 2 for "exact answer" and 1 for "related". A good result counts less the lower it stands, and 1.0 is the best possible order.</li>
   </ul>
   <p>
@@ -788,6 +934,10 @@ for name, (recall, rr) in total.items():
 
   <h2>Where the time goes</h2>
 
+  <p>
+    Every step on this page adds quality and adds waiting time. A user who searches expects a result in a fraction of a second,
+    so you have to decide which steps you can afford. The table shows where to look first.
+  </p>
   <p>
     A latency budget splits the total response time between the stages.
     The numbers are illustrative. They assume one short query, a small embedding model and an index that fits in memory.
