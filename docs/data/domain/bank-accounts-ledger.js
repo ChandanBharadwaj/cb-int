@@ -14,7 +14,7 @@ IA.register({
     ]
   },
   intro: {
-    what: 'The <b>core banking system</b> is the bank’s system of record for customers, their products (current account, savings, loan) and the accounts behind them. It records each movement of money as balanced postings, calculates interest and fees, produces statements, and feeds the general ledger that the finance department reports from.',
+    what: 'The <a href="bank-core-platforms.html"><b>core banking system</b></a> is the bank’s system of record for customers, their products (current account, savings, loan) and the accounts behind them. It records each movement of money as balanced postings, calculates interest and fees, produces statements, and feeds the general ledger that the finance department reports from.',
     analogy: { icon: '📒', title: 'A notebook in ink', text: 'Think of a paper ledger written in ink. You never erase a line. If an entry was wrong you add a second entry that cancels it and a third with the right amount. The balance is whatever the lines add up to. Banking software keeps that discipline for the same reason: anyone must be able to see what happened and when.' },
     steps: [
       { t: 'Customer, product, account', d: 'A <b>customer</b> (a person or company, identified once) holds <b>products</b> (a “Private Account”, a mortgage). Each product is backed by one or more <b>accounts</b> with a currency and an identifier such as an IBAN. One customer, many accounts; one joint account, many customers.' },
@@ -32,7 +32,7 @@ IA.register({
       ['sub-ledger', 'The detailed records behind a GL account, e.g. every customer current account behind “customer deposits”.'],
       ['hold / authorisation', 'An amount reserved against the available balance but not yet booked.'],
       ['value date', 'The date an entry starts or stops earning interest.'],
-      ['nostro / vostro', 'Nostro: our account at another bank (our asset). Vostro (also “loro”): another bank’s account with us (our liability).'],
+      ['nostro / vostro', 'Nostro: our account at another bank (our asset). Vostro: another bank’s account with us (our liability). In continental Europe this is often called “loro”.'],
       ['break', 'An item that does not match in a reconciliation.']
     ]
   },
@@ -53,7 +53,7 @@ System.out.println(new BigDecimal("0.1").add(new BigDecimal("0.2")));  // 0.3`, 
   ],
   scenarios: [
     { title: 'Customer spends the same money twice', symptom: 'An account with 100 shows two card payments of 80 on the same evening. The balance is −60 and the account has no overdraft.', cause: 'Authorisation checked the ledger balance. The first payment was authorised but not yet booked (card payments are booked when the merchant’s clearing file arrives, often a day or more later), so the second check still saw 100. The full card cycle is in <a href="bank-cards-open-banking.html">Cards &amp; open banking</a>.', fix: 'Place a hold at authorisation, check available balance, and release or convert the hold when the clearing entry arrives or the hold expires.', fixCode: `-- one transaction; the row lock serialises concurrent authorisations
-SELECT ledger_balance, overdraft_limit FROM account WHERE id = $1 FOR UPDATE;
+SELECT -ledger_balance AS ledger, overdraft_limit FROM account WHERE id = $1 FOR UPDATE;   -- customer view: deposit is positive
 SELECT coalesce(sum(amount), 0) FROM hold WHERE account_id = $1 AND status = 'ACTIVE';
 -- if ledger - holds + limit >= amount:
 INSERT INTO hold (account_id, amount, reference, expires_at, status)
@@ -152,8 +152,9 @@ public class Main {
     { q: 'What are nostro and vostro accounts?', a: '<p>Banks hold accounts with each other to settle payments in currencies they have no central bank access to. A <b>nostro</b> is our account at another bank; in our books a mirror account records what we think it holds (an asset). A <b>vostro</b> is another bank’s account with us (a liability). Each day the correspondent’s statement (MT940/950 or camt.053) is matched against our mirror; differences are breaks to investigate.</p>', lvl: 'core' },
     { q: 'What is reconciliation and what is a break?', a: '<p>Reconciliation compares two independent records of the same thing: our nostro mirror vs the correspondent’s statement, sub-ledger vs GL, our positions vs the custodian’s. Items are matched on reference, amount, currency and date, with tolerances and many-to-one rules. Unmatched items are <b>breaks</b>: timing differences (will match tomorrow), missing or duplicate entries, wrong amounts. Breaks are aged, assigned and resolved by correcting postings, never by editing data.</p>', lvl: 'core' },
     { q: 'How do you make a posting API idempotent?', a: '<p>The caller sends a unique business reference (idempotency key). The service inserts the journal entry with a unique constraint on that key inside the same transaction as the postings. A duplicate hits the constraint; the service then loads and returns the original result. Also compare the payload: same key with different content is an error, not a replay. For message consumers, record processed message ids in the same transaction as the postings.</p>', fu: 'What if the first attempt is still in progress when the retry arrives?', lvl: 'deep' },
-    { q: 'How do you prevent overdrawing under concurrent requests?', a: '<p>Serialise per account: <code>SELECT … FOR UPDATE</code> on the account or balance row, check available balance, insert postings and update the cached balance, commit. Always lock accounts in a fixed order (for example by id) to avoid deadlocks on transfers. Alternatives are an optimistic version column with retry, or a single-writer per account partition. A <code>CHECK (balance >= -limit)</code> constraint is a useful last line of defence.</p>', lvl: 'deep' },
-    { q: 'What happens in the end-of-day batch, and why do modern cores try to shrink it?', a: '<p>Typical steps: stop or redirect postings for the closing date, value-date processing, interest accrual, fees, standing orders, loan schedules, limit and overdraft checks, statements, GL feed, date roll, then reconciliations and reports. Long batches mean stale balances and no service at night. Newer designs post in real time 24/7, treat the “business date” as an attribute of the posting, and run accruals as incremental jobs, because instant payments do not stop at night.</p>', lvl: 'deep' }
+    { q: 'How do you prevent overdrawing under concurrent requests?', a: '<p>Serialise per account: <code>SELECT … FOR UPDATE</code> on the account or balance row, check available balance, insert postings and update the cached balance, commit. Always lock accounts in a fixed order (for example by id) to avoid deadlocks on transfers. Alternatives are an optimistic version column with retry, or a single-writer per account partition. A <code>CHECK (balance >= -limit)</code> constraint (customer view: money in the account is positive) is a useful last line of defence.</p>', lvl: 'deep' },
+    { q: 'What happens in the end-of-day batch, and why do modern cores try to shrink it?', a: '<p>Typical steps: stop or redirect postings for the closing date, value-date processing, interest accrual, fees, standing orders, loan schedules, limit and overdraft checks, statements, GL feed, date roll, then reconciliations and reports. Long batches mean stale balances and no service at night. Newer designs post in real time 24/7, treat the “business date” as an attribute of the posting, and run accruals as incremental jobs, because instant payments do not stop at night. The usual switch is a <b>soft cut-off</b>: at the cut-off new postings get the next business date while the old one is closed in the background. See <a href="bank-core-platforms.html">inside core banking platforms</a>, and <a href="bank-core-modernisation.html">Modernising the core</a> for how a bank gets there.</p>', lvl: 'deep' },
+    { q: 'How does a ledger tell other systems what it booked?', a: '<p>With <b>events</b>. The service writes the postings and an outbox row in <b>one transaction</b>; a relay or change data capture publishes the row, for example to Kafka, with the account id as key so that events of one account stay in order. Consumers build what they need: the balance shown in the app, the GL feed, fraud features, notifications.</p><p>Three rules. The event is published <b>after</b> the commit, never instead of it. Consumers are idempotent, because delivery is at least once. And a read model is a copy: <b>authorise a payment on the ledger</b>, not on the copy. A daily control compares both. This pattern is also the first step when a bank moves off an old core: see <a href="bank-core-modernisation.html">modernising the core</a>.</p>', fu: 'Is the event log the ledger? It can be (event sourcing), but then it needs the same guarantees: balanced entries, no loss, no edits, and a tested replay.', lvl: 'deep' }
   ],
   code: [
     { title: 'Ledger schema (Postgres)', lang: 'sql', code: `CREATE TABLE account (
@@ -163,7 +164,7 @@ public class Main {
   currency      char(3)     NOT NULL,
   acc_type      text        NOT NULL CHECK (acc_type IN ('ASSET','LIABILITY','EQUITY','INCOME','EXPENSE')),
   gl_account    text        NOT NULL,                 -- control account in the general ledger
-  ledger_balance numeric(18,2) NOT NULL DEFAULT 0,   -- cached; signed: debit +, credit -
+  ledger_balance numeric(18,2) NOT NULL DEFAULT 0,   -- cached; debit +, credit -, so a deposit of 100 is -100
   overdraft_limit numeric(18,2) NOT NULL DEFAULT 0,
   status        text        NOT NULL DEFAULT 'OPEN'
 );
@@ -192,7 +193,7 @@ SELECT entry_id, currency,
        sum(amount) FILTER (WHERE side = 'CR') AS credits
 FROM   posting
 GROUP  BY entry_id, currency
-HAVING sum(CASE side WHEN 'DR' THEN amount ELSE -amount END) <> 0;`, note: 'Revoke <code>UPDATE</code> and <code>DELETE</code> on <code>posting</code> from the application role so immutability is enforced by the database, not by convention.' },
+HAVING sum(CASE side WHEN 'DR' THEN amount ELSE -amount END) <> 0;`, note: 'Revoke <code>UPDATE</code> and <code>DELETE</code> on <code>posting</code> from the application role so immutability is enforced by the database, not by convention. Mind the sign: with this convention a customer’s spendable amount is <code>-ledger_balance - holds + overdraft_limit</code>. The formulas elsewhere on this page use the customer’s view, where a deposit is positive.' },
     { title: 'Posting service: balanced, idempotent (Java)', lang: 'java', code: `import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.util.List;
@@ -226,7 +227,7 @@ record JournalEntry(String businessRef, LocalDate bookingDate, LocalDate valueDa
 //   var existing = entries.findByBusinessRef(e.businessRef());      // replay of a retry
 //   if (existing.isPresent()) return existing.get().id();
 //   accounts.lockInIdOrder(e.postings());                           // SELECT ... FOR UPDATE, sorted ids
-//   checkAvailable(e);                                              // ledger - holds + limit
+//   checkAvailable(e);                                              // ledger - holds + limit, customer view
 //   long id = entries.insert(e);                                    // UNIQUE(business_ref) is the real guard
 //   postingsRepo.insertAll(id, e.postings());
 //   accounts.applyToCachedBalances(e.postings());

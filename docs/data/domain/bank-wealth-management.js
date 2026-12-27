@@ -50,15 +50,15 @@ IA.register({
     { trap: 'Reporting performance without saying which kind', why: 'A time-weighted return shows how the manager invested; a money-weighted return shows the client’s own experience, including the timing of deposits and withdrawals. They can differ in sign.', fix: 'State the method, show performance net of fees, and compare with the agreed benchmark. Details in <a href="am-performance-risk.html">Performance, benchmarks & risk</a>.' }
   ],
   scenarios: [
-    { title: 'Margin calls on a Monday after a market fall', symptom: 'Equity markets fall 12% over two days. On Monday morning hundreds of Lombard clients are over their lending value. Advisors learn of it from an overnight report, some clients cannot be reached, and prices keep falling.', cause: 'Collateral monitoring ran as an end-of-day batch on the previous day’s closing prices, with no early-warning level. Several portfolios were concentrated in a few stocks with generous haircuts.', fix: 'Intraday revaluation in volatile markets, a warning threshold before the margin-call level, automatic notifications to advisor and client with the amount to cure and the deadline, and a documented close-out process. Review haircuts for concentrated and volatile positions.', fixCode: `-- Clients whose loan uses more than 90% of lending value, worst first
+    { title: 'Margin calls on a Monday after a market fall', symptom: 'Equity markets fall 12% over two days. On Monday morning hundreds of Lombard clients are over their lending value. Advisors learn of it from an overnight report, some clients cannot be reached, and prices keep falling.', cause: 'Collateral monitoring ran as an end-of-day batch on the previous day’s closing prices, with no early-warning level. Several portfolios were concentrated in a few stocks, with haircuts that were too low.', fix: 'Intraday revaluation in volatile markets, a warning threshold before the margin-call level, automatic notifications to advisor and client with the amount to cure and the deadline, and a documented close-out process. Review haircuts for concentrated and volatile positions.', fixCode: `-- Clients whose loan uses more than 90% of lending value, worst first
 SELECT f.facility_id, f.client_id, f.drawn_amount,
-       sum(h.market_value * (1 - h.haircut))                          AS lending_value,
+       coalesce(sum(h.market_value * (1 - h.haircut)), 0)             AS lending_value,
        round(100 * f.drawn_amount
              / nullif(sum(h.market_value * (1 - h.haircut)), 0), 1)  AS utilisation_pct
 FROM   credit_facility f
-JOIN   pledged_holding_valued h USING (facility_id)
+LEFT   JOIN pledged_holding_valued h USING (facility_id)          -- keep loans with no collateral left
 GROUP  BY f.facility_id, f.client_id, f.drawn_amount
-HAVING f.drawn_amount > 0.90 * sum(h.market_value * (1 - h.haircut))
+HAVING f.drawn_amount > 0.90 * coalesce(sum(h.market_value * (1 - h.haircut)), 0)
 ORDER  BY utilisation_pct DESC;`, lang: 'sql' },
     { title: 'Unsuitable product sold in an advisory mandate', symptom: 'A client with a “conservative” profile complains about a large loss on a <a href="bank-fx-rates-derivatives.html">structured product</a>. The file contains the trade but no record of why it was recommended.', cause: 'The advisor recommended the product in a phone call. The advisory tool allowed the order because the suitability check was a warning that could be clicked away, and no suitability statement was produced.', fix: 'Make the check blocking, or require a documented and approved override: product risk class vs client profile, knowledge and experience for the product type, concentration after the trade. Generate and store the suitability report and the product’s key information document with the order. Monitor overrides per advisor as a control.' },
     { title: 'A model change causes thousands of unintended trades', symptom: 'After the CIO lowers the equity weight by 2 percentage points, the rebalancing run creates orders in almost every discretionary portfolio, including tiny orders that cost more in fees than they are worth and sales that trigger taxes.', cause: 'Rebalancing aligned every portfolio exactly to the model with no tolerance bands, minimum trade size, cash-flow awareness or client restrictions.', fix: 'Rebalance only positions outside a tolerance band, enforce minimum order sizes, use pending cash flows first, respect restrictions and tax lots, simulate before release, and require four-eyes approval of the bulk run. Aggregate the orders into block trades and allocate fairly (same average price for all).' },
@@ -139,7 +139,9 @@ public class Main {
     { q: 'How does rebalancing work and what can go wrong?', a: '<p>Compare each portfolio’s weights with its model, compute drift, and generate trades to bring positions back, subject to tolerance bands, minimum trade sizes, restrictions (“no tobacco”, “keep this stock”), cash needs, lot sizes and taxes. Pitfalls: stale prices or positions (unsettled trades, pending corporate actions), trading too often, ignoring pending cash flows, running the same bulk job twice, and unfair allocation of partial fills. Controls: simulation, four-eyes release, idempotent run ids, pre-trade compliance checks, post-trade reconciliation against the model.</p>', lvl: 'deep' },
     { q: 'What does client reporting contain and where does the data come from?', a: '<p>Positions and valuations (custody system and price feeds), transactions (order and settlement systems), performance (time-weighted, net of fees, against a benchmark), asset allocation against the strategy, costs and charges (fee engine plus product cost data), and tax reports per jurisdiction. The hard parts are consistent valuation dates, corporate actions, accrued interest, FX conversion into the reference currency, and corrections: a late price or cancelled trade changes history, so reports need versioning and a “restated” flag.</p>', lvl: 'core' },
     { q: 'Which controls would you expect around an advisor’s order entry?', a: '<p>Authority (is this advisor allowed to act for this client and may the instructing person give orders), mandate check (client instruction evidence for advisory and execution-only), suitability or appropriateness, product eligibility for the client’s domicile and segment, concentration and restriction checks, sufficient cash or credit line, cost disclosure before the trade, call recording or e-signature, and four-eyes approval for exceptions. Each check result is stored with the order as evidence for the first and second line of defence.</p>', lvl: 'core' },
-    { q: 'How would you design the collateral monitoring service for Lombard lending?', a: '<p>Inputs: pledged positions, prices, haircut rules per security with concentration and currency add-ons, drawn loans and limits. On each price or position event recompute lending value per facility, incrementally. States: OK → EARLY_WARNING → MARGIN_CALL → CLOSE_OUT, each with timestamps, notifications and deadlines; transitions are events in an audit log. Requirements: correctness under stale or missing prices (fall back conservatively and flag), idempotent recomputation, burst capacity on volatile days, and a daily reconciliation of positions against the custody system so the bank never lends against assets that have left.</p>', lvl: 'deep' }
+    { q: 'How would you design the collateral monitoring service for Lombard lending?', a: '<p>Inputs: pledged positions, prices, haircut rules per security with concentration and currency add-ons, drawn loans and limits. On each price or position event recompute lending value per facility, incrementally. States: OK → EARLY_WARNING → MARGIN_CALL → CLOSE_OUT, each with timestamps, notifications and deadlines; transitions are events in an audit log. Requirements: correctness under stale or missing prices (fall back conservatively and flag), idempotent recomputation, burst capacity on volatile days, and a daily reconciliation of positions against the custody system so the bank never lends against assets that have left.</p>', lvl: 'deep' },
+    { q: 'Where is generative AI used in wealth management, and with what controls?', a: '<p>Mostly as an <b>assistant to the advisor</b>, not as the advisor: meeting notes and follow-up drafts, search over research and policy, first drafts of proposals and client reports, extracting data from onboarding documents. Several large banks have said publicly that such tools are in use; the productivity figures they quote are their own.</p><p>Controls: the advisor reads and owns what goes to the client; numbers come from the portfolio system, not from the model; the <b>suitability check stays a deterministic rule</b> on the final proposal; client data stays inside approved systems and booking-centre rules; drafts, sources and edits are kept as records. See <a href="sanc-ai-model-governance.html">AI and model governance</a> and <a href="bank-tech-landscape.html">bank technology now</a>.</p>', fu: 'What would you test before release? Wrong figures, missing risk warnings, mixing up two clients, and leaking restricted research.', lvl: 'deep' },
+    { q: 'Where do the rules on this page come from?', a: 'Date-sensitive points were checked by web search in December 2026. I read search extracts, not the full documents, so open the source before relying on a detail. <ul><li><a href="https://www.matheson.com/insights/retail-investment-strategy-omnibus-directive-rejected-by-european-parliament/" target="_blank" rel="noopener">Matheson</a> and <a href="https://www.arthurcox.com/insights/eu-retail-investment-strategy-parliament-rejects-directive-but-approves-priips-reforms/" target="_blank" rel="noopener">Arthur Cox</a> on the EU Retail Investment Strategy: on 12 November 2026 the European Parliament rejected the directive that would have changed the MiFID II rules on inducements and value for money, and approved the reform of the product key information document (PRIIPs). So the MiFID II rules described here still stand</li></ul> The rest is standard industry knowledge and was not traced to a source here: the MiFID II ban for independent advice and portfolio management, the UK commission ban of 2013, and the Swiss position under court rulings and FinSA. Client cases, prices, haircuts and limits are invented.', lvl: 'core' }
   ],
   code: [
     { title: 'Mandates and suitability (Java)', lang: 'java', code: `import java.math.BigDecimal;
@@ -206,22 +208,27 @@ CREATE TABLE price (isin char(12), price_date date, price numeric(20,8), PRIMARY
 
 WITH lv AS (
   SELECT pp.facility_id,
-         sum(pp.quantity * pr.price)                         AS market_value,
-         sum(pp.quantity * pr.price * (1 - coalesce(h.haircut, 1))) AS lending_value   -- unknown asset: 0
+         sum(pp.quantity * coalesce(pr.price, 0))            AS market_value,
+         sum(pp.quantity * coalesce(pr.price, 0) * (1 - coalesce(h.haircut, 1))) AS lending_value,   -- unknown asset: 0
+         count(*) FILTER (WHERE pr.price IS NULL)            AS unpriced
   FROM   pledged_position pp
-  JOIN   price pr ON pr.isin = pp.isin AND pr.price_date = current_date
+  LEFT   JOIN price pr ON pr.isin = pp.isin AND pr.price_date = current_date
   LEFT   JOIN haircut_rule h ON h.isin = pp.isin
   GROUP  BY pp.facility_id
+), v AS (                                                -- every facility, even with nothing pledged
+  SELECT f.facility_id, f.drawn_amount, coalesce(lv.market_value, 0) AS market_value,
+         coalesce(lv.lending_value, 0) AS lending_value, coalesce(lv.unpriced, 0) AS unpriced
+  FROM   credit_facility f LEFT JOIN lv USING (facility_id)
 )
-SELECT f.facility_id, f.drawn_amount, lv.market_value, round(lv.lending_value, 2) AS lending_value,
-       round(f.drawn_amount - lv.lending_value, 2) AS shortfall,
-       CASE WHEN f.drawn_amount <= 0.90 * lv.lending_value THEN 'OK'
-            WHEN f.drawn_amount <= lv.lending_value        THEN 'EARLY_WARNING'
-            WHEN f.drawn_amount <= 1.10 * lv.lending_value THEN 'MARGIN_CALL'
+SELECT v.facility_id, v.drawn_amount, v.market_value, round(v.lending_value, 2) AS lending_value,
+       round(v.drawn_amount - v.lending_value, 2) AS shortfall, v.unpriced,
+       CASE WHEN v.drawn_amount <= 0.90 * v.lending_value THEN 'OK'
+            WHEN v.drawn_amount <= v.lending_value        THEN 'EARLY_WARNING'
+            WHEN v.drawn_amount <= 1.10 * v.lending_value THEN 'MARGIN_CALL'
             ELSE 'CLOSE_OUT' END AS status
-FROM   credit_facility f JOIN lv USING (facility_id)
-WHERE  f.drawn_amount > 0
-ORDER  BY f.drawn_amount / nullif(lv.lending_value, 0) DESC;`, note: 'A position with no price for today drops out of the inner join, which <b>lowers</b> lending value: the conservative failure mode. Thresholds (90%, 110%) are illustrative.' },
+FROM   v
+WHERE  v.drawn_amount > 0
+ORDER  BY v.drawn_amount / nullif(v.lending_value, 0) DESC NULLS FIRST;   -- no lending value at all: top of the list`, note: 'A position with no price for today counts as zero, which <b>lowers</b> lending value: the conservative failure mode. The <code>unpriced</code> column tells you that the alarm may be a data problem. With inner joins a facility without any price would vanish from the report, which is the dangerous failure. Thresholds (90%, 110%) are illustrative.' },
     { title: 'Drift against the model (SQL)', lang: 'sql', code: `-- portfolio_position(portfolio_id, asset_class, market_value)
 -- model_weight(strategy_code, asset_class, target_weight)   weights sum to 1 per strategy
 WITH w AS (
