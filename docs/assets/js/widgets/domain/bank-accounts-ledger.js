@@ -14,7 +14,7 @@ IA.widget('bank-accounts-ledger', (root, ctx) => {
 .w-bal-tb.bad { border-color: var(--err); color: var(--err); } .w-bal-tb.good b { color: var(--ok); }
 ` }));
   // type: A asset (debit balance), L liability, I income (credit balance)
-  const ACC = [['CASH', 'Cash at central bank', 'A'], ['LOANS', 'Loans to customers', 'A'], ['ANN', 'Ann current account', 'L'], ['BOB', 'Bob current account', 'L'], ['FEES', 'Fee income', 'I']];
+  const ACC = [['CASH', 'Cash and central bank', 'A'], ['LOANS', 'Loans to customers', 'A'], ['ANN', 'Ann current account', 'L'], ['BOB', 'Bob current account', 'L'], ['FEES', 'Fee income', 'I']];
   const TX = [
     ['Ann pays in 100 cash', [['CASH', 'DR', 100], ['ANN', 'CR', 100]], 'The bank has 100 more cash (asset, debit) and owes Ann 100 more (liability, credit).'],
     ['Ann pays Bob 30', [['ANN', 'DR', 30], ['BOB', 'CR', 30]], 'An internal transfer: the bank owes Ann 30 less and Bob 30 more. Its total liabilities do not change and no cash moves.'],
