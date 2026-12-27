@@ -34,7 +34,7 @@ IA.widget('sanc-basics', (root, ctx) => {
   const cap = el('div', { class: 'caption', 'aria-live': 'polite' }, el('div', { class: 't' }));
   root.append(el('div', { class: 'w-stage' },
     el('div', { class: 'kicker', text: 'Facts of the deal (click to toggle)' }), tog,
-    el('label', { class: 'w-sbas-sl' }, 'Counterparty owned by listed persons, in aggregate:', range, out),
+    el('label', { class: 'w-sbas-sl' }, 'Counterparty’s share owned by one listed person:', range, out),
     grid, cap));
 
   function us() {
@@ -44,10 +44,12 @@ IA.widget('sanc-basics', (root, ctx) => {
     return ['ok', 'ALLOWED', s.control ? `${s.own}% is below 50% and the US rule ignores control. Allowed, but OFAC urges caution: such entities are often designated later.` : s.own > 0 ? `${s.own}% is below 50%: not blocked by the 50 Percent Rule.` : 'No listed party, no embargoed place.'];
   }
   function eu(name) {
-    const hit = s.listed || s.own > 50 || s.control;
-    if (hit) return s.lic ? ['ok', 'ALLOWED UNDER LICENCE', 'Caught by the asset freeze, but the competent authority has authorised it.'] : ['err', 'PROHIBITED', s.listed ? 'Listed: freeze assets; no funds or economic resources may be made available.' : s.own > 50 ? `Owned more than 50% (${s.own}%) by listed persons: treated like the listed owner.` : `Only ${s.own}% owned, but controlled by a listed person. Control alone is enough in the ${name}.`];
+    // EU: 50% or more (Council Best Practices, July 2024). UK: more than 50%.
+    const owned = name === 'EU' ? s.own >= 50 : s.own > 50;
+    const hit = s.listed || owned || s.control;
+    if (hit) return s.lic ? ['ok', 'ALLOWED UNDER LICENCE', 'Caught by the asset freeze, but the competent authority has authorised it.'] : ['err', 'PROHIBITED', s.listed ? 'Listed: freeze assets; no funds or economic resources may be made available.' : owned ? `Owned ${s.own}% by a listed person (the test is ${name === 'EU' ? '50% or more' : 'more than 50%'}): treated like the listed owner.` : `Only ${s.own}% owned, but controlled by a listed person. Control alone is enough in the ${name}.`];
     if (s.embargo) return ['ok', 'ALLOWED', name === 'EU' ? 'The EU has no such embargo. Refusing only because of US law can breach the EU Blocking Statute (Cuba, Iran).' : 'The UK has no such embargo; the UK has its own blocking legislation for certain US measures.'];
-    return ['ok', 'ALLOWED', s.own === 50 ? 'Exactly 50% is not “more than 50%”, and nobody listed controls it.' : s.own > 0 ? `${s.own}% does not exceed 50% and there is no control.` : 'No listed party involved.'];
+    return ['ok', 'ALLOWED', s.own === 50 ? 'Exactly 50% is not “more than 50%”, and nobody listed controls it.' : s.own > 0 ? `${s.own}% is below the ${name} ownership threshold and there is no control.` : 'No listed party involved.'];
   }
   function render() {
     const rows = [['US (OFAC)', us()], ['EU', eu('EU')], ['UK (OFSI)', eu('UK')]];
@@ -56,9 +58,8 @@ IA.widget('sanc-basics', (root, ctx) => {
     const bad = rows.filter((r) => r[1][0] === 'err').map((r) => r[0]);
     const t = cap.firstChild;
     cap.className = 'caption ' + (bad.length ? 'err' : 'ok');
-    if (bad.length) t.textContent = `Stop: prohibited under ${bad.join(', ')}. One applicable regime saying no is enough.` + (s.usd && s.own === 50 && !s.listed && !s.control ? ' At exactly 50% only the US rule fires: “50% or more” versus “more than 50%”.' : '');
+    if (bad.length) t.textContent = `Stop: prohibited under ${bad.join(', ')}. One applicable regime saying no is enough.` + (s.usd && s.own === 50 && !s.listed && !s.control ? ' At exactly 50% the US and EU rules fire but the UK rule does not: “50% or more” versus “more than 50%”.' : '');
     else if (s.lic && (s.listed || s.own >= 50 || s.control || s.embargo)) t.textContent = 'Allowed, but only because of the licence. The match is still a true match; it is released under licence, not cleared as a false positive. Check scope and expiry again at execution.';
-    else if (!s.usd && s.own === 50) t.textContent = 'Legal under EU and UK law at exactly 50% with no control, and US primary sanctions are out of scope. Most firms would still decline: the entity is blocked in US eyes, so secondary-sanctions and banking risk remain.';
     else t.textContent = 'No applicable regime prohibits this deal. Record what was checked and against which list version.';
   }
   render();
