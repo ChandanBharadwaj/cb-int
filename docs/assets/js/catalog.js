@@ -557,6 +557,40 @@ window.IA_CATALOG = {
           { n: '15', slug: 'dbx-cost-governance', title: 'Cost & governance', sub: 'DBUs; cluster policies; system tables; tagging', depth: 'D', status: 'done' },
           { n: '★', slug: 'tricky-databricks', title: 'Tricky Databricks (timed)', sub: '40 mixed puzzles', depth: 'X', status: 'done' }]}
       ]
+    },
+    {
+      id: 'domain', name: 'Domain knowledge', icon: '🏛', status: 'live', lang: 'java',
+      blurb: 'How the business works behind the systems: banking, sanctions & compliance, reinsurance and asset management, told for the engineer who builds them.',
+      index: { hero: 'Domain knowledge, <span class=\'grad\'>the business behind the code.</span>', search: 'Search: settlement, SDN, quota share, NAV…', desc: 'Banking, sanctions & compliance, reinsurance and asset management explained for engineers: the money flows, the vocabulary, the data models and the questions interviewers ask.' },
+      text: { gotchaSub: 'The misunderstandings that turn into wrong data models and production incidents.', codeTitle: 'In your system', codeLabel: 'Java / SQL', codeSub: 'How this domain concept usually looks as a data model or service code.', footer: 'Interview Atlas · general industry knowledge, not any one firm’s internal practice. Rules and dates as of 2026; check the regulator before relying on one.', metaDesc: 'Interactive visual, gotchas, real-world incidents, puzzles and interview questions on the business domain.' },
+      modules: [
+        { id: 'BK', name: 'Banking', topics: [
+          { n: 'B1', slug: 'bank-how-banks-work', title: 'How a bank works', sub: 'balance sheet; how it earns; retail, wealth, investment bank; front, middle & back office', depth: 'F', status: 'done' },
+          { n: 'B2', slug: 'bank-accounts-ledger', title: 'Accounts, ledgers & double entry', sub: 'core banking; postings; ledger vs available balance; nostro/vostro; reconciliation', depth: 'F', status: 'done' },
+          { n: 'B3', slug: 'bank-payments', title: 'Payments, clearing & settlement', sub: 'RTGS vs net settlement; SWIFT & ISO 20022; correspondent banking; SEPA & instant', depth: 'D', status: 'done' },
+          { n: 'B4', slug: 'bank-trade-lifecycle', title: 'Securities trade lifecycle', sub: 'order, execution, confirmation, clearing, settlement; DvP; T+1; fails; FIX', depth: 'D', status: 'done' },
+          { n: 'B5', slug: 'bank-wealth-management', title: 'Wealth management', sub: 'client, advisor, mandate types; suitability; portfolios; Lombard lending; fees', depth: 'D', status: 'done' },
+          { n: 'B6', slug: 'bank-risk-capital', title: 'Risk, capital & regulation', sub: 'credit, market, liquidity, operational risk; RWA & CET1; Basel III; VaR; BCBS 239', depth: 'X', status: 'done' }]},
+        { id: 'SC', name: 'Sanctions & compliance', topics: [
+          { n: 'S1', slug: 'sanc-basics', title: 'Sanctions basics', sub: 'who issues them; list vs sectoral vs embargo; the 50% rule; strict liability', depth: 'F', status: 'done' },
+          { n: 'S2', slug: 'sanc-screening', title: 'The screening pipeline', sub: 'what gets screened; fuzzy name matching; thresholds; false positives; rescreening', depth: 'D', status: 'done' },
+          { n: 'S3', slug: 'sanc-shipping-trade', title: 'Shipping & trade compliance', sub: 'booking to bill of lading; parties; HS codes & dual-use goods; vessels, ports, evasion', depth: 'D', status: 'done' },
+          { n: 'S4', slug: 'sanc-kyc-aml', title: 'KYC, AML & due diligence', sub: 'CDD & EDD; beneficial owners; PEPs; transaction monitoring; suspicious activity reports', depth: 'D', status: 'done' },
+          { n: 'S5', slug: 'sanc-case-management', title: 'Alerts, cases & audit', sub: 'alert lifecycle; four-eyes; hold, release, reject, block; reporting; tuning & evidence', depth: 'X', status: 'done' }]},
+        { id: 'RI', name: 'Reinsurance', topics: [
+          { n: 'R1', slug: 're-insurance-basics', title: 'Insurance & why reinsurance exists', sub: 'premium, claims, loss & combined ratio; cedent, reinsurer, broker, retro', depth: 'F', status: 'done' },
+          { n: 'R2', slug: 're-treaty-types', title: 'Treaty types & how losses split', sub: 'treaty vs facultative; quota share, surplus; excess of loss, stop loss; layers', depth: 'D', status: 'done' },
+          { n: 'R3', slug: 're-contract-lifecycle', title: 'Contract lifecycle & technical accounting', sub: 'placement & renewal; bordereaux; statements; commissions; underwriting year', depth: 'D', status: 'done' },
+          { n: 'R4', slug: 're-reserving-claims', title: 'Claims & reserving', sub: 'case reserves; IBNR; loss triangles; chain ladder; long-tail vs short-tail', depth: 'X', status: 'done' },
+          { n: 'R5', slug: 're-cat-pricing-capital', title: 'Cat modelling, pricing & capital', sub: 'exceedance curves, AAL, PML; rate on line; retro & cat bonds; Solvency II, IFRS 17', depth: 'X', status: 'done' }]},
+        { id: 'AM', name: 'Asset management', topics: [
+          { n: 'A1', slug: 'am-how-it-works', title: 'How asset management works', sub: 'buy side vs sell side; AUM & fees; mutual funds, ETFs, mandates; who does what', depth: 'F', status: 'done' },
+          { n: 'A2', slug: 'am-order-lifecycle', title: 'Investment order lifecycle', sub: 'portfolio decision; OMS & EMS; pre-trade compliance; blocks & allocation; IBOR vs ABOR', depth: 'D', status: 'done' },
+          { n: 'A3', slug: 'am-nav-fund-accounting', title: 'NAV & fund accounting', sub: 'pricing; accruals; subscriptions & redemptions; forward & swing pricing; NAV errors', depth: 'D', status: 'done' },
+          { n: 'A4', slug: 'am-reference-data', title: 'Reference data & corporate actions', sub: 'ISIN, CUSIP, FIGI, LEI; security master; price sources; dividends, splits, elections', depth: 'D', status: 'done' },
+          { n: 'A5', slug: 'am-performance-risk', title: 'Performance, benchmarks & risk', sub: 'time- vs money-weighted return; tracking error; attribution; GIPS', depth: 'X', status: 'done' },
+          { n: 'A6', slug: 'am-distribution-recordkeeping', title: 'Distribution, transfer agency & retirement', sub: 'shareholder records; omnibus accounts; 401(k) recordkeeping; brokerage platforms', depth: 'D', status: 'done' }]}
+      ]
     }
   ]
 };
