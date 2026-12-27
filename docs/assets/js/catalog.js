@@ -560,8 +560,8 @@ window.IA_CATALOG = {
     },
     {
       id: 'domain', name: 'Domain knowledge', icon: '🏛', status: 'live', lang: 'java',
-      blurb: 'How the business works behind the systems: banking, sanctions & compliance, reinsurance and asset management, told for the engineer who builds them.',
-      index: { hero: 'Domain knowledge, <span class=\'grad\'>the business behind the code.</span>', search: 'Search: settlement, SDN, quota share, NAV…', desc: 'Banking, sanctions & compliance, reinsurance and asset management explained for engineers: the money flows, the vocabulary, the data models and the questions interviewers ask.' },
+      blurb: 'How the business works behind the systems: banking, sanctions & compliance, reinsurance, asset management, telecom and retail, told for the engineer who builds them.',
+      index: { hero: 'Domain knowledge, <span class=\'grad\'>the business behind the code.</span>', search: 'Search: settlement, SDN, quota share, NAV, IMSI…', desc: 'Banking, sanctions & compliance, reinsurance, asset management, telecom and retail explained for engineers: the money flows, the vocabulary, the data models and the questions interviewers ask.' },
       text: { gotchaSub: 'The misunderstandings that turn into wrong data models and production incidents.', codeTitle: 'In your system', codeLabel: 'Java / SQL', codeSub: 'How this domain concept usually looks as a data model or service code.', footer: 'Interview Atlas · general industry knowledge, not any one firm’s internal practice. Rules and dates as of 2026; check the regulator before relying on one.', metaDesc: 'Interactive visual, gotchas, real-world incidents, puzzles and interview questions on the business domain.' },
       modules: [
         { id: 'BK', name: 'Banking', topics: [
@@ -590,16 +590,32 @@ window.IA_CATALOG = {
           { n: 'A4', slug: 'am-reference-data', title: 'Reference data & corporate actions', sub: 'ISIN, CUSIP, FIGI, LEI; security master; price sources; dividends, splits, elections', depth: 'D', status: 'done' },
           { n: 'A5', slug: 'am-performance-risk', title: 'Performance, benchmarks & risk', sub: 'time- vs money-weighted return; tracking error; attribution; GIPS', depth: 'X', status: 'done' },
           { n: 'A6', slug: 'am-distribution-recordkeeping', title: 'Distribution, transfer agency & retirement', sub: 'shareholder records; omnibus accounts; 401(k) recordkeeping; brokerage platforms', depth: 'D', status: 'done' }]},
+        { id: 'TL', name: 'Telecom', topics: [
+          { n: 'T1', slug: 'tel-how-telecom-works', title: 'How a mobile operator works', sub: 'spectrum, towers, RAN & core; postpaid vs prepaid; ARPU & churn; MNO vs MVNO', depth: 'F', status: 'done' },
+          { n: 'T2', slug: 'tel-bss-oss', title: 'BSS & OSS: the systems map', sub: 'CRM, catalog, order management, provisioning, charging, billing; TM Forum models', depth: 'F', status: 'done' },
+          { n: 'T3', slug: 'tel-subscriber-lifecycle', title: 'Subscriber lifecycle & identifiers', sub: 'account, line, SIM & eSIM; IMSI, ICCID, MSISDN, IMEI; activation; number porting', depth: 'D', status: 'done' },
+          { n: 'T4', slug: 'tel-usage-rating-billing', title: 'Usage, rating & billing', sub: 'CDRs & mediation; online vs offline charging; bill cycles & proration; roaming; revenue assurance', depth: 'X', status: 'done' },
+          { n: 'T5', slug: 'tel-network-for-engineers', title: 'The network for app engineers', sub: '4G & 5G core functions; policy & QoS; VoLTE; slicing; fixed wireless; network APIs', depth: 'D', status: 'done' },
+          { n: 'T6', slug: 'tel-devices-credit-fraud', title: 'Devices, credit, fraud & regulation', sub: 'device financing & trade-in; credit checks; SIM swap & subscription fraud; CPNI, E911, robocalls', depth: 'D', status: 'done' }]},
+        { id: 'RT', name: 'Retail', topics: [
+          { n: 'L1', slug: 'ret-how-retail-works', title: 'How retail works', sub: 'channels; margin & inventory turn; store KPIs; owned stores vs dealers; commissions', depth: 'F', status: 'done' },
+          { n: 'L2', slug: 'ret-pos-payments', title: 'Point of sale & payments', sub: 'cart, tax & tenders; card authorisation, capture & settlement; PCI DSS; returns; end of day', depth: 'D', status: 'done' },
+          { n: 'L3', slug: 'ret-inventory-supply-chain', title: 'Inventory & supply chain', sub: 'SKUs & serialised stock; on-hand vs available; replenishment; cycle counts & shrink; reverse logistics', depth: 'D', status: 'done' },
+          { n: 'L4', slug: 'ret-omnichannel-orders', title: 'Omnichannel order management', sub: 'one cart across channels; reservation & sourcing; pickup in store; ship from store; appointments', depth: 'D', status: 'done' },
+          { n: 'L5', slug: 'ret-pricing-promotions', title: 'Pricing, promotions & sales compensation', sub: 'catalog & price lists; promotion rules & stacking; bill credits; commissions & chargebacks', depth: 'X', status: 'done' }]},
         { id: 'CO', name: 'Company profiles (public facts)', topics: [
           { n: 'C1', slug: 'co-ubs', title: 'UBS: the firm in public facts', sub: 'divisions & where the money comes from; Credit Suisse integration; Swiss regulation; what to say in interviews', depth: 'D', status: 'done' },
           { n: 'C2', slug: 'co-maersk', title: 'A.P. Moller - Maersk: the firm in public facts', sub: 'Ocean, Logistics & Services, Terminals; alliances; where sanctions & trade compliance bite', depth: 'D', status: 'done' },
           { n: 'C3', slug: 'co-swiss-re', title: 'Swiss Re: the firm in public facts', sub: 'P&C Re, L&H Re, Corporate Solutions; renewals; SST capital; IFRS 17 reporting', depth: 'D', status: 'done' },
-          { n: 'C4', slug: 'co-fidelity', title: 'Fidelity Investments (FMR): the firm in public facts', sub: 'private ownership; asset management, brokerage, workplace plans; scale; regulators', depth: 'D', status: 'done' }]},
+          { n: 'C4', slug: 'co-fidelity', title: 'Fidelity Investments (FMR): the firm in public facts', sub: 'private ownership; asset management, brokerage, workplace plans; scale; regulators', depth: 'D', status: 'done' },
+          { n: 'C5', slug: 'co-tmobile', title: 'T-Mobile US: the firm in public facts', sub: 'Un-carrier strategy; Sprint merger; postpaid, prepaid & broadband; stores & dealers; regulators', depth: 'D', status: 'done' }]},
         { id: 'IN', name: 'India & peer comparison', topics: [
           { n: 'I1', slug: 'cmp-banking', title: 'Banking: India & global peers compared', sub: 'RBI, UPI, NEFT/RTGS/IMPS; public vs private banks; CRR & SLR; vs Swiss, EU, US banks', depth: 'D', status: 'done' },
           { n: 'I2', slug: 'cmp-sanctions-trade', title: 'Sanctions & trade compliance: India & peers compared', sub: 'UN-only lists, UAPA, PMLA & FIU-IND, FEMA, SCOMET; carriers & Indian shipping compared', depth: 'D', status: 'done' },
           { n: 'I3', slug: 'cmp-reinsurance', title: 'Reinsurance: India & global peers compared', sub: 'GIC Re, IRDAI, obligatory cession, order of preference, branches; vs Munich Re, Hannover Re, SCOR', depth: 'D', status: 'done' },
-          { n: 'I4', slug: 'cmp-asset-management', title: 'Asset management: India & global peers compared', sub: 'SEBI, AMFI, AMCs & RTAs (CAMS, KFintech); T+1; NPS & EPF vs 401(k); vs BlackRock, Vanguard', depth: 'D', status: 'done' }]}
+          { n: 'I4', slug: 'cmp-asset-management', title: 'Asset management: India & global peers compared', sub: 'SEBI, AMFI, AMCs & RTAs (CAMS, KFintech); T+1; NPS & EPF vs 401(k); vs BlackRock, Vanguard', depth: 'D', status: 'done' },
+          { n: 'I5', slug: 'cmp-telecom', title: 'Telecom: India & global peers compared', sub: 'Jio, Airtel, Vi & BSNL; TRAI & DoT; prepaid, low ARPU, huge data use; vs US & European operators', depth: 'D', status: 'done' },
+          { n: 'I6', slug: 'cmp-retail', title: 'Retail: India & global peers compared', sub: 'organised retail vs kirana; GST; UPI at checkout; ONDC & quick commerce; telecom retail compared', depth: 'D', status: 'done' }]}
       ]
     }
   ]
