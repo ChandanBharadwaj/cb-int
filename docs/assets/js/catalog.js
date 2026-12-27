@@ -589,7 +589,17 @@ window.IA_CATALOG = {
           { n: 'A3', slug: 'am-nav-fund-accounting', title: 'NAV & fund accounting', sub: 'pricing; accruals; subscriptions & redemptions; forward & swing pricing; NAV errors', depth: 'D', status: 'done' },
           { n: 'A4', slug: 'am-reference-data', title: 'Reference data & corporate actions', sub: 'ISIN, CUSIP, FIGI, LEI; security master; price sources; dividends, splits, elections', depth: 'D', status: 'done' },
           { n: 'A5', slug: 'am-performance-risk', title: 'Performance, benchmarks & risk', sub: 'time- vs money-weighted return; tracking error; attribution; GIPS', depth: 'X', status: 'done' },
-          { n: 'A6', slug: 'am-distribution-recordkeeping', title: 'Distribution, transfer agency & retirement', sub: 'shareholder records; omnibus accounts; 401(k) recordkeeping; brokerage platforms', depth: 'D', status: 'done' }]}
+          { n: 'A6', slug: 'am-distribution-recordkeeping', title: 'Distribution, transfer agency & retirement', sub: 'shareholder records; omnibus accounts; 401(k) recordkeeping; brokerage platforms', depth: 'D', status: 'done' }]},
+        { id: 'CO', name: 'Company profiles (public facts)', topics: [
+          { n: 'C1', slug: 'co-ubs', title: 'UBS: the firm in public facts', sub: 'divisions & where the money comes from; Credit Suisse integration; Swiss regulation; what to say in interviews', depth: 'D', status: 'done' },
+          { n: 'C2', slug: 'co-maersk', title: 'A.P. Moller - Maersk: the firm in public facts', sub: 'Ocean, Logistics & Services, Terminals; alliances; where sanctions & trade compliance bite', depth: 'D', status: 'done' },
+          { n: 'C3', slug: 'co-swiss-re', title: 'Swiss Re: the firm in public facts', sub: 'P&C Re, L&H Re, Corporate Solutions; renewals; SST capital; IFRS 17 reporting', depth: 'D', status: 'done' },
+          { n: 'C4', slug: 'co-fidelity', title: 'Fidelity Investments (FMR): the firm in public facts', sub: 'private ownership; asset management, brokerage, workplace plans; scale; regulators', depth: 'D', status: 'done' }]},
+        { id: 'IN', name: 'India & peer comparison', topics: [
+          { n: 'I1', slug: 'cmp-banking', title: 'Banking: India & global peers compared', sub: 'RBI, UPI, NEFT/RTGS/IMPS; public vs private banks; CRR & SLR; vs Swiss, EU, US banks', depth: 'D', status: 'done' },
+          { n: 'I2', slug: 'cmp-sanctions-trade', title: 'Sanctions & trade compliance: India & peers compared', sub: 'UN-only lists, UAPA, PMLA & FIU-IND, FEMA, SCOMET; carriers & Indian shipping compared', depth: 'D', status: 'done' },
+          { n: 'I3', slug: 'cmp-reinsurance', title: 'Reinsurance: India & global peers compared', sub: 'GIC Re, IRDAI, obligatory cession, order of preference, branches; vs Munich Re, Hannover Re, SCOR', depth: 'D', status: 'done' },
+          { n: 'I4', slug: 'cmp-asset-management', title: 'Asset management: India & global peers compared', sub: 'SEBI, AMFI, AMCs & RTAs (CAMS, KFintech); T+1; NPS & EPF vs 401(k); vs BlackRock, Vanguard', depth: 'D', status: 'done' }]}
       ]
     }
   ]
