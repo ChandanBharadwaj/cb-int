@@ -8,7 +8,17 @@
      legend: [{ color: 1, name: 'Training rows', shape: 'circle' }],
      draw: function (v, ui) { ui.plot('main').line(points, { color: 1 }); ui.read({ 'Error': '0.12' }); ui.say('...'); }
    });
-   draw() runs at the start and after every change. Keep your own values in ui.state (init: function (ui) {...} sets them). */
+   draw() runs at the start and after every change. Keep your own values in ui.state (init: function (ui) {...} sets them).
+
+   Every chart needs a guide, so that the reader knows what to do with it:
+     guide: {
+       goal: 'What question this chart answers (one sentence).',
+       read: ['Each dot is one flat.', 'The dashed lines are the errors.'],        // how to read the picture
+       steps: [{ change: 'Drag "Slope" to about 3.3.', why: '...', watch: '...',     // what to change, why, what to observe
+                 set: { slope: 3.3 }, press: 'Show the best line', run: function (ui) {} }],   // optional: lets "Do it for me" work
+       takeaway: 'The one thing to remember.'
+     }
+   A control may have help: 'what this control stands for'. */
 (function () {
   'use strict';
   if (window.CBViz) return;
@@ -187,12 +197,14 @@
   };
 
   function start(root, def) {
-    var v = {}, plots = {}, outs = {}, ui = { state: {}, values: v, root: root, fmt: fmt };
+    var v = {}, plots = {}, outs = {}, acts = {}, changes = {}, ui = { state: {}, values: v, root: root, fmt: fmt };
     root.setAttribute('data-viz-ready', ''); root.textContent = '';
     if (def.title) root.appendChild(el('p', { 'class': 'viz-title' }, def.title));
     if (def.sub) root.appendChild(el('p', { 'class': 'viz-sub' }, def.sub));
+    var guideAt = null;
     if (def.controls && def.controls.length) {
       var bar = root.appendChild(el('div', { 'class': 'viz-ctl' }));
+      guideAt = bar;
       def.controls.forEach(function (c, i) {
         if (c.type === 'buttons') {
           // items: { text, run: function (ui) {} }   or, with an id, a choice: { text, value }
@@ -202,7 +214,9 @@
             var b = g.appendChild(el('button', { type: 'button' }, it.text));
             if (c.id) { var mark = function () { b.classList.toggle('on', v[c.id] === it.value); b.setAttribute('aria-pressed', v[c.id] === it.value); }; outs[c.id + '/' + it.value] = mark; mark(); }
             b.addEventListener('click', function () { if (c.id) v[c.id] = it.value; if (it.run) it.run(ui); ui.redraw(); });
+            if (!c.id) acts[it.text] = b;
           });
+          if (c.help) g.appendChild(el('small', { 'class': 'viz-help' }, c.help));
           return;
         }
         var id = (root.id || 'viz') + '-' + (c.id || i), lab = bar.appendChild(el('label', { 'for': id })), cap = lab.appendChild(el('span', {}, c.label + (c.type === 'select' ? '' : ': '))), inp;
@@ -220,6 +234,8 @@
           inp.addEventListener('input', function () { v[c.id] = Number(inp.value); if (c.change) c.change(ui); ui.redraw(); });
           outs[c.id] = show; show();
         }
+        if (c.change) changes[c.id] = c.change;
+        if (c.help) lab.appendChild(el('small', { 'class': 'viz-help' }, c.help));
       });
     }
     if (def.legend) {
@@ -249,8 +265,49 @@
       def.draw(v, ui);
     };
     if (def.init) def.init(ui);
+    if (def.guide) guide(root, def.guide, ui, v, acts, changes, guideAt);
     ui.redraw(); live.push(ui);
     return ui;
+  }
+  // "How to use this chart": what it is for, how to read it, then one step at a time: change, why, watch.
+  function guide(root, g, ui, v, acts, changes, before) {
+    var box = el('div', { 'class': 'viz-guide' }), steps = g.steps || [], at = 0;
+    box.appendChild(el('p', { 'class': 'viz-guide-h' }, 'How to use this chart'));
+    var line = function (parent, label, text, cls) { var p = parent.appendChild(el('p', cls ? { 'class': cls } : {})); p.appendChild(el('b', {}, label + ' ')); p.appendChild(document.createTextNode(text)); return p; };
+    if (g.goal) line(box, 'What it is for:', g.goal);
+    if (g.read && g.read.length) {
+      box.appendChild(el('p', {})).appendChild(el('b', {}, 'How to read it:'));
+      var ul = box.appendChild(el('ul', {})); g.read.forEach(function (t) { ul.appendChild(el('li', {}, t)); });
+    }
+    if (steps.length) {
+      var card = box.appendChild(el('div', { 'class': 'viz-step', 'aria-live': 'polite' })), head = card.appendChild(el('p', { 'class': 'viz-step-n' }));
+      var body = card.appendChild(el('div', {})), nav = card.appendChild(el('div', { 'class': 'viz-btns' }));
+      var doit = nav.appendChild(el('button', { type: 'button', 'class': 'viz-do' }, 'Do it for me'));
+      var back = nav.appendChild(el('button', { type: 'button' }, 'Previous step')), next = nav.appendChild(el('button', { type: 'button' }, 'Next step'));
+      var show = function () {
+        var s = steps[at];
+        head.textContent = 'Try it: step ' + (at + 1) + ' of ' + steps.length;
+        body.textContent = '';
+        line(body, 'Change:', s.change); if (s.why) line(body, 'Why:', s.why); if (s.watch) line(body, 'Watch:', s.watch);
+        doit.hidden = !(s.set || s.press || s.run);
+        back.disabled = at === 0; next.disabled = at === steps.length - 1;
+      };
+      doit.addEventListener('click', function () {
+        var s = steps[at], k;
+        for (k in s.set || {}) { v[k] = s.set[k]; if (changes[k]) changes[k](ui); }
+        [].concat(s.press || []).forEach(function (t) { if (acts[t]) acts[t].click(); });
+        if (s.run) s.run(ui);
+        ui.redraw();
+      });
+      back.addEventListener('click', function () { if (at > 0) { at--; show(); } });
+      next.addEventListener('click', function () { if (at < steps.length - 1) { at++; show(); } });
+      // for print and for the checking tool: every step, in full
+      var all = box.appendChild(el('ol', { 'class': 'viz-steps-all' }));
+      steps.forEach(function (s) { var li = all.appendChild(el('li', {})); line(li, 'Change:', s.change); if (s.why) line(li, 'Why:', s.why); if (s.watch) line(li, 'Watch:', s.watch); });
+      show();
+    }
+    if (g.takeaway) line(box, 'What to take away:', g.takeaway, 'viz-take');
+    root.insertBefore(box, before);
   }
   function scan() { document.querySelectorAll('[data-viz]:not([data-viz-ready])').forEach(function (n) { var d = defs[n.getAttribute('data-viz')]; if (d) start(n, d); }); }
   window.CBViz = { define: function (name, def) { defs[name] = def; if (document.readyState !== 'loading') scan(); }, rng: rng, fmt: fmt };

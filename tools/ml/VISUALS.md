@@ -44,3 +44,45 @@ and at the end of `<body>`, `<script>(function () { CBViz.define('my-chart', {..
 - Text inside a chart stays short enough for a 330 px wide phone. Look at a screenshot at 390 and 900 px, in light and dark.
 
 Check with `node tools/ml/render_check.cjs <page>`: it uses every control and fails on errors, NaN and sideways scroll.
+
+## Guides: every interactive thing says what to do with it
+A reader must never have to guess what a chart or an animation is for, what to press, or what to look at.
+Reference: the chart `fit-line` in `cb-ml/c1-core-toolkit/regression.html` and the animation `fig-soft` in
+`cb-ml/m03-neural-nets/softmax-and-cross-entropy.html`. Check: `node tools/ml/guide_check.cjs [-v] <pages>`.
+
+### Interactive charts (`CBViz.define`)
+Add `guide: { goal, read, steps, takeaway }` to the definition, and `help: '...'` to every control.
+
+- `goal`: one sentence, the question the chart answers.
+- `read`: 2 to 4 short lines. What one dot, bar or line stands for, what the axes are, what each number under the chart means.
+- `steps`: 3 to 5, in an order that tells a story. Each has
+  - `change`: exactly what to do, with the control's label in quotes and a target value ("Drag \"Tree depth\" to 9.").
+  - `why`: what this control stands for in the real world and why this move is worth trying.
+  - `watch`: where to look and what happens there, with the numbers the chart really shows.
+  - `set: { controlId: value }`, `press: 'Button text'` (or a list, pressed in order) or `run: function (ui) {}`.
+    With any of these the reader gets a "Do it for me" button. Make each step complete: set every control that matters, so the
+    step gives the same picture whatever the reader did before. Leave them out only for free play ("click in the chart").
+  - The first step may be "change nothing yet, look at ...". The last may be free play.
+- `takeaway`: one or two sentences, the thing to remember.
+- `help` on a control: what the control stands for, in plain words, in under 15 words.
+
+`watch` must be true. Run `node tools/ml/guide_check.cjs -v <page>`: it presses "Do it for me" for every step and prints the numbers
+and the sentence the chart shows. Copy the numbers from there. Never write them from memory.
+
+### Step animations (`figure.anim`)
+Inside the figure, right after `.fig-title`:
+
+    <div class="fig-guide">
+      <p><b>What this shows:</b> one sentence.</p>
+      <p><b>How to read it:</b></p>
+      <ul><li>what each shape, color, arrow and number in the picture stands for</li></ul>
+      <p><b>What to watch:</b></p>
+      <ul><li><b>Step 1:</b> where to look, and what changes there</li></ul>
+    </div>
+
+and after the `.sp-caption` paragraph, still inside the figure:
+
+    <div class="fig-after"><p><b>What it means:</b> the conclusion, in one or two sentences.</p></div>
+
+"What to watch" has one line per step, or one line for a run of steps ("Steps 2 to 4"), and must match the step captions and the
+picture: read the `steps` list in the page's script and the SVG before writing. The player itself explains its buttons.

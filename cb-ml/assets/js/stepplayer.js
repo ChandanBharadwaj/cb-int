@@ -266,6 +266,7 @@
   StepPlayer.prototype.destroy = function () {
     this.pause();
     if (this.controlsEl && this.controlsEl.parentNode) this.controlsEl.parentNode.removeChild(this.controlsEl);
+    if (this.helpEl && this.helpEl.parentNode) this.helpEl.parentNode.removeChild(this.helpEl);
   };
 
   /* -------- controls -------- */
@@ -275,13 +276,20 @@
     var wrap = document.createElement("div");
     wrap.className = "sp-controls";
     wrap.innerHTML =
-      '<button type="button" class="sp-prev" aria-label="Previous step">&#9198;</button>' +
+      '<button type="button" class="sp-prev" aria-label="Previous step">&#9198;<span>Back</span></button>' +
       '<button type="button" class="sp-play" aria-label="Play">&#9654;</button>' +
-      '<button type="button" class="sp-next" aria-label="Next step">&#9197;</button>' +
+      '<button type="button" class="sp-next" aria-label="Next step">&#9197;<span>Next</span></button>' +
       '<input type="range" min="0" max="' + (this.steps.length - 1) + '" value="0" step="1" aria-label="Step">' +
       '<span class="sp-count">1/' + this.steps.length + "</span>";
     (this.captionEl || this.svg).insertAdjacentElement("afterend", wrap);
     this.controlsEl = wrap;
+    /* one line that says how to drive the figure */
+    var help = document.createElement("p");
+    help.className = "sp-help";
+    help.textContent = "Press Next to move one step, and read the sentence above after each press. Back repeats a step. " +
+      "The round button plays all " + this.steps.length + " steps without stopping. You can also drag the bar.";
+    wrap.insertAdjacentElement("afterend", help);
+    this.helpEl = help;
     this.btnPlay = wrap.querySelector(".sp-play");
     this.range = wrap.querySelector("input");
     this.countEl = wrap.querySelector(".sp-count");
