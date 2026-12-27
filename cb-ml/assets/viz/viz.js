@@ -283,7 +283,7 @@
       var card = box.appendChild(el('div', { 'class': 'viz-step', 'aria-live': 'polite' })), head = card.appendChild(el('p', { 'class': 'viz-step-n' }));
       var body = card.appendChild(el('div', {})), nav = card.appendChild(el('div', { 'class': 'viz-btns' }));
       var doit = nav.appendChild(el('button', { type: 'button', 'class': 'viz-do' }, 'Do it for me'));
-      var back = nav.appendChild(el('button', { type: 'button' }, 'Previous step')), next = nav.appendChild(el('button', { type: 'button' }, 'Next step'));
+      var back = nav.appendChild(el('button', { type: 'button' }, 'Back')), next = nav.appendChild(el('button', { type: 'button' }, 'Go to step 2'));
       var show = function () {
         var s = steps[at];
         head.textContent = 'Try it: step ' + (at + 1) + ' of ' + steps.length;
@@ -291,6 +291,7 @@
         line(body, 'Change:', s.change); if (s.why) line(body, 'Why:', s.why); if (s.watch) line(body, 'Watch:', s.watch);
         doit.hidden = !(s.set || s.press || s.run);
         back.disabled = at === 0; next.disabled = at === steps.length - 1;
+        back.textContent = at === 0 ? 'Back' : 'Back to step ' + at; next.textContent = at === steps.length - 1 ? 'Last step' : 'Go to step ' + (at + 2);
       };
       doit.addEventListener('click', function () {
         var s = steps[at], k;
