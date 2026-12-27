@@ -508,7 +508,7 @@ with PostgresSaver.from_conn_string(DB_URI) as saver:
         note: '<code>refunds</code> and <code>DB_URI</code> stand for your own client and connection string. On resume the interrupted node runs again from its first line, so keep side effects <b>after</b> the <code>interrupt()</code> call or in a later node. The snippet makes no model call on purpose: the approval mechanics are the same whichever model proposes the refund.'
       },
       {
-        title: 'Spring Boot 3: the gateway\'s policy decision for one tool call', lang: 'java',
+        title: 'Spring Boot 4: the gateway\'s policy decision for one tool call', lang: 'java',
         code: `// Java 21. Decides from facts about the session, never from the model's stated reason.
 public enum Decision { ALLOW, ASK_HUMAN, DENY }
 public enum Risk { READ, WRITE, IRREVERSIBLE }

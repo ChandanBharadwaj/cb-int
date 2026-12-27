@@ -559,6 +559,36 @@ window.IA_CATALOG = {
       ]
     },
     {
+      id: 'agents', name: 'AI agents in depth', icon: '🤖', status: 'live', lang: 'python',
+      blurb: 'Context, tools, MCP, LangGraph state, human approval, multi-agent patterns, testing, security, cost and Spring AI: how to build agents that survive production.',
+      index: { hero: "AI agents, <span class='grad'>past the demo.</span>", search: 'Search: MCP, checkpoint, prompt injection…', desc: 'Context, tools, MCP, LangGraph state, human approval, multi-agent patterns, testing, security, cost and Spring AI: how to build agents that survive production.' },
+      text: { gotchaSub: 'The traps between a good demo and a safe service.', codeTitle: 'In your stack', codeLabel: 'Python / Java', codeSub: 'Python agents, Spring services and Postgres.', footer: 'Interview Atlas · AI agents. Versions checked December 2026.', metaDesc: 'Animated visuals, gotchas, real-world incidents, puzzles and interview questions.' },
+      modules: [
+        { id: 'AF', name: 'Foundations', topics: [
+          { n: '1', slug: 'agent-context-engineering', title: 'Context engineering', sub: 'what the model sees each turn; budgets; caching; compaction; just-in-time retrieval; notes & subagents', depth: 'F', status: 'done' },
+          { n: '2', slug: 'agent-tool-design', title: 'Designing tools over your services', sub: 'from REST & Postgres to good tools; schemas; errors; pagination; idempotency; read vs write; tool search', depth: 'F', status: 'done' }
+        ]},
+        { id: 'AM', name: 'MCP', topics: [
+          { n: '3', slug: 'mcp-protocol', title: 'MCP from the inside', sub: 'host, client & server; tools, resources & prompts; messages; transports; versions; what changed in 2026', depth: 'D', status: 'done' },
+          { n: '4', slug: 'mcp-servers-production', title: 'Building & securing MCP servers', sub: 'Python & Spring servers; OAuth; tenants; gateways; supply chain; testing; when not to use MCP', depth: 'D', status: 'done' }
+        ]},
+        { id: 'AO', name: 'State & orchestration', topics: [
+          { n: '5', slug: 'langgraph-state', title: 'LangGraph: state, checkpoints & resume', sub: 'state & reducers; supersteps; Postgres checkpointer; interrupts; replay; side effects; schema changes', depth: 'D', status: 'done' },
+          { n: '6', slug: 'agent-durable-approval', title: 'Long-running runs & human approval', sub: 'pause for days; approval as data; expiry; re-validation; workflow engines vs graphs; idempotent effects', depth: 'D', status: 'done' },
+          { n: '7', slug: 'multi-agent-patterns', title: 'Multi-agent patterns', sub: 'orchestrator & workers; handoffs; pipelines; critics; A2A; shared state; failure & cost', depth: 'X', status: 'done' }
+        ]},
+        { id: 'AP', name: 'Production', topics: [
+          { n: '8', slug: 'agent-testing', title: 'Testing & evaluating agents', sub: 'fake models; replay; trajectories; simulated users; judges; pass^k; statistics; release gates', depth: 'D', status: 'done' },
+          { n: '9', slug: 'agent-security', title: 'Securing agents', sub: 'direct & indirect injection; private data, untrusted text & exfiltration; least privilege; sandbox; data-flow control', depth: 'X', status: 'done' },
+          { n: '10', slug: 'agent-observability-cost', title: 'Observability, latency & cost', sub: 'traces; token accounting; caching; model routing; budgets; SLOs; cost per solved task', depth: 'D', status: 'done' }
+        ]},
+        { id: 'AJ', name: 'Java & practice', topics: [
+          { n: '11', slug: 'java-agents-spring-ai', title: 'Agents in Java: Spring AI & LangChain4j', sub: 'ChatClient, advisors & tools; MCP starters; AI services; transactions, security & testing; Java or Python?', depth: 'D', status: 'done' },
+          { n: '★', slug: 'tricky-agents', title: 'Tricky agents (timed)', sub: '40 mixed questions across the track', depth: 'X', status: 'done' }
+        ]}
+      ]
+    },
+    {
       id: 'domain', name: 'Domain knowledge', icon: '🏛', status: 'live', lang: 'java',
       blurb: 'How the business works behind the systems: banking, sanctions & compliance, reinsurance, asset management, shipping & logistics, telecom and retail, told for the engineer who builds them.',
       index: { hero: 'Domain knowledge, <span class=\'grad\'>the business behind the code.</span>', search: 'Search: settlement, SDN, quota share, NAV, IMSI…', desc: 'Banking, sanctions & compliance, reinsurance, asset management, shipping & logistics, telecom and retail explained for engineers: the money flows, the vocabulary, the data models and the questions interviewers ask.' },

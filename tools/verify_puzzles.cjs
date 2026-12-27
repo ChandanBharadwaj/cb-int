@@ -14,6 +14,7 @@ const RUNNERS = {
   kafka: { file: 'Main.java', cmd: (f) => ['java', [f]] },
   domain: { file: 'Main.java', cmd: (f) => ['java', [f]] },
   python: { file: 'main.py', cmd: (f) => ['python3', ['-I', f]] },
+  agents: { file: 'main.py', cmd: (f) => ['python3', ['-I', f]] },
   nodejs: { file: 'main.js', cmd: (f) => ['node', [f]] },
   typescript: { file: 'main.ts', cmd: (f) => ['node', ['--experimental-strip-types', '--no-warnings', f]] },
 };
@@ -62,9 +63,11 @@ for (const track of tracks) {
     }
     for (const { p, where } of puzzlesOf(d)) {
       const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'pz-'));
-      const file = path.join(tmp, R.file);
+      // a puzzle may name another language than its track: { lang: 'java' }
+      const RP = (p.lang && RUNNERS[p.lang]) || R;
+      const file = path.join(tmp, RP.file);
       fs.writeFileSync(file, p.code);
-      const [cmd, args] = R.cmd(file);
+      const [cmd, args] = RP.cmd(file);
       const r = spawnSync(cmd, args, { cwd: tmp, encoding: 'utf8', timeout: 30000, env: Object.assign({}, process.env, { NODE_OPTIONS: '' }) });
       fs.rmSync(tmp, { recursive: true, force: true });
       const got = norm(r.stdout);

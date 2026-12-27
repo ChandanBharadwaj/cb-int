@@ -9,7 +9,7 @@
   var TRACKS = {
     'atlas-sql': 'SQL & Postgres', 'atlas-java': 'Java', 'atlas-spring': 'Spring', 'atlas-python': 'Python',
     'atlas-nodejs': 'Node.js', 'atlas-kubernetes': 'Kubernetes', 'atlas-azure': 'Azure',
-    'atlas-spark': 'Spark', 'atlas-typescript': 'TypeScript', 'atlas-vue': 'Vue.js', 'atlas-frontend': 'Frontend', 'atlas-databricks': 'Databricks', 'atlas-kafka': 'Kafka', 'atlas-domain': 'Domain knowledge',
+    'atlas-spark': 'Spark', 'atlas-typescript': 'TypeScript', 'atlas-vue': 'Vue.js', 'atlas-frontend': 'Frontend', 'atlas-databricks': 'Databricks', 'atlas-kafka': 'Kafka', 'atlas-agents': 'AI agents', 'atlas-domain': 'Domain knowledge',
     'cb-ml': 'AI & Machine Learning', 'cb-sys-design': 'System Design', 'cb-sys-design-arch': 'Architecture', 'dsa-interview': 'DSA', 'lld-interview': 'LLD'
   };
   var LABEL = Object.assign({ atlas: 'Interview Atlas' }, TRACKS);

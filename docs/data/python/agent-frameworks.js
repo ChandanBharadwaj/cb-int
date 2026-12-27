@@ -14,7 +14,7 @@ IA.register({
     ]
   },
   intro: {
-    what: 'An <b>agent framework</b> is a library that runs the agent loop for you. It adds features around the loop: state management, persistence, retries, multi-agent coordination and tracing. A framework saves time when you need those features. When you don’t, it costs you control and makes the system harder to see into. Learn the plain loop first so you can tell the two cases apart.',
+    what: 'An <b>agent framework</b> is a library that runs the agent loop for you. It adds features around the loop: state management, persistence, retries, multi-agent coordination and tracing. A framework saves time when you need those features. When you don’t, it costs you control and makes the system harder to see into. Learn the plain loop first so you can tell the two cases apart. For more depth, see <a href="../agents/langgraph-state.html">LangGraph state</a>, <a href="../agents/multi-agent-patterns.html">Multi-agent patterns</a> and <a href="../agents/mcp-protocol.html">MCP from the inside</a>.',
     analogy: { icon: '🚗', title: 'Driving vs. a train timetable', text: 'A plain loop is driving your own car. You have total flexibility, and you handle every turn. A state graph is a railway. Tracks (edges) are fixed in advance, and things happen at stations (nodes). A timetable records where every train is, so a stopped train can resume exactly where it was. An agent SDK is a taxi company. Drivers, routes and insurance are included, but you go where their cars go.' },
     widget: 'agent-frameworks-intro',
     steps: [
@@ -165,11 +165,12 @@ def approve(state):
     decision = interrupt({"refund": state["refund"]})   # pauses; state checkpointed
     return {"approved": decision == "approve"}
 
-app = graph.compile(checkpointer=PostgresSaver.from_conn_string(DB_URL))
 cfg = {"configurable": {"thread_id": f"refund-{ticket_id}"}}
-app.invoke({"ticket": ticket_id}, cfg)                 # runs until the interrupt
-# later, in the Slack handler:
-app.invoke(Command(resume="approve"), cfg)             # continues from the checkpoint` },
+with PostgresSaver.from_conn_string(DB_URL) as saver:  # a context manager; run saver.setup() once
+    app = graph.compile(checkpointer=saver)
+    app.invoke({"ticket": ticket_id}, cfg)             # runs until the interrupt
+    # later, in the Slack handler (compile the same way there):
+    app.invoke(Command(resume="approve"), cfg)         # continues from the checkpoint` },
     { title: 'A framework upgrade doubled token costs',
       symptom: 'The only change was a minor framework version bump. Cost per conversation went from 4k to 9k tokens (illustrative).',
       diagnose: `# raw request logging showed a new default
@@ -281,10 +282,10 @@ def agent(state: State):
     return {"messages": [llm.invoke(state["messages"])]}
 
 def gate(state: State):
-    call = state["messages"][-1].tool_calls[0]
-    if call["name"] == "refund":
-        if interrupt({"approve?": call["args"]}) != "approve":
-            raise PermissionError("refund rejected")
+    calls = state["messages"][-1].tool_calls             # may hold several: check them all
+    refunds = [c["args"] for c in calls if c["name"] == "refund"]
+    if refunds and interrupt({"approve?": refunds}) != "approve":
+        raise PermissionError("refund rejected")
     return {}
 
 g = StateGraph(State)
@@ -294,6 +295,7 @@ g.add_conditional_edges("agent", tools_condition, {"tools": "gate", END: END})
 g.add_edge("gate", "tools"); g.add_edge("tools", "agent")
 
 with PostgresSaver.from_conn_string(DB_URL) as saver:
+    saver.setup()                                 # creates the tables; needed once
     app = g.compile(checkpointer=saver)
     cfg = {"configurable": {"thread_id": "ticket-981"}}
     app.invoke({"messages": [("user", "Refund order A17")]}, cfg)`, note: 'Package APIs change quickly. Check the current LangGraph docs for exact imports.' },
@@ -311,7 +313,8 @@ options = ClaudeAgentOptions(
     model="claude-sonnet-5-5",                   # model IDs change over time
     system_prompt="You are a support agent.",
     mcp_servers={"shop": server},
-    allowed_tools=["mcp__shop__get_order"],      # least privilege
+    tools=[],                                    # no built-in file, shell or web tools
+    allowed_tools=["mcp__shop__get_order"],      # runs without a permission prompt
     max_turns=10,
 )
 

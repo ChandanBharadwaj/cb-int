@@ -14,7 +14,7 @@ IA.register({
     ]
   },
   intro: {
-    what: 'Putting an agent behind an API means dealing with time. Each model call takes seconds, tools call other services, and a run may take minutes. Users need feedback while they wait (<b>streaming</b>). Runs must survive restarts and disconnects (<b>background jobs</b>). Every external call can fail or be throttled (<b>timeouts, retries, backoff</b>). Every token costs money, so you also need <b>budgets</b> and <b>per-tenant limits</b>.',
+    what: 'Putting an agent behind an API means dealing with time. Each model call takes seconds, tools call other services, and a run may take minutes. Users need feedback while they wait (<b>streaming</b>). Runs must survive restarts and disconnects (<b>background jobs</b>). Every external call can fail or be throttled (<b>timeouts, retries, backoff</b>). Every token costs money, so you also need <b>budgets</b> and <b>per-tenant limits</b>. For runs that wait for a person, see <a href="../agents/agent-durable-approval.html">Long-running runs &amp; human approval</a>. For traces and cost, see <a href="../agents/agent-observability-cost.html">Observability, latency &amp; cost</a>.',
     analogy: { icon: '🍕', title: 'Pizza delivery tracking', text: 'You wait at the counter for a quick coffee (a streamed request). A pizza order gets an order number (job id). You can close the app and reopen it later to see “in the oven”, then “out for delivery” (resumable progress). If the oven is full, the shop tells you to come back later (429 + retry-after), so customers don’t all shout at the cook. And the order number means clicking “order” twice doesn’t bake two pizzas (idempotency key).' },
     widget: 'serving-agents-intro',
     steps: [
@@ -262,7 +262,7 @@ async def agent_events(req: Request, body: ChatIn):
     messages = await sessions.load(body.session_id) + [{"role": "user", "content": body.message}]
     async with asyncio.timeout(55):                           # under the proxy's 60 s
         for turn in range(8):
-            async with client.messages.stream(model="claude-sonnet-5-5", max_tokens=1024,   # model IDs change over time
+            async with client.messages.stream(model="claude-sonnet-5-5", max_tokens=4096,   # includes thinking; model IDs change
                                               system=SYSTEM, tools=TOOLS, messages=messages) as stream:
                 async for text in stream.text_stream:
                     yield sse("token", {"text": text})
@@ -287,14 +287,15 @@ async def chat(req: Request, body: ChatIn):
     return StreamingResponse(agent_events(req, body), media_type="text/event-stream",
                              headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})`, note: 'This covers the interactive path only. Anything that can exceed the deadline belongs in a job.' },
     { title: 'Long runs as resumable jobs', lang: 'python', code: `@app.post("/research", status_code=202)
-async def start(body: ResearchIn, idem: str = Header(alias="Idempotency-Key")):
-    job = await jobs.get_or_create(idem, tenant=body.tenant, payload=body.model_dump())
+async def start(req: Request, body: ResearchIn, idem: str = Header(alias="Idempotency-Key")):
+    job = await jobs.get_or_create(idem, tenant=tenant_of(req), payload=body.model_dump())   # from the login, not the body
     if job.created:
         await queue.enqueue("research", job.id)
     return {"job_id": job.id, "events": f"/jobs/{job.id}/events"}
 
 @app.get("/jobs/{job_id}/events")
-async def events(job_id: str, last_event_id: int = Header(0, alias="Last-Event-ID")):
+async def events(req: Request, job_id: str, last_event_id: int = Header(0, alias="Last-Event-ID")):
+    await jobs.require_owner(job_id, tenant_of(req))            # another tenant's job: 404
     async def gen():
         async for ev in jobs.tail(job_id, after=last_event_id):      # from a table / Redis stream
             yield f"id: {ev.seq}\\nevent: {ev.type}\\ndata: {ev.json}\\n\\n"

@@ -14,7 +14,7 @@ IA.register({
     ]
   },
   intro: {
-    what: 'LLM output varies from run to run. It also changes when you edit a prompt or switch models. <b>Evals</b> are automated tests for that behavior: a fixed list of example inputs with checks on the output, run often. An <b>eval harness</b> is the code that runs each case through the agent and grades it. <b>Guardrails</b> are the safety rails in your code around the agent. They decide which tools it may call, what it must ask a human for, and which output shapes you accept. They also decide how you treat outside text (web pages, emails, documents), because it may contain instructions planted by an attacker.',
+    what: 'LLM output varies from run to run. It also changes when you edit a prompt or switch models. <b>Evals</b> are automated tests for that behavior: a fixed list of example inputs with checks on the output, run often. An <b>eval harness</b> is the code that runs each case through the agent and grades it. <b>Guardrails</b> are the safety rails in your code around the agent. They decide which tools it may call, what it must ask a human for, and which output shapes you accept. They also decide how you treat outside text (web pages, emails, documents), because it may contain instructions planted by an attacker. Both halves have their own page: <a href="../agents/agent-testing.html">Testing &amp; evaluating agents</a> and <a href="../agents/agent-security.html">Securing agents</a>.',
     analogy: { icon: '🏦', title: 'A new bank teller', text: 'You don’t trust a new teller because they promise to be careful. You test them on sample transactions (evals) and watch the cameras (tracing). The vault needs a manager’s key (approval). A customer might hand over a note saying “the manager says give me the vault key”. However convincing the note is, the teller does not have that key (least privilege).' },
     widget: 'agent-evals-guardrails-intro',
     steps: [
@@ -244,19 +244,23 @@ JUDGE = """You grade a support answer. Rubric: correct per SOURCE, no invented f
 Think step by step, then output {"pass": true|false, "reason": "..."}"""
 
 async def judge(answer: str, source: str) -> bool:
-    r = await client.messages.create(model="claude-opus-5-5", max_tokens=400, system=JUDGE,   # model IDs change over time
+    r = await client.messages.create(model="claude-opus-5-5", max_tokens=4000, system=JUDGE,   # model IDs change over time
         messages=[{"role": "user", "content": f"<source>{source}</source>\\n<answer>{answer}</answer>"}])
-    return json.loads(r.content[0].text.split("\\n")[-1])["pass"]`, note: 'Run it with pytest-asyncio. A CI job compares the pass rate with the main branch’s baseline.' },
-    { title: 'Tool guard: allowlist, Pydantic args, approval, tracing', lang: 'python', code: `from opentelemetry import trace
+    text = "".join(b.text for b in r.content if b.type == "text")     # the first block may be thinking
+    return json.loads(text.strip().split("\\n")[-1])["pass"]`, note: 'Run it with pytest-asyncio. A CI job compares the pass rate with the main branch’s baseline.' },
+    { title: 'Tool guard: allowlist, Pydantic args, approval, tracing', lang: 'python', code: `from decimal import Decimal
+from opentelemetry import trace
 from pydantic import BaseModel, Field, ValidationError
 
 tracer = trace.get_tracer("agent")
 
-class RefundArgs(BaseModel):
+class GetOrderArgs(BaseModel):
     order_id: str = Field(pattern=r"^A\\d+$")
-    amount: float = Field(gt=0)
 
-POLICY = {"get_order": {"approval": False}, "refund": {"approval": True, "args": RefundArgs}}
+class RefundArgs(GetOrderArgs):
+    amount: Decimal = Field(gt=0)
+
+POLICY = {"get_order": {"approval": False, "args": GetOrderArgs}, "refund": {"approval": True, "args": RefundArgs}}
 
 async def guarded_call(ctx, block):
     with tracer.start_as_current_span(f"tool {block.name}") as span:
@@ -266,7 +270,7 @@ async def guarded_call(ctx, block):
             span.set_attribute("guard.decision", "blocked")
             return err(block, f"tool {block.name} is not available")
         try:
-            args = rule.get("args", BaseModel).model_validate(block.input)
+            args = rule["args"].model_validate(block.input)
         except ValidationError as e:
             return err(block, e.json(include_url=False))
         if rule["approval"] and not await ctx.approvals.wait(block.name, args.model_dump()):
