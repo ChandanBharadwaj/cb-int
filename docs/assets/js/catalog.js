@@ -560,8 +560,8 @@ window.IA_CATALOG = {
     },
     {
       id: 'domain', name: 'Domain knowledge', icon: '🏛', status: 'live', lang: 'java',
-      blurb: 'How the business works behind the systems: banking, sanctions & compliance, reinsurance, asset management, telecom and retail, told for the engineer who builds them.',
-      index: { hero: 'Domain knowledge, <span class=\'grad\'>the business behind the code.</span>', search: 'Search: settlement, SDN, quota share, NAV, IMSI…', desc: 'Banking, sanctions & compliance, reinsurance, asset management, telecom and retail explained for engineers: the money flows, the vocabulary, the data models and the questions interviewers ask.' },
+      blurb: 'How the business works behind the systems: banking, sanctions & compliance, reinsurance, asset management, shipping & logistics, telecom and retail, told for the engineer who builds them.',
+      index: { hero: 'Domain knowledge, <span class=\'grad\'>the business behind the code.</span>', search: 'Search: settlement, SDN, quota share, NAV, IMSI…', desc: 'Banking, sanctions & compliance, reinsurance, asset management, shipping & logistics, telecom and retail explained for engineers: the money flows, the vocabulary, the data models and the questions interviewers ask.' },
       text: { gotchaSub: 'The misunderstandings that turn into wrong data models and production incidents.', codeTitle: 'In your system', codeLabel: 'Java / SQL', codeSub: 'How this domain concept usually looks as a data model or service code.', footer: 'Interview Atlas · general industry knowledge, not any one firm’s internal practice. Rules and dates as of 2026; check the regulator before relying on one.', metaDesc: 'Interactive visual, gotchas, real-world incidents, puzzles and interview questions on the business domain.' },
       modules: [
         { id: 'BK', name: 'Banking', topics: [
@@ -607,6 +607,13 @@ window.IA_CATALOG = {
           { n: 'A8', slug: 'am-portfolio-construction', title: 'Portfolio construction, rebalancing & tax', sub: 'asset allocation; optimisers; drift bands; model portfolios; robo-advice; tax lots, wash sales & harvesting', depth: 'D', status: 'done' },
           { n: 'A9', slug: 'am-private-markets', title: 'Private markets & alternatives', sub: 'commitments & capital calls; waterfall & carry; IRR, TVPI, DPI; valuation lag; hedge funds; interval funds', depth: 'X', status: 'done' },
           { n: 'A10', slug: 'am-regulatory-stewardship', title: 'Regulatory reporting, stewardship & securities lending', sub: '13F, N-PORT & liquidity rules; proxy voting; ESG data; lending revenue & collateral; derivatives in funds', depth: 'D', status: 'done' }]},
+        { id: 'LG', name: 'Shipping & logistics', topics: [
+          { n: 'G1', slug: 'log-how-shipping-works', title: 'How container shipping works', sub: 'liner network & alliances; TEU & slot cost; carriers, forwarders, NVOCCs; contract vs spot; why rates swing', depth: 'F', status: 'done' },
+          { n: 'G2', slug: 'log-shipment-lifecycle', title: 'Shipment lifecycle, documents & tracking', sub: 'booking to delivery; bill of lading & eBL; milestones; planned, estimated & actual events; DCSA & EDI', depth: 'F', status: 'done' },
+          { n: 'G3', slug: 'log-pricing-demurrage', title: 'Freight pricing, surcharges & demurrage', sub: 'base rate & surcharges; tariff, contract, spot; demurrage & detention; free time; invoicing & disputes', depth: 'D', status: 'done' },
+          { n: 'G4', slug: 'log-containers-equipment', title: 'Containers & equipment', sub: 'ISO 6346 numbers & types; fleet & leasing; empty repositioning; reefers; damage & repair; VGM', depth: 'D', status: 'done' },
+          { n: 'G5', slug: 'log-vessels-ports', title: 'Vessels, schedules & port operations', sub: 'pro forma schedule; reliability; berth & crane planning; stowage; transhipment; blank sailings; bunker & emissions', depth: 'X', status: 'done' },
+          { n: 'G6', slug: 'log-inland-customs-warehouse', title: 'Inland, customs & warehousing', sub: 'truck, rail & barge; customs entry & duty; Incoterms; warehouse flow; consolidation; 4PL & control tower', depth: 'D', status: 'done' }]},
         { id: 'TL', name: 'Telecom', topics: [
           { n: 'T1', slug: 'tel-how-telecom-works', title: 'How a mobile operator works', sub: 'spectrum, towers, RAN & core; postpaid vs prepaid; ARPU & churn; MNO vs MVNO', depth: 'F', status: 'done' },
           { n: 'T2', slug: 'tel-bss-oss', title: 'BSS & OSS: the systems map', sub: 'CRM, catalog, order management, provisioning, charging, billing; TM Forum models', depth: 'F', status: 'done' },
