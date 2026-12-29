@@ -177,7 +177,7 @@ async function buildIndex() {
 
 // ---- The shared frame: one header, footer, palette and theme on every page ----
 const ATLAS_NAMES = { sql: 'SQL & Postgres', java: 'Java & JVM', spring: 'Spring', python: 'Python', nodejs: 'Node.js', kubernetes: 'Kubernetes',
-  azure: 'Azure', spark: 'Spark', typescript: 'TypeScript', vue: 'Vue.js', frontend: 'Frontend', databricks: 'Databricks', kafka: 'Kafka', domain: 'Domain knowledge' };
+  azure: 'Azure', spark: 'Spark', typescript: 'TypeScript', vue: 'Vue.js', frontend: 'Frontend', databricks: 'Databricks', kafka: 'Kafka', agents: 'AI agents', domain: 'Domain knowledge' };
 // Which track a page belongs to: [palette key for frame.css, name in the header, track home, where "Topics" goes]
 function frameFor(rel) {
   const p = rel.split('/');

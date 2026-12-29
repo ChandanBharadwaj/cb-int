@@ -14,7 +14,7 @@ IA.register({
     ]
   },
   intro: {
-    what: 'A chat model only produces text. To let it <b>do</b> things (look up an order, query a database, send an email), you give it a list of <b>tools</b>. Each tool has a name, a description and a JSON Schema for its arguments. When the model decides a tool would help, it stops and returns a structured tool call instead of an answer. Your program runs the real function, hands back the result and calls the model again. That cycle is the <b>agent loop</b>.',
+    what: 'A chat model only produces text. To let it <b>do</b> things (look up an order, query a database, send an email), you give it a list of <b>tools</b>. Each tool has a name, a description and a JSON Schema for its arguments. When the model decides a tool would help, it stops and returns a structured tool call instead of an answer. Your program runs the real function, hands back the result and calls the model again. That cycle is the <b>agent loop</b>. How to shape good tools over existing services is on <a href="../agents/agent-tool-design.html">Designing tools over your services</a>.',
     analogy: { icon: '🧑‍🍳', title: 'A head chef who never touches the stove', text: 'The head chef (the model) reads the order and calls out requests: “dice two onions, check the fridge for cream”. Line cooks (your tool functions) do the work and call back results, including “we’re out of cream”. The chef keeps asking for steps until saying “plate it” (end_turn). The kitchen manager (your loop) makes sure every request gets an answer. The manager also stops the chef after 20 steps.' },
     widget: 'agent-loop-tool-use-intro',
     steps: [

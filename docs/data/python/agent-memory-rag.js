@@ -14,7 +14,7 @@ IA.register({
     ]
   },
   intro: {
-    what: 'Every call to the model starts from zero. To make an agent “remember”, you decide what goes into the <b>context window</b> each time. That includes the system prompt, the tool definitions, recent messages, a summary of older ones, and facts or documents fetched from storage. <b>RAG</b> (retrieval-augmented generation) means you search your data for passages relevant to the question and include them in the prompt. The model then answers from your data, not its training.',
+    what: 'Every call to the model starts from zero. To make an agent “remember”, you decide what goes into the <b>context window</b> each time. That includes the system prompt, the tool definitions, recent messages, a summary of older ones, and facts or documents fetched from storage. <b>RAG</b> (retrieval-augmented generation) means you search your data for passages relevant to the question and include them in the prompt. The model then answers from your data, not its training. How to assemble, order and limit the whole context is on <a href="../agents/agent-context-engineering.html">Context engineering</a>.',
     analogy: { icon: '🗂️', title: 'A desk, a notebook and a filing cabinet', text: 'The context window is your desk. Only so much fits, and the more clutter, the harder it is to find things. The conversation is a notebook you keep open. When it gets thick, you write a summary page and archive the rest. The filing cabinet (database, vector index) holds everything else. You pull out a folder only when the task needs it.' },
     widget: 'agent-memory-rag-intro',
     steps: [
@@ -146,9 +146,12 @@ largest tool result: get_order_history -> 41,000 tokens of raw JSON`,
       cause: 'Every raw tool result stayed in the history forever. One tool returned a full order history. Nothing measured or compacted the context.',
       fix: '<ul><li>Trim tool output at the source: return only the fields the model needs, and paginate.</li><li>Clear old tool results once they have been used.</li><li>Compact at ~60–70% of the budget with a structured summary.</li><li>Alert on input tokens per turn.</li></ul>',
       fixCode: `def compact(messages, budget):
-    if count_tokens(messages) < 0.7 * budget:
+    # cut at a user question (plain text), so a tool_use keeps its tool_result
+    asked = [i for i, m in enumerate(messages[:-5]) if m["role"] == "user" and isinstance(m["content"], str)]
+    if count_tokens(messages) < 0.7 * budget or len(asked) < 2:
         return messages
-    head, recent = messages[:-6], messages[-6:]
+    head, recent = messages[:asked[-1]], messages[asked[-1]:]
+    recent = without_thinking(recent)   # Claude 5.5 and later tie these blocks to the full history
     summary = summarise(head, schema=["open_tasks", "decisions", "ids", "user_prefs"])
     return [{"role": "user", "content": f"<summary>{summary}</summary>"}] + recent` },
     { title: 'RAG answers with the wrong product’s manual',
