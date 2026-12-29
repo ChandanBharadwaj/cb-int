@@ -20,7 +20,7 @@ IA.register({
       { t: 'Write a listener', d: 'Spring creates a container with a Kafka consumer per thread.', code: '@KafkaListener(topics = "orders", groupId = "billing", concurrency = "3")\nvoid on(OrderPlaced e) { … }' },
       { t: 'Partitions are shared out', d: 'With 6 partitions and concurrency 3, each consumer thread owns 2 partitions. Order is guaranteed only within one partition.' },
       { t: 'Poll, process, commit', d: '<code>poll()</code> returns a batch. Your method runs once per record. The container then commits the next offset to read.' },
-      { t: 'Failures retry, then go to a dead-letter topic', d: 'The error handler retries; when it gives up, a recoverer publishes the record to <code>orders.DLT</code> so the partition can move on.' },
+      { t: 'Failures retry, then go to a dead-letter topic', d: 'The error handler retries; when it gives up, a recoverer publishes the record to <code>orders-dlt</code> so the partition can move on.' },
       { t: 'Expect duplicates', d: 'A crash between processing and committing means the records are delivered again. Make processing idempotent.' },
       { t: 'Go deeper', d: 'This page is the Spring client side. For the broker side (partitions, ISR, exactly-once, outbox/CDC), see the <a href="../kafka/">Kafka &amp; event streaming track</a>.' }
     ],
@@ -85,7 +85,7 @@ ERROR … Listener failed … offset 55120 … NullPointerException: customer is
       fix: 'Bound the retries, send failures to a DLT, and classify data errors as not retryable. Alert on DLT traffic and on per-partition lag.',
       fixCode: `@Bean
 DefaultErrorHandler errorHandler(KafkaTemplate<Object, Object> template) {
-  var recoverer = new DeadLetterPublishingRecoverer(template);       // → orders.DLT, same partition
+  var recoverer = new DeadLetterPublishingRecoverer(template);       // → orders-dlt, same partition
   var backOff = new ExponentialBackOffWithMaxRetries(4);
   backOff.setInitialInterval(500); backOff.setMultiplier(2); backOff.setMaxInterval(5_000);
   var h = new DefaultErrorHandler(recoverer, backOff);
@@ -110,9 +110,9 @@ was longer than the configured max.poll.interval.ms … the poll loop is spendin
   ],
   puzzles: [
     { kind: 'predict', q: 'AckMode.BATCH (default). A poll returns offsets 100–109. The listener processes 100–106, then the pod is killed. Where does the next consumer start?', options: ['107', '110', '100', 'At the latest offset in the partition'], answer: 2, explain: 'With BATCH, the commit happens after the whole poll result is processed. Nothing for this batch was committed, so the last committed offset is still 100: records 100–106 are delivered again.' },
-    { kind: 'predict', q: 'No error handler is configured (Spring Kafka 3.x defaults). A record throws on every attempt. What happens?', options: ['Delivered 10 times in total, then logged and skipped', 'Retried forever', 'Sent to orders.DLT automatically', 'The container stops'], answer: 0, explain: 'The default <code>DefaultErrorHandler</code> uses <code>FixedBackOff(0, 9)</code>: 1 delivery + 9 retries, then the default recoverer logs the record and the offset moves past it. A DLT only exists if you configure a <code>DeadLetterPublishingRecoverer</code>.' },
+    { kind: 'predict', q: 'No error handler is configured (Spring Kafka 3.x defaults). A record throws on every attempt. What happens?', options: ['Delivered 10 times in total, then logged and skipped', 'Retried forever', 'Sent to orders-dlt automatically', 'The container stops'], answer: 0, explain: 'The default <code>DefaultErrorHandler</code> uses <code>FixedBackOff(0, 9)</code>: 1 delivery + 9 retries, then the default recoverer logs the record and the offset moves past it. A DLT only exists if you configure a <code>DeadLetterPublishingRecoverer</code>.' },
     { kind: 'concept', q: 'A topic has 4 partitions. Two app instances each run <code>@KafkaListener(concurrency = "3")</code> in the same group. How many consumer threads receive records?', options: ['6', '4', '3', '2'], answer: 1, explain: 'There are 6 consumers in the group but only 4 partitions, and each partition is assigned to exactly one consumer. Two consumers sit idle.' },
-    { kind: 'predict', q: 'A <code>DeadLetterPublishingRecoverer</code> with default settings recovers a record from <code>orders</code>, partition 5. Where does it go?', options: ['orders-dlt, a random partition', 'orders.DLT, partition 5', 'orders-retry-0', 'Back to orders, partition 5'], answer: 1, explain: 'By default the recoverer publishes to <code>&lt;topic&gt;.DLT</code> and the <i>same partition number</i>, so the DLT needs at least as many partitions. (<code>@RetryableTopic</code> uses a different default suffix, <code>-dlt</code>.)' },
+    { kind: 'predict', q: 'A <code>DeadLetterPublishingRecoverer</code> with default settings recovers a record from <code>orders</code>, partition 5. Where does it go?', options: ['orders-dlt, a random partition', 'orders-dlt, partition 5', 'orders-retry, partition 5', 'Back to orders, partition 5'], answer: 1, explain: 'By default the recoverer publishes to <code>&lt;topic&gt;-dlt</code> and the <i>same partition number</i>, so the DLT needs at least as many partitions. (Before Spring Kafka 3.3, so up to Boot 3.3, the default suffix was <code>.DLT</code>; <code>@RetryableTopic</code> has always used <code>-dlt</code>.)' },
     { kind: 'concept', q: 'Which statement about Kafka transactions in Spring is right?', options: ['They make a DB write and a Kafka send atomic', 'They are on by default', 'They make consume → produce → commit offsets atomic within Kafka; DB work needs idempotency or an outbox', 'They remove the need for idempotent consumers in all cases'], answer: 2, explain: 'With a <code>transactional.id</code>, the produced records and the consumer offsets commit together, and <code>read_committed</code> consumers only see committed records. A database is a different resource; there is no two-phase commit with Kafka.' },
     { kind: 'predict', q: '<code>@RetryableTopic(attempts = "3")</code>. Records with the same key arrive: A (fails once), B, C. In what order are they successfully processed?', options: ['A, B, C', 'C, B, A', 'A is skipped forever', 'B, C, A'], answer: 3, explain: 'A is forwarded to a retry topic and the main consumer moves on immediately. B and C succeed first, and A succeeds later from the retry topic. Per-key ordering is not preserved.' },
     { kind: 'concept', q: 'With <code>AckMode.MANUAL</code>, the listener calls <code>ack.acknowledge()</code> for record 42 but not for 41 (both in partition 0). What is committed?', options: ['Offset 43, which also covers 41', '42 only; 41 stays pending', 'Nothing until 41 is acknowledged', 'It throws: out-of-order ack'], answer: 0, explain: 'A committed offset is a single number per partition meaning “everything before this is done”. Committing after 42 implicitly covers 41. (Spring Kafka has an opt-in <code>asyncAcks</code> mode that defers commits until gaps are filled; by default there is no gap tracking.)' }
@@ -135,7 +135,7 @@ class KafkaConfig {
   @Bean
   DefaultErrorHandler errorHandler(KafkaTemplate<Object, Object> template) {
     var recoverer = new DeadLetterPublishingRecoverer(template,
-        (rec, ex) -> new TopicPartition(rec.topic() + ".DLT", rec.partition()));
+        (rec, ex) -> new TopicPartition(rec.topic() + "-dlt", rec.partition()));   // the default, spelled out
     var backOff = new ExponentialBackOffWithMaxRetries(3);
     backOff.setInitialInterval(1_000); backOff.setMultiplier(2.0);
     var handler = new DefaultErrorHandler(recoverer, backOff);
@@ -166,7 +166,7 @@ class BillingListener {
     listener:
       ack-mode: batch
     producer:
-      acks: all                               # default since Kafka clients 3.0, with idempotence` },
+      acks: all                               # default since Kafka clients 3.0, with idempotence`, note: 'Boot 4: add <code>spring-boot-starter-kafka</code>, and use <code>JacksonJsonDeserializer</code> (Jackson 3); <code>JsonDeserializer</code> is deprecated.' },
     { title: 'Outbox relay with SKIP LOCKED', lang: 'java', code: `@Component
 class OutboxRelay {
   private final JdbcClient jdbc; private final KafkaTemplate<String, String> kafka;
@@ -192,8 +192,8 @@ class OutboxRelay {
 void send(NotificationRequested n) { mailer.send(n); }
 
 @DltHandler
-void dead(NotificationRequested n, @Header(KafkaHeaders.DLT_EXCEPTION_MESSAGE) String error) {
+void dead(NotificationRequested n, @Header(KafkaHeaders.EXCEPTION_MESSAGE) String error) {
   alerts.raise("notification failed", n.id(), error);
-}` }
+}`, note: 'Spring Kafka 4 (Boot 4) no longer uses Spring Retry: write <code>@RetryableTopic(backOff = @BackOff(…))</code> with <code>org.springframework.kafka.annotation.BackOff</code>.' }
   ]
 });

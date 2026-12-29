@@ -71,7 +71,10 @@ def format_message(pattern: str, args: tuple) -> tuple[str, BaseException | None
         if at < 0:
             break
         out.append(pattern[start:at])
-        out.append(str(args[used]))                  # str() runs only here
+        try:
+            out.append(str(args[used]))              # str() runs only here
+        except Exception:
+            out.append("[FAILED str()]")             # a broken __str__ must not break the caller
         used += 1
         start = at + 2
     out.append(pattern[start:])
@@ -645,6 +648,13 @@ def lazy_messages() -> None:
     assert out.lines[1] == "payment 7 failed RuntimeError: boom\n", out.lines
     log.info("braces {} {} stay", 1)
     assert out.lines[2] == "braces 1 {} stay\n"
+
+    class Bad:
+        def __str__(self) -> str:
+            raise ValueError("bad")
+
+    log.info("order {}", Bad())
+    assert out.lines[3] == "order [FAILED str()]\n"        # logging never throws into the app
     NOP.error("nothing {}", big)
     assert calls["str"] == 1 and not NOP.is_enabled(Level.ERROR)
     print("lazy: disabled debug never calls __str__ or the supplier; exception as last argument; NopLog: OK")

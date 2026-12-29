@@ -9,7 +9,7 @@ This document presents a comprehensive list of high-scale distributed system des
 ### Distributed Rate Limiter
 * **Purpose:** Controls incoming network traffic, prevents Denial-of-Service (DoS) attacks, manages API tier quotas, and protects backend microservices.
 * **Key Challenges:** Enforcing limits across hundreds of edge instances with sub-millisecond latency and high consistency without becoming a bottleneck.
-* **Core Patterns & Tech:** Token Bucket, Sliding Window Log, Redis in-memory datastore, Atomic Lua scripts / Redlock.
+* **Core Patterns & Tech:** Token Bucket, Sliding Window Log, Redis in-memory datastore, Atomic Lua scripts.
 
 ### Distributed Message Queue (e.g., Kafka, Pulsar)
 * **Purpose:** Provides decoupled, high-throughput, fault-tolerant event streaming and pub/sub capabilities across services.
@@ -112,7 +112,7 @@ This document presents a comprehensive list of high-scale distributed system des
 * **Core Patterns & Tech:** Base62 encoding, unique ID pre-generation, high cache-hit ratio ($90\%+$), 301 vs. 302 HTTP redirect strategies.
 
 ### Distributed Unique ID Generator (e.g., Twitter Snowflake)
-* **Purpose:** Generates 64-bit monotonically increasing, globally unique IDs across distributed database shards without centralized locks.
+* **Purpose:** Generates 64-bit, roughly time-ordered, globally unique IDs across distributed database shards without centralized locks.
 * **Key Challenges:** High throughput requirement, preventing clock drift synchronization issues across nodes.
 * **Core Patterns & Tech:** Snowflake ID structure: `[1 bit sign] + [41 bits timestamp] + [10 bits machine ID] + [12 bits sequence number]`.
 
@@ -124,7 +124,7 @@ This document presents a comprehensive list of high-scale distributed system des
 ### Distributed Web Crawler (e.g., Googlebot)
 * **Purpose:** Automatically visits and indexes web pages at massive web scale.
 * **Key Challenges:** Respecting website politeness policies, managing duplicate page contents, and handling continuous link loops.
-* **Core Patterns & Tech:** URL Frontier queue, Bloom filters for URL deduplication, DNS local cache, robot.txt parser.
+* **Core Patterns & Tech:** URL Frontier queue, Bloom filters for URL deduplication, DNS local cache, robots.txt parser.
 
 ---
 
@@ -137,7 +137,7 @@ This document presents a comprehensive list of high-scale distributed system des
 
 ### Real-Time Stream Analytics (e.g., Apache Flink, ClickHouse)
 * **Purpose:** Processes incoming event streams in real time to calculate dashboard metrics, aggregate statistics, and trigger alerts.
-* **Key Challenges:** Processing late-arriving or out-of-order data, stateful stream recovery, and exact-once processing guarantees.
+* **Key Challenges:** Processing late-arriving or out-of-order data, stateful stream recovery, and exactly-once processing guarantees.
 * **Core Patterns & Tech:** Tumbling / Sliding / Session Windows, Columnar storage, LSM trees, Distributed Checkpointing.
 
 ### Log Aggregation & Observability (e.g., Datadog, ELK Stack)

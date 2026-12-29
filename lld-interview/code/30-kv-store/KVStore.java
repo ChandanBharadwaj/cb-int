@@ -114,6 +114,7 @@ public class KVStore {
     interface AppendOnlyLog {
         void append(String record);
         List<String> readAll();
+        void truncate(int records);                                     // keep only the first records
     }
 
     /** A fake disk: lines of text. crashDuringNextWrite() makes the next append stop halfway, like a power cut. */
@@ -135,6 +136,11 @@ public class KVStore {
             for (int i = 0; i < bytes.length(); i++) if (bytes.charAt(i) == '\n') { out.add(bytes.substring(from, i)); from = i + 1; }
             if (from < bytes.length()) out.add(bytes.substring(from));   // a torn last line, without its newline
             return out;
+        }
+        public synchronized void truncate(int records) {
+            int end = 0;
+            for (int i = 0; i < records; i++) end = bytes.indexOf("\n", end) + 1;
+            bytes.setLength(end);
         }
         synchronized void crashDuringNextWrite() { tearNext = true; }
     }
@@ -158,11 +164,13 @@ public class KVStore {
             }
             return out;
         }
+        public void truncate(int records) { inner.truncate(records); }
     }
 
     static final class NoLog implements AppendOnlyLog {                 // null object: a store without a log
         public void append(String record) {}
         public List<String> readAll() { return List.of(); }
+        public void truncate(int records) {}
     }
 
     /** One WAL record per committed transaction: seq, then SET key value deadline / DEL key, tab-separated. */
@@ -373,7 +381,9 @@ public class KVStore {
             MemoryStore s = new MemoryStore(clock, expiry, log);
             base.entries().forEach((k, v) -> s.data.put(k, new Version(v.value(), v.expiresAt(), base.seq(), null)));
             s.seq = base.seq();
-            for (String rec : log.readAll()) {
+            List<String> whole = log.readAll();                  // ChecksumLog stops before a torn record
+            log.truncate(whole.size());                          // cut the torn tail, or the next commit is glued to it
+            for (String rec : whole) {
                 String[] parts = rec.split("\t", -1);
                 long at = Long.parseLong(parts[0]);
                 if (at <= s.seq) continue;                       // already inside the snapshot
@@ -695,6 +705,8 @@ public class KVStore {
         System.out.println("wal: backup at commit 2, then 2 more commits, then a crash halfway through commit 5; replay of "
                 + log.readAll().size() + " checksummed records (torn tail ignored) rebuilt " + before.toString().replace("\t", "\\t") + ", c never existed: OK");
         System.out.println("     a record looks like: " + lines.get(2).replace("\t", " | "));
+        r.set("d", "4");                               // written after the crash ...
+        assert MemoryStore.recover(backup, log, clock, ExpiryPolicy.explicitOnly()).get("d").equals("4");   // ... survives the next one
     }
 
     static void incrementsFromManyThreads() throws Exception {

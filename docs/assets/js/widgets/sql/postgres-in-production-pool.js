@@ -29,7 +29,7 @@ IA.widget('postgres-in-production-pool', (root, ctx) => {
         ['Server-side prepared statements (pgJDBC switches to them after prepareThreshold = 5 executions)', 'PgBouncer 1.21+ with max_prepared_statements > 0 tracks protocol-level prepares; otherwise set prepareThreshold=0'],
         ['SET / SET search_path / SET ROLE that outlive the transaction', 'Use SET LOCAL or set_config(…, true) inside the transaction'],
         ['Session advisory locks (pg_advisory_lock)', 'pg_advisory_xact_lock'],
-        ['LISTEN / NOTIFY, WITH HOLD cursors, temp tables across transactions', 'A separate direct (session) connection for these'],
+        ['LISTEN (NOTIFY works), WITH HOLD cursors, temp tables across transactions', 'A separate direct (session) connection for these'],
         ['Long transactions', 'They pin a server connection, so PgBouncer’s pool runs out instead']
       ].map((r) => el('tr', null, r.map((c) => el('td', { text: c }))))))));
   }

@@ -57,7 +57,7 @@ IA.register({
       fix: 'Static membership (<code>group.instance.id</code>) plus <code>session.timeout.ms</code> above restart time; standby replicas (<code>num.standby.replicas=1</code>).' },
     { title: 'Upgrading to Kafka 4.0 clients',
       symptom: 'Team wants shorter rebalances on a 200-member group.',
-      fix: 'With 4.0 brokers and clients, set <code>group.protocol=consumer</code> (KIP-848). The broker computes assignments incrementally (<code>group.remote.assignor</code> uniform/range); there is no global sync barrier, and client-side <code>partition.assignment.strategy</code> no longer applies. Migrate with a rolling bounce; an empty group can be converted online.' }
+      fix: 'With 4.0 brokers and clients, set <code>group.protocol=consumer</code> (KIP-848). The broker computes assignments incrementally (<code>group.remote.assignor</code> uniform/range); there is no global sync barrier, and client-side <code>partition.assignment.strategy</code> no longer applies. Migrate online with a rolling bounce, or convert the group while it is empty.' }
   ],
   puzzles: [
     { kind: 'predict', q: 'Two topics with 3 partitions each, two consumers. Range vs round-robin?', code: `import java.util.*;
@@ -132,7 +132,8 @@ p.put("partition.assignment.strategy", CooperativeStickyAssignor.class.getName()
 p.put("max.poll.records", "100");
 p.put("max.poll.interval.ms", "300000");
 // Kafka 4.0+ brokers and clients instead:
-// p.put("group.protocol", "consumer");   // KIP-848; assignment.strategy no longer used
+// p.put("group.protocol", "consumer");   // KIP-848: remove session.timeout.ms and partition.assignment.strategy,
+//                                        // clients 4.x refuse to start if they are set (the broker owns them)
 p.put("enable.auto.commit", "false");` },
     { title: 'Spring Boot', lang: 'yaml', code: `spring:
   kafka:

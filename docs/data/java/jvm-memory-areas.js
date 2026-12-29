@@ -68,7 +68,7 @@ java -Xmx40g -XX:+PrintFlagsFinal -version | grep UseCompressedOops   # false`,
       fixCode: `-Xms31g -Xmx31g -XX:+UseG1GC   # stays in compressed-oops territory` },
     { title: 'StackOverflowError when serializing an order',
       symptom: 'GET <code>/orders/{id}</code> returns 500 with <code>HttpMessageNotWritableException: Could not write JSON: Infinite recursion (StackOverflowError)</code>.',
-      cause: 'The Java Persistence API (JPA) entities point at each other: <code>Order.lines → OrderLine.order → Order …</code>. Jackson follows the loop until the thread’s 1 MB stack runs out.',
+      cause: 'The Java Persistence API (JPA) entities point at each other: <code>Order.lines → OrderLine.order → Order …</code>. Jackson follows the loop until the thread’s 1 MB stack runs out. Newer Jackson versions (seen on 2.17) stop earlier, with <code>Document nesting depth (1001) exceeds the maximum allowed</code>. The bug is the same.',
       fix: 'Return data transfer objects (DTOs, plain records built for the response) instead of entities. Or mark the back-reference so Jackson skips it.',
       fixCode: `record OrderDto(long id, List<LineDto> lines) {}
 record LineDto(String sku, int qty) {}

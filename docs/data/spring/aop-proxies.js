@@ -189,10 +189,9 @@ class ImportService {
     this.requiresNew.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
   }
 
-  @Transactional
-  public void importAll(List<Row> rows) {
+  public void importAll(List<Row> rows) {                  // no outer transaction on purpose
     for (Row r : rows) {
-      try { save(r); }
+      try { requiresNew.executeWithoutResult(s -> save(r)); }       // one tx per row
       catch (DataIntegrityViolationException e) {
         requiresNew.executeWithoutResult(s -> errors.save(new ImportError(r, e)));  // own tx
       }

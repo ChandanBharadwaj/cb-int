@@ -120,7 +120,7 @@ IA.widget('tricky-kubernetes-basics', (root, ctx) => {
   }
   function reset() {
     gen++; stopTimer(); started = false; answered = false; i = 0; score = 0; misses = [];
-    const pool = Q.filter((q) => topic === 'All' || q.t === topic); deck = shuffle(pool).slice(0, count);
+    const pool = Q.filter((q) => topic === 'All' || q.t === topic); deck = shuffle(pool).slice(0, count).map(IA.mixOptions);
     bPlay.textContent = '▶ Start'; bStep.textContent = 'Skip ›'; bStep.disabled = true; card.innerHTML = '';
     card.append(el('p', { html: `<b>${deck.length}</b> question${deck.length === 1 ? '' : 's'} (${topic === 'All' ? 'all topics' : topic}), <b>${secs} s</b> each. No running code: answer in your head, like in a first interview.`, style: { margin: 0 } }));
     renderStats(); say('Choose a topic, how many questions and the time limit, then press Start.');

@@ -74,7 +74,7 @@ class ImportHints implements RuntimeHintsRegistrar {
 # CI ran process-aot with default properties → payments.mode unset → stub chosen at build time`,
       cause: 'The condition was evaluated during AOT processing in CI, where <code>payments.mode</code> wasn’t set. The binary only contained the stub bean, regardless of runtime config.',
       fix: 'Don’t select beans by environment in native builds. Keep both implementations as beans and pick at runtime from a property, or build separate images with the right properties at build time. Add a startup check that logs which gateway is active.',
-      fixCode: `@Bean
+      fixCode: `@Bean @Primary                                    // live and stub are PaymentGateways too
 PaymentGateway paymentGateway(PaymentsProperties props, LiveGateway live, StubGateway stub) {
   return switch (props.mode()) {                    // decided at runtime, works in native
     case LIVE -> live;
@@ -113,7 +113,7 @@ Started BillingApplication in 5.84 seconds (process running for 6.41)
   ],
   code: [
     { title: 'Build a native image', lang: 'bash', code: `# Maven, with spring-boot-starter-parent: the native profile is predefined
-./mvnw -Pnative native:compile            # needs GraalVM (JDK 17+; 21+ for virtual threads)
+./mvnw -Pnative native:compile            # needs GraalVM (Boot 3: JDK 17+, 21+ for virtual threads; Boot 4: 25+)
 ./target/orders                           # run the binary
 
 # container image via buildpacks, no local GraalVM

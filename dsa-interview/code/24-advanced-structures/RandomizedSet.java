@@ -49,6 +49,17 @@ public class RandomizedSet {
         assert s.remove(1);            // {2}
         assert !s.insert(2);           // duplicate insert rejected
         assert s.getRandom() == 2;     // only one element left
+        // 20,000 random operations against a HashSet: same answers, and the list and map stay in step
+        RandomizedSet mine = new RandomizedSet();
+        java.util.Set<Integer> ref = new java.util.HashSet<>();
+        Random r2 = new Random(7);
+        for (int k = 0; k < 20_000; k++) {
+            int v = r2.nextInt(50);
+            if (r2.nextBoolean()) assert mine.insert(v) == ref.add(v);
+            else assert mine.remove(v) == ref.remove(v);
+            assert mine.values.size() == ref.size() && ref.containsAll(mine.values);
+            if (!ref.isEmpty()) assert ref.contains(mine.getRandom());
+        }
         System.out.println("RandomizedSet: OK");
     }
 }

@@ -14,7 +14,7 @@
       numbers: [
         { v: '2017', l: 'Weaveworks names "GitOps": operations by pull request' },
         { v: '4', l: 'principles in OpenGitOps v1.0.0, published in 2021 by the App Delivery Technical Advisory Group (TAG) of the Cloud Native Computing Foundation (CNCF)' },
-        { v: '3 min', l: 'Argo CD default reconciliation timeout (timeout.reconciliation, argocd-cm)' }
+        { v: '2–3 min', l: 'Argo CD default: a 120 s reconciliation timeout (timeout.reconciliation, argocd-cm) plus up to 60 s of random delay' }
       ]
     },
 

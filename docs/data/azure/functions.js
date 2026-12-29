@@ -39,8 +39,8 @@ IA.register({
     { id: 'functions-durable', title: 'Durable Functions: history and replay', label: 'Durable', caption: 'Press Play: the orchestrator schedules an activity, unloads, and on each wake-up replays from line 1, taking completed results from the history table.' }
   ],
   gotchas: [
-    { trap: 'Five-field cron in a timer trigger', code: `@TimerTrigger(name = "t", schedule = "*/5 * * * *")     // ✗ 5 fields: invalid, or not what you mean
-@TimerTrigger(name = "t", schedule = "0 */5 * * * *")   // ✓ every 5 minutes (sec min hour day month dow)`, lang: 'java', why: 'Functions uses NCRONTAB with a leading <b>seconds</b> field. People paste Unix cron and get an invalid schedule, or every-second firing when the fields shift.', fix: 'Always write six fields, put the expression in an app setting (<code>schedule = "%REPORT_SCHEDULE%"</code>), and check the next occurrences in the logs at startup. Times are UTC unless you set a time zone where the OS and plan support it.' },
+    { trap: 'Reading a six-field schedule as Unix cron', code: `@TimerTrigger(name = "t", schedule = "* */5 * * * *")   // ✗ fires every second during minutes 0, 5, 10, …
+@TimerTrigger(name = "t", schedule = "0 */5 * * * *")   // ✓ every 5 minutes (sec min hour day month dow)`, lang: 'java', why: 'Functions uses NCRONTAB with a leading <b>seconds</b> field. A plain five-field Unix expression is accepted (seconds count as 0), but once you write six fields, a <code>*</code> in the first one means every second.', fix: 'Always write six fields and start with <code>0</code>, put the expression in an app setting (<code>schedule = "%REPORT_SCHEDULE%"</code>), and check the next occurrences in the logs at startup. Times are UTC unless you set a time zone where the OS and plan support it.' },
     { trap: 'New clients per invocation', code: `public void run(...) {
   var http = HttpClient.newHttpClient();          // ✗ new connection pool every call
   var blob = new BlobServiceClientBuilder()...    // ✗ new auth + TLS every call

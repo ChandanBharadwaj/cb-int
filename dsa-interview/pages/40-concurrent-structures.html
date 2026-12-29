@@ -313,7 +313,7 @@ public T dequeue() {
   <li><b>Reads take no lock.</b> The table is an array of bins read with volatile reads, and node values and <code>next</code> links are volatile. <code>get</code> walks the chain and returns.</li>
   <li><b>An empty bin is filled with one CAS.</b> The first key in a bin needs no lock: CAS the slot from null to the new node.</li>
   <li><b>A non-empty bin is locked on its first node.</b> <code>synchronized (f)</code>, where f is the bin's head node. Only writers to that one bin wait. With a good hash spread and a table that resizes at 75% load, most bins hold zero or one node, so collisions on a lock are rare.</li>
-  <li><b>Long chains become trees.</b> When a chain reaches 8 nodes and the table has at least 64 bins, the bin is converted to a <code>TreeBin</code> (a red-black tree), so lookups in a bin flooded with colliding keys take O(log n) instead of O(n). A smaller table resizes instead. The tree turns back into a list below 6 nodes.</li>
+  <li><b>Long chains become trees.</b> When a chain reaches 8 nodes and the table has at least 64 bins, the bin is converted to a <code>TreeBin</code> (a red-black tree), so lookups in a bin flooded with colliding keys take O(log n) instead of O(n). A smaller table resizes instead. When a resize splits a tree and one half has 6 nodes or fewer, that half becomes a list again.</li>
   <li><b>Resizes are shared.</b> When the count reaches <code>sizeCtl</code> (¾ of the table size), one thread allocates a table twice as big and moves bins from the highest index down, a stride of at least 16 bins at a time. A moved bin is replaced by a <code>ForwardingNode</code>. A reader that hits one follows it to the new table. A writer that hits one joins the work (<code>helpTransfer</code>) and moves a stride itself. More writers make the resize finish faster.</li>
   <li><b>The size is striped.</b> The count lives in a <code>baseCount</code> plus <code>CounterCell</code>s, the same design as <code>LongAdder</code>. <code>size()</code> and <code>mappingCount()</code> add them up, so under concurrent writes the answer is an estimate.</li>
 </ol>
@@ -487,7 +487,7 @@ public T poll() {                                // consumer thread only
 <div class="cx">
   <div class="good"><b>O(log n)</b><span>expected get, put, remove, because each level skips about half of the level below</span></div>
   <div class="good"><b>sorted</b><span>firstKey, ceilingKey, headMap, subMap: range views that stay live</span></div>
-  <div class="bad"><b>O(n)</b><span><code>size()</code> walks the list, and is only an estimate during writes</span></div>
+  <div class="mid"><b>estimate</b><span><code>size()</code> reads a striped counter (it walked the whole list before Java 9), so it is only an estimate during writes</span></div>
 </div>
 <p>Use it for sorted data under concurrency. For plain key lookup, <code>ConcurrentHashMap</code> is faster and uses less memory (a skip-list node carries index nodes on top of the data node). <code>ConcurrentSkipListSet</code> is the set version.</p>
 
@@ -595,7 +595,7 @@ double distanceFromOrigin() {
   <summary><span class="badge medium">medium</span> Count requests per endpoint and status code at 100,000 requests a second in one JVM · system design</summary>
   <div class="sol-body">
     <p><strong>Requirements.</strong> Increments on every request from hundreds of threads, with no measurable latency. A scraper reads all counters every 15 seconds. Exactness at the moment of reading does not matter; losing increments does.</p>
-    <p><strong>Structure.</strong> <code>ConcurrentHashMap&lt;String, LongAdder&gt;</code> keyed by "endpoint|status". The hot path is <code>map.computeIfAbsent(key, k -&gt; new LongAdder()).increment()</code>. After the first request for a key, <code>computeIfAbsent</code> finds the key with a lock-free read (Java 9+), and the increment goes to a striped cell, so threads on the same key rarely collide.</p>
+    <p><strong>Structure.</strong> <code>ConcurrentHashMap&lt;String, LongAdder&gt;</code> keyed by "endpoint|status". The hot path is <code>map.computeIfAbsent(key, k -&gt; new LongAdder()).increment()</code>. After the first request for a key, <code>computeIfAbsent</code> usually finds the key with a lock-free read (Java 9+ checks the bin's first node before locking), and the increment goes to a striped cell, so threads on the same key rarely collide.</p>
     <p><strong>Why not the alternatives.</strong> <code>AtomicLong</code> values make the most popular endpoint a single hot cache line. <code>map.merge(key, 1L, Long::sum)</code> takes the bin lock on every request. A plain <code>HashMap</code> loses keys and can corrupt itself.</p>
     <p><strong>Reading and resetting.</strong> The scraper iterates the map (weakly consistent, never blocks writers) and calls <code>sum()</code>. For per-interval rates, call <code>sumThenReset()</code>, or better, keep cumulative counters and let the monitoring system compute rates; that is how Prometheus and Micrometer work.</p>
     <p><strong>Cardinality.</strong> If a key includes user input (a raw URL with ids), the map grows without limit. Normalise to route templates and cap the number of keys.</p>

@@ -28,7 +28,7 @@ IA.register({
       ['npm', 'Node’s package manager and script runner. Installed together with Node.'],
       ['package.json', 'Project file: name, version, <code>scripts</code>, <code>dependencies</code>, <code>type</code>.'],
       ['node_modules', 'Folder where npm installs dependencies for this project. Never commit it.'],
-      ['LTS', 'Long-Term Support. Even-numbered lines (20, 22, 24) become LTS; use one in production.']
+      ['LTS', 'Long-Term Support. Even-numbered lines up to 26 become LTS (24 and 26 are the ones to pick today; 20 is end-of-life). From Node 27, every yearly major becomes LTS. Use an LTS line in production.']
     ]
   },
   visual: {

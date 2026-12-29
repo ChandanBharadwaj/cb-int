@@ -157,7 +157,7 @@ IA.widget('concurrency-bugs', (root, ctx) => {
         P(st, () => { row({ l: '      unlock a; sleep 10', r: '      unlock b; sleep 10', m: 'free' }); }, '…so both politely release and sleep exactly 10 ms.');
       };
       round(0); round(10);
-      P(st, () => { S.banner = 'busy, polite, and no progress'; S.bannerC = C.err; row({ m: '…' }); }, 'And again at t = 20, 30, 40… Identical timing means identical collisions: a <b>livelock</b>. Unlike a deadlock, the threads are RUNNABLE and use CPU. A thread dump won’t flag it. You notice it because no work gets done.');
+      P(st, () => { S.banner = 'busy, polite, and no progress'; S.bannerC = C.err; row({ m: '…' }); }, 'And again at t = 20, 30, 40… Identical timing means identical collisions: a <b>livelock</b>. Unlike a deadlock, no thread is stuck: each one keeps waking, trying and sleeping again. A thread dump won’t flag it. You notice it because no work gets done.');
       P(st, () => { S.rows = []; S.banner = 'fix: jittered back-off'; S.bannerC = C.ok; row({ l: 't=20  a.tryLock() ✓', r: 't=20  b.tryLock() ✓', m: 'a:T1 b:T2' }); row({ l: '      b ✗ → sleep 3 ms', r: '      a ✗ → sleep 17 ms', m: 'free', lc: C.warn, rc: C.warn }); }, 'Fix 1: <b>random</b> back-off. Now the two threads sleep for different times…');
       P(st, () => { row({ l: 't=23  a ✓  b ✓  work()', m: 'a:T1 b:T1', lc: C.ok }); S.work = 1; }, '…T1 wakes first, gets both locks and does its work.');
       P(st, () => { row({ r: 't=37  b ✓  a ✓  work()', m: 'a:T2 b:T2', rc: C.ok }); S.work = 2; }, 'T2 succeeds afterwards. Fix 2 is even simpler: make both threads take <b>a</b> before <b>b</b>, and the collision can’t happen at all.');

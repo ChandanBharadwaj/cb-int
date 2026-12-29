@@ -10,7 +10,7 @@ IA.register({
     facts: [
       { v: '30', l: "questions across all 6 Basics topics, from setup to classes and enums" },
       { v: '60 s', l: 'per question by default. Slow (90 s) and Fast (30 s) modes too' },
-      { v: "TS 5.x", l: "is the baseline; every runnable snippet uses erasable syntax only and runs with Node’s type stripping" }
+      { v: "TS 5.x", l: "is the baseline (6.0 made strict the default, 7.0 is the faster native compiler; the language rules here are the same); every runnable snippet uses erasable syntax only and runs with Node’s type stripping" }
     ]
   },
   intro: {

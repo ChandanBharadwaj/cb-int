@@ -85,7 +85,7 @@ spring.lifecycle.timeout-per-shutdown-phase: 25s`, lang: 'yaml' },
 -                      Code (committed=62000KB)
 -                        GC (committed=58000KB)
 -                     Other (committed=140000KB)    # direct buffers (Netty)
-# committed total ≈ 1.27 GiB > 1 GiB limit`,
+# committed total ≈ 1.23 GiB > 1 GiB limit`,
       cause: 'A fixed <code>-Xmx700m</code> left only ~300 MB for everything else. Thread stacks, Netty direct buffers, metaspace, code cache and GC structures needed far more, so RSS crossed the cgroup limit under load.',
       fix: 'Size from the limit down: lower the heap share, cap direct memory, and shrink thread counts. Or raise the limit. Alert on RSS (container_memory_working_set_bytes) vs limit, not on heap.',
       fixCode: `env:

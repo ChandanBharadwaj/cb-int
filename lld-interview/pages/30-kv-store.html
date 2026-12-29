@@ -404,13 +404,16 @@ record DeleteCmd(String key) implements Command {
   A <dfn>write-ahead log</dfn> (WAL) is a file of records where every change is written <b>before</b> it is applied.
   After a crash, replaying the log rebuilds the state; the DSA page on
   <a href="../../dsa-interview/pages/30-storage-engines.html#wal">storage engines</a> shows how databases use one.
-  Here the log is an <code>AppendOnlyLog</code> interface: <code>append(record)</code> and <code>readAll()</code>.
+  Here the log is an <code>AppendOnlyLog</code> interface: <code>append(record)</code>, <code>readAll()</code>
+  and <code>truncate(records)</code>.
 </p>
 <p>
   <code>ChecksumLog</code> is a <a href="07-structural-patterns.html#decorator">decorator</a> (page 07): it implements
   the same interface, wraps another log, puts a CRC32 checksum in front of each record, and when reading stops at the
   first record whose checksum fails. A crash in the middle of a write leaves half a record at the end of the file; the
-  decorator turns that into "the last commit never happened", which is the truth. The raw log does not know about
+  decorator turns that into "the last commit never happened", which is the truth. Recovery must also cut that half
+  record off the file. If it stays, the next commit is written onto the same line, fails its checksum too, and is lost
+  at the following restart. The raw log does not know about
   checksums, and a test log can be wrapped the same way.
 </p>
 <p>
@@ -436,6 +439,7 @@ record DeleteCmd(String key) implements Command {
         }
         return out;
     }
+    public void truncate(int records) { inner.truncate(records); }
 }</code></pre>
 
 <h3 id="other-choices">Other choices, and alternatives rejected</h3>
@@ -698,7 +702,9 @@ static MemoryStore recover(SavedSnapshot base, AppendOnlyLog log, Clock clock, E
     MemoryStore s = new MemoryStore(clock, expiry, log);
     base.entries().forEach((k, v) -&gt; s.data.put(k, new Version(v.value(), v.expiresAt(), base.seq(), null)));
     s.seq = base.seq();
-    for (String rec : log.readAll()) {                     // ChecksumLog stops before a torn record
+    List&lt;String&gt; whole = log.readAll();                    // ChecksumLog stops before a torn record
+    log.truncate(whole.size());                            // cut the torn tail, or the next commit is glued to it
+    for (String rec : whole) {
         String[] parts = rec.split("\t", -1);
         long at = Long.parseLong(parts[0]);
         if (at &lt;= s.seq) continue;                         // already inside the snapshot

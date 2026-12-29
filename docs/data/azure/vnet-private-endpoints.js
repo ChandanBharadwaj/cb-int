@@ -144,7 +144,8 @@ Postgres flexible server  privatelink.postgres.database.azure.com
 Azure SQL Database        privatelink.database.windows.net
 Cosmos DB (NoSQL)         privatelink.documents.azure.com
 Service Bus / Event Hubs  privatelink.servicebus.windows.net
-Azure Cache for Redis     privatelink.redis.cache.windows.net
+Azure Cache for Redis     privatelink.redis.cache.windows.net   (service being retired)
+Azure Managed Redis       privatelink.redis.azure.net
 App Service / Functions   privatelink.azurewebsites.net
 Azure OpenAI / AI         privatelink.openai.azure.com, privatelink.cognitiveservices.azure.com`, note: 'Check Microsoft Learn’s “Private endpoint DNS zone values” page for your service and cloud; some services need more than one zone.' },
     { title: 'Troubleshooting from the workload', lang: 'bash', code: `# resolution as the app sees it (Container Apps)

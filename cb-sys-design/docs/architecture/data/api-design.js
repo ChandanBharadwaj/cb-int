@@ -547,7 +547,7 @@ rules:
     then:
       function: pattern
       functionOptions:
-        notMatch: "/(get|create|update|delete|do)[A-Za-z-]*"
+        notMatch: "/(get|create|update|delete|do)(-|[A-Z]|/|$)"   # not /documents
   errors-use-problem-details:
     description: 4xx/5xx responses must be application/problem+json (RFC 9457)
     severity: error

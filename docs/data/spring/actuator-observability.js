@@ -19,7 +19,7 @@ IA.register({
     steps: [
       { t: 'Add the starter', d: '<code>spring-boot-starter-actuator</code>. <code>/actuator/health</code> works immediately.', code: 'curl localhost:8080/actuator/health\n{"status":"UP"}', lang: 'bash' },
       { t: 'Expose only what you need', d: 'Pick endpoints explicitly, ideally on a separate management port.', code: 'management:\n  server:\n    port: 8081\n  endpoints:\n    web:\n      exposure:\n        include: health,info,prometheus', lang: 'yaml' },
-      { t: 'Point Kubernetes at the probe groups', d: '<code>/actuator/health/liveness</code> and <code>/actuator/health/readiness</code>. Boot enables them automatically on Kubernetes.' },
+      { t: 'Point Kubernetes at the probe groups', d: '<code>/actuator/health/liveness</code> and <code>/actuator/health/readiness</code>. Boot 3 enables them automatically on Kubernetes; Boot 4 enables them everywhere.' },
       { t: 'Scrape metrics and export traces', d: 'Add <code>micrometer-registry-prometheus</code> for metrics, and a tracing bridge plus exporter (e.g. OpenTelemetry + OTLP) for traces.' }
     ],
     terms: [
@@ -86,8 +86,8 @@ registry.summary("checkout.cart.value", "customerId", c.id()).record(total);`,
       cause: 'A distribution summary tagged with <code>customerId</code>: one set of time series per customer, held in the app and stored by Prometheus.',
       fix: 'Drop the tag and record per-customer detail in traces or logs. Add a guard filter so this can’t ship again.',
       fixCode: `@Bean
-MeterFilter denyCustomerTags() {
-  return MeterFilter.denyNameStartsWith("checkout.debug");
+MeterFilter dropCustomerTag() {
+  return MeterFilter.ignoreTags("customerId");      // removes the tag from every meter
 }
 @Bean
 MeterFilter capUriTags() {
@@ -143,7 +143,7 @@ class InventoryClient {
     { q: 'Write a custom health indicator. What should you watch out for?', a: '<p>Implement <code>HealthIndicator</code> (or extend <code>AbstractHealthIndicator</code>) as a bean named <code>fooHealthIndicator</code>, which shows up as <code>foo</code>. Return <code>Health.up().withDetail(…)</code> or <code>down(ex)</code>. Keep it fast and bounded by a timeout, avoid leaking secrets in details, and decide which group it belongs to. Expensive checks can be cached or made reactive.</p>', lvl: 'core' },
     { q: 'Timer, counter, gauge, distribution summary: when do you use each?', a: '<ul><li><b>Counter</b>: something that only goes up (orders placed, errors).</li><li><b>Timer</b>: latency and count of an operation; can publish histogram buckets for percentiles.</li><li><b>Gauge</b>: a current value sampled on read (queue size, pool active connections). Hold a strong reference to the observed object.</li><li><b>DistributionSummary</b>: distribution of non-time values (payload size, cart value).</li></ul><p>Prefer histograms (<code>percentiles-histogram</code>) over client-side percentiles, because they can be aggregated across instances.</p>', lvl: 'core' },
     { q: 'What is the Micrometer Observation API and why did Boot 3 adopt it?', a: '<p>An <code>Observation</code> wraps an operation once (start, stop, error, key-values), and registered handlers turn it into whatever you need: a timer metric, a span, a log line. Spring MVC/WebFlux, RestClient, WebClient, Spring Data, Kafka and others are instrumented this way, so metrics and traces stay consistent. Your own code can use <code>Observation.createNotStarted(name, registry).observe(() -&gt; …)</code> or <code>@Observed</code> (with an <code>ObservedAspect</code> bean).</p>', lvl: 'deep' },
-    { q: 'How do you set up distributed tracing in Boot 3?', a: '<ol><li>Add <code>spring-boot-starter-actuator</code>, a bridge (<code>micrometer-tracing-bridge-otel</code> or <code>-brave</code>) and an exporter (<code>opentelemetry-exporter-otlp</code> or Zipkin).</li><li>Set <code>management.otlp.tracing.endpoint</code> (or the Zipkin endpoint) and <code>management.tracing.sampling.probability</code>.</li><li>Build HTTP clients from the auto-configured builders so <code>traceparent</code> is propagated (W3C is the default format).</li><li>Logs get trace and span ids automatically in Boot 3.2+.</li><li>Propagate context across thread hops.</li></ol>', lvl: 'core' },
+    { q: 'How do you set up distributed tracing in Boot 3?', a: '<ol><li>Add <code>spring-boot-starter-actuator</code>, a bridge (<code>micrometer-tracing-bridge-otel</code> or <code>-brave</code>) and an exporter (<code>opentelemetry-exporter-otlp</code> or Zipkin).</li><li>Set <code>management.otlp.tracing.endpoint</code> (Boot 4: <code>management.opentelemetry.tracing.export.otlp.endpoint</code>; or the Zipkin endpoint) and <code>management.tracing.sampling.probability</code>.</li><li>Build HTTP clients from the auto-configured builders so <code>traceparent</code> is propagated (W3C is the default format).</li><li>Logs get trace and span ids automatically in Boot 3.2+.</li><li>Propagate context across thread hops.</li></ol>', lvl: 'core' },
     { q: 'How do you secure Actuator endpoints?', a: '<ul><li>Expose a minimal list; health and prometheus are often enough.</li><li>Serve them on <code>management.server.port</code>, reachable only inside the cluster.</li><li>With Spring Security, add a <code>SecurityFilterChain</code> matched by <code>EndpointRequest.toAnyEndpoint()</code>: permit health and scrape endpoints, require a role for the rest.</li><li>Keep <code>show-details</code> and <code>show-values</code> at <code>never</code> or <code>when-authorized</code>.</li><li>Treat <code>heapdump</code>, <code>env</code>, <code>loggers</code> and <code>shutdown</code> as admin operations.</li></ul>', lvl: 'core' },
     { q: 'Why is metric cardinality a production concern?', a: '<p>Every unique combination of tag values is a separate time series, kept in the app’s registry and stored and indexed by the backend. Unbounded tags (user ids, raw paths, exception messages) grow memory and cost without limit and slow queries. Keep tag values bounded, use URI templates, cap tags with a <code>MeterFilter</code>, and put high-cardinality detail in traces and logs, which are sampled and indexed differently.</p>', lvl: 'core' },
     { q: 'How do logs, metrics and traces connect during an incident?', a: '<p>A dashboard shows a latency spike on a timer (metric). Exemplars, or the time window, lead to slow traces. A trace shows which span is slow and gives a trace id. Searching logs by that trace id, which Boot 3.2+ puts in every line, shows the error. That chain only works if the same observation produces all three and context survives thread and service hops.</p>', lvl: 'deep' },
@@ -175,7 +175,7 @@ class InventoryClient {
   tracing:
     sampling:
       probability: 0.1
-  otlp:
+  otlp:                                 # Boot 4: management.opentelemetry.tracing.export.otlp.endpoint
     tracing:
       endpoint: http://otel-collector:4318/v1/traces` },
     { title: 'Custom metrics, observations and health', lang: 'java', code: `@Service

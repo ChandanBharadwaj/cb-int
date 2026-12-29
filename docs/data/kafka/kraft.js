@@ -10,7 +10,7 @@ IA.register({
     facts: [
       { v: '4.0', l: 'Kafka 4.0 (March 2025) removed ZooKeeper mode entirely. KRaft was production-ready in 3.3; ZooKeeper was deprecated in 3.5' },
       { v: '3.9', l: 'last bridge release: migrate ZooKeeper clusters to KRaft on 3.x (ideally 3.9), then upgrade to 4.x. 3.9 also added dynamic controller quorums (KIP-853)' },
-      { v: '⌊n/2⌋', l: 'controller failures a quorum of n voters tolerates: 3 → 1, 5 → 2' }
+      { v: '⌊(n−1)/2⌋', l: 'controller failures a quorum of n voters tolerates: 3 → 1, 5 → 2' }
     ]
   },
   intro: {
@@ -115,7 +115,11 @@ listeners=PLAINTEXT://b1:9092
 controller.listener.names=CONTROLLER
 controller.quorum.bootstrap.servers=c1:9093,c2:9093,c3:9093` },
     { title: 'Format and inspect the quorum', lang: 'bash', code: `CLUSTER_ID=$(kafka-storage.sh random-uuid)            # once per cluster, keep it
-kafka-storage.sh format -t "$CLUSTER_ID" -c controller.properties
+# controllers: same voter list on every one; each D is a kafka-storage.sh random-uuid you generate once
+kafka-storage.sh format -t "$CLUSTER_ID" -c controller.properties \\
+  --initial-controllers "1@c1:9093:$D1,2@c2:9093:$D2,3@c3:9093:$D3"    # single-node dev: --standalone
+# brokers
+kafka-storage.sh format -t "$CLUSTER_ID" -c broker.properties
 
 kafka-metadata-quorum.sh --bootstrap-controller c1:9093 describe --status
 kafka-metadata-quorum.sh --bootstrap-controller c1:9093 describe --replication

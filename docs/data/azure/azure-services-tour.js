@@ -18,7 +18,7 @@ IA.register({
     analogy: { icon: '🧰', title: 'A rented, fully-stocked workshop', text: 'You don’t build your own drill or saw; you pick tools off the wall. Compute is the workbench, storage the shelves, the database the filing cabinet, messaging the in-tray, networking the walls and doors, identity the key cards.' },
     steps: [
       { t: 'Compute: where code runs', d: 'Jar or container web app → <b>App Service</b> or <b>Container Apps</b>. Kubernetes skills and many services → <b>AKS</b>. Small event handlers → <b>Functions</b>. Full OS control → <b>VMs</b>. See <a href="compute-choice.html">Choosing compute</a>.' },
-      { t: 'Databases', d: 'Relational: <b>PostgreSQL Flexible Server</b> or <b>Azure SQL</b>. Global document/NoSQL: <b>Cosmos DB</b>. Cache: <b>Azure Cache for Redis</b>.' },
+      { t: 'Databases', d: 'Relational: <b>PostgreSQL Flexible Server</b> or <b>Azure SQL</b>. Global document/NoSQL: <b>Cosmos DB</b>. Cache: <b>Azure Managed Redis</b> (successor to Azure Cache for Redis).' },
       { t: 'Storage', d: 'Files and objects: <b>Blob Storage</b> in a storage account. Shared drives: <b>Azure Files</b>. VM disks: <b>Managed Disks</b>.' },
       { t: 'Messaging', d: 'Business commands and events with transactions: <b>Service Bus</b>. High-volume streams: <b>Event Hubs</b> (Kafka-compatible). Reactive notifications: <b>Event Grid</b>.' },
       { t: 'Networking and identity', d: '<b>VNets</b>, <b>NSGs</b> and private endpoints keep traffic private. <b>Entra ID</b> handles users and app identities; <b>Key Vault</b> holds secrets and certificates.' }

@@ -123,7 +123,7 @@ SD.register({
 
   calculator: {
     inputs: [
-      { id: 'viewers', label: 'Peak concurrent viewers', min: 100000, max: 60000000, value: 25000000, log: true },
+      { id: 'viewers', label: 'Peak concurrent viewers', min: 100000, max: 80000000, value: 25000000, log: true },
       { id: 'mbps', label: 'Average delivered bitrate', min: 0.3, max: 8, step: 0.1, value: 1.5, unit: 'Mbps' },
       { id: 'seg', label: 'Segment (or LL-HLS part) duration', min: 1, max: 10, value: 4, unit: 's' },
       { id: 'rungs', label: 'ABR ladder rungs', min: 3, max: 10, value: 6 },
@@ -317,7 +317,7 @@ SD.register({
   },
 
   realWorld: {
-    intro: 'Hotstar (now JioHotstar) has written the most about this problem. Later JioHotstar records of 50M+ appear only in unofficial blogs, so they are not used here.',
+    intro: 'Hotstar (now JioHotstar) has written the most about this problem. Its engineering posts date from the 25M era, so this page sizes for that peak. The record has since moved past 70M (see 2026 below).',
     timeline: [
       { when: 'After Jun 2017', who: 'Hotstar', title: 'T for Tsunami: the shape of the wave', text: 'Written after Hotstar beat its earlier record of <b>3M concurrent</b> viewers at the Champions Trophy (June 2017). The fleet had been sized for 7M, but not for the <b>tsunami</b> shape of viewers arriving all at once. The post also describes <b>progressive degradation</b>: bandwidth is hard-limited, so bitrates are stepped down as concurrency rises, and every panic scenario is tested before the event.', src: 2 },
       { when: 'Undated', who: 'Hotstar', title: '"Scaling is not an accident"', text: 'Written after 6+ months of preparing for the IPL. Hotstar rejected autoscaling for spikes because provisioning takes too long. It built <b>pessimistic traffic models</b> that produced <b>ladders</b>: server-farm sizes for each level of estimated concurrency. Clients add <b>jitter</b> to retries, and client-server calls were reviewed so the system could signal high load gracefully, or use <b>panic switches</b>.', src: 1 },
@@ -325,7 +325,8 @@ SD.register({
       { when: 'Jul 2019', who: 'Hotstar', title: '25.3M concurrent and the re:Invent talk', text: 'The India v New Zealand semi-final reached <b>25.3M</b>. At re:Invent (CMY302) Hotstar explained why AWS autoscaling groups failed them (insufficient capacity errors, one instance type per group, step-size limits). It described pre-warming before matches, scaling on request rate or platform concurrency, and its <b>Project HULK</b> load tests and chaos engineering on ~108K CPUs across 8 regions.', src: 4 },
       { when: '2019', who: 'Hotstar', title: 'Kubernetes and a custom scaler', text: 'Hotstar described static ladders stepped up or down "basis the amount of headroom left", a bet on Kubernetes for 2019, and a custom autoscaling engine that ran in shadow mode until there was enough data to trust it.', src: 3 },
       { when: '2019–20', who: 'Apple', title: 'Low-Latency HLS', text: 'LL-HLS adds <b>partial segments</b> (<code>EXT-X-PART</code>), <b>preload hints</b>, <b>blocking playlist reload</b> (<code>_HLS_msn</code>, <code>_HLS_part</code>) and <code>EXT-X-SERVER-CONTROL</code>. It keeps HTTP caching while cutting latency to a few seconds.', src: 5 },
-      { when: '2022', who: 'Twitch', title: 'Intelligest ingest routing', text: 'Twitch replaced static HAProxy routing from ingest PoPs to one origin with a media proxy plus a routing controller, so live streams can move to any origin that has transcoding capacity.', src: 6 }
+      { when: '2022', who: 'Twitch', title: 'Intelligest ingest routing', text: 'Twitch replaced static HAProxy routing from ingest PoPs to one origin with a media proxy plus a routing controller, so live streams can move to any origin that has transcoding capacity.', src: 6 },
+      { when: 'Mar 2026', who: 'ICC · JioHotstar', title: '65.2M, then 72.5M concurrent', text: 'The ICC reported a peak of <b>65.2 million</b> concurrent viewers for the India v England T20 World Cup semi-final, and <b>72.5 million</b> for the final days later. That is almost three times the 2019 peak used on this page. To size for it, set the calculator\'s viewers to 72.5M.', src: 8 }
     ],
     lessons: [
       'Separate <b>cacheable video</b> from the <b>uncacheable API</b>. Plan capacity for the API join wave.',
@@ -340,7 +341,9 @@ SD.register({
       { title: 'Scaling the Hotstar Platform for 50M', url: 'https://blog.hotstar.com/scaling-the-hotstar-platform-for-50m-a7f96a019add', pub: 'Hotstar Tech Blog, 2019' },
       { title: 'How Hotstar.com dealt with 25 million concurrent viewers (re:Invent 2019, CMY302)', url: 'https://dev.classmethod.jp/articles/reinvent-2019-cmy302/', pub: 'Classmethod session report, 2019' },
       { title: 'Enabling Low-Latency HTTP Live Streaming (HLS)', url: 'https://developer.apple.com/documentation/http-live-streaming/enabling-low-latency-http-live-streaming-hls', pub: 'Apple Developer docs' },
-      { title: 'Ingesting Live Video Streams at Global Scale', url: 'https://blog.twitch.com/en/2022/04/26/ingesting-live-video-streams-at-global-scale/', pub: 'Twitch Blog, 2022' }
+      { title: 'Ingesting Live Video Streams at Global Scale', url: 'https://blog.twitch.com/en/2022/04/26/ingesting-live-video-streams-at-global-scale/', pub: 'Twitch Blog, 2022' },
+      { title: 'ICC Men\'s T20 World Cup 2026 sets new global streaming record on JioHotstar during India–England semi-final', url: 'https://www.icc-cricket.com/media-releases/icc-men-s-t20-world-cup-2026-sets-new-global-streaming-record-on-jiohotstar-during-india-england-semi-final', pub: 'ICC media release, Mar 2026' },
+      { title: 'T20 World Cup smashed viewing figures: ICC', url: 'https://www.news24.com/sport/cricket/t20worldcup/t20-world-cup-smashed-viewing-figures-icc-20260323-0755', pub: 'News24, Mar 2026' }
     ]
   },
 

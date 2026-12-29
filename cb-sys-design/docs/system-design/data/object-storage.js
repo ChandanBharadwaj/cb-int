@@ -136,7 +136,7 @@ SD.register({
       { label: 'Expected disk failures per day', f: (v) => Math.ceil(v.data * (v.k + v.m) / v.k / (v.disk * 1e12 * 0.8)) * v.afr / 100 / 365 },
       { label: 'Repair reads per day (k per lost fragment)', fmt: 'bytes', f: (v) => Math.ceil(v.data * (v.k + v.m) / v.k / (v.disk * 1e12 * 0.8)) * v.afr / 100 / 365 * v.disk * 1e12 * 0.8 * v.k }
     ],
-    note: 'Erasure coding saves space but makes <b>repair k times more expensive</b>: rebuilding one lost fragment means reading k surviving ones. Replication (k = 1) just copies. A 2% annual failure rate is an <em>estimate</em>; real fleets vary by drive model and age. Notice that at 10 PB you replace a disk most days.'
+    note: 'Erasure coding saves space but makes <b>repair k times more expensive</b>: rebuilding one lost fragment means reading k surviving ones. Replication (k = 1) just copies. A 2% annual failure rate is an <em>estimate</em>; real fleets vary by drive model and age. Notice how scale changes the job: at 10 PB a disk fails about once in three weeks, at 1 EB about five fail every day.'
   },
 
   api: [

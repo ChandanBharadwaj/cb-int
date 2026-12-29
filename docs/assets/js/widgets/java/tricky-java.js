@@ -498,7 +498,7 @@ public class Main {
   }
   function reset() {
     gen++; stopTimer(); started = false; answered = false; i = 0; score = 0; misses = [];
-    const pool = Q.filter((q) => mod === 'All' || q.m === mod); deck = shuffle(pool).slice(0, count);
+    const pool = Q.filter((q) => mod === 'All' || q.m === mod); deck = shuffle(pool).slice(0, count).map(IA.mixOptions);
     bPlay.textContent = '▶ Start'; bStep.textContent = 'Skip ›'; bStep.disabled = true; card.innerHTML = '';
     const nRun = deck.filter((q) => q.run).length;
     card.append(el('p', { html: `<b>${deck.length}</b> question${deck.length === 1 ? '' : 's'} (${mod === 'All' ? 'whole Java track' : esc(mod)}), <b>${secs} s</b> each. ${nRun} are complete programs whose output is fixed on JDK 21. Predict the answer in your head, as in an interview.`, style: { margin: 0 } }));

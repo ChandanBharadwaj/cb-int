@@ -11,15 +11,15 @@ IA.register({
     facts: [
       { v: '16,384', l: 'hash slots in a Redis cluster: slot = CRC16(key) mod 16384, or of the <code>{hash tag}</code> part when there is one' },
       { v: 'volatile-lru', l: 'the default <code>maxmemory-policy</code> on Azure Cache for Redis: least recently used, among keys that have an expiry' },
-      { v: '6380', l: 'TLS port on Azure Cache for Redis (the non-TLS port 6379 is disabled by default); Azure Managed Redis uses port 10000' }
+      { v: '6380', l: 'TLS port on Azure Cache for Redis (the non-TLS port 6379 is disabled by default); Azure Managed Redis uses port 10000 with TLS on by default' }
     ]
   },
   intro: {
-    what: '<b>Redis</b> keeps data in RAM, so reads and writes take well under a millisecond inside the server. Azure offers it as a managed service: <b>Azure Cache for Redis</b> (Basic, Standard, Premium, and Enterprise tiers), and the newer <b>Azure Managed Redis</b>, built on Redis Enterprise, which Microsoft positions as its successor. Microsoft has announced retirement timelines for the older tiers, so check the current dates on Microsoft Learn before starting something new. Spring apps mostly use Redis as a <b>cache</b> in front of a database, for <b>sessions</b>, and for <b>rate limits</b> or locks.',
+    what: '<b>Redis</b> keeps data in RAM, so reads and writes take well under a millisecond inside the server. Azure’s current managed service is <b>Azure Managed Redis</b>, built on Redis Enterprise. Its predecessor, <b>Azure Cache for Redis</b>, is being retired: since 1 October 2026 nobody can create new Basic, Standard or Premium caches, and existing ones stop on 30 September 2028 (Enterprise tiers: end of March 2027). You will still meet it in existing systems and in interviews, so this page covers both. Spring apps mostly use Redis as a <b>cache</b> in front of a database, for <b>sessions</b>, and for <b>rate limits</b> or locks.',
     analogy: { icon: '🗒️', title: 'Sticky notes on the monitor', text: 'Looking a number up in the filing cabinet (the database) takes a walk. So you write the answer on a sticky note on your monitor (the cache), with a date after which you won’t trust it (TTL). When the monitor is full, you peel off the note you haven’t looked at for longest (LRU). If someone changes the number in the cabinet, you tear up the note so the next look goes back to the cabinet.' },
     steps: [
-      { t: 'Create a cache with the right tier', d: 'Basic for dev only (one node, no SLA). Standard or higher for production, so there is a replica.', lang: 'bash', code: 'az redis create -g rg-shop-prod -n redis-catalog -l westeurope \\\n  --sku Standard --vm-size C1 --minimum-tls-version 1.2' },
-      { t: 'Connect over TLS with Entra, not an access key', d: 'Spring Cloud Azure adds the token handling to Lettuce.', lang: 'yaml', code: 'spring:\n  data:\n    redis:\n      host: redis-catalog.redis.cache.windows.net\n      port: 6380\n      ssl.enabled: true\n      azure.passwordless-enabled: true' },
+      { t: 'Create a cache with the right tier', d: 'New caches are Azure Managed Redis. Keep high availability on (the default) for production, so there is a replica. On an existing Azure Cache for Redis, that means Standard or higher; Basic is one node with no SLA.', lang: 'bash', code: 'az redisenterprise create -g rg-shop-prod --cluster-name redis-catalog -l westeurope \\\n  --sku Balanced_B5 --minimum-tls-version 1.2 --eviction-policy AllKeysLRU' },
+      { t: 'Connect over TLS with Entra, not an access key', d: 'Spring Cloud Azure adds the token handling to Lettuce.', lang: 'yaml', code: 'spring:\n  data:\n    redis:\n      host: redis-catalog.westeurope.redis.azure.net\n      port: 10000   # Azure Cache for Redis: NAME.redis.cache.windows.net, 6380\n      ssl.enabled: true\n      azure.passwordless-enabled: true' },
       { t: 'Turn on Spring’s cache abstraction', d: '<code>@EnableCaching</code>, a <code>RedisCacheManager</code> with a TTL, and <code>@Cacheable</code> on the read.' },
       { t: 'Evict on write', d: 'Update the database, then <code>@CacheEvict</code> the key. Deleting is safer than writing the new value into the cache.' }
     ],
@@ -94,12 +94,12 @@ logging.level.io.lettuce.core.cluster=DEBUG`,
     { kind: 'scenario', q: 'A Spring service treats a Redis timeout as a failed request and returns 500. During a cache failover, what is better?', options: ['Keep returning 500', 'Treat cache errors as misses: log, skip the cache and read the database, with a short timeout and a circuit breaker', 'Retry the cache forever', 'Disable TLS for speed'], answer: 1, explain: 'A cache should degrade to “slower”, not to “down”. A <code>CacheErrorHandler</code> can log and fall through, while a circuit breaker stops the database being flooded if the cache is out for long.' }
   ],
   interview: [
-    { q: 'Compare the Azure Cache for Redis tiers and Azure Managed Redis.', a: '<ul><li><b>Basic</b>: one node, no SLA; dev and test only.</li><li><b>Standard</b>: primary + replica with automatic failover.</li><li><b>Premium</b>: adds clustering, persistence (RDB/AOF), VNet injection, passive geo-replication and zone redundancy.</li><li><b>Enterprise / Enterprise Flash</b>: Redis Enterprise with modules and active geo-replication.</li><li><b>Azure Managed Redis</b>: the Redis Enterprise-based successor, with memory-, compute- and flash-optimised options.</li></ul><p>Microsoft has announced retirement timelines for the older offerings, so for new work check Azure Managed Redis first.</p>', lvl: 'core' },
+    { q: 'Compare the Azure Cache for Redis tiers and Azure Managed Redis.', a: '<ul><li><b>Basic</b>: one node, no SLA; dev and test only.</li><li><b>Standard</b>: primary + replica with automatic failover.</li><li><b>Premium</b>: adds clustering, persistence (RDB/AOF), VNet injection, passive geo-replication and zone redundancy.</li><li><b>Enterprise / Enterprise Flash</b>: Redis Enterprise with modules and active geo-replication.</li><li><b>Azure Managed Redis</b>: the Redis Enterprise-based successor, with memory-optimised, balanced, compute-optimised and flash-optimised options.</li></ul><p>For new work the answer is Azure Managed Redis. The older tiers can no longer be created (since 1 October 2026); Enterprise retires at the end of March 2027, and Basic, Standard and Premium on 30 September 2028, so existing caches need a migration plan.</p>', lvl: 'core' },
     { q: 'Explain cache-aside and its consistency risks.', a: '<p>Read: get from the cache; on a miss load from the database and <code>SET</code> with a TTL. Write: update the database, then delete the key. Risks: a stale read between commit and delete, a race where a slow reader re-caches an old value just after the delete, and a stampede on expiry. TTLs bound the staleness. For stricter needs, use delayed double delete or versioned values, or keep that data out of the cache.</p>', lvl: 'core' },
     { q: 'Walk through the eviction policies.', a: '<p><code>noeviction</code> (writes fail when full), <code>allkeys-lru</code> / <code>allkeys-lfu</code> (any key), <code>volatile-lru</code> / <code>volatile-lfu</code> / <code>volatile-ttl</code> (only keys with an expiry), and <code>allkeys-random</code> / <code>volatile-random</code>. LRU and LFU are approximated by sampling. For a pure cache, <code>allkeys-lru</code> or <code>allkeys-lfu</code> is usually right. For mixed cache and session data, keep <code>volatile-lru</code> and make sure cache keys have TTLs.</p>', lvl: 'core' },
     { q: 'How does Redis clustering distribute keys, and what does it mean for application code?', a: '<p>The key space is split into 16,384 slots: CRC16 of the key (or of its hash tag) mod 16384. Each shard owns a range of slots and has its own replica. Clients follow <code>MOVED</code> and <code>ASK</code> redirects and cache the slot map. Multi-key commands, transactions and Lua scripts must stay in one slot, so you design keys with hash tags. Scaling out moves slots between shards online.</p>', lvl: 'deep' },
     { q: 'How do you configure Spring Boot caching with Redis properly?', a: '<p><code>@EnableCaching</code>, a <code>RedisCacheManager</code> with <code>entryTtl</code> per cache, a JSON serializer (<code>GenericJackson2JsonRedisSerializer</code>) instead of JDK serialization, and a key prefix per app and version, so a deploy with a changed DTO doesn’t read incompatible entries. Use <code>@Cacheable</code> for reads, <code>@CacheEvict</code> on writes, and a <code>CacheErrorHandler</code> that logs and falls through.</p>', fu: 'Why not JDK serialization? (It is tied to class versions, is larger, and deserializing untrusted bytes is a security risk.)', lvl: 'core' },
-    { q: 'How do you secure Azure Cache for Redis?', a: '<p>Use TLS only (port 6380), Entra authentication with data access policies instead of access keys (then disable access-key auth), a private endpoint with <code>privatelink.redis.cache.windows.net</code>, and public network access disabled. Rotate access keys if any remain, and keep them in <a href="key-vault.html">Key Vault</a>, not in app settings.</p>', lvl: 'core' },
+    { q: 'How do you secure Redis on Azure?', a: '<p>Use TLS only (port 10000 on Azure Managed Redis, 6380 on Azure Cache for Redis), Entra authentication with data access policies instead of access keys (new Managed Redis databases have keys disabled by default; disable them on older caches), a private endpoint with its private DNS zone (<code>privatelink.redis.azure.net</code>, or <code>privatelink.redis.cache.windows.net</code> for the older service), and public network access disabled. Rotate access keys if any remain, and keep them in <a href="key-vault.html">Key Vault</a>, not in app settings.</p>', lvl: 'core' },
     { q: 'What would you store in Redis besides a cache?', a: '<p>HTTP sessions (Spring Session Data Redis), rate-limit counters (<code>INCR</code> + <code>EXPIRE</code>), short distributed locks with a TTL, leaderboards (sorted sets), idempotency keys, and for AI apps semantic-cache entries or short-term conversation memory. Not the system of record: persistence options exist, but Redis is designed to lose data on failover edge cases.</p>', lvl: 'core' },
     { q: 'What happens to clients during a failover or patch?', a: '<p>The replica is promoted and connections to the old primary drop. In a cluster the slot map changes. Clients must reconnect and refresh their topology. Writes acknowledged by the primary but not yet replicated can be lost, because replication is asynchronous. Plan with short timeouts, retries, topology refresh and a maintenance window, and fall back to the database when the cache is unavailable.</p>', lvl: 'deep' },
     { q: 'How would you build a semantic cache for LLM calls on Redis?', a: '<p>Embed the normalised prompt, then search a vector index in Redis (RediSearch, available with Azure Managed Redis or the Enterprise tiers) for a cached prompt above a similarity threshold, and return its answer on a hit. Include the model, system prompt version and tool context in the key, so changes invalidate the cache. Set TTLs, and never cache user-specific answers across users.</p>', lvl: 'deep' }
@@ -150,8 +150,8 @@ class CacheErrors implements CachingConfigurer {
 spring:
   data:
     redis:
-      host: redis-catalog.redis.cache.windows.net
-      port: 6380
+      host: redis-catalog.westeurope.redis.azure.net
+      port: 10000                      # 6380 on Azure Cache for Redis
       ssl:
         enabled: true
       timeout: 500ms
@@ -161,17 +161,19 @@ spring:
     azure:
       credential:
         managed-identity-enabled: true
-        client-id: \${AZURE_CLIENT_ID}`, note: 'The identity needs a Redis <b>data access policy</b> assignment (for example “Data Contributor”) on the cache; Azure RBAC roles on the resource alone are not enough.' },
-    { title: 'CLI: create, configure, inspect', lang: 'bash', code: `az redis create -g rg-shop-prod -n redis-catalog -l westeurope \\
-  --sku Premium --vm-size P1 --shard-count 3 --zones 1 2 3 \\
-  --minimum-tls-version 1.2 --redis-configuration '{"maxmemory-policy":"allkeys-lru"}'
+        client-id: \${AZURE_CLIENT_ID}`, note: 'The identity needs a Redis <b>data access policy</b> assignment on the database (<code>default</code> on Managed Redis, for example “Data Contributor” on Azure Cache for Redis); Azure RBAC roles on the resource alone are not enough.' },
+    { title: 'CLI: create, configure, inspect', lang: 'bash', code: `# Azure Managed Redis (needs the redisenterprise CLI extension)
+az redisenterprise create -g rg-shop-prod --cluster-name redis-catalog -l westeurope \\
+  --sku Balanced_B5 --minimum-tls-version 1.2 \\
+  --clustering-policy OSSCluster --eviction-policy AllKeysLRU --port 10000
 
 # Entra access for the app's managed identity
-az redis access-policy-assignment create -g rg-shop-prod -n redis-catalog \\
-  --access-policy-name "Data Contributor" --object-id $APP_PRINCIPAL_ID \\
-  --object-id-alias catalog-api --policy-assignment-name catalog-api
+az redisenterprise database access-policy-assignment create -g rg-shop-prod \\
+  --cluster-name redis-catalog --database-name default \\
+  --access-policy-assignment-name catalog-api \\
+  --access-policy-name default --object-id $APP_PRINCIPAL_ID
 
 # in redis-cli: SCAN, never KEYS
-redis-cli --tls -h redis-catalog.redis.cache.windows.net -p 6380 --scan --pattern 'catalog:v3:*' | head` }
+redis-cli --tls -h redis-catalog.westeurope.redis.azure.net -p 10000 --scan --pattern 'catalog:v3:*' | head` }
   ]
 });

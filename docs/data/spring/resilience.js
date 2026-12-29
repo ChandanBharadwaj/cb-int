@@ -48,7 +48,7 @@ IA.register({
 public Stock stock(String sku) { … }
 private Stock fallback(Throwable t) { … }   // NoSuchMethodException at call time`, why: 'The fallback must have the same parameters as the original method plus one trailing exception parameter, and a compatible return type. A mismatch is found only when the fallback is needed.', fix: '<code>Stock fallback(String sku, Throwable t)</code>. Narrower exception types are allowed and the closest match wins. Test the fallback by forcing the breaker open (<code>circuitBreaker.transitionToForcedOpenState()</code>).' },
     { trap: 'Annotations that silently do nothing', why: 'Resilience4j annotations are applied by aspects. Without <code>spring-boot-starter-aop</code> on the classpath, or on self-invoked or private methods, nothing intercepts the call. See <a href="aop-proxies.html">AOP &amp; proxies</a>.', fix: 'Add the AOP starter (Boot 4: <code>spring-boot-starter-aspectj</code>), call the method from another bean, and assert in a test that <code>CircuitBreakerRegistry</code> has the instance and that its metrics change.' },
-    { trap: '<code>@TimeLimiter</code> on a synchronous method', why: 'The time limiter only applies to methods returning <code>CompletableFuture</code> (or reactive types). On a blocking method it has nothing to time out, and the annotation doesn’t make the call async.', fix: 'For blocking calls, use the HTTP client’s read timeout. Use <code>@TimeLimiter</code> together with <code>@Bulkhead(type = THREADPOOL)</code> or an async method that returns <code>CompletableFuture</code>.' },
+    { trap: '<code>@TimeLimiter</code> on a synchronous method', why: 'The time limiter only supports methods returning <code>CompletableFuture</code>/<code>CompletionStage</code> (or reactive types). On a blocking method every call fails with <code>IllegalReturnTypeException</code>; the annotation doesn’t make the call async.', fix: 'For blocking calls, use the HTTP client’s read timeout. Use <code>@TimeLimiter</code> together with <code>@Bulkhead(type = THREADPOOL)</code> or an async method that returns <code>CompletableFuture</code>.' },
     { trap: 'Retrying non-idempotent operations', code: `@Retry(name = "payments")
 public Receipt charge(Card c, Money m) { return gateway.charge(c, m); }  // timed out after the charge happened`, why: 'A timeout doesn’t mean the remote side didn’t act. Retrying a charge can charge twice.', fix: 'Retry only idempotent calls, or make them idempotent with an idempotency key the server deduplicates on. Retry on connection errors (request never sent) rather than read timeouts.' },
     { trap: 'Fixed back-off retries in lockstep', why: 'When a dependency fails, all clients fail at the same moment and retry after exactly the same wait, producing waves of load that can keep it down.', fix: 'Use exponential back-off with jitter (<code>enable-exponential-backoff</code> and <code>enable-randomized-wait</code>, or <code>IntervalFunction.ofExponentialRandomBackoff</code>) and cap total retry time.' }
@@ -139,8 +139,8 @@ class InventoryGateway {
   private final StockCache cache;
   InventoryGateway(RestClient inventoryClient, StockCache cache) { this.client = inventoryClient; this.cache = cache; }
 
-  @CircuitBreaker(name = "inventory", fallbackMethod = "fromCache")
-  @Retry(name = "inventory")
+  @Retry(name = "inventory", fallbackMethod = "fromCache")   // on the outermost aspect: runs after the last attempt
+  @CircuitBreaker(name = "inventory")                 // a fallback here would hide the failure from @Retry
   @Bulkhead(name = "inventory")                       // semaphore by default
   public Stock stock(String sku) {
     Stock s = client.get().uri("/stock/{sku}", sku).retrieve().body(Stock.class);
@@ -154,7 +154,7 @@ class InventoryGateway {
   Stock fromCache(String sku, Exception e) {                     // any other failure
     return cache.get(sku).map(Stock::stale).orElseThrow(() -> new InventoryUnavailable(sku, e));
   }
-}` , note: 'Needs <code>io.github.resilience4j:resilience4j-spring-boot3</code> and <code>spring-boot-starter-aop</code>.' },
+}` , note: 'Needs <code>io.github.resilience4j:resilience4j-spring-boot3</code> and <code>spring-boot-starter-aop</code> (Boot 4: <code>resilience4j-spring-boot4</code> and <code>spring-boot-starter-aspectj</code>).' },
     { title: 'application.yml', lang: 'yaml', code: `resilience4j:
   circuitbreaker:
     configs:
@@ -186,7 +186,7 @@ class InventoryGateway {
     instances:
       inventory: { max-concurrent-calls: 30, max-wait-duration: 10ms }
 
-spring.http.client:                         # Boot 3.4+: timeouts for auto-configured clients
+spring.http.client:                         # Boot 3.4/3.5 (Boot 4: spring.http.clients)
   connect-timeout: 1s
   read-timeout: 2s` },
     { title: 'Functional API (no annotations)', lang: 'java', code: `CircuitBreaker cb = registry.circuitBreaker("inventory");

@@ -416,7 +416,7 @@ SD.register({
       ['Invariant enforcement', '<b>Constraint</b> (unique, exclusion, check)', '<b>Application check</b> inside a transaction', 'Always prefer a constraint when the rule fits one; it holds at every level'],
       ['One snapshot or one per statement', '<b>Repeatable Read (snapshot isolation)</b>: stable reads for reports, first-updater-wins', '<b>Read Committed</b>: each statement sees latest commits', 'Snapshot isolation for consistent multi-query reads; remember it still allows write skew'],
       ['Read routing', '<b>Primary</b>: linearizable for single rows, more primary load', '<b>Replica</b>: scales reads, stale by the lag', 'Replicas for browse and reports; primary, or wait until the replica has caught up, for read-after-write'],
-      ['Distributed store', '<b>Strict serializable</b> (Spanner, CockroachDB)', '<b>Eventual + session guarantees</b> (Dynamo-style)', 'Strict for money and identity; eventual for feeds, counters, carts with merge']
+      ['Distributed store', '<b>Strict serializable</b> (Spanner); CockroachDB is serializable, slightly weaker on real-time order', '<b>Eventual + session guarantees</b> (Dynamo-style)', 'Strict for money and identity; eventual for feeds, counters, carts with merge']
     ]
   },
   failures: [

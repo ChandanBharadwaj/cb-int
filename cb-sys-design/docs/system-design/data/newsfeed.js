@@ -113,7 +113,7 @@ SD.register({
     nonFunctional: [
       'Timeline read p99 ≲ 100–200 ms',
       'New post visible to most followers within seconds',
-      'Reads ≫ writes (≈ 50–100 : 1)',
+      'Reads ≫ writes (≈ 10–100 : 1)',
       'Eventual consistency is acceptable for feeds',
       'Posts themselves are durable; timelines are rebuildable',
       'Survive the loss of a cache node with no user-visible outage'
@@ -444,7 +444,7 @@ LIMIT 20;`
 def home_page(redis, user_id, celeb_ids, cursor=None, limit=20):
     """Merge the pushed timeline with pulled celebrity timelines."""
     def ids(key):
-        raw = redis.lrange(key, 0, 199)            # newest first
+        raw = redis.lrange(key, 0, 799)            # newest first; whole capped list, so paging works
         return [int(x) for x in raw if cursor is None or int(x) < cursor]
 
     streams = [ids(f"tl:{user_id}")]

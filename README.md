@@ -15,6 +15,9 @@ One repo and one GitHub Pages site for every track. Visual, interactive guides f
 
 Each track folder has its own README with its details.
 
+## Study plan
+`home/study-plan.html` is one ordered path through the site, with what to leave for later and what to skip. It is generated: edit the lists in `tools/site/gen_study_plan.py` and run it.
+
 ## Global navigation and search
 Every page of the deployed site has a small floating pill in the bottom-right corner:
 - **⌂ All tracks** goes back to the landing page.
@@ -26,7 +29,7 @@ The widget renders inside a Shadow DOM, so it can't change any track's CSS. It i
 
 ## Install as an app (offline)
 The deployed site is a PWA. On Android Chrome use **⋮ → Install app**; on iPhone Safari use **Share → Add to Home Screen**.
-On the first visit, `sw.js` (a service worker) downloads every file of every track (about 45 MB) so the whole site works with no network. A `↓ %` badge in the pill shows progress, and a message appears when it's done.
+On the first visit, `sw.js` (a service worker) downloads every file of every track (about 80 MB) so the whole site works with no network. A `↓ %` badge in the pill shows progress, and a message appears when it's done.
 After each deploy, only the files that changed are downloaded again.
 **⟳ Refresh** in the pill is a hard refresh: it deletes the saved copy and downloads the latest site. It does nothing while you're offline, so you never lose the saved copy.
 `tools/site/build.cjs` writes the file list into `sw.js` and adds the manifest tags to each page. The source is `home/sw.js`, `home/manifest.webmanifest` and `home/site/icons/`.

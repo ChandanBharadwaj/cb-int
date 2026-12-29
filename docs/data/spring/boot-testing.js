@@ -68,7 +68,7 @@ IA.register({
       diagnoseLang: 'yaml',
       cause: '11 different context keys (different mocks, profiles and inline properties), each kept alive in the cache with a Hikari pool of 10 connections. 11 × 10 = 110, more than Postgres’s default <code>max_connections = 100</code>.',
       fix: 'Unify configuration into one base class, so the suite builds 1–2 contexts. As a safety net, shrink the pool in tests and cap the cache.',
-      fixCode: `# src/test/resources/application-test.yml\nspring:\n  datasource:\n    hikari:\n      maximum-pool-size: 4\n      minimum-idle: 1\n# junit-platform.properties or -D: spring.test.context.cache.maxSize=8`,
+      fixCode: `# src/test/resources/application-test.yml\nspring:\n  datasource:\n    hikari:\n      maximum-pool-size: 4\n      minimum-idle: 1\n# JVM system property (surefire/Gradle test config) or src/test/resources/spring.properties:\n# spring.test.context.cache.maxSize=8`,
       fixLang: 'yaml' },
     { title: 'Second test class fails with “Connection refused” to a Testcontainers port',
       symptom: 'Each IT class passes on its own. Run together, the first class passes and the rest fail with <code>Connection to localhost:55021 refused</code>.',

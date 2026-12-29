@@ -518,7 +518,7 @@ public record ShuffleSharder(int workers, int shardSize, String salt) {
     }
 }
 // new ShuffleSharder(8, 2, "v1").shardFor("tenant-42") -> e.g. [3, 6]`,
-      note: 'SplittableRandom\'s algorithm is specified, so the same seed gives the same shard on every JVM. Changing the salt or n reshuffles everyone; to add workers without mass movement, store assignments or use rendezvous hashing per slot.'
+      note: 'The same seed gives the same shard every time on one Java version. The Javadoc fixes the exact algorithm for <code>java.util.Random</code> but not for <code>SplittableRandom</code>, so store the assignments (or use your own hash) if they must survive a JDK upgrade. Changing the salt or n reshuffles everyone; to add workers without mass movement, store assignments or use rendezvous hashing per slot.'
     },
     {
       title: 'Postgres: MTTD, MTTA, MTTR per service per quarter', lang: 'sql',

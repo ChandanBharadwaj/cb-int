@@ -132,8 +132,8 @@ SD.register({
     outputs: [
       { label: 'Read and write sets overlap? (R + W > N)', fmt: 'raw', f: (v) => { const n = v.n, w = Math.min(v.w, n), r = Math.min(v.r, n); return r + w > n ? 'yes: ' + (r + w) + ' > ' + n : 'no: ' + (r + w) + ' ≤ ' + n + ' (stale reads possible)'; } },
       { label: 'Nodes that can fail, writes still succeed', fmt: 'raw', f: (v) => Math.max(0, v.n - Math.min(v.w, v.n)) },
-      { label: 'Write availability (≥ W of N up)', fmt: 'pct', f: (v) => rmAtLeast(v.n, Math.min(v.w, v.n), 1 - v.p / 100) },
-      { label: 'Read availability (≥ R of N up)', fmt: 'pct', f: (v) => rmAtLeast(v.n, Math.min(v.r, v.n), 1 - v.p / 100) },
+      { label: 'Write availability (≥ W of N up)', f: (v) => (rmAtLeast(v.n, Math.min(v.w, v.n), 1 - v.p / 100) * 100).toFixed(3) + '%' },
+      { label: 'Read availability (≥ R of N up)', f: (v) => (rmAtLeast(v.n, Math.min(v.r, v.n), 1 - v.p / 100) * 100).toFixed(3) + '%' },
       { label: 'Writes exposed if an async leader dies', fmt: 'num', f: (v) => Math.round(v.wps * v.lag / 1000) },
       { label: 'Write fan-out (copies sent per second)', fmt: 'num', f: (v) => v.wps * v.n }
     ],

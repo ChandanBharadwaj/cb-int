@@ -49,7 +49,7 @@ import java.util.regex.Pattern;
                           fail over, or dead-letter. runDue() does the same on the caller's thread for tests.
    - FixedWindowLimiter   per-user caps (marketing per channel per day) and per-channel throughput (SMS per second).
    - Clock                injected time: SystemClock (monotonic, epoch-based) or FakeClock.
-   Run: java -ea NotificationService.java */
+   Run: javac -d out NotificationService.java && java -ea -cp out NotificationService */
 
 /* ============================== time ============================== */
 interface Clock { long millis(); }

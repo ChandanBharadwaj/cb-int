@@ -170,16 +170,16 @@ RUN uv sync --locked --no-dev --no-editable` },
     { title: 'Cron job: <code>ModuleNotFoundError</code>, but it works in my shell',
       symptom: 'A nightly export script failed every night with <code>No module named \'psycopg\'</code>. Run by hand over SSH, it worked.',
       diagnose: `# in the crontab, log which interpreter actually runs
-* 2 * * * python3 -c "import sys; print(sys.executable, sys.prefix)" >> /tmp/which.log
+0 2 * * * python3 -c "import sys; print(sys.executable, sys.prefix)" >> /tmp/which.log
 
 # /usr/bin/python3 /usr          <- cron
 # /opt/export/.venv/bin/python /opt/export/.venv   <- interactive shell`,
       lang: 'bash',
       cause: 'The interactive shell activated the venv in <code>.bashrc</code>. Cron runs with a minimal <code>PATH</code> and no activation. So <code>python3</code> was the system interpreter, whose <code>site-packages</code> lacked the dependency.',
       fix: 'Activation only edits <code>PATH</code>. Call the venv’s interpreter, or its console script, by absolute path. Nothing else is needed.',
-      fixCode: `2 * * * * /opt/export/.venv/bin/python -m export_job --since yesterday
+      fixCode: `0 2 * * * /opt/export/.venv/bin/python -m export_job --since yesterday
 # or the entry point installed by [project.scripts]:
-2 * * * * /opt/export/.venv/bin/export-job --since yesterday` },
+0 2 * * * /opt/export/.venv/bin/export-job --since yesterday` },
     { title: 'Image build fails only in CI: “Failed to build wheel for …”',
       symptom: 'The team moved its base image to Alpine Linux to save space. Builds started taking 15 minutes, then failed while compiling a dependency from source.',
       diagnose: `$ pip install -v orders-svc

@@ -47,7 +47,7 @@ import java.util.concurrent.locks.ReentrantLock;
    - JobListener      observer of job events (started, succeeded, retry, dead, cancelled ...).
    - JobStore         where job records go after every change; recover() rebuilds a scheduler from it.
    - Clock            injected time: SystemClock (monotonic, epoch-based) or FakeClock.
-   Run: java -ea TaskScheduler.java */
+   Run: javac -d out TaskScheduler.java && java -ea -cp out TaskScheduler */
 
 /* ============================== time ============================== */
 interface Clock { long millis(); }

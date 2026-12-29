@@ -451,11 +451,15 @@ ALTER TABLE orders ADD COLUMN IF NOT EXISTS customer_id bigint;
 -- (PG 11+: a constant DEFAULT would also avoid a rewrite)
 
 -- 2. Index without blocking writes (takes SHARE UPDATE EXCLUSIVE)
-SET statement_timeout = 0;        -- may run for a long time; lock_timeout still applies
+SET statement_timeout = 0;        -- may run for a long time
+SET lock_timeout = 0;             -- it waits for older transactions to end, but blocks no
+                                  -- reads or writes meanwhile; a timeout here would leave
+                                  -- an INVALID index that IF NOT EXISTS skips on a retry
 CREATE INDEX CONCURRENTLY IF NOT EXISTS orders_customer_id_idx
   ON orders (customer_id);
 
 -- 3. Constraints enforced for new rows only; no full scan under a strong lock
+SET lock_timeout = '2s';
 SET statement_timeout = '15s';
 ALTER TABLE orders
   ADD CONSTRAINT orders_customer_fk FOREIGN KEY (customer_id)
@@ -472,9 +476,9 @@ ALTER TABLE orders VALIDATE CONSTRAINT orders_customer_nn;
 ALTER TABLE orders ALTER COLUMN customer_id SET NOT NULL;
 ALTER TABLE orders DROP CONSTRAINT orders_customer_nn;
 
--- If a CONCURRENTLY build failed, it leaves an INVALID index:
+-- If a CONCURRENTLY build failed, it leaves an INVALID index. Drop it before a retry:
 -- SELECT indexrelid::regclass FROM pg_index WHERE NOT indisvalid;`,
-        note: 'The migration runner should retry a statement that fails with <code>lock_not_available</code> (SQLSTATE 55P03) after a short backoff. The FK check during VALIDATE takes ROW SHARE on <code>customers</code>, which is also weak.'
+        note: 'The migration runner should retry a statement that fails with <code>lock_not_available</code> (SQLSTATE 55P03) after a short backoff. The index build is the exception: check <code>indisvalid</code> and drop a failed index first. The FK check during VALIDATE takes ROW SHARE on <code>customers</code>, which is also weak.'
       },
       {
         title: 'Postgres: per-tenant backfill PROCEDURE with COMMIT per batch and a checkpoint', lang: 'sql',

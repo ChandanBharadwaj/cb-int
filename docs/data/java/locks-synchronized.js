@@ -84,7 +84,7 @@ try {
       fixCode: `private final ConcurrentHashMap<String, Product> cache = new ConcurrentHashMap<>();
 
 Product get(String sku) {
-    return cache.computeIfAbsent(sku, repo::load);   // reads are plain volatile loads
+    return cache.computeIfAbsent(sku, repo::load);   // a hit is usually lock-free
 }` },
     { title: 'The nightly invoice job ran three times',
       symptom: 'Customers received three identical invoices. The job’s method is <code>synchronized</code>, and also guarded by a static <code>ReentrantLock</code>.',

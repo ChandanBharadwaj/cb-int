@@ -10,7 +10,7 @@ IA.register({
     facts: [
       { v: '8192 B', l: 'default block size, fixed at compile time. At most 291 tuples fit on one heap page' },
       { v: '23 B + align', l: 'tuple header (padded to 24) plus 4 B per line pointer. A narrow row costs ~30 bytes of overhead' },
-      { v: '~2 KB', l: 'the TOAST threshold. Wider tuples get large values compressed (pglz, or lz4 in PG14+) and/or stored out of line' }
+      { v: '~2 KB', l: 'the TOAST threshold. Wider tuples get large values compressed (pglz, or lz4 since PG14; lz4 is the default from PG19) and/or stored out of line' }
     ]
   },
   intro: {
@@ -80,7 +80,7 @@ CREATE TABLE good (b int8, d int8, a int2, c int2);
 INSERT INTO bad VALUES (1, 2, 3, 4);
 INSERT INTO good VALUES (2, 4, 1, 3);
 SELECT 'bad' AS t, pg_column_size(bad.*) FROM bad
-UNION ALL SELECT 'good', pg_column_size(good.*) FROM good;`, note: 'An int8 must start on an 8-byte boundary, so each int2 placed before one wastes 6 bytes. Same data, 56 vs 44 bytes per row, header included. On a billion rows that is 12 GB.' },
+UNION ALL SELECT 'good', pg_column_size(good.*) FROM good;`, note: 'An int8 must start on an 8-byte boundary, so each int2 placed before one wastes 6 bytes. Same data, 56 vs 44 bytes per row, header included. On disk, Postgres rounds each row up to a multiple of 8, so it is 56 vs 48. On a billion rows that is 8 GB.' },
       { label: 'Page count', sql: `SELECT pg_relation_size('acct') / current_setting('block_size')::int AS pages,
        count(*) AS rows,
        max(ctid) AS last_ctid
@@ -118,7 +118,7 @@ FROM acct;`, note: 'Sizes are always a multiple of 8,192. A sequential scan read
     { kind: 'predict', q: 'Row 2 is at (0,2) and the page has room. Where is it after this UPDATE?', code: `UPDATE acct SET note = 'v2' WHERE id = 2;\nSELECT ctid FROM acct WHERE id = 2;`, options: ['(0,2)', '(0,5)', '(1,1)', '(3,1)'], answer: 1, explain: 'The new version goes in the next free slot on the same page: <b>(0,5)</b>. Page 0 held 4 rows with fillfactor 70. The old version at (0,2) gets xmax set.' },
     { kind: 'predict', q: 'How many rows land on page 0 of acct_full (fillfactor 100, ~1.3 KB rows)?', code: `SELECT count(*) FROM acct_full WHERE (ctid::text::point)[0] = 0;`, options: ['4', '5', '6', '8'], answer: 2, explain: '6 × ~1.34 KB ≈ 8 KB. With fillfactor 70 it’s 4.' },
     { kind: 'predict', q: 'What does pg_column_size report for 10,000 repeated ‘a’ characters?', code: `SELECT pg_column_size(body) FROM docs WHERE id = 2;`, options: ['10,004', '~2,000', '~125', '18'], answer: 2, explain: 'The row exceeded ~2 KB, so TOAST compressed the value. pglz squeezes the repetition to about <b>125 bytes</b>, which then fits inline.' },
-    { kind: 'predict', q: 'Bytes per row for (int2, int8, int2, int8), header included?', code: `CREATE TABLE p (a int2, b int8, c int2, d int8);\nINSERT INTO p VALUES (1, 2, 3, 4);\nSELECT pg_column_size(p.*) FROM p;`, options: ['44', '48', '56', '64'], answer: 2, explain: '24 (header) + 2 + 6 pad + 8 + 2 + 6 pad + 8 = <b>56</b>. Reordered as (int8, int8, int2, int2) it’s 44.' },
+    { kind: 'predict', q: 'Bytes per row for (int2, int8, int2, int8), header included?', code: `CREATE TABLE p (a int2, b int8, c int2, d int8);\nINSERT INTO p VALUES (1, 2, 3, 4);\nSELECT pg_column_size(p.*) FROM p;`, options: ['44', '48', '56', '64'], answer: 2, explain: '24 (header) + 2 + 6 pad + 8 + 2 + 6 pad + 8 = <b>56</b>. Reordered as (int8, int8, int2, int2) it’s 44, stored as 48.' },
     { kind: 'concept', q: 'Which UPDATE can be HOT?', options: ['One that changes an indexed column', 'One whose new version fits on the same page and changes no indexed column', 'Any update with fillfactor < 100', 'Only updates inside VACUUM'], answer: 1, explain: 'Both conditions are required. In PG16+, changes to columns covered only by summarizing indexes (such as BRIN) don’t block HOT.' },
     { kind: 'concept', q: 'An index entry points at (0,2). Row 2 was HOT-updated to (0,5), then the page was pruned. What is at line pointer 2 now?', options: ['Nothing; the index entry is deleted', 'A redirect line pointer to slot 5', 'The old tuple, kept forever', 'The new tuple, moved back'], answer: 1, explain: 'Pruning removes the dead tuple but keeps slot 2 as a <b>REDIRECT</b> to slot 5. So the unchanged index entry still finds the row.' }
   ],
@@ -127,7 +127,7 @@ FROM acct;`, note: 'Sizes are always a multiple of 8,192. A sequential scan read
     { q: 'What is in a tuple header?', a: '<p><code>t_xmin</code>, <code>t_xmax</code>, <code>t_cid</code>/<code>t_xvac</code>, <code>t_ctid</code> (points to itself or to the newer version). Then <code>t_infomask</code>/<code>t_infomask2</code> (hint bits, HOT flags, attribute count, has-nulls) and <code>t_hoff</code> (header length). An optional null bitmap follows. The header is 23 bytes, padded to 24.</p>', lvl: 'deep' },
     { q: 'Explain HOT updates and why they matter.', a: '<p>Suppose no indexed column changes and the new version fits on the same page. Then Postgres links old to new via t_ctid within the page. It marks them HEAP_HOT_UPDATED and HEAP_ONLY_TUPLE, and inserts no index entries. Later, pruning reclaims the dead version without VACUUM and turns its line pointer into a redirect. Postgres prunes when a read finds the page low on free space. HOT saves index writes, WAL and index bloat.</p>', fu: 'How do you raise the HOT ratio? (Fillfactor, fewer indexes on hot columns.)', lvl: 'deep' },
     { q: 'What does fillfactor do on a table?', a: '<p>It caps how full INSERTs (and COPY) may fill a page. UPDATEs can use the rest. The default is 100 for tables and 90 for B-tree indexes. Lower it for tables with frequent updates, so new versions stay on the same page (HOT).</p>', lvl: 'core' },
-    { q: 'How does TOAST work?', a: '<p>When a tuple exceeds ~2 KB (TOAST_TUPLE_THRESHOLD), Postgres processes its variable-length (varlena) columns by storage strategy: PLAIN, MAIN, EXTERNAL or EXTENDED.</p><ul><li>EXTENDED is the default for text and jsonb. Postgres first compresses the value (pglz, or lz4 in PG14+).</li><li>If it is still too large, Postgres stores it out of line in <code>pg_toast.pg_toast_&lt;oid&gt;</code> as ~2 KB chunks.</li><li>The heap tuple keeps an 18-byte pointer.</li></ul><p>Postgres fetches the value only when a query reads that column.</p>', fu: 'When would you SET STORAGE EXTERNAL? (For large values that don’t compress, or for fast substring access on uncompressed text.)', lvl: 'deep' },
+    { q: 'How does TOAST work?', a: '<p>When a tuple exceeds ~2 KB (TOAST_TUPLE_THRESHOLD), Postgres processes its variable-length (varlena) columns by storage strategy: PLAIN, MAIN, EXTERNAL or EXTENDED.</p><ul><li>EXTENDED is the default for text and jsonb. Postgres first compresses the value (pglz, or lz4 since PG14; lz4 is the default from PG19).</li><li>If it is still too large, Postgres stores it out of line in <code>pg_toast.pg_toast_&lt;oid&gt;</code> as ~2 KB chunks.</li><li>The heap tuple keeps an 18-byte pointer.</li></ul><p>Postgres fetches the value only when a query reads that column.</p>', fu: 'When would you SET STORAGE EXTERNAL? (For large values that don’t compress, or for fast substring access on uncompressed text.)', lvl: 'deep' },
     { q: 'Why does ctid change on UPDATE, and why is that a problem?', a: '<p>Under Multi-Version Concurrency Control (MVCC), Postgres never overwrites a row. The new version lives at a new (page, slot). Anything that remembers a ctid across statements can then point to a dead or different tuple. ctid is useful only within one statement, or with <code>WHERE ctid = …</code> under a lock (a TID scan).</p>', lvl: 'core' },
     { q: 'What does column order have to do with storage?', a: '<p>Fixed-length types are aligned (int8, float8, timestamptz: 8 bytes; int4: 4; int2: 2). Postgres inserts padding before them as needed. Put the widest fixed-length columns first, then narrower ones, then variable-length ones. That removes the padding. NULLs take no data space, only a bit in the null bitmap.</p>', lvl: 'core' },
     { q: 'Why doesn’t a table file shrink after a big DELETE?', a: '<p>VACUUM marks space as reusable in the free space map. It shrinks the file only by cutting off empty pages at its very end. Reclaiming the rest needs a rewrite. VACUUM FULL does it under an ACCESS EXCLUSIVE lock, which blocks all reads and writes. pg_repack or pg_squeeze do it online.</p>', lvl: 'core' },
@@ -139,10 +139,8 @@ class Order {
   @Id Long id;
   String status;
   Instant updatedAt;
-
-  // big, rarely read: separate entity, loaded on demand
-  @OneToOne(fetch = FetchType.LAZY, mappedBy = "order")
-  OrderPayload payload;
+  // no OrderPayload field here: Hibernate loads the mappedBy side of a
+  // @OneToOne eagerly, even with LAZY (unless you use bytecode enhancement)
 }
 
 @Entity
@@ -150,7 +148,10 @@ class OrderPayload {
   @Id Long orderId;
   @MapsId @OneToOne(fetch = FetchType.LAZY) Order order;
   @JdbcTypeCode(SqlTypes.JSON) String body;   // TOASTed jsonb
-}`, note: 'By default, Hibernate’s dirty checking writes all mapped columns in each UPDATE. Use <code>@DynamicUpdate</code> so a status change doesn’t rewrite the TOASTed payload.' },
+}
+
+// big, rarely read: load it only when you need it
+payloadRepo.findById(orderId);`, note: 'By default, Hibernate’s dirty checking writes all mapped columns in each UPDATE. Use <code>@DynamicUpdate</code> so a status change doesn’t rewrite the TOASTed payload.' },
     { title: 'Monitor HOT ratio from Spring', lang: 'java', code: `@Scheduled(fixedRate = 300_000)
 void hotRatio() {
   jdbc.query("""

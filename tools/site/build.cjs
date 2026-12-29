@@ -183,6 +183,7 @@ function frameFor(rel) {
   const p = rel.split('/');
   const one = (key, name, home, topics) => ({ key, name, home, topics: topics || home });
   if (rel === 'index.html') return one('home', '', 'index.html');
+  if (rel === 'study-plan.html') return one('home', 'Study plan', 'study-plan.html');
   if (p[0] === 'atlas') return p.length > 2 && ATLAS_NAMES[p[1]] ? one('atlas', ATLAS_NAMES[p[1]], 'atlas/' + p[1] + '/index.html') : one('atlas', 'Interview Atlas', 'atlas/index.html');
   if (p[0] === 'cb-sys-design') {
     if (p[1] === 'architecture') return one('sd', 'Architecture', 'cb-sys-design/architecture/index.html');

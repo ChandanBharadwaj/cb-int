@@ -282,10 +282,14 @@ public class PubSubBroker {
 
         void commit() { group.commit(id, generation, Map.copyOf(position)); }   // after processing: at-least-once
 
-        /** Poll, process every record, then commit. A handler that throws stops before the commit. */
+        /** Go back to the committed offsets. Without it, the next commit would skip what was read but not processed. */
+        void rewind() { for (int p : owned) position.put(p, group.committed(p)); }
+
+        /** Poll, process every record, then commit. A handler that throws stops before the commit: the batch comes again. */
         int consumeOnce(Handler h, int max) throws Exception {
             List<ConsumerRecord> batch = poll(max);
-            for (ConsumerRecord r : batch) h.handle(r);
+            try { for (ConsumerRecord r : batch) h.handle(r); }
+            catch (Exception e) { rewind(); throw e; }
             if (!batch.isEmpty()) commit();
             return batch.size();
         }
@@ -549,6 +553,13 @@ public class PubSubBroker {
             if (r.value().equals("flaky") && n == 1) throw new IllegalStateException("timeout");
             done.add(r.value());
         };
+        Consumer bare = b.consumer("bare", "payments", "x1");             // no dead-letter decorator around it
+        boolean[] down = { true };
+        List<String> seen = new ArrayList<>();
+        Handler once = r -> { if (down[0]) { down[0] = false; throw new IllegalStateException("db down"); } seen.add(r.value()); };
+        try { bare.consumeOnce(once, 10); throw new AssertionError("the failure must reach the caller"); }
+        catch (IllegalStateException expected) { /* nothing was committed */ }
+        assert bare.consumeOnce(once, 10) == 4 && seen.size() == 4 : seen;   // the same consumer gets the whole batch again
         Consumer c = b.consumer("pay", "payments", "c1");
         assert c.consumeOnce(new DeadLetterHandler(h, 3, prod, "payments.dlt"), 10) == 4;
         assert done.equals(List.of("ok-1", "flaky", "ok-2")) : done;

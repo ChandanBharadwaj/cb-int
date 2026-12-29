@@ -76,7 +76,7 @@ public class Book {
   private Long id;
   @Column(nullable = false) private String title;
   @Column(nullable = false) private String author;
-  private int year;
+  @Column(name = "publication_year") private int year;   // YEAR is a reserved word in H2
 
   protected Book() {}
   public Book(String title, String author, int year) { this.title = title; this.author = author; this.year = year; }

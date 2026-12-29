@@ -103,7 +103,7 @@ SD.register({
   requirements: {
     functional: [
       'Pay to a UPI ID (VPA), QR code or mobile number',
-      'Merchant collect requests, approved with the UPI PIN',
+      'Merchant-initiated payments by QR or UPI Intent (collect requests only where NPCI still allows them)',
       'Link bank accounts; set and change the UPI PIN',
       'Transaction status and history',
       'Automatic reversal of failed debits; in-app disputes',
@@ -164,7 +164,7 @@ SD.register({
       { id: 'pdb', label: 'PSP txn DB', sub: 'Postgres · unique ids', kind: 'store', wide: [290, 220], tall: [350, 105], tip: 'upi_txn and txn_events. The source of truth the app reads after a spinner.' },
       { id: 'npci', label: 'NPCI UPI switch', sub: 'route · debit · credit', kind: 'edge', wide: [500, 110], tall: [210, 210], tip: 'The central switch. Resolves the payee, orders the debit and credit legs, enforces deadlines, and returns one final status to both sides.' },
       { id: 'pepsp', label: 'Payee PSP', sub: 'resolves UPI ID', kind: 'service', wide: [710, 0], tall: [350, 210], tip: 'Owns the payee\'s UPI ID. Answers address resolution and receives the credit notification.' },
-      { id: 'payee', label: 'Payee app', sub: 'merchant · friend', kind: 'client', wide: [910, 0], tall: [350, 315], tip: 'Gets the "received ₹500" notification, or raises merchant collect requests.' },
+      { id: 'payee', label: 'Payee app', sub: 'merchant · friend', kind: 'client', wide: [910, 0], tall: [350, 315], tip: 'Gets the "received ₹500" notification, or starts a merchant payment (QR, Intent, or a legacy collect request).' },
       { id: 'rem', label: 'Payer bank', sub: 'verify PIN · debit', kind: 'external', wide: [710, 110], tall: [70, 210], tip: 'The remitter bank. Verifies the encrypted PIN and debits the account in its core banking system.' },
       { id: 'ben', label: 'Payee bank', sub: 'credit', kind: 'external', wide: [710, 220], tall: [210, 315], tip: 'The beneficiary bank. Credits the account. If it cannot, RBI rules require a reversal by T+1.' },
       { id: 'recon', label: 'Recon & disputes', sub: 'files · reversals', kind: 'compute', wide: [500, 330], tall: [70, 315], tip: 'Matches every transaction across PSP, switch and banks per settlement cycle; drives reversals and dispute handling.' },
@@ -197,9 +197,9 @@ SD.register({
       ]
     },
     {
-      id: 'collect', title: 'Merchant collect request', tone: 'info',
+      id: 'collect', title: 'Collect request (legacy)', tone: 'info',
       steps: [
-        { text: 'A merchant\'s PSP sends a <b>collect request</b> for ₹799 to the customer\'s UPI ID. (NPCI switched off <b>person-to-person</b> collect from 1 Oct 2025 to curb fraud; merchant collect remains.)', flow: ['payee>pepsp', 'pepsp>npci', 'npci>ppsp', 'ppsp>payer'], badges: { payer: 'approve ₹799?' } },
+        { text: 'A merchant\'s PSP sends a <b>collect request</b> for ₹799 to the customer\'s UPI ID. (NPCI switched off <b>person-to-person</b> collect from 1 Oct 2025 to curb fraud, and payment gateways report most <b>merchant</b> collect was withdrawn from 28 Feb 2026 too. QR and UPI Intent replace it. The flow is still worth knowing.)', flow: ['payee>pepsp', 'pepsp>npci', 'npci>ppsp', 'ppsp>payer'], badges: { payer: 'approve ₹799?' } },
         { text: 'The customer sees the merchant\'s verified name and approves with the UPI PIN.', flow: ['payer>ppsp', 'ppsp>risk', 'ppsp>npci'], ok: ['risk'] },
         { text: 'From here it is the same as a push: debit leg, credit leg, final status to both sides.', flow: ['npci>rem', 'rem>npci', 'npci>ben', 'ben>npci', ['npci>ppsp', 'npci>pepsp']], ok: ['rem', 'ben'], tone: 'ok' },
         { text: 'If the customer ignores the request, it <b>expires</b>. Nothing was debited, so there is nothing to undo.', nodes: ['payer'], badges: { payer: 'expired' } }
@@ -239,7 +239,7 @@ SD.register({
     intro: 'These are the choices a PSP (the app side) controls. One bank carries about 10% of traffic and you set how broken it is. Rates are illustrative.',
     controls: [
       { id: 'flow', label: 'Flow', type: 'seg', value: 'push', options: [
-        { v: 'push', l: 'Push (pay to UPI ID / QR)' }, { v: 'collect', l: 'Collect (merchant request)' }] },
+        { v: 'push', l: 'Push (pay to UPI ID / QR)' }, { v: 'collect', l: 'Collect (legacy pull)' }] },
       { id: 'retry', label: 'On timeout, the app…', type: 'seg', value: 'status', options: [
         { v: 'newid', l: 'Sends a new ReqPay' }, { v: 'status', l: 'Checks status (same txn id)' }, { v: 'wait', l: 'Only waits for reconciliation' }] },
       { id: 'confirm', label: 'Final answer to the payer', type: 'seg', value: 'sync', options: [
@@ -270,14 +270,14 @@ SD.register({
       if (!cb && o > 0.2) notes.push('Without a breaker, Bank X payments hold threads for the full deadline. Pools fill and <b>healthy banks</b> fail too: about ' + (collateral * 100).toFixed(1) + ' points of collateral loss here.');
       if (cb && o > 0 && o < 0.5) notes.push('At ' + s.outage + '% failures the breaker (threshold 50%) stays <b>closed</b>, so Bank X payments still wait for the deadline. A slow-call threshold can open it earlier.');
       if (cb) notes.push('One breaker <b>per bank</b>, not one global breaker: Bank X opening must not block Bank Y. Ignore business declines (wrong PIN, low balance) when counting failures.');
-      if (s.flow === 'collect') notes.push('NPCI stopped <b>person-to-person</b> collect from 1 Oct 2025 because scammers sent requests that victims approved by mistake. Merchant collect is still allowed.');
+      if (s.flow === 'collect') notes.push('NPCI stopped <b>person-to-person</b> collect from 1 Oct 2025 because scammers sent requests that victims approved by mistake. Most merchant collect followed from 28 Feb 2026, with a few exemptions. New merchant flows use QR or UPI Intent.');
       let verdict;
       if (s.retry === 'newid') verdict = '❌ <b>Double debits on every ambiguous timeout.</b> Retry with a status check on the same transaction id.';
       else if (!cb && o >= 0.3) verdict = '⚠ <b>One sick bank is hurting everyone.</b> Add a per-bank circuit breaker so payments fail fast.';
       else if (s.retry === 'wait') verdict = '⚠ <b>Safe but painful.</b> Users wait hours. Add bounded status checks.';
       else if (s.confirm === 'async') verdict = '⚠ <b>Fast replies, more "paid but not received".</b> Prefer answering after the credit leg within the deadline.';
       else if (s.flow === 'push') verdict = '✅ <b>Robust PSP:</b> idempotent transaction table, status checks on the same id, a breaker per bank, and a final answer only after both legs.';
-      else verdict = '👍 <b>Fine for merchants.</b> Show the verified merchant name prominently; collect is where social engineering happens.';
+      else verdict = '⚠ <b>Reliable, but a legacy flow.</b> NPCI has withdrawn most collect requests, and a pull request invites social engineering. Use QR or UPI Intent for merchants.';
       const xOpen = cb && o >= 0.5;
       const labels = {
         rem: { label: 'Payer bank (X)', sub: o === 0 ? 'healthy' : xOpen ? 'circuit OPEN' : s.outage + '% failing' },
@@ -308,9 +308,10 @@ SD.register({
       { when: 'Sep 2019', who: 'RBI', title: 'Turnaround times for failed transactions', text: 'RBI harmonised TATs across payment systems. For a UPI transfer where the account is debited but the beneficiary is not credited, the beneficiary bank must <b>auto-reverse by T+1</b>, or pay <b>₹100 per day</b> of delay, without waiting for a complaint. Merchant cases get T+5.', src: 0 },
       { when: 'Jun 2025', who: 'NPCI', title: 'Faster API deadlines', text: 'As reported, from 16 June 2025 NPCI cut the response time for pay requests from <b>30 s to 15 s</b>, and for check-status and reversal from 30 s to 10 s, so stuck transactions resolve sooner.', src: 1 },
       { when: 'Apr–Aug 2025', who: 'NPCI', title: 'Caps on status checks and balance enquiries', text: 'In <b>UPI OC No. 214</b> (26 April 2025), NPCI told PSP and acquiring banks to send the first <b>check-transaction-status</b> call no earlier than <b>90 seconds</b> after a payment is initiated, to make <b>at most 3</b> such calls, preferably within <b>2 hours</b>, and to stop once a final error code comes back. A May 2025 follow-up (OC 215A) capped other high-frequency APIs, e.g. <b>50 balance enquiries per app per user per day</b>, with compliance due by 31 July 2025.', src: 9 },
-      { when: 'Oct 2025', who: 'NPCI', title: 'Person-to-person collect switched off', text: 'An NPCI circular dated 29 July 2025 said P2P collect would no longer be processed from <b>1 October 2025</b>, closing a channel long abused for fraud. Merchant collect requests continue.', src: 2 },
+      { when: 'Oct 2025', who: 'NPCI', title: 'Person-to-person collect switched off', text: 'An NPCI circular dated 29 July 2025 said P2P collect would no longer be processed from <b>1 October 2025</b>, closing a channel long abused for fraud. Merchant collect continued at that point.', src: 2 },
+      { when: 'Feb 2026', who: 'NPCI', title: 'Merchant collect withdrawn too', text: 'Payment gateways told merchants that, on NPCI\'s instruction, <b>UPI Collect</b> (typing a UPI ID at checkout) stops from <b>28 February 2026</b>. Merchants move to <b>UPI Intent</b> or <b>QR</b>. PayU lists cross-border payments as exempt, and Cashfree says iOS is exempt until further notice.', src: 11 },
       { when: 'H1 FY26', who: 'PhonePe', title: 'Peak of ~22K TPS for one app', text: 'Press coverage of PhonePe\'s IPO filing reported a platform peak of <b>22,369 transactions per second</b> in the first half of FY26, on an in-house stack.', src: 3 },
-      { when: 'Aug 2026', who: 'NPCI', title: 'Record month: 24.51 billion', text: 'UPI processed a record <b>24.51 billion</b> transactions in August 2026.', src: 5 },
+      { when: 'Aug 2026', who: 'NPCI', title: '24.51 billion, a record at the time', text: 'UPI processed <b>24.51 billion</b> transactions in August 2026, then a record. November 2026 passed it with <b>24.72 billion</b>.', src: 5 },
       { when: 'Sep 2026', who: 'NPCI', title: '24.07 billion, over 800 million a day', text: 'September 2026: <b>24.07 billion</b> transactions worth about <b>₹29.37 lakh crore</b>, roughly 23% more than a year earlier, and the first month averaging more than <b>800 million a day</b>.', src: 4 }
     ],
     lessons: [
@@ -330,7 +331,9 @@ SD.register({
       { title: 'UPI processes 24.07 billion transactions worth ₹29.37 lakh crore in September', url: 'https://www.outlookmoney.com/banking/upi-processes-2407-billion-transactions-worth-rs-2937-lakh-crore-in-september', pub: 'Outlook Money, Oct 2026' },
       { title: 'NPCI tightens UPI API rules from August 1 after repeated outages', url: 'https://www.outlookmoney.com/banking/npci-tightens-upi-api-rules-from-august-1-after-repeated-outages', pub: 'Outlook Money, 2025' },
       { title: 'UPI API guidelines: NPCI springs to action with two new circulars to contain UPI outages', url: 'https://www.business-standard.com/finance/news/npci-springs-to-action-with-two-new-circulars-to-contain-upi-outages-125042901208_1.html', pub: 'Business Standard, Apr 2025 (on NPCI UPI OC 214)' },
-      { title: 'NPCI issued a circular regarding the Initial Streamlining of the Check Transaction usage in UPI', url: 'https://teamleaseregtech.com/updates/article/42023/npci-issued-a-circular-regarding-the-initial-streamlining-of-the-check/', pub: 'TeamLease RegTech, quoting NPCI UPI OC 214 (26 Apr 2025)' }
+      { title: 'NPCI issued a circular regarding the Initial Streamlining of the Check Transaction usage in UPI', url: 'https://teamleaseregtech.com/updates/article/42023/npci-issued-a-circular-regarding-the-initial-streamlining-of-the-check/', pub: 'TeamLease RegTech, quoting NPCI UPI OC 214 (26 Apr 2025)' },
+      { title: 'UPI Collect disablement information', url: 'https://docs.payu.in/docs/upi-collect-disablement-information', pub: 'PayU docs, 2026' },
+      { title: 'UPI Collect', url: 'https://www.cashfree.com/docs/payments/manage/payment-methods/upi-collect', pub: 'Cashfree docs, 2026' }
     ]
   },
 
@@ -341,7 +344,7 @@ SD.register({
       ['On timeout', '<b>Check status on the same id</b>: safe, adds load', '<b>New payment</b>: fast, risks double debit', 'Always status check; never re-pay on an unknown outcome'],
       ['Answer to payer', '<b>After the credit leg</b>: honest final state', '<b>After the debit</b>: faster, more reversals', 'After credit, within the deadline; pending if it expires'],
       ['Bank failures', '<b>Breaker per bank</b>: fail fast, isolated pools', '<b>Timeouts only</b>: simple, cascades under load', 'Per-bank breakers once you route to dozens of banks'],
-      ['Pull payments', '<b>Collect</b>: good for bills and merchants', '<b>Push only</b>: far less social-engineering risk', 'Collect for verified merchants only (as UPI now does)'],
+      ['Pull payments', '<b>Collect</b>: good for bills and merchants', '<b>Push only</b>: far less social-engineering risk', 'Push by default, with QR or Intent for merchants (as UPI now does)'],
       ['Txn store', '<b>Postgres partitioned by day</b>: simple, fast inserts', '<b>Sharded by txn id hash</b>: more write capacity', 'Partition first; shard when one primary cannot take peak inserts']
     ]
   },
@@ -352,7 +355,7 @@ SD.register({
     { f: 'Status-check storm', detect: 'ChkTxn share of switch traffic spikes', fix: 'Back-off with jitter, hard per-txn limits, rely on reconciliation for the tail.' },
     { f: 'Duplicate tap / app retry', detect: 'Same client_req_id twice', fix: 'UNIQUE(client_req_id); return the original transaction.' },
     { f: 'Recon mismatch', detect: 'Row present on one side only, or status differs', fix: 'Exception queue, automatic reversal or adjustment, dispute workflow.' },
-    { f: 'Collect-request fraud', detect: 'Complaints, unusual collect patterns', fix: 'P2P collect disabled; verified merchant names; risk scoring before PIN entry.' }
+    { f: 'Collect-request fraud', detect: 'Complaints, unusual collect patterns', fix: 'P2P and most merchant collect disabled; verified merchant names; risk scoring before PIN entry.' }
   ],
 
   interview: [
@@ -364,10 +367,10 @@ SD.register({
     { q: 'One bank\'s core system is down. How do you protect everything else?', a: '<p>A <b>circuit breaker per bank</b> (e.g. Resilience4j): count failures and slow calls in a sliding window; above a threshold, open and reject instantly. After a cool-down, half-open lets a few probes through.</p><p>Also give each bank its own <b>bulkhead</b> (connection pool / thread limit), so a slow bank cannot exhaust shared resources.</p>', lvl: 'core' },
     { q: 'How do you scale for a festival peak?', a: '<ul><li>Pre-scale stateless services; do not wait for autoscaling.</li><li>Partition the transaction table by day; keep hot indexes small.</li><li>Move non-critical work (rewards, analytics, notifications) to async queues and shed it first.</li><li>Cap retries and status checks; they multiply load in exactly the moment you cannot afford it.</li></ul>', lvl: 'deep' },
     { q: 'How do you run fraud checks inside a seconds-long budget?', a: '<p>Most work happens <b>before</b> the payment: device binding, precomputed risk features and payee reputation in a fast store. At pay time, one in-memory model call with a strict timeout (tens of ms). If the scorer is slow, apply a conservative rule set rather than block the payment. Heavier analysis runs asynchronously and can freeze future payments.</p>', lvl: 'deep' },
-    { q: 'Push vs collect: why did NPCI switch off P2P collect?', a: '<p>In a collect flow the <b>payee</b> starts the request and the payer only has to enter a PIN. Scammers sent requests ("enter PIN to receive money") that victims approved. From 1 Oct 2025 NPCI stopped processing person-to-person collect; merchant collect, with verified names, remains.</p>', lvl: 'core' },
+    { q: 'Push vs collect: why did NPCI switch off collect?', a: '<p>In a collect flow the <b>payee</b> starts the request and the payer only has to enter a PIN. Scammers sent requests ("enter PIN to receive money") that victims approved. From 1 Oct 2025 NPCI stopped processing person-to-person collect, and from 28 Feb 2026 most merchant collect went too. Merchants now use a <b>QR code</b> or <b>UPI Intent</b> (the checkout opens the payer\'s UPI app with the details filled in), so the payer always starts the payment.</p>', lvl: 'core' },
     { q: 'Where is the UPI PIN checked, and why can the app not see it?', a: '<p>The PIN is captured and encrypted on the device by NPCI\'s common library, travels as an encrypted block through the PSP and switch, and is verified by the <b>payer\'s bank</b>, which owns the credential. The PSP never handles the clear PIN, which limits the damage if an app is compromised.</p>', lvl: 'deep' },
     { q: 'If credits are instant, how do banks actually pay each other?', a: '<p>The customer\'s account is credited in real time, but banks settle <b>net positions</b> with each other in periodic cycles through their accounts at the central bank. Between cycles, banks carry exposure to each other, which is why settlement cycles, limits and reconciliation matter.</p>', lvl: 'deep' },
-    { q: 'Why are check-status calls rate-limited?', a: '<p>Each check is a request to the switch and often to a bank. During an incident, thousands of PSPs polling every few seconds multiply load on the very systems that are struggling. Press reports linked 2025 UPI disruptions to excessive status checks, after which NPCI tightened limits: reportedly a first check no sooner than <b>90 s</b> after the payment and <b>at most 3 within 2 hours</b> (from Aug 2025). Poll with back-off, cap attempts, and let reconciliation handle the tail.</p>', fu: 'What does the app show while it waits 90 s? (A "pending, do not pay again" screen backed by the PSP\'s own row, not a live switch call.)', lvl: 'core' }
+    { q: 'Why are check-status calls rate-limited?', a: '<p>Each check is a request to the switch and often to a bank. During an incident, thousands of PSPs polling every few seconds multiply load on the very systems that are struggling. Press reports linked 2025 UPI disruptions to excessive status checks, after which NPCI tightened limits: reportedly a first check no sooner than <b>90 s</b> after the payment and <b>at most 3 within 2 hours</b> (circular of 26 Apr 2025). Poll with back-off, cap attempts, and let reconciliation handle the tail.</p>', fu: 'What does the app show while it waits 90 s? (A "pending, do not pay again" screen backed by the PSP\'s own row, not a live switch call.)', lvl: 'core' }
   ],
 
   code: [
@@ -424,13 +427,13 @@ public class UpiPayService {
       title: 'Spring Boot: bounded status checks with SKIP LOCKED', lang: 'java',
       code: `@Scheduled(fixedDelay = 5_000)
 public void resolvePending() {
-  // claim due PENDING rows; each claim schedules the next check with exponential back-off
+  // claim due unresolved rows (INITIATED = we crashed before saving a reply); each claim schedules the next check with exponential back-off
   List<String> due = jdbc.queryForList("""
       UPDATE upi_txn
          SET checks = checks + 1,
              next_check_at = now() + make_interval(secs => 90 * power(2, checks))
        WHERE txn_id IN (SELECT txn_id FROM upi_txn
-                         WHERE status = 'PENDING' AND checks < 3 AND next_check_at <= now()
+                         WHERE status IN ('INITIATED', 'PENDING') AND checks < 3 AND next_check_at <= now()
                          ORDER BY next_check_at LIMIT 100
                          FOR UPDATE SKIP LOCKED)
       RETURNING txn_id""", String.class);
@@ -439,10 +442,10 @@ public void resolvePending() {
     try {
       RespChkTxn r = npci.checkStatus(txnId);             // same id as the original ReqPay
       if (r.isFinal())
-        jdbc.update("UPDATE upi_txn SET status = ?, updated_at = now() WHERE txn_id = ? AND status = 'PENDING'",
+        jdbc.update("UPDATE upi_txn SET status = ?, updated_at = now() WHERE txn_id = ? AND status IN ('INITIATED', 'PENDING')",
             r.status().name(), txnId);
     } catch (RuntimeException stillUnknown) {
-      // leave it PENDING; the next attempt follows the back-off, then reconciliation takes over
+      // leave it unresolved; the next attempt follows the back-off, then reconciliation takes over
     }
   }
 }`,
@@ -464,7 +467,7 @@ public void resolvePending() {
   created_at    timestamptz NOT NULL DEFAULT now(),
   updated_at    timestamptz NOT NULL DEFAULT now()
 );
-CREATE INDEX upi_pending_due ON upi_txn (next_check_at) WHERE status = 'PENDING';
+CREATE INDEX upi_pending_due ON upi_txn (next_check_at) WHERE status IN ('INITIATED', 'PENDING');
 
 -- per settlement cycle: every row that disagrees with NPCI's file
 WITH ours AS (

@@ -10,7 +10,7 @@ IA.register({
     facts: [
       { v: '60 s', l: 'default clock skew tolerated by <code>JwtTimestampValidator</code> when checking <code>exp</code> and <code>nbf</code>' },
       { v: 'SCOPE_', l: 'prefix the default <code>JwtGrantedAuthoritiesConverter</code> puts on each value of the <code>scope</code>/<code>scp</code> claim' },
-      { v: 'RS256', l: 'the algorithm a JWK-set decoder expects unless you configure others (<code>jws-algorithms</code>)' }
+      { v: 'RS256', l: 'the algorithm a JWK-set decoder expects unless you configure others (<code>jws-algorithms</code>). With only <code>issuer-uri</code>, Spring reads the algorithms from the issuer’s keys' }
     ]
   },
   intro: {
@@ -139,7 +139,8 @@ RestClient inventoryClient(RestClient.Builder b, OAuth2AuthorizedClientManager m
         jwt:
           issuer-uri: https://idp.example/realms/shop     # discovery + iss validation
           audiences: payments-api                          # Boot 3.x: adds an aud validator
-          jws-algorithms: RS256, ES256                     # default is RS256 only` },
+          # only when you set jwk-set-uri (default there is RS256 only); issuer-uri alone discovers them:
+          # jws-algorithms: RS256, ES256` },
     { title: 'Mapping Keycloak roles to authorities', lang: 'java', code: `@Bean
 JwtAuthenticationConverter jwtAuthenticationConverter() {
   var scopes = new JwtGrantedAuthoritiesConverter();            // SCOPE_… from "scope"

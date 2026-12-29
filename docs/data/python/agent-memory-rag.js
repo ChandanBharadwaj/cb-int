@@ -37,7 +37,7 @@ IA.register({
   },
   visual: {
     title: 'A context budget filling up, then compacted',
-    caption: 'Press <b>Play</b> to run a long session. Each turn adds messages and tool results to the window. When the total crosses the <b>compaction threshold</b>, old turns are summarized and stale tool results are cleared. Switch to <b>no compaction</b> to watch it hit the limit. Switch to <b>RAG</b> to fetch only the chunks the question needs.'
+    caption: 'Press <b>Play</b> to run a long session. The example uses a 200k-token window; many current models have 1M, but the principle is the same. Each turn adds messages and tool results to the window. When the total crosses the <b>compaction threshold</b>, old turns are summarized and stale tool results are cleared. Switch to <b>no compaction</b> to watch it hit the limit. Switch to <b>RAG</b> to fetch only the chunks the question needs.'
   },
   playground: {
     kind: 'python',
@@ -96,7 +96,7 @@ for q in ["how long does shipping to the EU take", "how many days until refunds 
     best = sorted(index, key=lambda x: cosine(embed(q), x[1]), reverse=True)[:2]
     print("\\nQ:", q)
     for c, e in best:
-        print(f"  {cosine(embed(q), e):.2f}  {c}")` , note: 'Overlap means a sentence that crosses a chunk boundary still appears whole in at least one chunk. The last query shares no words with the docs, so it scores 0. A real embedding model would still match “money back” to refunds.' },
+        print(f"  {cosine(embed(q), e):.2f}  {c}")` , note: 'Overlap means a short passage that crosses a chunk boundary still appears whole in at least one chunk, if the overlap is at least as long as the passage. The last query shares no words with the docs, so it scores 0. A real embedding model would still match “money back” to refunds.' },
       { label: 'Hybrid search with RRF', code: `keyword = ["doc_sku_A17", "doc_returns", "doc_faq"]          # full-text ranking
 vector  = ["doc_returns", "doc_refund_policy", "doc_sku_A17"] # embedding ranking
 

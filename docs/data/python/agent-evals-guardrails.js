@@ -247,7 +247,7 @@ async def judge(answer: str, source: str) -> bool:
     r = await client.messages.create(model="claude-opus-5-5", max_tokens=4000, system=JUDGE,   # model IDs change over time
         messages=[{"role": "user", "content": f"<source>{source}</source>\\n<answer>{answer}</answer>"}])
     text = "".join(b.text for b in r.content if b.type == "text")     # the first block may be thinking
-    return json.loads(text.strip().split("\\n")[-1])["pass"]`, note: 'Run it with pytest-asyncio. A CI job compares the pass rate with the main branch’s baseline.' },
+    return json.loads(text.strip().split("\\n")[-1])["pass"]`, note: 'Run it with pytest-asyncio and <code>asyncio_mode = "auto"</code>. In the default strict mode, each async test needs <code>@pytest.mark.asyncio</code>. A CI job compares the pass rate with the main branch’s baseline.' },
     { title: 'Tool guard: allowlist, Pydantic args, approval, tracing', lang: 'python', code: `from decimal import Decimal
 from opentelemetry import trace
 from pydantic import BaseModel, Field, ValidationError

@@ -38,7 +38,7 @@ IA.widget('kafka-messaging', (root, ctx) => {
         { s: 'dddx........', pos: 3, com: 3, con: [{ n: 'consumer A', t: 'seek(p0, 3) · back off 1 s', c: 'bad' }], log: 'commit 3 (records 0–2) · seek p0 → 3 · discard 4, 5', say: 'The error handler keeps what succeeded (offset 3 committed), <b>seeks</b> the partition back to 3 and drops the rest of the batch from memory. Then it waits for the back-off, on the consumer thread.' },
         { s: 'dddxff......', pos: 6, com: 3, con: [{ n: 'consumer A', t: 'record 3 threw (attempt 2)', c: 'bad' }], log: 'redelivered 3 → fails (attempt 2/3)', logc: 'e', tone: 'err', say: 'The next poll returns 3, 4, 5 again. Record 3 fails again. Records 4 and 5 are <b>blocked</b> behind it: partition order is preserved.' },
         { s: 'dddxff......', pos: 6, com: 3, con: [{ n: 'consumer A', t: 'record 3 threw (attempt 3)', c: 'bad' }], log: 'attempt 3/3 fails → back-off exhausted', logc: 'e', tone: 'err', say: 'Third and last attempt fails. Total blocking time must stay well under <code>max.poll.interval.ms</code>, or the consumer would be evicted.' },
-        { s: 'dddDff......', pos: 6, com: 4, dlt: [3], con: [{ n: 'consumer A', t: 'recoverer → orders.DLT', c: 'hot' }], log: 'DeadLetterPublishingRecoverer → orders.DLT partition 0 (+ exception headers) · commit 4', logc: 'o', tone: 'warn', say: 'The recoverer publishes record 3 to <code>orders.DLT</code> (same partition number), with headers holding the exception class, message and original offset. Then offset <b>4</b> is committed: the bad record is “handled”.' },
+        { s: 'dddDff......', pos: 6, com: 4, dlt: [3], con: [{ n: 'consumer A', t: 'recoverer → orders-dlt', c: 'hot' }], log: 'DeadLetterPublishingRecoverer → orders-dlt partition 0 (+ exception headers) · commit 4', logc: 'o', tone: 'warn', say: 'The recoverer publishes record 3 to <code>orders-dlt</code> (same partition number), with headers holding the exception class, message and original offset. Then offset <b>4</b> is committed: the bad record is “handled”.' },
         { s: 'dddDdd......', pos: 6, com: 6, dlt: [3], con: [{ n: 'consumer A', t: 'commit {p0: 6}', c: 'hot' }], log: 'records 4, 5 processed · commit 6', logc: 'o', tone: 'ok', say: 'The partition moves on. Someone must watch the DLT: alert on it, fix the cause and replay. Without a recoverer the default just <b>logs</b> the record and skips it.' }] },
     rt: { label: 'retry topic (non-blocking)', intro: '<code>@RetryableTopic(attempts = "3", backoff = @Backoff(2000))</code>. Record 3 fails once because a downstream is briefly down. All records have the same key.',
       steps: [
@@ -99,7 +99,7 @@ IA.widget('kafka-messaging', (root, ctx) => {
       for (let j = 0; j < 6; j++) { const x = 190 + j * 46; const v = list && list[j];
         stage.append(svg('rect', { x, y, width: 40, height: 28, rx: 5, fill: v != null ? `color-mix(in srgb, ${col} 14%, var(--surface))` : 'var(--surface)', stroke: v != null ? col : 'var(--border)', 'stroke-width': 1.3 }));
         if (v != null) stage.append(svg('text', { x: x + 20, y: y + 18, 'font-size': 11, 'text-anchor': 'middle', fill: col, 'font-weight': 700, text: '#' + v })); } };
-    side(226, 'orders.DLT', st.dlt, 'var(--err)');
+    side(226, 'orders-dlt', st.dlt, 'var(--err)');
     side(262, 'retry topic', st.rt, 'var(--warn)');
     log.innerHTML = ''; st.log.forEach(([t, cl]) => log.append(el('div', { text: t, style: { color: cl === 'e' ? 'var(--err)' : cl === 'o' ? 'var(--ok)' : '' } }))); log.scrollTop = log.scrollHeight;
   }

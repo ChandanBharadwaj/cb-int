@@ -63,17 +63,18 @@ synchronized (b) { print(x); }   // thread 2: no edge with thread 1`, why: 'The 
   ],
   scenarios: [
     { title: 'Workers ignore the drain flag after a few minutes of uptime',
-      symptom: 'On deploy, an admin endpoint sets a flag that tells old pods to “drain” (stop taking work). In staging it works. In production the pods keep reading the queue until Kubernetes force-kills them (SIGKILL).',
-      diagnose: `// consumer loop
+      symptom: 'On deploy, an admin endpoint sets a flag that tells old pods to “drain” (stop taking work). In staging it works. In production the workers keep computing until Kubernetes force-kills the pod (SIGKILL).',
+      diagnose: `// worker loop: pure CPU work, with no lock and no I/O inside
 private boolean draining;              // set by the admin endpoint's thread
-while (!draining) { handle(queue.poll(1, SECONDS)); }
-// -XX:+PrintCompilation shows Consumer::run compiled by C2 (tier 4) shortly after start`,
-      cause: 'The loop read a plain field. Once C2 compiled the loop, the compiled code read the flag only once. So the HTTP thread’s write was never seen. Staging restarted pods often, so the loop rarely ran long enough to reach C2.',
-      fix: 'Make the flag <code>volatile</code> or an <code>AtomicBoolean</code>. Better: stop consumers through executor shutdown and interruption. The JMM orders those for you.',
+while (!draining) { score = refine(score); }
+// -XX:+PrintCompilation shows Worker::run compiled by C2 (tier 4) shortly after start`,
+      cause: 'The loop read a plain field. Once C2 compiled the loop, the compiled code read the flag only once. So the HTTP thread’s write was never seen. Staging restarted pods often, so the loop rarely ran long enough to reach C2. (A loop that calls <code>queue.poll()</code> usually does see the flag, because <code>poll</code> takes a lock. That is luck, not a promise about your flag.)',
+      fix: 'Make the flag <code>volatile</code> or an <code>AtomicBoolean</code>. Or stop the workers through executor shutdown, and check the interrupt flag in the loop. The JMM orders that for you.',
       fixCode: `private volatile boolean draining;   // write → read is now a happens-before edge
 
 // or: let the executor do it
-consumerPool.shutdownNow();          // interrupts; poll() throws InterruptedException` },
+workerPool.shutdownNow();            // sets each worker's interrupt flag
+while (!Thread.currentThread().isInterrupted()) { score = refine(score); }` },
     { title: 'Rare NullPointerException after moving to ARM (Graviton) nodes',
       symptom: 'After a move from x86 to ARM servers (Amazon’s Graviton), about one request in a few million fails. It throws a <code>NullPointerException</code> (NPE) on <code>settings.region()</code>, right after a settings reload.',
       diagnose: `class SettingsHolder {

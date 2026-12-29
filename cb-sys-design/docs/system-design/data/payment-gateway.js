@@ -137,7 +137,7 @@ SD.register({
       { label: 'Live idempotency keys', f: (v) => v.tx * (v.ttl / 24) },
       { label: 'Idempotency store (~2 KB/key incl. cached response)', fmt: 'bytes', f: (v) => v.tx * (v.ttl / 24) * 2000 }
     ],
-    note: 'Volumes, byte sizes and the 2 KB per key are <em>estimates</em>. The 24 h key window matches Stripe\'s documented pruning. A 3-entry payment is e.g. PSP receivable / merchant payable / fee revenue. Notice that even 20M payments/day is only ~1K ledger inserts/s at peak: a well-indexed Postgres primary can take that. The hard part is <b>correctness</b>, not throughput.'
+    note: 'Volumes, byte sizes and the 2 KB per key are <em>estimates</em>. The 24 h key window matches Stripe\'s documented pruning. A 3-entry payment is e.g. PSP receivable / merchant payable / fee revenue. Notice that even 20M payments/day is only ~1K payments/s, or ~3K ledger inserts/s, at peak: a well-indexed Postgres primary can take that. The hard part is <b>correctness</b>, not throughput.'
   },
 
   api: [
@@ -454,16 +454,17 @@ public class ChargeService {
     // Phase 2: foreign call OUTSIDE any transaction; PSP dedupes on its own key
     PspCharge c = psp.charge(req.amountMinor(), req.currency(), "pay-" + k.id());
     tx.executeWithoutResult(s -> {                                  // Phase 3
-      ledger.postCharge(k.id(), c);       // balanced entries + outbox, same txn
-      jdbc.sql("""
+      int won = jdbc.sql("""
           UPDATE idempotency_keys SET recovery_point = 'finished', locked_at = NULL,
-                 response_code = 201, response_body = CAST(:b AS jsonb) WHERE id = :id""")
+                 response_code = 201, response_body = CAST(:b AS jsonb)
+           WHERE id = :id AND recovery_point <> 'finished'""")
         .param("b", c.toJson()).param("id", k.id()).update();
+      if (won == 1) ledger.postCharge(k.id(), c);   // balanced entries + outbox, same txn
     });
     return new StoredResponse(201, c.toJson());
   }
 }`,
-      note: 'Error paths are trimmed: a final PSP decline should also store its response and finish the key, so retries get the same decline.'
+      note: 'Error paths are trimmed: a final PSP decline should also store its response and finish the key, so retries get the same decline. The <code>recovery_point &lt;&gt; \'finished\'</code> guard matters: if a worker stalls past the 60 s lock, a second one takes over, and only the first to finish may post ledger entries. Phase 1 needs the same protection, e.g. a unique constraint on the payment\'s key id.'
     },
     {
       title: 'Python: daily reconciliation vs the PSP file', lang: 'python',

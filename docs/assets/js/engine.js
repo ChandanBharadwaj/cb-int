@@ -392,6 +392,21 @@
   IA.runJs = runJs; IA.runPython = runPython;
 
   /* ---------- puzzles: predict / pick, scored ---------- */
+  // Options are shown in a new random order on every visit, so position never gives the answer away.
+  // Puzzles whose text points at an option by position ("option C", "the third option", "all of the above") keep the written order.
+  const BY_POSITION = /\b(options?|answers?|choices?)\s+\(?([A-D]|[1-4])\b|\b(first|second|third|fourth|last)\s+(option|answer|choice)\b|\bof (the above|these)\b/i;
+  function mixedOrder(options, texts) {
+    const order = (options || []).map((_, j) => j);
+    if (BY_POSITION.test(texts.join(' ').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' '))) return order;
+    for (let i = order.length - 1; i > 0; i--) { const k = Math.floor(Math.random() * (i + 1)); [order[i], order[k]] = [order[k], order[i]]; }
+    return order;
+  }
+  const optionOrder = (p) => mixedOrder(p.options, [p.q, p.explain, ...(p.options || [])]);
+  // Drill widgets keep questions as { o: [options], a: right index, … }. Returns a copy with mixed options and the matching index.
+  IA.mixOptions = (q) => {
+    const order = mixedOrder(q.o, Object.values(q).flat().filter((x) => typeof x === 'string'));
+    return Object.assign({}, q, { o: order.map((j) => q.o[j]), a: order.indexOf(q.a) });
+  };
   function puzzles(host, list, slug) {
     let score = 0; let answered = 0;
     const bar = el('div', { class: 'qa-bar' });
@@ -406,12 +421,13 @@
       const exp = el('div', { class: 'pz-exp', hidden: true, html: '<b>Why:</b> ' + p.explain });
       const opts = el('div', { class: 'pz-opts' });
       let done = false;
-      (p.options || []).forEach((o, j) => {
-        const b = el('button', { class: 'btn pz-o', html: o });
+      const order = optionOrder(p);
+      order.forEach((j) => {
+        const b = el('button', { class: 'btn pz-o', html: p.options[j] });
         b.addEventListener('click', () => {
           if (done) return; done = true; answered++;
           const ok = j === p.answer; if (ok) score++;
-          [...opts.children].forEach((x, k) => x.classList.add(k === p.answer ? 'right' : k === j ? 'wrong' : 'dim'));
+          [...opts.children].forEach((x, pos) => { const k = order[pos]; x.classList.add(k === p.answer ? 'right' : k === j ? 'wrong' : 'dim'); });
           exp.hidden = false; sc.textContent = 'Score ' + score + ' / ' + list.length;
           if (answered === list.length) store.set('ia-pz-' + slug, score);
         });
@@ -553,7 +569,7 @@
     }
 
     if (D.scenarios && D.scenarios.length) {
-      const s = add('real-world', 'Real-world scenarios', 'Real world', 'Production incidents, laid out as symptom → diagnosis → fix.');
+      const s = add('real-world', 'Practice scenarios', 'Scenarios', 'Realistic examples written for teaching, not reports of actual incidents: symptom → diagnosis → fix. Names and numbers are made up.');
       D.scenarios.forEach((c) => s.append(el('div', { class: 'card rw reveal' },
         el('h3', { html: c.title }),
         el('div', { class: 'rw-flow' },

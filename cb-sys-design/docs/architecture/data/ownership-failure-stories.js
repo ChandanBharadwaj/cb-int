@@ -207,7 +207,7 @@
         id: 'real', title: 'Strong answer: a real failure, owned and fixed', tone: 'ok',
         steps: [
           { text: 'The interviewer has been assigned two signals, <b>ownership and learning</b>, and asks: "Tell me about a time you made a mistake that affected customers."', flow: ['sig>int', 'int>q', 'q>you'], badges: { q: 'failure' } },
-          { text: 'You choose a story from 2024. <b>Your</b> change to a Kafka consumer (a program that reads events from a message queue) reset its position in the queue. It read two days of events again and sent duplicate emails. This is the right kind of story: the mistake was yours and the cost was real.', status: 'correct', flow: ['you>pick', 'pick>own'], badges: { own: '"my change"' } },
+          { text: 'You choose a story from 2024. <b>Your</b> change to a Kafka consumer (a program that reads events from a message queue) gave the consumer a new group name, so it had no saved position in the queue. It read two days of events again and sent duplicate emails. This is the right kind of story: the mistake was yours and the cost was real.', status: 'correct', flow: ['you>pick', 'pick>own'], badges: { own: '"my change"' } },
           { text: 'You state the cost in one line, about 30,000 duplicate emails. Then the response: you paused the consumer within 6 minutes, told support, and wrote the apology text with the product team. An exact cost with no softening words is strong: it sounds calm and honest.', status: 'correct', flow: ['own>fix'], ok: ['fix'], badges: { fix: ['6 min to stop', 'ok'] } },
           { text: 'What you changed: an <b>idempotency key</b> on every send (a unique id, so the same email cannot be sent twice) and an automatic check on consumer settings in continuous integration (CI), the system that tests each code change. The lesson: events will be read again, so sending must be safe to repeat. This is a systemic fix. It protects everyone, not only you.', status: 'correct', flow: ['fix>change', 'change>lesson'], ok: ['change', 'lesson'], badges: { change: ['systemic', 'ok'] } },
           { text: 'Follow-up: "whose fault was it?" "Mine. Review missed it too, so I added a checklist for these settings, but I wrote the change." The rating form records strong ownership and no red flags.', status: 'correct', flow: ['lesson>probe', 'probe>flags', 'flags>rubric'], ok: ['rubric'], badges: { flags: ['none', 'ok'] }, tone: 'ok' },
@@ -397,9 +397,9 @@
 
     interview: [
       { q: 'Tell me about a time you failed.', a: star(
-        'I changed the Kafka consumer group configuration of our notification service to speed up a backlog. (A consumer group is the set of readers of a message queue; its offsets record how far it has read.) My change reset the offsets to the earliest position, so it replayed two days of order events.',
+        'I changed the Kafka consumer group configuration of our notification service to speed up a backlog. (A consumer group is the set of readers of a message queue; its offsets record how far it has read.) I renamed the group while <code>auto.offset.reset</code> was <code>earliest</code>. That setting applies only when a group has no saved offsets, and a new group has none, so it replayed two days of order events.',
         'Stop the damage, then make replays harmless.',
-        'I saw the send rate spike on the dashboard, paused the consumer within six minutes and told support and product in the incident channel. I wrote the customer apology copy with product. Afterwards I added an <b>idempotency key</b> (the event id), checked against a Postgres table before every send, so the same email cannot go out twice. I also added a check in continuous integration (CI), the automated tests on every change, that rejects <code>auto.offset.reset=earliest</code> on existing groups.',
+        'I saw the send rate spike on the dashboard, paused the consumer within six minutes and told support and product in the incident channel. I wrote the customer apology copy with product. Afterwards I added an <b>idempotency key</b> (the event id), checked against a Postgres table before every send, so the same email cannot go out twice. I also added a check in continuous integration (CI), the automated tests on every change, that rejects a changed <code>group.id</code> unless it is approved.',
         'About 30,000 duplicate emails went out; that was the cost. In the following year we replayed topics twice on purpose with no duplicates. The lesson I apply since: consumers will see events again, so every side effect must be idempotent.'),
         fu: 'Whose fault was it? (Mine. Review missed it too, so I added a checklist, but I made the change.)', lvl: 'core' },
       { q: 'Tell me about a mistake you made that reached production.', a: star(
@@ -478,7 +478,7 @@
   type: failure
   year: 2024
   severity: 3                        # 1 trivial .. 5 major harm
-  my_mistake: "I set auto.offset.reset=earliest on an existing group"
+  my_mistake: "I renamed group.id while auto.offset.reset=earliest, so the new group had no offsets"
   cost: "~30,000 duplicate emails over 6 minutes"
   contributing_causes:               # blameless wording, no names
     - mine: true
@@ -491,7 +491,7 @@
     tell: "Incident channel, then support and product"
   what_i_changed:                    # systemic, not "be more careful"
     - "Idempotency key per event, checked before send"
-    - "CI rule rejecting offset reset on existing groups"
+    - "CI rule rejecting an unapproved group.id change"
   lesson: "Consumers will see events again; side effects must be idempotent"
   applied_since: "Two planned replays in 2025, zero duplicates"
   follow_ups:

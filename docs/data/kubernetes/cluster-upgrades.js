@@ -8,7 +8,7 @@ IA.register({
     model: 'Order: API servers → controller manager, scheduler, cloud controller → kubelets and kube-proxy. Skew: HA API servers within 1 minor; controllers not newer than the API server and at most 1 older; kubelets not newer and at most <b>3</b> older (since 1.28); kubectl ±1. Control plane: one minor per upgrade. API removals break clients and manifests, not stored objects.',
     hook: '“Can we upgrade the control plane from 1.30 to 1.32 in one go?” No: one minor at a time. But kubelets may lag by three, so you can move the control plane twice and rotate nodes once.',
     facts: [
-      { v: '3 / year', l: 'minor releases; each is supported with patches for about 14 months (12 months plus a 2-month upgrade window)' },
+      { v: '3 / year', l: 'minor releases; each is supported with patches for about 14 months (12 months plus a 2-month upgrade window). In December 2026 that means 1.35 to 1.38; the 1.30–1.32 numbers on this page are only examples of the rules' },
       { v: 'n−3', l: 'oldest kubelet allowed relative to the API server (since 1.28; n−2 before). Never newer than the API server' },
       { v: '1.25', l: 'removed PodSecurityPolicy, <code>policy/v1beta1</code> PodDisruptionBudget and <code>batch/v1beta1</code> CronJob: a classic upgrade breaker' }
     ]

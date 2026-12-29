@@ -89,7 +89,7 @@ java.lang.Exception: Apparent connection leak detected
       diagnoseLang: 'text',
       cause: 'A CSV export used <code>dataSource.getConnection()</code> directly and returned early on empty results without closing it. Each such call leaked a connection for good.',
       fix: 'Replace the manual JDBC with <code>JdbcTemplate</code> (or try-with-resources), keep leak detection on in production at a threshold above your slowest legitimate transaction, and alert on its log line.',
-      fixCode: `public void export(Writer out, Instant since) {
+      fixCode: `public void export(PrintWriter out, Instant since) {
   jdbc.query("SELECT id, total FROM orders WHERE created_at >= ?",
       rs -> { out.write(rs.getLong(1) + "," + rs.getBigDecimal(2) + "\\n"); },
       Timestamp.from(since));          // JdbcTemplate always closes
@@ -102,7 +102,7 @@ java.lang.Exception: Apparent connection leak detected
 --     12 | etl     | …
 SHOW max_connections;   -- 100`,
       diagnoseLang: 'sql',
-      cause: '8 old pods × 10 connections plus jobs left room for only one new pod. During surge, 16 pods wanted 160 connections.',
+      cause: '8 old pods × 10 connections plus jobs left no room for even one new pod’s full pool. During surge, 16 pods wanted 160 connections.',
       fix: 'Budget for the surge: smaller pools (most services need far fewer than 10 per pod), PgBouncer in transaction mode, or a lower surge. Set <code>ApplicationName</code> in the JDBC URL so <code>pg_stat_activity</code> shows who holds what.',
       fixCode: `spring:\n  datasource:\n    url: jdbc:postgresql://db:5432/shop?ApplicationName=checkout\n    hikari:\n      maximum-pool-size: 5\n      minimum-idle: 5`,
       fixLang: 'yaml' }

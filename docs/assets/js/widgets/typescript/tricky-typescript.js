@@ -144,7 +144,7 @@ IA.widget('tricky-typescript', (root, ctx) => {
   }
   function reset() {
     gen++; stopTimer(); started = false; answered = false; i = 0; score = 0; misses = [];
-    const pool = Q.filter((q) => mod === 'All' || q.m === mod); deck = shuffle(pool).slice(0, count);
+    const pool = Q.filter((q) => mod === 'All' || q.m === mod); deck = shuffle(pool).slice(0, count).map(IA.mixOptions);
     bPlay.textContent = '▶ Start'; bStep.textContent = 'Skip ›'; bStep.disabled = true; card.innerHTML = '';
     card.append(el('p', { html: `<b>${deck.length}</b> question${deck.length === 1 ? '' : 's'} (${mod === 'All' ? 'all modules' : mod}), <b>${secs} s</b> each. Predict the output in your head, as in an interview: no running code.`, style: { margin: 0 } }));
     renderStats(); say('Choose a module, how many questions and the time limit, then press Start.');

@@ -143,7 +143,7 @@ SD.register({
       { label: 'Cache egress for hits', fmt: 'bytesps', f: (v) => v.qps * (v.hit / 100) * v.size },
       { label: 'Extra DB load per 1% hit-ratio drop', f: (v) => v.qps * 0.01 }
     ],
-    note: 'The 1.3× per-item overhead (keys, pointers, allocator slack) is an <em>estimate</em>. Look at the last row: at high QPS a <b>one-point drop in hit ratio</b> can double the DB load. Hit ratio is the number to watch.'
+    note: 'The 1.3× per-item overhead (keys, pointers, allocator slack) is an <em>estimate</em>. Look at the last row: DB load follows the <b>miss</b> ratio. A one-point drop from 95% to 94% adds 20% more DB reads; from 99% to 98% it doubles them. Hit ratio is the number to watch.'
   },
 
   api: [

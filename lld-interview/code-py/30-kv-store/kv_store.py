@@ -140,6 +140,7 @@ class ReadMark:
 class AppendOnlyLog(Protocol):
     def append(self, record: str) -> None: ...
     def read_all(self) -> list[str]: ...
+    def truncate(self, records: int) -> None: ...       # keep only the first records
 
 
 class MemoryDisk:
@@ -169,6 +170,11 @@ class MemoryDisk:
         lines = whole.split("\n")
         return lines[:-1] if lines[-1] == "" else lines   # a torn last line has no newline
 
+    def truncate(self, records: int) -> None:
+        with self._lock:
+            whole = "".join(self._text).split("\n")
+            self._text = [line + "\n" for line in whole[:records]]
+
 
 class ChecksumLog:
     """Decorator: a CRC32 in front of every record; reading stops at the first record whose checksum fails."""
@@ -191,6 +197,9 @@ class ChecksumLog:
             out.append(line[9:])
         return out
 
+    def truncate(self, records: int) -> None:
+        self._inner.truncate(records)
+
 
 class NoLog:                                            # null object: a store without a log
     def append(self, record: str) -> None:
@@ -198,6 +207,9 @@ class NoLog:                                            # null object: a store w
 
     def read_all(self) -> list[str]:
         return []
+
+    def truncate(self, records: int) -> None:
+        pass
 
 
 def escape(s: str) -> str:
@@ -431,7 +443,9 @@ class MemoryStore:
         for k, saved in base.entries.items():
             s._data[k] = Version(saved.value, saved.expires_at, base.seq, None)
         s._seq = base.seq
-        for rec in log.read_all():
+        whole = log.read_all()                      # ChecksumLog stops before a torn record
+        log.truncate(len(whole))                    # cut the torn tail, or the next commit is glued to it
+        for rec in whole:
             parts = rec.split("\t")
             at = int(parts[0])
             if at <= s._seq:
@@ -834,6 +848,8 @@ def wal_replay() -> None:
     print(f"wal: backup at commit 2, then 2 more commits, then a crash halfway through commit 5; replay of "
           f"{len(log.read_all())} checksummed records (torn tail ignored) rebuilt {shown}, c never existed: OK")
     print("     a record looks like: " + lines[2].replace("\t", " | "))
+    r.set("d", "4")                                 # written after the crash ...
+    assert MemoryStore.recover(backup, log, clock).get("d") == "4"    # ... survives the next one
 
 
 def increments_from_many_threads() -> None:

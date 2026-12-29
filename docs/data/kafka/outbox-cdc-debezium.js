@@ -8,7 +8,7 @@ IA.register({
     model: 'Make the database the single source of truth: insert the business row <b>and</b> an outbox row in one local transaction. A separate relay (a polling publisher, or Debezium tailing the WAL through a <b>logical replication slot</b>) publishes outbox rows to Kafka after commit. Delivery is at-least-once, so consumers dedupe by event id.',
     hook: 'You cannot make two systems commit atomically without 2PC, so <b>don’t write to two systems</b>. Write to one, and derive the other from its log.',
     facts: [
-      { v: 'pgoutput', l: 'built-in Postgres (10+) logical decoding plugin that Debezium uses by default; needs <code>wal_level = logical</code>' },
+      { v: 'pgoutput', l: 'built-in Postgres (10+) logical decoding plugin to use with Debezium. Set <code>plugin.name</code> yourself: Debezium’s default is <code>decoderbufs</code>, a separate extension. Needs <code>wal_level = logical</code>' },
       { v: '∞ WAL', l: 'a replication slot keeps every WAL segment its consumer has not confirmed; a stopped connector can fill the primary’s disk (cap with <code>max_slot_wal_keep_size</code>, PG13+)' },
       { v: '≥1×', l: 'Debezium delivery guarantee: after a crash it replays from the last committed offset, so duplicates happen' }
     ]

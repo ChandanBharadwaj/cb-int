@@ -472,7 +472,7 @@ message CaptureRequest {
 
 message CaptureResponse {
   enum Status {
-    STATUS_UNSPECIFIED = 0;        // what an old reader sees for a value it does not know
+    STATUS_UNSPECIFIED = 0;        // not set; an unknown new value arrives as its number (Java: UNRECOGNIZED)
     STATUS_CAPTURED    = 1;
     STATUS_DECLINED    = 2;
   }

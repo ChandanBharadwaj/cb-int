@@ -55,7 +55,7 @@ import java.util.regex.Pattern;
    - MDC                  per-thread context (request id, user id) copied into every event. ThreadLocal, so it
                           does NOT follow work to another thread unless you wrap the task (MDC.wrap).
    - LogConfig            a builder for levels, additivity and appenders, applied to a manager.
-   Run: java -ea LoggingFramework.java */
+   Run: javac -d out LoggingFramework.java && java -ea -cp out LoggingFramework */
 
 enum Level {
     TRACE, DEBUG, INFO, WARN, ERROR, OFF;
@@ -70,6 +70,11 @@ record LogEvent(long timeMillis, Level level, String logger, String thread,
 final class MessageFormatter {
     record Formatted(String text, Throwable error) {}
 
+    /** A toString() that throws must not break the caller: SLF4J prints the same marker. */
+    private static String text(Object arg) {
+        try { return String.valueOf(arg); } catch (RuntimeException e) { return "[FAILED toString()]"; }
+    }
+
     static Formatted format(String pattern, Object... args) {
         if (pattern == null) return new Formatted("null", null);
         int n = args == null ? 0 : args.length;
@@ -79,7 +84,7 @@ final class MessageFormatter {
         while (true) {
             int at = pattern.indexOf("{}", from);
             if (at < 0 || used == n) break;
-            sb.append(pattern, from, at).append(String.valueOf(args[used++]));   // toString() runs only here
+            sb.append(pattern, from, at).append(text(args[used++]));   // toString() runs only here
             from = at + 2;
         }
         sb.append(pattern, from, pattern.length());
@@ -618,6 +623,8 @@ public class LoggingFramework {
         assert out.lines.get(1).equals("payment 7 failed java.lang.IllegalStateException: boom\n") : out.lines;
         log.info("braces {} {} stay", 1);
         assert out.lines.get(2).equals("braces 1 {} stay\n");
+        log.info("order {}", new Object() { public String toString() { throw new IllegalStateException("bad"); } });
+        assert out.lines.get(3).equals("order [FAILED toString()]\n") : out.lines;       // logging never throws into the app
         NopLog.INSTANCE.error("nothing {}", expensive);                         // the null object: no output, no toString
         assert toStringCalls.get() == 1 && !NopLog.INSTANCE.isEnabled(Level.ERROR);
         System.out.println("lazy: disabled debug never calls toString or the supplier; Throwable as last argument; NopLog: OK");

@@ -86,8 +86,8 @@ def digest(args, canonical=True):
     opts = {"sort_keys": True, "separators": (",", ":")} if canonical else {}
     return hashlib.sha256(json.dumps(args, **opts).encode()).hexdigest()
 
-shown   = {"claim": "C-77", "amount_cents": 120000}
-stored  = {"amount_cents": 120000, "claim": "C-77"}     # came back from jsonb in another order
+shown   = {"amount_cents": 120000, "claim": "C-77"}
+stored  = {"claim": "C-77", "amount_cents": 120000}     # came back from jsonb in another order
 floaty  = {"claim": "C-77", "amount_cents": 120000.0}
 changed = {"claim": "C-77", "amount_cents": 210000}
 

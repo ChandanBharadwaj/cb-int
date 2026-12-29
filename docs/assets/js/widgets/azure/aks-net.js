@@ -158,7 +158,7 @@ IA.widget('aks-net', (root, ctx) => {
       S.push({ ...A.set({ pA1: 'warn', pA2: 'warn', pB1: 'warn', pB2: 'warn', rA: 'warn', rB: 'warn' }), run: () => stat(['pod IPs: <b>not</b> in the VNet']), t: '<b>kubenet</b>: pods get IPs from a separate pod CIDR, one /24 per node. They aren’t VNet addresses, so the subnet only needs room for nodes.' });
       S.push({ fly: ['pA2', 'rt', 'pB1'], ...A.set({ rt: 'hot', pp: 'hot' }), t: 'Pod-to-pod across nodes goes through a <b>route table</b> that AKS maintains: “10.244.1.0/24 → node B”. Route-table limits cap cluster size (Microsoft Learn documents 400 nodes), and bringing your own subnet means managing the UDR association.', cls: 'warn' });
       S.push({ fly: ['pA1', 'vm'], ...A.set({ pv: 'warn', vm: 'warn' }), t: 'Pod → VM: traffic is <b>SNATed</b> to node A’s IP. The VM can’t open a connection to <code>10.244.0.5</code>; inbound must go through a Service or load balancer.', cls: 'warn' });
-      S.push({ ...A.set({ rt: 'bad' }, { rt: 'retirement announced' }), run: () => stat(['use Overlay for new clusters']), t: 'Microsoft has announced kubenet’s retirement (see Microsoft Learn for the date), and features such as Windows node pools and some network policies don’t support it. <b>New clusters: use Azure CNI Overlay.</b>', cls: 'err' });
+      S.push({ ...A.set({ rt: 'bad' }, { rt: 'retires March 2028' }), run: () => stat(['use Overlay for new clusters']), t: 'kubenet retires on 31 March 2028, and features such as Windows node pools and some network policies don’t support it. <b>New clusters: use Azure CNI Overlay.</b>', cls: 'err' });
       return S;
     }
     if (mode === 'cni') {

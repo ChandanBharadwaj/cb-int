@@ -134,7 +134,7 @@ SD.widget('multi-tenancy', function (root, ctx) {
 
     function drawRls() {
       const set = rls.tenant === '(unset)' ? '-- app.tenant_id not set' : `SELECT set_config('app.tenant_id', '${rls.tenant}', true);`;
-      sql.textContent = `BEGIN;\n${set}\nSELECT tenant_id, invoice, amount FROM invoice;   -- no WHERE clause\n-- policy: USING (tenant_id = current_setting('app.tenant_id', true))`;
+      sql.textContent = `BEGIN;\n${set}\nSELECT tenant_id, invoice, amount FROM invoice;   -- no WHERE clause\n-- policy: USING (tenant_id = nullif(current_setting('app.tenant_id', true), ''))`;
       tbl.innerHTML = '';
       let shown = 0, leaked = 0;
       ROWS.forEach(([t, id, amt]) => {
@@ -148,7 +148,7 @@ SD.widget('multi-tenancy', function (root, ctx) {
       });
       rmsg.innerHTML = rls.bypass
         ? `❌ <b>Wrong: ${shown} rows returned, ${leaked} belong to other tenants.</b> This is a data leak. The app logged in as the owner of the table, and Postgres does not apply row-level security to the owner. Fix: add <code>FORCE ROW LEVEL SECURITY</code> to the table and let the app log in with a separate role that does not own it.`
-        : rls.tenant === '(unset)' ? '✅ <b>Correct: 0 rows.</b> No tenant was set for this request, so <code>current_setting(..., true)</code> is NULL and the policy matches no row. A mistake returns nothing, not everything. This is called failing closed.'
+        : rls.tenant === '(unset)' ? '✅ <b>Correct: 0 rows.</b> No tenant was set for this request, so the tenant id in the policy is NULL and the policy matches no row. A mistake returns nothing, not everything. This is called failing closed.'
           : `✅ <b>Correct: ${shown} rows, all of them ${rls.tenant}.</b> The SQL has no <code>WHERE</code> clause, yet only this tenant's rows come back. The database did the filtering, so a developer who forgets the filter cannot leak data.`;
     }
 

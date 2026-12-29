@@ -128,7 +128,7 @@ public class Main {
 import java.util.List;
 
 /** One rule per regime. Ownership and control are separate facts. */
-public sealed interface OwnershipRule permits UsFiftyPercentRule, EuUkOwnershipOrControl {
+public sealed interface OwnershipRule permits UsFiftyPercentRule, OwnershipOrControl {
     boolean caught(List<ListedHolding> holdings);
 }
 

@@ -23,7 +23,7 @@ IA.register({
       { t: 'Run', d: 'Compile to JS with <code>tsc</code> and run the output, or run the <code>.ts</code> directly with <b>tsx</b> or Node’s type stripping. These runners do not type-check.', code: 'npx tsx src/main.ts\nnode --experimental-strip-types src/main.ts   # Node 22.6+', lang: 'bash' }
     ],
     terms: [
-      ['tsc', 'The TypeScript compiler. It type-checks and (optionally) emits JavaScript.'],
+      ['tsc', 'The TypeScript compiler. It type-checks and (optionally) emits JavaScript. Since TypeScript 7 (July 2026) it is a native Go program, roughly ten times faster; the language is the same.'],
       ['tsconfig.json', 'Project settings for tsc and the editor: strictness, target JS version, module system, which files.'],
       ['type erasure', 'Types are removed when TS becomes JS. No type information exists at runtime.'],
       ['transpile', 'Convert TS to JS without checking types. What tsx, esbuild, swc and Node stripping do.'],

@@ -245,7 +245,7 @@ print(sum(runs) / len(runs), runs[49], runs[94])`, o: ['2.74 1 1', '15.5 1 30', 
   }
   function reset() {
     gen++; stopTimer(); started = false; answered = false; i = 0; score = 0; misses = [];
-    const pool = Q.filter((q) => mod === 'All' || q.m === mod); deck = shuffle(pool).slice(0, count);
+    const pool = Q.filter((q) => mod === 'All' || q.m === mod); deck = shuffle(pool).slice(0, count).map(IA.mixOptions);
     bPlay.textContent = '▶ Start'; bStep.textContent = 'Skip ›'; bStep.disabled = true; card.innerHTML = '';
     const topics = new Set(pool.map((q) => q.s)).size;
     card.append(el('p', { html: `<b>${deck.length}</b> question${deck.length === 1 ? '' : 's'} from ${mod === 'All' ? 'all modules' : 'the ' + mod + ' module'} (${topics} topics), <b>${secs} s</b> each. Nothing runs here: predict the output or decide what you would do, as in an interview.`, style: { margin: 0 } }));

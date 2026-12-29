@@ -82,7 +82,7 @@ EXPLAIN (COSTS OFF) SELECT id FROM orders WHERE tenant_id = 7 ORDER BY created_a
   scenarios: [
     { title: 'Tenant dashboard: 2 s for 20 rows',
       symptom: 'A multi-tenant SaaS query <code>WHERE tenant_id = $1 AND created_at &gt; now() - interval \'30 days\' ORDER BY created_at DESC LIMIT 20</code> is slow for small tenants.',
-      diagnose: `EXPLAIN (ANALYZE, BUFFERS) …;\n-- Index Scan Backward using events_created_tenant\n--   Filter: (tenant_id = 42)  Rows Removed by Filter: 412807`,
+      diagnose: `EXPLAIN (ANALYZE, BUFFERS) …;\n-- Index Scan Backward using events_created_tenant\n--   Index Cond: ((created_at > ...) AND (tenant_id = 42))   actual rows=20\n--   Buffers: shared hit=1650          ← 1,650 pages read for 20 rows`,
       cause: 'The index is <code>(created_at, tenant_id)</code>. The scan walks all tenants’ recent entries, newest first. It discards other tenants’ rows until it has found 20 for tenant 42.',
       fix: 'Index <code>(tenant_id, created_at)</code>. Postgres then descends once to tenant 42’s newest entry, reads 20 entries and stops.',
       fixCode: `CREATE INDEX CONCURRENTLY events_tenant_created\n  ON events (tenant_id, created_at);\nDROP INDEX CONCURRENTLY events_created_tenant;` },

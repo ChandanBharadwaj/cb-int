@@ -308,11 +308,19 @@ class Consumer:
     def commit(self) -> None:                          # after processing: at-least-once
         self.group.commit(self.id, self._generation, dict(self._position))
 
+    def rewind(self) -> None:
+        """Go back to the committed offsets. Without it, the next commit would skip what was read but not processed."""
+        self._position = {p: self.group.committed(p) for p in self._owned}
+
     def consume_once(self, handler: Handler, max_records: int) -> int:
-        """Poll, process every record, then commit. A handler that raises stops before the commit."""
+        """Poll, process every record, then commit. A handler that raises stops before the commit: the batch comes again."""
         batch = self.poll(max_records)
-        for r in batch:
-            handler(r)
+        try:
+            for r in batch:
+                handler(r)
+        except Exception:
+            self.rewind()
+            raise
         if batch:
             self.commit()
         return len(batch)
@@ -593,6 +601,22 @@ def dead_letters():
             raise TimeoutError("timeout")
         done.append(r.value)
 
+    bare = b.consumer("bare", "payments", "x1")                       # no dead-letter decorator around it
+    seen: list[str] = []
+    down = [True]
+
+    def once(r):
+        if down[0]:
+            down[0] = False
+            raise RuntimeError("db down")
+        seen.append(r.value)
+
+    try:
+        bare.consume_once(once, 10)
+        raise AssertionError("the failure must reach the caller")
+    except RuntimeError:
+        pass                                                          # nothing was committed
+    assert bare.consume_once(once, 10) == 4 and len(seen) == 4        # the same consumer gets the whole batch again
     c = b.consumer("pay", "payments", "c1")
     assert c.consume_once(DeadLetterHandler(handler, 3, prod, "payments.dlt"), 10) == 4
     assert done == ["ok-1", "flaky", "ok-2"] and tries["flaky"] == 2 and tries["bad-json"] == 3

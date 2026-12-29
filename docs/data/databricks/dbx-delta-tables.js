@@ -10,7 +10,7 @@ IA.register({
     facts: [
       { v: '7 days', l: 'default VACUUM retention (<code>delta.deletedFileRetentionDuration</code>); VACUUM refuses shorter values unless a safety check is disabled' },
       { v: '30 days', l: 'default <code>delta.logRetentionDuration</code>: how long commit history is kept' },
-      { v: 'DBR 13.3+', l: 'liquid clustering generally available (DBR 15.2+ recommended); <code>CLUSTER BY AUTO</code> needs predictive optimization' }
+      { v: 'DBR 15.4 LTS+', l: 'recommended for liquid clustering on Delta (preview from 13.3, generally available from 15.2); <code>CLUSTER BY AUTO</code> needs predictive optimization' }
     ]
   },
   intro: {

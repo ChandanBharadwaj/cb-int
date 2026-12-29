@@ -183,7 +183,8 @@ BEGIN READ ONLY;
 SELECT pid, state, now() - xact_start AS xact_age, left(query, 60)
 FROM pg_stat_activity
 WHERE state LIKE 'idle in transaction%' ORDER BY xact_age DESC;` },
-    { title: 'Retry around serialization failures', lang: 'java', code: `@Service
+    { title: 'Retry around serialization failures', lang: 'java', code: `// Spring Retry. Boot 4: Framework’s own @Retryable(includes = …, maxRetries = 2, delay = 50, multiplier = 2)
+@Service
 class StockFacade {
   private final StockService stock;            // the @Transactional bean
 

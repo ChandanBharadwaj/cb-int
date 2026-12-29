@@ -486,11 +486,12 @@ CREATE INDEX ON invoice (tenant_id, created_at);
 ALTER TABLE invoice ENABLE ROW LEVEL SECURITY;
 ALTER TABLE invoice FORCE  ROW LEVEL SECURITY;  -- owner is filtered too
 
--- current_setting(..., true) returns NULL when unset: NULL = x is never true,
--- so a session without a tenant sees no rows (fail closed).
+-- Unset, current_setting(..., true) is NULL in a new session, but '' (empty) once
+-- an earlier transaction on the same pooled connection used it. nullif() turns ''
+-- into NULL (''::uuid would be an error). NULL = x is never true: no tenant, no rows.
 CREATE POLICY tenant_isolation ON invoice
-  USING      (tenant_id = current_setting('app.tenant_id', true)::uuid)
-  WITH CHECK (tenant_id = current_setting('app.tenant_id', true)::uuid);
+  USING      (tenant_id = nullif(current_setting('app.tenant_id', true), '')::uuid)
+  WITH CHECK (tenant_id = nullif(current_setting('app.tenant_id', true), '')::uuid);
 
 GRANT SELECT, INSERT, UPDATE, DELETE ON invoice TO app_rt;
 

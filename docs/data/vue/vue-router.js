@@ -8,7 +8,7 @@ IA.register({
     model: 'A route table (like Spring <code>@RequestMapping</code>s) maps path patterns to components. Each navigation is an async transaction: <b>match → leave guards → beforeEach → beforeEnter → resolve lazy components → beforeResolve → confirm → afterEach → render</b>. Any guard can cancel or redirect.',
     hook: '“Why does my page show the old user after clicking Next?” Because <code>/users/1 → /users/2</code> reuses the same component instance and <code>onMounted</code> does not run again.',
     facts: [
-      { v: 'Router 4', l: 'is the version for Vue 3; it uses <code>createRouter</code> and <code>createWebHistory</code>' },
+      { v: 'Router 4 / 5', l: 'are the versions for Vue 3 (5, from January 2026, adds file-based routing and keeps the v4 API); they use <code>createRouter</code> and <code>createWebHistory</code>' },
       { v: 'string', l: 'is the type of every <code>route.params</code> value (or <code>string[]</code> for repeatable params)' },
       { v: 'return', l: 'value of a guard decides: <code>false</code> cancels, a location redirects, <code>true</code>/<code>undefined</code> continues (<code>next()</code> is legacy)' }
     ]

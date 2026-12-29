@@ -40,7 +40,7 @@ IA.register({
     { trap: 'Adding partitions to a keyed topic', code: `kafka-topics.sh --bootstrap-server kafka:9092 \\
   --alter --topic orders --partitions 24   # was 12`, why: 'The default partitioner maps a key with <code>murmur2(key) % partitions</code>. Changing the count moves most keys to a different partition; for a while, new events for a key are in a new partition while old ones are still unprocessed in the old one, breaking per-key ordering. State stores and co-partitioned joins break too. Partitions can never be reduced.', fix: 'Over-provision partitions at creation for 1–2 years of growth. If you must grow, drain consumers first or migrate to a new topic.', lang: 'bash' },
     { trap: 'Slow handler → rebalance storm', why: 'If processing one batch of <code>max.poll.records</code> (default 500) takes longer than <code>max.poll.interval.ms</code> (default 5 min), the consumer leaves the group, partitions are reassigned, the same batch is reprocessed elsewhere, and the cycle repeats.', fix: 'Lower <code>max.poll.records</code>, raise <code>max.poll.interval.ms</code>, move slow work off the poll thread. Use the cooperative-sticky assignor or the new consumer group protocol (KIP-848, GA in Kafka 4.0, <code>group.protocol=consumer</code>) and static membership (<code>group.instance.id</code>) for rolling restarts.' },
-    { trap: 'Blocking retries on a poison message', why: 'A message that always fails (bad payload, missing reference) retried in place blocks every later message in its partition. Lag on one partition climbs while others are fine.', fix: 'Non-blocking retries: on failure publish to <code>orders-retry-0</code>, <code>-retry-1</code>… with growing delays, then <code>orders-dlt</code> (Spring Kafka <code>@RetryableTopic</code>). Note that retried messages lose ordering relative to their key.' },
+    { trap: 'Blocking retries on a poison message', why: 'A message that always fails (bad payload, missing reference) retried in place blocks every later message in its partition. Lag on one partition climbs while others are fine.', fix: 'Non-blocking retries: on failure publish to retry topics such as <code>orders-retry-1000</code>, <code>orders-retry-4000</code>… with growing delays, then <code>orders-dlt</code> (Spring Kafka <code>@RetryableTopic</code>). Note that retried messages lose ordering relative to their key.' },
     { trap: 'Null or low-cardinality keys', why: 'One tenant producing 80% of traffic, or keys like <code>country</code> with 5 values, put most data on a few partitions. Consumers for those partitions lag; others idle.', fix: 'Key by a high-cardinality id. If one key is truly hot and ordering allows, salt it (<code>tenant-a#0..7</code>) and merge downstream.' },
     { trap: 'acks / min.insync.replicas mismatch', why: 'With replication factor 3 but <code>min.insync.replicas=1</code>, an <code>acks=all</code> write is acknowledged by the leader alone if followers fell out of the ISR; losing that broker loses the data. With <code>min.insync.replicas=3</code>, a single broker outage stops all writes.', fix: 'RF=3, <code>min.insync.replicas=2</code>, producer <code>acks=all</code> (default since Kafka 3.0, with idempotence on).' },
     { trap: 'Disk full takes the broker offline', why: 'When a log directory cannot be written, the broker marks it offline; with a single log dir the broker shuts down. Its partitions move to other brokers, which then fill faster: a cascade.', fix: 'Alert at 70–80% disk. Set retention by time <i>and</i> bytes (<code>retention.bytes</code> is per partition). Use tiered storage (3.6+, production-ready in 3.9) for long retention. Rebalance partitions with Cruise Control.' }
@@ -99,14 +99,14 @@ class OrderListener {
       dltStrategy = DltStrategy.FAIL_ON_ERROR)
   @KafkaListener(topics = "orders", groupId = "fulfilment")
   void on(OrderPlaced e) {
-    fulfilment.handle(e);                              // throws -> orders-retry-0 ...
+    fulfilment.handle(e);                              // throws -> orders-retry-1000 ...
   }
 
   @DltHandler
   void dlt(OrderPlaced e, @Header(KafkaHeaders.EXCEPTION_MESSAGE) String err) {
     alerts.deadLetter(e.orderId(), err);               // orders-dlt
   }
-}`, note: 'Since Spring Kafka 3.0 retry topics are suffixed by index (<code>-retry-0</code>, <code>-retry-1</code>, …).' },
+}`, note: 'By default retry topics are named after the delay in ms: here <code>orders-retry-1000</code>, <code>-retry-4000</code>, <code>-retry-16000</code>. Set <code>topicSuffixingStrategy = SUFFIX_WITH_INDEX_VALUE</code> for <code>-retry-0</code>, <code>-retry-1</code>… In Boot 4 write <code>backOff = @BackOff(…)</code> from Spring Kafka instead of Spring Retry’s <code>@Backoff</code>.' },
     { title: 'Consumer settings that avoid rebalance storms', lang: 'yaml', code: `spring:
   kafka:
     consumer:
